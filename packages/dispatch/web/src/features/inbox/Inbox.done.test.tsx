@@ -5,7 +5,7 @@
  * between; the record of the reader's answers and replies in the opened row; and Show more.
  * What the Answered by you page's tests proved of its rows is proved here of Done's.
  */
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
@@ -36,6 +36,7 @@ import {
 } from "./done-fixture";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { address, mockIssueReads, renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
+import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -47,6 +48,10 @@ installInboxApiMocks();
 
 /** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
+
+beforeEach(() => {
+  restores.push({ mockRestore: layDismissedRows("inbox-list", false) });
+});
 
 afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
@@ -819,6 +824,12 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
 // The answers read pages by 50; Show more reads the next page of the read that is behind.
 test("Show more reads the next page of answers and draws it", async () => {
   const user = userEvent.setup();
+  const widthWas = widenToReadingPane();
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
   const firstPage = Array.from({ length: 50 }, (_, index) =>
     answerEntry({
       ask_id: `ask-${index}`,
@@ -846,14 +857,23 @@ test("Show more reads the next page of answers and draws it", async () => {
       return found;
     });
     expect(more.textContent).toBe("Show more");
-    expect(rowIds()).toHaveLength(50);
+    expect(shortRow("ask-0")).toHaveAttribute("aria-setsize", "50");
+    expect(rowIds().length).toBeLessThan(50);
     await user.click(more);
+    await waitFor(() => expect(shortRow("ask-0")).toHaveAttribute("aria-setsize", "51"));
+    const list = screen.getByTestId("inbox-list");
+    act(() => {
+      list.scrollTop = 50 * DISMISSED_STRIDE_PX;
+      list.dispatchEvent(new Event("scroll"));
+    });
     await waitFor(() => expect(rowIds()).toContain("ask-last"));
     expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
-    expect(rowIds()).toHaveLength(51);
+    expect(shortRow("ask-last")).toHaveAttribute("aria-setsize", "51");
+    expect(rowIds().length).toBeLessThan(51);
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
   } finally {
     unmount();
+    widthWas();
   }
 });
 

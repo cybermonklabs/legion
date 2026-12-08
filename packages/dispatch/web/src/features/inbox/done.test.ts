@@ -30,6 +30,21 @@ import { type InboxListRow, rowId, rowPriority } from "./list-row";
 const NO_KEPT: ReadonlyMap<string, string> = new Map();
 const NO_MORE = { answers: false, dismissed: false } as const;
 
+test("equal handled times use descending entity ids, independent of read order or row kind", () => {
+  const at = "2026-10-08T03:00:00Z";
+  const threads = ["d10", "d2", "d1"].map((id) => dismissedComment(id, at));
+  for (const dismissed of [threads, [...threads].reverse()]) {
+    expect(
+      doneRows({
+        answers: [answerAt("f", at)],
+        dismissed,
+        keptAt: NO_KEPT,
+        more: NO_MORE,
+      }).rows.map(rowId)
+    ).toEqual(["f", "reply:d2", "reply:d10", "reply:d1"]);
+  }
+});
+
 /** A thread row the reader dismissed at `at`: a comment thread, which no answer is. */
 function dismissedComment(id: string, at: string): MyReplyRow {
   return replyRow(id, { dismissed_at: at });

@@ -1,78 +1,63 @@
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { expect, test } from "bun:test";
 
-import {
-  AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
-  AGENT_WORKSPACE_PATH,
-  ANSWERS_PATH,
-  PERSON_PATH,
-} from "../../web/src/features/refs/page-routes";
-import { walkRoutes } from "../two-builds-routes";
+import { ROUTES, type RouteEntry } from "../../web/src/route-data";
+import { type WalkRoutePath, walkRoutes } from "../two-builds-routes";
 
-// The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process for
-// exactly the chunks the routes it visits load, so a page app.tsx adds without a row in
-// e2e/two-builds-routes.ts is a page whose chunk a rolling release can fail to serve unseen.
-const app = readFileSync(fileURLToPath(new URL("../../web/src/app.tsx", import.meta.url)), "utf8");
+// The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process only
+// for the chunks the routes it visits load, so a page of the router with no row in `walkRoutes`
+// is a page whose chunk a rolling release can fail to serve unseen. These rows hold `walkRoutes`
+// to the router's own route list, `ROUTES` of web/src/route-data.ts: one row for every path,
+// including redirects with their destination page. They import the list and read no source file.
 
-/** The path constants app.tsx's router names instead of a literal. */
-const pathConstants: Record<string, string> = {
-  AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
-  AGENT_WORKSPACE_PATH,
-  ANSWERS_PATH,
-  PERSON_PATH,
-};
+/** Every entry of ROUTES read through the shape each satisfies, so `redirectTo`, which one entry
+ *  has, reads as optional and the count is a number rather than the tuple's length. */
+const entries: readonly RouteEntry[] = ROUTES;
+const walk: readonly { readonly page: string; readonly path: string }[] = walkRoutes;
 
-/** The page each address builder a redirect of app.tsx sends its reader to lands on. */
-const builtPages: Record<string, string> = { buildInboxPath: "InboxPage" };
+const walked = (route: { readonly page: string; readonly path: string }) =>
+  `${route.page} at ${route.path}`;
 
-const lazyPages = [...app.matchAll(/^const (\w+) = lazy\(/gm)].map((match) => match[1]);
-
-function routePath(row: string, literal?: string, constant?: string): string {
-  const path = literal ?? (constant === undefined ? undefined : pathConstants[constant]);
-  if (path === undefined) {
-    throw new Error(`app.tsx's ${row} names a path constant this test does not resolve`);
-  }
-  return path;
-}
-
-const pageRoutes = [
-  ...app.matchAll(/<Route element=\{<(\w+) \/>\} path=(?:"([^"]+)"|\{(\w+)\}) \/>/g),
-].map(([row, page, literal, constant]) => ({ page, path: routePath(row, literal, constant) }));
-
-// A route that sends an old address on renders the page of the address it sends to, which the
-// walk loads as it lands there.
-const redirectRoutes = [
-  ...app.matchAll(
-    /<Route\s+element=\{\s*<Navigate replace to=\{(\w+)\([\s\S]*?\)\} \/>\s*\}\s+path=(?:"([^"]+)"|\{(\w+)\})\s*\/>/g
-  ),
-].map(([row, builder, literal, constant]) => {
-  const page = builder === undefined ? undefined : builtPages[builder];
-  if (page === undefined) {
-    throw new Error(`app.tsx's ${row} sends its reader to a page this test does not resolve`);
-  }
-  return { page, path: routePath(row, literal, constant) };
+test("H1: ROUTES and walkRoutes each hold rows", () => {
+  expect(entries.length, "UNKNOWN: ROUTES holds no entry, so no route is checked").toBeGreaterThan(
+    0
+  );
+  expect(
+    walk.length,
+    "UNKNOWN: walkRoutes holds no row, so the walk visits nothing"
+  ).toBeGreaterThan(0);
 });
 
-const routerRoutes = [...pageRoutes, ...redirectRoutes];
-
-const walked = (route: { page?: string; path: string }) => `${route.page} at ${route.path}`;
-
-describe("the two-builds walk's route list", () => {
-  test("app.tsx declares lazy pages, routes and redirects this test can read", () => {
-    expect(lazyPages.length).toBeGreaterThan(0);
-    expect(pageRoutes.length).toBeGreaterThan(0);
-    expect(redirectRoutes.map((route) => route.path).sort()).toEqual(["/answers", "/replies"]);
+test("H2: walkRoutes is one row for each path of ROUTES, with a redirect's destination page", () => {
+  const pageRows = entries.flatMap((entry) => {
+    const destination =
+      entry.redirectTo === undefined
+        ? entry
+        : entries.find((page) => page.paths.includes(entry.redirectTo?.split("?")[0] ?? ""));
+    expect(destination, `no page for ${entry.id}`).toBeDefined();
+    return entry.paths.map((path) => walked({ page: destination?.component ?? "", path }));
   });
+  expect(walk.map(walked).sort()).toEqual(pageRows.sort());
+  expect(
+    entries
+      .filter((entry) => entry.redirectTo !== undefined)
+      .flatMap((entry) => entry.paths)
+      .sort()
+  ).toEqual(["/answers", "/replies"]);
+});
 
-  test("covers every page app.tsx loads with lazy()", () => {
-    const walkedPages = new Set<string>(walkRoutes.map((route) => route.page));
-    expect(lazyPages.filter((page) => page !== undefined && !walkedPages.has(page))).toEqual([]);
-  });
+test("H3: every lazy entry's component is the page of a row of walkRoutes", () => {
+  const pages = new Set(walk.map((route) => route.page));
+  expect(
+    entries
+      .filter((entry) => entry.load === "lazy" && !pages.has(entry.component))
+      .map((entry) => `${entry.id}: ${entry.component}`)
+  ).toEqual([]);
+});
 
-  test("is exactly app.tsx's router: every route, each with the page it renders", () => {
-    expect(walkRoutes.map(walked).sort()).toEqual(routerRoutes.map(walked).sort());
-  });
+test("H4: WalkRoutePath stays a union of the router's literal paths", () => {
+  // tsc holds this row, which passes under bun: the line compiles, and the directive is then an
+  // error, only where WalkRoutePath has widened to string.
+  // @ts-expect-error "/no-such-route" is no path of ROUTES.
+  const unknown: WalkRoutePath = "/no-such-route";
+  expect(walk.map((route) => route.path)).not.toContain(unknown);
 });

@@ -25,6 +25,11 @@ everything waiting for you, each as a short row: what kind of row it is, what it
 it was last written in, and the issue or document it belongs to. The right column holds the row
 you selected, whole.
 
+An issue's row shows its approval state.
+If the issue has approval steps, the row shows the first step that does not have current approval.
+If all steps have current approval, it shows the last step.
+The reading column shows all the steps, and a row with no issue has no approval mark.
+
 ![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
 
 Drag the line between the two columns to change how wide each one is. It is also a slider: give
@@ -280,25 +285,27 @@ with a dot while it holds something you have not read. Open the row and the thre
 whole: every message, each one you have not read marked **New**, and the box to reply at the end.
 A reply you write here goes exactly where one written on the thread's own page goes.
 
-Reading a thread marks it read. The row stays where it is, drawn as read: a thread stays in your
-Inbox, read or not, until you dismiss it, the way an email stays in its inbox until it is
-archived. Where you would rather not read them one at a time, **Mark all read**, in the
-bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the list is showing.
-It asks nothing first: every row is redrawn as read and every count drops at once, and if the
-server refuses the press the marks come back and the line under the bar says
-`Nothing was marked read.` A filtered list marks only what it is showing, and a thread somebody
-wrote in after the list was read stays unread.
+Reading a thread marks it read and leaves its row in place.
+**Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
+The marks change at once.
+If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
+A reply that arrived after the list loaded stays unread.
 
-**Dismiss** is what takes a thread out of the Inbox. It is on the row itself — while your pointer
-is on the row, and always on the row you are reading — in the right column's head, and on the
-card where there is no second column. The key `e` dismisses the row you are on, and with rows
-selected the selection bar dismisses all of them at once. A question has no **Dismiss**: you
-answer or snooze an ask instead.
+Replying to a thread in your Inbox dismisses it for you, not for its other participants.
+An answer dismisses an ask's thread if somebody else had replied after you took part.
 
-What you dismissed is in [Done](#done), newest first, where the same control reads **Move to
-Inbox** and one press puts the thread back. Somebody else writing in a thread you dismissed
-brings it back to the Inbox, unread, on its own; a reply you send from Done leaves the thread
-where it is.
+To remove a thread without replying, choose **Dismiss** on its row, in the reading column's
+header, or on the card.
+Press `e` to dismiss the current row.
+If you select several rows, the selection bar dismisses them together.
+An open question has no **Dismiss** control: answer or snooze it instead.
+
+What you dismissed is in [Done](#done), newest handled first.
+The view loads the next page when you scroll near the end of the rows it has loaded.
+You can also choose **Show more** to load the next page.
+Choose **Move to Inbox** to put a thread back.
+A new reply from somebody else brings the thread back unread.
+Your reply from Done leaves the thread there.
 
 When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
 If no row follows, focus moves to the nearest row before it that you did not act on.
@@ -316,6 +323,8 @@ In the drawer each thread row is a card, with **Open**, which goes to the thread
 **Done** lists what you have dealt with: the threads you dismissed, and the asks you answered or replied to, approvals included, whatever has become of them since.
 An ask's thread is the ask itself, so an ask you answered and whose thread you dismissed is one row.
 The newest thing you did comes first.
+When two actions have the same timestamp, their ask or thread identifiers decide the order, in descending byte order.
+This is the same order the dismissed-thread pages use, independent of the browser's locale.
 Done draws its rows, its right column and its cards as the Inbox draws them.
 
 **Done** is a button at the end of the header line, after the search box.

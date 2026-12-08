@@ -34,8 +34,8 @@ type routeAnswer struct {
 // the richer one: writeAdvice holds every field documentWriteAdvice and suggestionsOnlyAdvice
 // hold, so a document write with an issue and one without differ by which of its fields are
 // present, not by which type describes them. And a route whose success answer is an object this
-// server does not model - a relay's bytes, a pre-rendered schema, an event stream, a file's
-// bytes - carries no Response and says why in Opaque.
+// server does not model - a relay's bytes, an event stream, a file's bytes - carries no Response
+// and says why in Opaque.
 //
 // A third: a route names the shape its handler writes, trees and all. A read that shows a stored
 // text answers a shaped read whose fields carry that text's tree (display_trees.go), and the
@@ -723,8 +723,10 @@ type credentialApproverQuery struct {
 // /api/v2/_test/agents/{session_id}/stream/publish's.
 type publishFrameQuery struct {
 	// As says what the posted bytes are: `replay` a transcript frame, `drop` an ended view,
-	// `responder` the {"responding"} body; absent, one ordinary frame.
+	// `history` an earlier page, `responder` the {"responding"} body; absent, one ordinary frame.
 	As string `query:"as"`
+	// Before selects the cursor under `as=history`. An empty body removes the answer for it.
+	Before string `query:"before"`
 }
 
 // liveWritePauseQuery is the query of GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}

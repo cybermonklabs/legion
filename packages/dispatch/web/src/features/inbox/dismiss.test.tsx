@@ -755,7 +755,12 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+      ]),
+    ],
   });
   renderInbox(client, "/?show=done");
 
@@ -954,7 +959,12 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+      ]),
+    ],
   });
   renderInbox(client, "/?show=done");
   try {

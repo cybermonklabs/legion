@@ -24,6 +24,14 @@ export const REQUEST_CHANGES = "Request changes";
 /** The scope a personal token holds to answer for its person (`model.ScopeApprove`). */
 const APPROVE_SCOPE = "approve";
 
+/** Equal handled times follow the Dismissed read's cursor order: entity id descending, by
+ *  bytes, not locale. Use the ask/thread id rather than a rendering prefix so joining an
+ *  answered ask to its dismissed thread never changes its key. */
+function orderId(row: InboxListRow): string {
+  if (row.kind === "thread") return row.thread.thread_id;
+  return row.kind === "answered" ? row.answered.id : row.ask.id;
+}
+
 /** Which read **Show more** reads next: the one behind, whose oldest loaded row is the newer. */
 export type DoneRead = "answers" | "dismissed";
 
@@ -210,7 +218,13 @@ export function doneRows({
     .filter((row) => bound === undefined || compareTimestamps(actedAt(row), bound.at) >= 0)
     .sort((left, right) => {
       const byTime = compareTimestamps(placedAt(right), placedAt(left));
-      return byTime !== 0 ? byTime : rowId(left).localeCompare(rowId(right));
+      if (byTime !== 0) return byTime;
+      const leftId = orderId(left);
+      const rightId = orderId(right);
+      if (leftId !== rightId) return leftId < rightId ? 1 : -1;
+      const leftRow = rowId(left);
+      const rightRow = rowId(right);
+      return leftRow < rightRow ? 1 : leftRow > rightRow ? -1 : 0;
     });
   return {
     behind: bound?.read ?? (more.dismissed ? "dismissed" : more.answers ? "answers" : undefined),

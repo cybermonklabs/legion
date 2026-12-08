@@ -32,6 +32,7 @@ import {
   seedDoneItems,
   seedDoneMembers,
 } from "./done-seed";
+import { frameAndTask } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   closeAssigneeFilter,
@@ -203,10 +204,13 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
  *  (`both`, `agree`, `change` or `none`), so a row missing one fails where it should carry both. */
 function placement(item: Locator) {
   return item.evaluate((node) => {
-    const context = node.querySelector("[data-inbox-row-context]")?.getBoundingClientRect();
+    const contextElement = node.querySelector("[data-inbox-row-context]");
+    const context = contextElement?.getBoundingClientRect();
     const line = node.querySelector("[data-done-act-line]");
     const first = line?.firstElementChild?.getBoundingClientRect();
-    if (context === undefined || line === null || first === undefined) return "no act line";
+    if (context === undefined || contextElement == null || line === null || first === undefined)
+      return "no act line";
+    const textLeft = context.left + Number.parseFloat(getComputedStyle(contextElement).paddingLeft);
     const agree = line.querySelector("[data-done-agree]")?.getBoundingClientRect();
     const change = line.querySelector("[data-done-change]")?.getBoundingClientRect();
     const controls =
@@ -219,11 +223,79 @@ function placement(item: Locator) {
             : "none";
     return {
       agreeFirst: agree === undefined || change === undefined || agree.left < change.left,
-      atTextIndent: Math.abs(first.left - context.left) <= 2,
+      atTextIndent: Math.abs(first.left - textLeft) <= 2,
       underLineTwo: line.getBoundingClientRect().top >= context.bottom - 1,
       controls,
     };
   });
+}
+
+/** Read every loaded row, not just the virtual window, with its announced logical position.
+ *  A gap, a duplicate id, a changed total or a scroll that cannot reach a row fails this walk. */
+async function loadedDoneIds(page: Page, expected?: number): Promise<string[]> {
+  const list = inboxList(page);
+  const rows = list.locator("[data-inbox-row]");
+  await expect(rows.first()).toHaveAttribute(
+    "aria-setsize",
+    expected === undefined ? /^[1-9]\d*$/ : String(expected)
+  );
+  const total = Number(await rows.first().getAttribute("aria-setsize"));
+  if (expected !== undefined) expect(total, "the loaded Done count").toBe(expected);
+  const seen = new Map<number, string>();
+  await page.mouse.move(0, 0);
+  await list.evaluate((box) => {
+    if (window.innerWidth >= 1280) box.scrollTop = 0;
+    else window.scrollTo(0, window.scrollY + box.getBoundingClientRect().top);
+  });
+  await frameAndTask(page);
+  for (let step = 0; step <= total; step += 1) {
+    const sample = await rows.evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        id: node.getAttribute("data-inbox-row") ?? "",
+        index: Number(node.getAttribute("aria-posinset")),
+        total: Number(node.getAttribute("aria-setsize")),
+      }))
+    );
+    expect(sample.length, "the Done window draws rows").toBeGreaterThan(0);
+    for (const item of sample) {
+      expect(item.total, item.id).toBe(total);
+      expect(item.index, item.id).toBeGreaterThan(0);
+      expect(item.index, item.id).toBeLessThanOrEqual(total);
+      seen.set(item.index, item.id);
+    }
+    if (seen.size === total) {
+      const ids = [...seen].sort(([left], [right]) => left - right).map(([, id]) => id);
+      expect(new Set(ids).size, "each loaded Done row occurs once").toBe(total);
+      return ids;
+    }
+    const before = await listScrollTop(page);
+    await list.evaluate((box) => {
+      if (window.innerWidth >= 1280) box.scrollTop += box.clientHeight / 2;
+      else window.scrollBy(0, window.innerHeight / 2);
+    });
+    await frameAndTask(page);
+    expect(
+      await listScrollTop(page),
+      "scrolling reaches the remaining loaded Done rows"
+    ).toBeGreaterThan(before);
+  }
+  throw new Error(`Done drew ${seen.size} of ${total} loaded rows`);
+}
+
+/** Bring one of the proven loaded rows into the window before operating on its own controls. */
+async function showDoneRow(page: Page, id: string): Promise<void> {
+  const loaded = await loadedDoneIds(page);
+  const index = loaded.indexOf(id);
+  expect(index, `${id} is loaded in Done`).toBeGreaterThanOrEqual(0);
+  await inboxList(page).evaluate(
+    (box, { index, count }) => {
+      const offset = (box.scrollHeight * index) / count;
+      if (window.innerWidth >= 1280) box.scrollTop = offset;
+      else window.scrollTo(0, window.scrollY + box.getBoundingClientRect().top + offset);
+    },
+    { index, count: loaded.length }
+  );
+  await row(page, id).scrollIntoViewIfNeeded();
 }
 
 /** Counts the main frame's navigations away from the Inbox from now on: a Change answer that
@@ -279,7 +351,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
   const at = `done items at ${sizeOf(size)}`;
   const seed: DoneItems = await seedDoneItems();
   const name = (id: string) => seed.names.get(id) ?? "a filler thread";
-  const names = async (page: Page) => (await drawnIds(inboxList(page))).map(name);
+  const names = async (page: Page) => (await loadedDoneIds(page)).map(name);
   const { context, page } = await aliceAt(browser, size);
   try {
     await page.goto("/");
@@ -310,16 +382,18 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await leaveReadingView(page);
     await pressDone(page, at, "done");
 
-    // Done lists every item of the seed, each row drawn by the Inbox's own short row.
+    // Done lists every seeded item, even when its window does not draw all of them together.
+    const drawn = await loadedDoneIds(page, 18);
     for (const [id, what] of seed.names) {
+      await showDoneRow(page, id);
       await expect(row(page, id), `${at}: Done lists ${what}`).toBeVisible();
     }
-    const drawn = await settledValue(`${at}: Done's rows`, () => drawnIds(inboxList(page)));
     expect(
       drawn.length,
       `${at}: Done lists the eight seeded items and the ten filler threads`
     ).toBe(18);
     for (const id of drawn) {
+      await showDoneRow(page, id);
       for (const marker of ROW_MARKERS) {
         await expect(
           row(page, id).locator(`[${marker}]`),
@@ -329,6 +403,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     }
 
     // R2: the approve-token answer's row says so and names the agent; no other row says it.
+    await showDoneRow(page, seed.proxy);
     const tokenWords = row(page, seed.proxy).locator("[data-done-handled][data-done-token]");
     await expect(
       tokenWords,
@@ -354,6 +429,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
         }
       )
       .toEqual([seed.names.get(seed.proxy)]);
+    await showDoneRow(page, seed.helper);
     await expect(
       handledOf(row(page, seed.helper)),
       `${at}: the token-without-approve answer: its row reads as the reader's own answer`
@@ -387,6 +463,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
 
     // R4: the rows that can change offer Change answer; the others say main's reason.
     for (const id of [seed.browser, seed.proxy, seed.helper, seed.changed]) {
+      await showDoneRow(page, id);
       await expect(changeOf(row(page, id)), `${at}: ${name(id)}: offers Change answer`).toHaveText(
         WORDS.change
       );
@@ -397,6 +474,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [seed.closed, WORDS.closed],
       [seed.reopened, WORDS.reopened],
     ] as const) {
+      await showDoneRow(page, id);
       await expect(
         reasonOf(row(page, id)),
         `${at}: ${name(id)}: main's reason stands in Change answer's place`
@@ -408,9 +486,11 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     }
     // R3: Agree stands only while the reader's newest answer is the ask's current one.
     for (const id of [seed.browser, seed.proxy, seed.helper, seed.changed, seed.approval]) {
+      await showDoneRow(page, id);
       await expect(agreeOf(row(page, id)), `${at}: ${name(id)}: offers Agree`).toHaveCount(1);
     }
     for (const id of [seed.closed, seed.reopened]) {
+      await showDoneRow(page, id);
       await expect(agreeOf(row(page, id)), `${at}: ${name(id)}: offers no Agree`).toHaveCount(0);
     }
 
@@ -430,6 +510,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     const carries = (id: string) =>
       id === seed.approval ? "agree" : id === seed.closed || id === seed.reopened ? "none" : "both";
     for (const id of answered) {
+      await showDoneRow(page, id);
       await expect
         .poll(() => placement(row(page, id)), {
           message: `${at}: ${name(id)}: Agree and Change answer stand on a third line, under line two at the text's indent, Agree first, and the row carries ${carries(id)}`,
@@ -452,6 +533,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
 
     // R1 and R4: the replaced answer, in the record of the changed question's reading pane, which
     // is the Inbox's own pane holding the Inbox's own card.
+    await showDoneRow(page, seed.changed);
     await selectRow(page, seed.changed);
     await expect(
       inboxPane(page).getByTestId("inbox-pane-scroller"),
@@ -479,6 +561,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     // An answer replaced and then closed, and one replaced and then opened again: the replaced
     // answer still reads "Changed since", as main's Answered by you page drew it.
     for (const id of [seed.closed, seed.reopened]) {
+      await showDoneRow(page, id);
       await selectRow(page, id);
       const record = inboxPane(page).locator(
         `[data-done-record] li[data-answer-row="${id}"][data-done-entry="answer"]`
@@ -495,6 +578,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     // returns it on that answer's event id, and a second press takes it off. Then the keys.
     const [browserEvent] = await answerEvents(seed.browser);
     if (browserEvent === undefined) throw new Error("the browser answer has no event id");
+    await showDoneRow(page, seed.browser);
     await centreRow(row(page, seed.browser));
     await expect(
       agreeOf(row(page, seed.browser)),
@@ -511,6 +595,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the browser answer: the agree route returns the mark on that answer's event_id`
     );
     await page.reload();
+    await showDoneRow(page, seed.browser);
     await expect(
       agreeOf(row(page, seed.browser)),
       `${at}: the browser answer: the mark stands after a reload`
@@ -549,6 +634,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     // list keeps its place.
     const [proxyEvent] = await answerEvents(seed.proxy);
     if (proxyEvent === undefined) throw new Error("the approve-token answer has no event id");
+    await showDoneRow(page, seed.proxy);
     await centreRow(row(page, seed.proxy));
     await takeInHand(page, seed.proxy);
     await page.keyboard.press("a");
@@ -586,6 +672,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     // After both changes the view still draws no mark of disagreement: the changed rows say
     // Answer changed, and their act lines hold Agree and Change answer alone.
     for (const id of [seed.proxy, seed.browser]) {
+      await showDoneRow(page, id);
       await expect(
         actLineOf(row(page, id)).locator("button:not([data-done-agree]):not([data-done-change])"),
         `${at}: ${name(id)}: after the change the act line draws no other mark`
@@ -624,6 +711,7 @@ async function changeAndKeepPlace(
   keys: { readonly prepare: () => Promise<void>; readonly press: () => Promise<void> }
 ): Promise<void> {
   const what = `${at}: ${seed.names.get(askId)}`;
+  await showDoneRow(page, askId);
   await centreRow(row(page, askId));
   await keys.prepare();
   const before = await settledValue(`${what}: the list's place`, () => listPlace(page));
@@ -663,6 +751,7 @@ async function changeAndKeepPlace(
       new URL(response.url()).pathname === "/api/v1/me/agreements"
   );
   await page.reload();
+  await showDoneRow(page, askId);
   expect((await marksRead).ok(), `${what}: the marks are read after the reload`).toBe(true);
   await expect(agreeOf(row(page, askId))).not.toHaveAttribute("aria-disabled", "true");
   await expect(
@@ -690,6 +779,7 @@ async function pointerChange(
   at: string
 ): Promise<void> {
   const what = `${at}: ${seed.names.get(askId)}, Change answer pressed with the pointer`;
+  await showDoneRow(page, askId);
   await centreRow(row(page, askId));
   const before = await settledValue(`${what}: the list's place`, () => listPlace(page));
   expect(
@@ -977,16 +1067,40 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       id: "A15",
       main: "features/answers/AnswersPage.tsx:34,214-219,293-297",
       reach: async () => {
+        const firstPage = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.pathname === "/api/v1/me/answers" && Number(url.searchParams.get("offset")) === 0
+          );
+        });
         await done();
+        const initial = await firstPage;
+        expect(initial.status()).toBe(200);
+        expect((await initial.json()).rows).toHaveLength(50);
         await expect(row(page, seed.target)).toBeVisible();
         await expect(row(page, seed.oldest)).toHaveCount(0);
-        const read = page.waitForRequest((request) => {
-          const url = new URL(request.url());
+        const read = page.waitForResponse((response) => {
+          const url = new URL(response.url());
           return url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50";
         });
         await expect(showMore).toHaveText("Show more");
-        await showMore.click();
-        await read;
+        await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+        await page.keyboard.press("Enter");
+        expect((await read).status()).toBe(200);
+        // The answer is loaded, but the window need not draw it until the reader scrolls to it.
+        // Walk overlapping half-viewports so no loaded row can be jumped over.
+        await frameAndTask(page);
+        for (
+          let step = 0;
+          step < seed.total && (await row(page, seed.oldest).count()) === 0;
+          step += 1
+        ) {
+          await inboxList(page).evaluate((box) => {
+            if (window.innerWidth >= 1280) box.scrollTop += box.clientHeight / 2;
+            else window.scrollBy(0, window.innerHeight / 2);
+          });
+          await frameAndTask(page);
+        }
         await expect(row(page, seed.oldest)).toBeVisible();
       },
     },
@@ -1006,10 +1120,13 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
                   url.searchParams.get("cursor") !== null;
           });
           await expect(showMore).toHaveText("Show more");
-          await showMore.click();
+          // Scrolling a filled window to its button loads the page automatically. Reach the
+          // same fallback by keyboard without scrolling, as main's Dismissed paging proof does.
+          await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+          await page.keyboard.press("Enter");
           await read;
         }
-        await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(seed.total);
+        expect(await loadedDoneIds(page, seed.total)).toHaveLength(seed.total);
         await expect(showMore).toHaveCount(0);
       },
     },
