@@ -623,11 +623,11 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 }
 
 // seedShapeSites lists the writers a --counts shape drives for its subject issues' documents,
-// copies' files and question-block answers. The removable documents use api.CreateIssueDocument
+// copies' files and question-block answers. The removable documents use api.QueueArtifactEvent
 // and docs.QueueNewArtifact, which the API's upload drive also runs.
 var seedShapeSites = []string{
 	"cmd/dispatch-seed/write_docs.go#createLiveDocument",
-	"api/new_issue_document.go#CreateIssueDocument",
+	"api/artifact_event.go#QueueArtifactEvent",
 	"docs/new_document.go#QueueNewArtifact",
 	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles",
 	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion",

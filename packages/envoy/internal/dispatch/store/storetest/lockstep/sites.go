@@ -44,14 +44,12 @@ var storeWriteCallSites = map[string]string{
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
-	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a new issue
-	// document's create, which the upload and the seed's removable documents share
-	// (CreateIssueDocument), a version write's event, an issue's spec, the block-index tick and
-	// the seed's documents. A settlement's version states it right after its event (appendEvents,
-	// above).
+	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload's event, shared
+	// with the seed's removable documents (QueueArtifactEvent), a version write's event, an
+	// issue's spec, the block-index tick and the seed's documents. A settlement's version states
+	// it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/new_issue_document.go#CreateIssueDocument": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/artifact_event.go#QueueArtifactEvent":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
@@ -161,7 +159,7 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssueFrom, storeArtifact and CreateIssueDocument with docs'
+	// create appends after it. createIssueFrom and QueueArtifactEvent with docs'
 	// QueueNewArtifact, and openAsk are listed above for their block index and follow, and their
 	// drivers hold the node step too; these are the others. Their order - the owner lock their path
 	// already takes, the node before the row, the event before the tuples - is the order of the
@@ -220,7 +218,7 @@ var storeWriteCallSites = map[string]string{
 	// (createLiveDocument), each written through the document service. A primary spec is written in
 	// its issue's create, under the issue's owner lock taken before any write, the statements of its
 	// node write and index caused by the issue.created the create appends after them; a removable
-	// document goes through CreateIssueDocument (above), whose artifact.created causes its
+	// document goes through QueueArtifactEvent (above), whose artifact.created causes its
 	// statements; and a role document, or one no issue owns, writes its node and row before the
 	// ledger's version and block index, with no owner lock or event, its statements at the
 	// sentinel. Its copies' files' nodes go before their rows (writeShapeFiles); and its answer to

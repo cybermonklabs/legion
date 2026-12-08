@@ -137,11 +137,11 @@ func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 }
 
 // TestTheSeedAloneSettlesTheRemovableDocumentItGrows holds the settlement of a removable document
-// the seed grows (growAndSettle) to the seed's own step. The upload's shared writer
-// (api.CreateIssueDocument) arms no settlement of the document it creates: the upload route
-// schedules one once that writer returns, and the seed settles the document once every
-// editing-room update it plans for it is stored (settleShapeDocuments), so no settlement reads the
-// document half grown, however long its updates take to store.
+// the seed grows (growAndSettle) to the seed's own step. The upload's shared steps
+// (docs.QueueNewArtifact, docs.WriteDocumentText, api.QueueArtifactEvent) arm no settlement of the
+// document they create: the upload route schedules one once it has committed, and the seed settles
+// the document once every editing-room update it plans for it is stored (settleShapeDocuments), so
+// no settlement reads the document half grown, however long its updates take to store.
 //
 // The row runs growAndSettle's three steps on the seed's own writers, over the real document
 // service and the test's Postgres, the service's timers on a fake clock at production's settle

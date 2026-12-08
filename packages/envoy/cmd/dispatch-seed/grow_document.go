@@ -116,7 +116,8 @@ func editingClient(document documentPlan) crdt.ClientID {
 //
 //  1. It makes the document new (createLiveDocument) with the most of its paragraphs one new
 //     document may hold (newDocumentBlocks), in one version: a removable document through the
-//     upload's shared writer (api.CreateIssueDocument), a spec in its issue's create, or a role
+//     upload's shared steps (docs.QueueNewArtifact, docs.WriteDocumentText, api.QueueArtifactEvent),
+//     a spec in its issue's create, or a role
 //     document on the seed's own path. None arms a settlement while step 2 still appends.
 //  2. It adds the rest as editing-room updates (appendEditingRoomUpdates).
 //  3. Once every update is stored, it has the service settle the document (settleShapeDocuments),

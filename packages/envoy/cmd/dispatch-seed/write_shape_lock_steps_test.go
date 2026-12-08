@@ -25,7 +25,8 @@ import (
 // documents) to the lock order written on api/inbox_read.go's markInboxReadThreads, against a real
 // Postgres, for each of the three kinds of document it writes.
 //
-// A removable document is made through the upload's api.CreateIssueDocument writer. It takes
+// A removable document is made through the upload's shared steps (docs.QueueNewArtifact,
+// docs.WriteDocumentText, api.QueueArtifactEvent). It takes
 // the issue's owner lock before its document node and row, seeds its text, queues its first
 // version and block index, appends artifact.created, then appends the block index's and the
 // document node's statements under that event. It takes the issue's row in the event append,

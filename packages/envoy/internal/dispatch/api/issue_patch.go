@@ -1042,7 +1042,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	event, err := s.queueLoggedEvent(ledger, issueOwner(key).event(eventType, actor, payload), logins, "", "")
+	event, err := queueLoggedEvent(ledger, s.deps.Events, issueOwner(key).event(eventType, actor, payload), logins, "", "")
 	if err != nil {
 		return issueWriteResult{}, err
 	}

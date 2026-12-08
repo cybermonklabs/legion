@@ -170,7 +170,7 @@ func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 		if err := ledger.Queue(planned.settled[index].Queue); err != nil {
 			return nil, nil, err
 		}
-		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
+		event, err := queueLoggedEvent(ledger, s.deps.Events, issueOwner(issueKey).event(
 			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {
@@ -369,7 +369,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 		if err != nil {
 			return nil, err
 		}
-		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
+		event, err := queueLoggedEvent(ledger, s.deps.Events, issueOwner(issueKey).event(
 			"ask.opened", actor, model.NewAskEventPayload(ask, changes, restored.scope),
 		), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 		if err != nil {
@@ -390,7 +390,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 		ask := resolved.ask
 		// Queued after the resolution's own write (prepareRestoration), so its thread_logins are
 		// read once the resolution is in, as every ask event's are.
-		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
+		event, err := queueLoggedEvent(ledger, s.deps.Events, issueOwner(issueKey).event(
 			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {

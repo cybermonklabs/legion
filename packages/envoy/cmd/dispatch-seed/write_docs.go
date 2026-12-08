@@ -293,11 +293,11 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 // every update it plans for that document is stored (writeLiveDocuments and growAndSettle, through
 // settleShapeDocuments).
 //
-// A removable document (an issue's, not primary, with no role) is an upload: it goes through the
-// upload's own writer, api.CreateIssueDocument, under the issue's owner lock, with the plan's id
-// and slug, and the artifact.created that writer appends causes both its node's and its block
-// index's statements. The upload route schedules the document's settlement once that writer
-// returns; the seed does not, so no settlement reads a document it is still growing.
+// A removable document (an issue's, not primary, with no role) is an upload: it uses the upload's
+// steps, docs.QueueNewArtifact, docs.WriteDocumentText and api.QueueArtifactEvent, under the
+// issue's owner lock, with the plan's id and slug. Its artifact.created causes both its node's
+// and its block index's statements. The route schedules settlement after commit; the seed
+// settles the document only after storing every update it plans for it.
 //
 // A primary document of an issue is its spec, a live subject issue's, and its transaction is the
 // issue's create (api's createIssueFrom), of an issue whose row the seed has written already
@@ -350,14 +350,24 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 		// fixes the id before the other rows that name this document are drawn. The author is
 		// shapeReaderActor (alice), never a roster session, so the database-clock create cannot
 		// add to the census's day_events even if the seed runs during that day.
-		// The writer commits and arms no settlement; the seed settles the document itself.
-		if _, _, _, err := api.CreateIssueDocument(documentCtx, r.documents, r.broker, ledger, docs.NewArtifact{
+		artifact, node, err := docs.QueueNewArtifact(documentCtx, ledger, docs.NewArtifact{
 			ID: document.ID, IssueKey: issueKey, Project: &projectKey, RefPrefix: owner,
-			Slug: document.Slug, Name: live.Name, CreatedBy: live.Actor,
-		}, markdown, nil, api.IssueDocumentUploadHooks{}); err != nil {
-			return fmt.Errorf("create the document through the upload's writer: %w", err)
+			Slug: document.Slug, Name: live.Name, Kind: "doc", CreatedBy: live.Actor,
+		})
+		if err != nil {
+			return fmt.Errorf("queue the document through the upload's writer: %w", err)
 		}
-		return nil
+		written, err := docs.WriteDocumentText(documentCtx, r.documents, artifact.ID, markdown, live.Actor, nil, true, nil)
+		if err != nil {
+			return fmt.Errorf("write the document through the upload's writer: %w", err)
+		}
+		artifact.Versions = []model.Version{written.Version}
+		event := model.Event{IssueKey: issueKey, Type: "artifact.created", Actor: live.Actor,
+			Payload: docs.ArtifactCreatedEventPayload(artifact, written.Changes)}
+		if _, err := api.QueueArtifactEvent(ledger, r.broker, &event, "artifact", artifact.ID, written.Blocks, node); err != nil {
+			return fmt.Errorf("queue the document's create event: %w", err)
+		}
+		return ledger.Commit(documentCtx)
 	}
 	created := document.CreatedAt
 	actorJSON, err := r.actorJSON(live.Actor)

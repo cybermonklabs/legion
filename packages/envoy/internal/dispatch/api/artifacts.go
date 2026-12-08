@@ -923,13 +923,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, createRoleNameRefusal(input.name, slug, *role))
 			return
 		}
-		if kind == "doc" && target.IssueKey != nil {
-			s.storeNewIssueDocument(w, r, input, writer, tx, documentCtx, ledger, docs.NewArtifact{
-				IssueKey: target.IssueKey, Project: project, RefPrefix: target.refPrefix(),
-				Slug: slug, Name: input.name, Role: role, CreatedBy: actor,
-			}, issueStatus, answer)
-			return
-		}
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
 			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
 			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
@@ -1143,37 +1136,23 @@ func (s *server) storeArtifact(
 		artifact.Versions = []model.Version{version}
 		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
 	}
-	var published []*model.Event
-	// The cause the block index's facts carry: the event this upload queues, named as the id
-	// sequence left it right after its insert, or the sentinel where its owner records none of
-	// its own (an agent's workspace document).
-	blockCause := graphstore.NoEvent
+	var uploadEvent *model.Event
+	stampKind := ""
 	if target.ownsEvents() {
-		stampKind := ""
+		event := ownerForArtifact(artifact).event(eventType, actor, payload)
+		uploadEvent = &event
 		if kind == "doc" {
 			stampKind = "artifact"
 		}
-		event, err := s.queueStampedEvent(ledger, ownerForArtifact(artifact).event(eventType, actor, payload), stampKind, artifact.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		blockCause = graphstore.LatestEvent
+	}
+	event, err := QueueArtifactEvent(ledger, s.deps.Events, uploadEvent, stampKind, artifact.ID, indexedBlocks, documentNode)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var published []*model.Event
+	if event != nil {
 		published = append(published, event)
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, indexedBlocks, blockCause)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, documentNode, blockCause)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	// The approval this upload's own version superseded, read in its read phase as the edit route
 	// reads it: an upload to an existing document always writes a version, so a replacement of an

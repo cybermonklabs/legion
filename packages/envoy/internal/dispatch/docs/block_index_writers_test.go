@@ -705,17 +705,17 @@ var indexPasses = map[string]string{
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.
-	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
-	// A new issue document's create, which the upload route and the seed's removable documents
-	// share: the document's node write and what its index pass stated, both caused by the
-	// artifact.created it appends after them (graphstore.QueueCaused).
-	"api/new_issue_document.go#CreateIssueDocument": "the facts the new document's node write and index pass stated, and the artifact.created event it appended",
+	// An upload's event and what it causes: the upload route's, for every document or version it
+	// writes, and the seed's removable documents' (QueueNewArtifact, WriteDocumentText, then
+	// QueueArtifactEvent). The document's node write and what its index pass stated are caused by
+	// the artifact.created or artifact.version event it appends after them (graphstore.QueueCaused).
+	"api/artifact_event.go#QueueArtifactEvent": "the facts the upload's node write and index pass stated, caused by the artifact.created or artifact.version event it appended",
 	// The seed's write of a --counts shape's subject issues' documents (createLiveDocument), a
-	// removable one's through CreateIssueDocument above: a spec's node write and index pass, caused
+	// removable one's through QueueArtifactEvent above: a spec's node write and index pass, caused
 	// by the issue.created its create appends after them, and a role document's node and index
 	// pass, or those of a document no issue owns, at the sentinel, each drawn from the plan.
 	"cmd/dispatch-seed/write_docs.go#createLiveDocument": "the seed's own plan, and the facts its document's node write and index pass stated, under its spec's issue.created or at the sentinel",

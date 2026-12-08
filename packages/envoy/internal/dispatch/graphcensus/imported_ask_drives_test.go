@@ -152,7 +152,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// indexes in its own request: the write leaves the blocks to the block-index tick and
 		// writes the decision through the typed-node pass on its own (refs.DecisionIndexing.Queue).
 		Name: "refs/decision_nodes.go#Queue, above the deferral bound", Database: r.database,
-		Sites: []string{"refs/decision_nodes.go#Queue", "api/new_issue_document.go#CreateIssueDocument", "docs/new_document.go#QueueNewArtifact"},
+		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifact_event.go#QueueArtifactEvent", "docs/new_document.go#QueueNewArtifact"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "long.md", "actor": sessionActor("ses_long"),
@@ -312,7 +312,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// the drive before appends through the planned path, the same person's node and the same
 		// removed_by.
 		Name: "docs/removed_by.go#queueRemovals", Database: r.database,
-		Sites: []string{"docs/removed_by.go#queueRemovals", "api/artifacts.go#storeArtifact"},
+		Sites: []string{"docs/removed_by.go#queueRemovals", "api/artifact_event.go#QueueArtifactEvent"},
 		Ready: func(t *testing.T) {
 			unchanged = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`

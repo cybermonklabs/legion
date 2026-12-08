@@ -359,8 +359,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name: "api/new_issue_document.go#CreateIssueDocument", Database: r.database,
-		Sites: []string{"api/new_issue_document.go#CreateIssueDocument", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
+		Name: "api/artifact_event.go#QueueArtifactEvent", Database: r.database,
+		Sites: []string{"api/artifact_event.go#QueueArtifactEvent", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`

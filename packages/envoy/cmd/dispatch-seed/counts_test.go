@@ -976,6 +976,96 @@ func TestShapePlanPutsEachParentBeforeItsChildren(t *testing.T) {
 	}
 }
 
+// Each inventory entry is a real insert path, not a later repair. Issues name ('issue', key);
+// every artifact, including an upload, names ('artifact', ref_key). The trigger compares the
+// row's own identity, so a foreign key to another standing node cannot satisfy it.
+func TestCountsWritesObjectMarkersAtInsert(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	counts, err := readShapeCounts(filepath.Join("testdata", "counts-ci.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shape, err := newShapePlan(counts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		create function test_counts_marker_at_insert() returns trigger language plpgsql as $$
+		declare address text := to_jsonb(new)->>tg_argv[1];
+		begin
+		  if new.node_kind is distinct from tg_argv[0] or new.node_address is distinct from address then
+		    raise exception '% INSERT node_kind/node_address=(%, %), expected own identity (%, %)',
+		      tg_table_name, new.node_kind, new.node_address, tg_argv[0], address;
+		  end if;
+		  return new;
+		end $$;
+		create trigger test_counts_issue_marker after insert on issues for each row
+		  execute function test_counts_marker_at_insert('issue', 'key');
+		create trigger test_counts_artifact_marker after insert on artifacts for each row
+		  execute function test_counts_marker_at_insert('artifact', 'ref_key');
+	`); err != nil {
+		t.Fatalf("install insertion-time node_kind/node_address assertions: %v", err)
+	}
+	if err := seedCounts(ctx, database, "ci", counts, "", io.Discard); err != nil {
+		t.Fatalf("seed ci with node_kind/node_address assertions at INSERT: %v", err)
+	}
+	inventory := []struct {
+		writer, table, key, kind, address string
+		ids                               []string
+	}{
+		{writer: "writeIssues CopyFrom", table: "issues", key: "key", kind: graphstore.KindIssue, address: "key"},
+		{writer: "writeDocument ordinary documents", table: "artifacts", key: "id", kind: graphstore.KindArtifact, address: "ref_key"},
+		{writer: "createLiveDocument primary documents", table: "artifacts", key: "id", kind: graphstore.KindArtifact, address: "ref_key"},
+		{writer: "createLiveDocument role and project documents", table: "artifacts", key: "id", kind: graphstore.KindArtifact, address: "ref_key"},
+		{writer: "createLiveDocument shared upload steps", table: "artifacts", key: "id", kind: graphstore.KindArtifact, address: "ref_key"},
+		{writer: "writeShapeFiles uploads", table: "artifacts", key: "id", kind: graphstore.KindArtifact, address: "ref_key"},
+	}
+	for _, issue := range shape.plan.issues {
+		inventory[0].ids = append(inventory[0].ids, issue.Key)
+	}
+	for _, document := range shape.plan.documents {
+		path := 1
+		switch {
+		case document.LiveSpec == nil:
+		case document.Primary:
+			path = 2
+		case document.LiveSpec.Role != "" || document.Issue < 0:
+			path = 3
+		default:
+			path = 4
+		}
+		inventory[path].ids = append(inventory[path].ids, document.ID)
+	}
+	for _, file := range shape.files {
+		inventory[5].ids = append(inventory[5].ids, file.ID)
+	}
+	for _, writer := range inventory {
+		t.Run(writer.writer, func(t *testing.T) {
+			if len(writer.ids) == 0 {
+				t.Fatal("writer inventory has no inserted row, so its node_kind/node_address proof is empty")
+			}
+			var found, correct int
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*), count(*) filter (
+				  where o.node_kind = $2 and o.node_address = o.`+writer.address+`
+				    and n.state <> 'gone')
+				from `+writer.table+` o
+				left join graph_nodes n on n.kind = o.node_kind and n.id = o.node_address
+				where o.`+writer.key+`::text = any($1::text[])
+			`, writer.ids, writer.kind).Scan(&found, &correct); err != nil {
+				t.Fatal(err)
+			}
+			if found != len(writer.ids) || correct != found {
+				t.Fatalf("node_kind/node_address identify their own standing nodes for %d of %d inserted rows, want all %d",
+					correct, found, len(writer.ids))
+			}
+			t.Logf("%s: %d rows name their own (%s, %s) node at INSERT and after commit", writer.writer, found, writer.kind, writer.address)
+		})
+	}
+}
+
 // leftOutValue is a value the repeat row leaves out of its comparison of two seeds of one counts
 // file: a value a writer of the server makes by itself on its write path, with no input from the
 // seed, in the column column of table, or the part of it part names. rows, where set, picks
@@ -995,7 +1085,7 @@ type shapeReading struct {
 	// and blockAskIssues are the block asks its settlement opened and the issues that hold them.
 	live, liveRefKeys, liveAuthors, blockAsks, blockAskIssues map[string]bool
 	// uploaded is the removable documents (an issue's, not primary, with no role, of kind doc)
-	// whose row the upload's shared writer made at the database clock (api.CreateIssueDocument),
+	// whose row the upload's shared steps made at the database clock (docs.QueueNewArtifact),
 	// by id (uploadedDocument), and uploadedRefKeys the same documents by ref_key: the id of the
 	// node that writer states and the from_id of its statements (nodeDatedByTheServer,
 	// tupleDatedByTheServer).
@@ -1020,7 +1110,7 @@ const leftOutMark = "<left out>"
 // their natural keys wherever they stand (mintedNames).
 var leftOut = []leftOutValue{
 	{table: "artifacts", column: "created_at", rows: uploadedDocument,
-		writer: "the upload's docs.QueueNewArtifact, which reads graphstore.StatementTime from the database clock under the issue's owner lock (api.CreateIssueDocument); the plan's id, slug, name and author remain compared"},
+		writer: "the upload's docs.QueueNewArtifact, which reads graphstore.StatementTime from the database clock under the issue's owner lock; the plan's id, slug, name and author remain compared"},
 	{table: "artifact_versions", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "the document service's version write, dated by its ledger at the transaction's now() (docs.Ledger.QueueVersion, Ledger.NextVersion)"},
 	{table: "artifact_versions", column: "doc_update_row", rows: ofLiveDocument("artifact_id"),
@@ -1055,30 +1145,30 @@ var leftOut = []leftOutValue{
 	{table: "embeddings", column: "next_attempt_at", writer: "the embedding queue's triggers, now()"},
 	{table: "embeddings", column: "pending_since", writer: "the embedding queue's triggers, now()"},
 	{table: "events", column: "created_at", rows: appendedByTheServer,
-		writer: "the server's append of a block ask's ask.opened, a version's artifact.version or the upload's artifact.created, at its transaction's now() (events.Broker, api.CreateIssueDocument)"},
+		writer: "the server's append of a block ask's ask.opened, a version's artifact.version or the upload's artifact.created, at its transaction's now() (events.Broker, api.QueueArtifactEvent)"},
 	{table: "events", column: "published_at", rows: appendedByTheServer,
-		writer: "publishShapeEvents, which copies created_at of the server's append (events.Broker, api.CreateIssueDocument for an upload's artifact.created)"},
+		writer: "publishShapeEvents, which copies created_at of the server's append (events.Broker, api.QueueArtifactEvent for an upload's artifact.created)"},
 	{table: "events", column: "payload", part: "the created_at of a block ask, of the version an artifact.version records, and of the artifact and version its upload creates",
 		rows: holdingAServerTime, keep: withoutServerTimes,
-		writer: "the settlement that opens a block ask, the document service's version write and the upload's docs.QueueNewArtifact, at the database clock they read (api.CreateIssueDocument)"},
+		writer: "the settlement that opens a block ask, the document service's version write and the upload's docs.QueueNewArtifact, at the database clock they read"},
 	{table: "events", column: "created_at", rows: createdWithItsLiveSpec,
 		writer: "events.Broker's append of a live subject issue's issue.created in the transaction that writes the issue's spec through the document service, at that transaction's now(), the time the spec's version 1 holds (createLiveDocument, as api's createIssueFrom appends it)"},
 	{table: "events", column: "published_at", rows: createdWithItsLiveSpec,
 		writer: "publishShapeEvents, which copies the created_at of that append of a live subject issue's issue.created"},
 	{table: "graph_nodes", column: "made_at", rows: nodeDatedByTheServer,
-		writer: "the document service's statements of a block, a block ask and a person, and the upload's docs.QueueNewArtifact for a removable document, at the database clock they read (api.CreateIssueDocument)"},
+		writer: "the document service's statements of a block, a block ask and a person, and the upload's docs.QueueNewArtifact for a removable document, at the database clock they read"},
 	{table: "graph_tuples", column: "at", rows: tupleDatedByTheServer,
-		writer: "the block index's statements of a document's blocks (refs.IndexBlocks), the document service's of a block ask and a person, and the upload's new document node (docs.QueueNewArtifact, api.CreateIssueDocument), at the database clock they read"},
+		writer: "the block index's statements of a document's blocks (refs.IndexBlocks), the document service's of a block ask and a person, and the upload's new document node (docs.QueueNewArtifact, api.QueueArtifactEvent), at the database clock they read"},
 	{table: "graph_tuples", column: "seq",
 		writer: "the bigserial's sequence at each append's insert, which numbers the tuples in the order the appends of the issue and document batches, committing on several connections at once, run (inPreparedBatches, shapeBatchWriters)"},
 	{table: "issue_resolved_fill", column: "completed_at",
 		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillIssueResolved, store.CursorFill)"},
 	{table: "issues", column: "updated_at", rows: issueDatedByTheServer("updated_at"),
-		writer: "the trigger that dates an issue's row at now() when the server's append moves its last_seq (events.Broker, api.CreateIssueDocument for an upload's artifact.created): an issue holding a block ask, or one whose updated_at is the time of such an event"},
+		writer: "the trigger that dates an issue's row at now() when the server's append moves its last_seq (events.Broker, api.QueueArtifactEvent for an upload's artifact.created): an issue holding a block ask, or one whose updated_at is the time of such an event"},
 	{table: "issues", column: "updated_at", rows: issueDatedByItsLiveCreate,
 		writer: "events.Broker's append of a live subject issue's issue.created, which moves the issue's updated_at to the event's time, its transaction's now() (createLiveDocument): an issue whose updated_at is that event's time, no later append having moved it"},
 	{table: "issues", column: "last_event_at", rows: issueDatedByTheServer("last_event_at"),
-		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is the server's artifact.version, ask.opened or upload's artifact.created at its transaction's now() (events.Broker, api.CreateIssueDocument)"},
+		writer: "the trigger that moves an issue's last_event_at to its newest event, where that event is the server's artifact.version, ask.opened or upload's artifact.created at its transaction's now() (events.Broker, api.QueueArtifactEvent)"},
 	{table: "message_blocks", column: "created_at", writer: "the column's default, now()"},
 	{table: "priority_members_fields_fill", column: "completed_at",
 		writer: "the fill's last batch, which records it finished at its transaction's now() (store.Store.FillPriorityMembersFields, store.CursorFill)"},
@@ -1111,7 +1201,7 @@ var leftOut = []leftOutValue{
 	{table: "search_term_totals", column: "snapshot_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot", writer: "the related-terms build, the transaction snapshot (txids) it read"},
 	{table: "search_text_versions", column: "started_at", rows: atAServerTimedEvent,
-		writer: "the keyword fill, which starts a version at its event's time (textversions.FillToHorizonUnpaced): an event whose created_at the entries above leave out, dated by events.Broker at its transaction's now(), including api.CreateIssueDocument's artifact.created"},
+		writer: "the keyword fill, which starts a version at its event's time (textversions.FillToHorizonUnpaced): an event whose created_at the entries above leave out, dated by events.Broker at its transaction's now(), including api.QueueArtifactEvent's artifact.created"},
 	{table: "search_text_versions_fill", column: "reach",
 		writer: "the keyword fill's reach, the moment through which it has read the event log whole, which each batch takes from the database's clock (textversions.FillToHorizonUnpaced, advanceCursorQuery)"},
 	{table: "search_text_versions_fill", column: "token",
