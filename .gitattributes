@@ -119,3 +119,4 @@ packages/dispatch/e2e/fonts/**   quality-class=vendored
 **/__fixtures__/**               quality-class=test-data
 **/__recordings__/**             quality-class=test-data
 **/__snapshots__/**              quality-class=test-data
+* quality-class=text
