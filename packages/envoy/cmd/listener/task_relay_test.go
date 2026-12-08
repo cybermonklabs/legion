@@ -865,6 +865,56 @@ func listenerGrantWithoutTaskBucket(machineID string) []string {
 	)
 }
 
+// taskFirstIntervalRefusals counts the task relay's refusals stamped before the end of its first
+// interval. The next tick is armed only after the first repair returns, so a refusal from the next
+// interval cannot be earlier than the first refusal plus taskRelayInterval. These are the
+// subprocess's stamps, not the moments the test happened to read its output.
+func taskFirstIntervalRefusals(logs, subject string) (int, error) {
+	var first time.Time
+	count := 0
+	for _, record := range linesIn(logs, taskRelayRefusedLine, map[string]any{"level": "ERROR", "missing_subject": subject}) {
+		stamp, _ := record["time"].(string)
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			return 0, fmt.Errorf("read the task relay's refusal timestamp %q: %w", stamp, err)
+		}
+		if first.IsZero() {
+			first = at
+		}
+		if at.Before(first.Add(taskRelayInterval)) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func TestTaskRelayFirstIntervalRefusalsUseTheProgramTimestamps(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO." + legiontasks.Stream
+	first := time.Unix(0, 0)
+	for _, row := range []struct {
+		name   string
+		stamps []time.Duration
+		want   int
+	}{
+		{name: "one refusal", stamps: []time.Duration{0}, want: 1},
+		{name: "the next interval begins at the exact boundary", stamps: []time.Duration{0, taskRelayInterval}, want: 1},
+		{name: "one nanosecond short still belongs to the first interval", stamps: []time.Duration{0, taskRelayInterval - time.Nanosecond}, want: 2},
+		{name: "a duplicate followed by the next interval", stamps: []time.Duration{0, time.Second, taskRelayInterval}, want: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logs strings.Builder
+			for _, stamp := range row.stamps {
+				fmt.Fprintf(&logs, "{\"time\":%q,\"msg\":%q,\"level\":\"ERROR\",\"missing_subject\":%q}\n",
+					first.Add(stamp).Format(time.RFC3339Nano), taskRelayRefusedLine, subject)
+			}
+			if got, err := taskFirstIntervalRefusals(logs.String(), subject); err != nil || got != row.want {
+				t.Fatalf("the task relay's first interval holds %d refusals (%v), want %d:\n%s", got, err, row.want, logs.String())
+			}
+		})
+	}
+}
+
 // A listener whose NATS user was rendered without the task bucket's reads gives consumer delivery,
 // so its task relay looks the bucket up and is refused: it logs the subject its grant is missing
 // at ERROR, once an interval, and nothing else changes. The listener stays healthy, a session
@@ -890,7 +940,13 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 			}
 		})
 		listener.waitHealthy(t)
-		refusals := func() int { return countRecords(listener, taskRelayRefusedLine, refusedRecord) }
+		refusals := func() int {
+			got, err := taskFirstIntervalRefusals(listener.Output.String(), refused)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
 		testwait.Until(t, "the task relay's ERROR naming "+refused, func() (int, bool) {
 			got := refusals()
 			return got, got > 0
@@ -918,7 +974,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 			t.Fatalf("the session was relayed event %q (%v), want %q", relayed.EventID, err, item.EventID)
 		}
 		listener.waitHealthy(t)
-		// Within its first interval of thirty seconds the relay has logged the refusal once.
+		// Count the program's first interval even if setup outlasted it on the test's clock.
 		if got := refusals(); got != 1 {
 			t.Fatalf("the refusal was logged %d times within the task relay's first interval, want once", got)
 		}

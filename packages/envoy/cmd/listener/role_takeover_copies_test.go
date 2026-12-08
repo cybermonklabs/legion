@@ -624,17 +624,31 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		holder := rig.startHolder(t, copiesHolder)
 		rig.claim(t, copiesHolder, copiesRole, false)
 		old := rig.publish(t, copiesRole, copiesSender, "a role message stored more than an hour before the takeover", copiesHolder)
-		// The fresh message is stored once the wall clock, which the row's in-process server stamps
-		// each message it stores by, has passed the old one's store time by copiesStoredApart, so
-		// the two store times are that far apart.
+		// Probe a separate session's subject until the server itself has stored a later message
+		// at least copiesStoredApart after the old one. Neither the role lane nor the sweep reads
+		// this subject, and no session follows it.
 		agent := contracts.LegacyAgentSubject(copiesHolder)
 		oldStored, okOld := copiesStoredEvent(rig.stored(t, agent), old)
 		if !okOld {
 			t.Fatalf("the holder's subject holds no message %s once the publish route answered", old)
 		}
-		apart := oldStored.at.Add(copiesStoredApart)
-		testwait.Eventually(t, fmt.Sprintf("the wall clock to pass %v, %s after the old message's store time", apart, copiesStoredApart), func() bool {
-			return !time.Now().Before(apart)
+		probe := contracts.LegacyAgentSubject("ses_copies_clock_probe_" + id.New())
+		js := rig.harness.client.JS()
+		t.Cleanup(func() {
+			if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: probe}, natsgo.Context(rig.ctx)); err != nil {
+				t.Errorf("remove the server-clock probes on %s: %v", probe, err)
+			}
+		})
+		testwait.Until(t, "the server to store a probe at least "+copiesStoredApart.String()+" after the old role message", func() (time.Time, bool) {
+			ack, err := js.Publish(probe, []byte("server-clock probe"), natsgo.Context(rig.ctx))
+			if err != nil {
+				t.Fatalf("store a server-clock probe on %s: %v", probe, err)
+			}
+			stored, err := js.GetMsg(bus.Stream, ack.Sequence, natsgo.Context(rig.ctx))
+			if err != nil {
+				t.Fatalf("read the server-clock probe at stream sequence %d: %v", ack.Sequence, err)
+			}
+			return stored.Time, stored.Time.Sub(oldStored.at) >= copiesStoredApart
 		})
 		fresh := rig.publish(t, copiesRole, copiesSender, "a role message stored inside the hour before the takeover", copiesHolder)
 		copiesSeqs(t, receiveFrames(t, holder, 2), old, fresh)
