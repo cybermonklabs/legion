@@ -28,6 +28,7 @@ go_test(
         "bound_test.go",
         "export_test.go",
         "index_test.go",
+        "listing_window_test.go",
         "main_test.go",
         "parallel_rule_test.go",
         "sweep_lease_test.go",

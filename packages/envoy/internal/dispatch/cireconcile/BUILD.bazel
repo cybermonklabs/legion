@@ -31,6 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -38,6 +39,7 @@ go_test(
     name = "cireconcile_test",
     srcs = [
         "ciresults_test.go",
+        "conditional_head_test.go",
         "github_test.go",
         "harness_test.go",
         "listener_rollback_test.go",
@@ -49,6 +51,9 @@ go_test(
         "skips_test.go",
         "summary_test.go",
         "verdict_suite_test.go",
+        "verify_answers_test.go",
+        "verify_backlog_test.go",
+        "verify_pace_test.go",
         "verify_test.go",
         "verify_watch_test.go",
     ],
