@@ -11,7 +11,9 @@
 # a plugin's released version or its newest tag's and refuses a released
 # version that is not X.Y.Z; for
 # `release-push.sh release`, which makes a GitHub release carry the run's
-# assets; for `release-push.sh release-section`, which writes one section into
+# assets; for `release-push.sh add-asset`, which puts one new asset on a
+# published release and never over an asset it holds; for
+# `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
 # nothing when the body already holds it; for `release-push.sh restart`, which
 # leaves a lost version's commit to a later unfinished run or starts a run for
@@ -57,6 +59,11 @@
 # The `release` cases run against a stub `gh` first on PATH, which answers the
 # GraphQL release lookup for a release that does not exist, is a draft or is
 # published, can fail an upload, an edit or a create, and logs every call it gets. The
+# `add-asset` cases drive that stub too: a draft and a missing release (the
+# REST tag route's 404) are refused after that read alone, a read that fails
+# otherwise is a failed lookup, and an asset name the release holds, refused
+# by gh's own read or by GitHub's already_exists, exits 3, with --clobber
+# passed to gh by none of them. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -68,11 +75,11 @@
 # of the script whose pinned key GitHub does not hold. Those, and a comparison
 # of the pinned keys with `gh api meta`, print a SKIP line and count nothing
 # when the network or a gh sign-in is missing.
-# The `release`, `release-section` and `push-tag` cases all reach a write the
+# The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the six guarded writes twice, with a stand-in that finds the
+# drives each of the seven guarded writes twice, with a stand-in that finds the
 # invented MagicDNS host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
@@ -907,8 +914,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # line, each argument in brackets, so an argument the script splits or joins
 # shows up as a different log line. The REST tag route (`gh api
 # repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
-# release (false, what its --jq prints) and a 404 otherwise, as GitHub serves a
-# published release alone there. The GraphQL release lookup (`gh api graphql
+# release ($GH_TEST_DRAFT, else false, what its --jq prints) and a 404
+# otherwise, as GitHub serves a published release alone there; with --jq
+# '.assets[].name' it prints the names in $GH_TEST_ASSETS, the assets the
+# published release holds, one a line; where $GH_TEST_FAIL is read it fails as
+# a 502. The GraphQL release lookup (`gh api graphql
 # ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
 # none (GitHub answers a release that does not exist with null), draft or
 # published (true or false), or odd (a value the lookup never prints), and is
@@ -917,7 +927,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # release's body as the case left it, for the release-section cases below, and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
-# when $GH_TEST_FAIL names it, and the file an
+# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
+# asset name taken since gh read the release (422, already_exists) where it is
+# upload-taken. An upload without --clobber of a file named as one of
+# $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
+# read of the release before it uploads anything. The file an
 # edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
 # edit would write. Any other call fails as unexpected, so a call the command
 # should not make shows up as an error. gh-read.sh's own read of the rate_limit
@@ -940,11 +954,16 @@ fi
 { printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
 case "$1 $2" in
   "api repos/example/repo/releases/tags/"*)
-    if [ "$GH_TEST_RELEASE" = published ]; then
-      echo false
-    else
+    if [ "${GH_TEST_FAIL:-}" = read ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    elif [ "$GH_TEST_RELEASE" != published ]; then
       echo "gh: Not Found (HTTP 404)" >&2
       exit 1
+    elif [[ " $* " == *" .assets[].name "* ]]; then
+      [ -z "${GH_TEST_ASSETS:-}" ] || printf '%s\n' "$GH_TEST_ASSETS"
+    else
+      echo "${GH_TEST_DRAFT:-false}"
     fi ;;
   "api graphql")
     if [[ " $* " != *" -f tag="* ]]; then
@@ -976,6 +995,20 @@ case "$1 $2" in
     if [ "$GH_TEST_FAIL" = "$2" ]; then
       echo "HTTP 502: the test failed this $2" >&2
       exit 1
+    fi
+    if [ "$GH_TEST_FAIL" = "$2-taken" ]; then
+      echo "HTTP 422: Validation Failed (https://uploads.github.com/repos/example/repo/releases/1/assets)" >&2
+      echo "ReleaseAsset.name already exists" >&2
+      exit 1
+    fi
+    if [ "$2" = upload ] && [[ " $* " != *" --clobber "* ]]; then
+      for arg in "${@:4}"; do
+        [ "$arg" != --repo ] || break
+        if grep -qxF -- "${arg##*/}" <<< "${GH_TEST_ASSETS:-}"; then
+          echo "asset under the same name already exists: [${arg##*/}]" >&2
+          exit 1
+        fi
+      done
     fi
     while [ $# -gt 1 ]; do
       [ "$1" != --notes-file ] || cp "$2" "$GH_TEST_DIR/edited.md"
@@ -1063,6 +1096,75 @@ release_run none "" pkg-v1.0.1 "Pkg v1.0.1"
 check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 release_run none "" --draft pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "an unknown option: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+
+echo
+echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
+# The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
+# with the published release holding the assets $held_assets names and answering $draft_field for
+# draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
+# carry --clobber in.
+add_asset_calls=''
+add_asset_run() {
+  local state=$1 fail=$2
+  shift 2
+  : > "$work/calls"
+  : > "$work/rate-calls"
+  set +e
+  out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
+    GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
+    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+  rc=$?
+  set -e
+  calls=$(<"$work/calls")
+  add_asset_calls+=$calls$'\n'
+}
+printf '{"publish": {"allow": [], "deny": []}}\n' > "$work/grant.json"
+names_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq '.assets[].name')
+grant_upload=$(argv release upload pkg-v1.0.1 grant.json --repo example/repo)
+held_assets=$'SHA256SUMS\nlegion-envoy-amd64.tar.gz'
+add_asset_run published "" pkg-v1.0.1 grant.json
+check "published, lacking the name: exits 0" "$(is "$rc" 0)"
+check "published, lacking the name: reads the release through the tag route, then uploads without --clobber, and nothing else" \
+  "$(is "$calls" "$rest_view"$'\n'"$grant_upload")"
+check "published, lacking the name: says it put the asset there" "$(contains "$out" '^Put grant\.json on the published release pkg-v1\.0\.1$')"
+add_asset_run draft "" pkg-v1.0.1 grant.json
+check "a draft (the tag route's 404): exits 1, after the read alone, uploading and publishing nothing" "$(is "$rc|$calls" "1|$rest_view")"
+check "a draft: the error says it is no published release" \
+  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
+add_asset_run none "" pkg-v1.0.1 grant.json
+check "no release (the tag route's 404): exits 1, after the read alone, creating nothing" "$(is "$rc|$calls" "1|$rest_view")"
+check "no release: the error says it is no published release" \
+  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
+add_asset_run published read pkg-v1.0.1 grant.json
+check "a read that fails as a 502: exits 1, after the read alone" "$(is "$rc|$calls" "1|$rest_view")"
+check "a read that fails as a 502: gh's words, then a failed lookup, not a missing release" \
+  "$(is "$(contains "$out" '^gh: Server Error (HTTP 502)$')|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 failed, as gh says above, so nothing was put on it$")|$(contains "$out" 'is no published release')" 'true|true|false')"
+draft_field=true
+add_asset_run published "" pkg-v1.0.1 grant.json
+draft_field=''
+check "a tag route that answers draft true: exits 1, after the read alone, naming the answer" \
+  "$(is "$rc|$calls|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 answered true for draft, not false, so nothing was put on it$")" "1|$rest_view|true")"
+held_assets=$'SHA256SUMS\ngrant.json'
+add_asset_run published "" pkg-v1.0.1 grant.json
+check "an asset of that name, which gh's own read finds: exits 3, the upload refused and the release read again" \
+  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
+check "an asset of that name: says it was not replaced, for the caller to compare" \
+  "$(contains "$out" '^release-push\.sh add-asset: pkg-v1\.0\.1 holds an asset named grant\.json already, and it was not replaced; compare it with grant\.json$')"
+add_asset_run published upload-taken pkg-v1.0.1 grant.json
+check "an asset that took the name after gh's read, refused by GitHub (already_exists): exits 3, the release read again" \
+  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
+held_assets=SHA256SUMS
+add_asset_run published upload pkg-v1.0.1 grant.json
+check "an upload that fails otherwise (502), the name still free: exits 1, naming the failed upload" \
+  "$(is "$rc|$calls|$(contains "$out" '^::error::release-push\.sh add-asset: uploading grant\.json to the published release pkg-v1\.0\.1 failed, as gh says above$')" "1|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view|true")"
+check "an upload that fails otherwise: gh's own error is shown" "$(contains "$out" '^HTTP 502: the test failed this upload$')"
+held_assets=''
+add_asset_run published "" pkg-v1.0.1
+check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+add_asset_run published "" pkg-v1.0.1 grant.json other.json
+check "two assets: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
+check "no add-asset case above passed --clobber to gh, and they did upload" \
+  "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
 
 echo
 echo "Case 11a: release-section writes one section into the release's body, replacing the one it holds"
@@ -1395,8 +1497,8 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: the leak guard refuses each of the six writes to GitHub, and lets a clean one through"
-# Each of the six writes runs this repository's own private-name rules over what it is about to
+echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
+# Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
 # MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
@@ -1454,6 +1556,14 @@ leak_refuse=''
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, a passing engine: uploaded" \
   "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
+leak_refuse=$leak_host
+add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
+  "$(is "$rc|$calls" "1|$rest_view")"
+leak_refuse=''
+add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
+check "add-asset's upload, a passing engine: uploaded, without --clobber" \
+  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
 # An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
 # a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
 # failure, named by its position so the log carries no name of its own.
@@ -2885,4 +2995,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
