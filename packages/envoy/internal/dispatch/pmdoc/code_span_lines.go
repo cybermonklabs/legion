@@ -24,7 +24,10 @@ import (
 // change the paragraph at the top level and in every container; a lone `-` or `=` and a delimiter
 // row under a line of as many cells change it at the top level or behind the prefix, since no
 // reader makes a heading or a table of a lazy line; and `#not-a-heading`, a line holding one HTML
-// tag behind the prefix and a closing fence of one backtick change nothing.
+// tag behind the prefix and a closing fence of one backtick change nothing, except in a typed
+// block that a list item, a quote or a footnote definition stands around, where every line written
+// with no prefix changes the paragraph: Go's reader refuses a line continuing a typed block's
+// paragraph from outside a container around the block.
 //
 // A line ending is decided once the run holding it is written, against the markdown written
 // (codeLinesWritten), so the line above it holds the escapes and the markers written there and the
@@ -280,6 +283,10 @@ type codeLineProbe struct {
 	head   []byte
 	kinds  []ast.NodeKind
 	prefix string
+	// typedPrefix is how long the prefix of the innermost typed block's lines around the
+	// paragraph is (enterTyped): zero where no typed block stands around it, or no list item,
+	// quote or footnote definition stands around that typed block.
+	typedPrefix int
 	// closesTyped reports whether a lone `:::` at prefix closes the typed block around the
 	// paragraph, which the head opens nothing for (endLine's lineCandidate.closesTyped).
 	closesTyped  bool
@@ -289,10 +296,15 @@ type codeLineProbe struct {
 func (r *renderer) newCodeLineProbe(prefix string) *codeLineProbe {
 	head := r.paragraphProbeHead()
 	typed := r.scope().typed
+	typedPrefix := 0
+	if typed != nil {
+		typedPrefix = len(typed.prefix)
+	}
 	return &codeLineProbe{
 		head:        head,
 		kinds:       probeBlockKinds(head),
 		prefix:      prefix,
+		typedPrefix: typedPrefix,
 		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
 	}
 }
@@ -301,7 +313,9 @@ func (r *renderer) newCodeLineProbe(prefix string) *codeLineProbe {
 // written stands in, each with a marker of its kind as wide as its columns - a bullet for an item
 // two columns wide, a number for a wider one - and a paragraph in them of a lone `|`, a line no table
 // heads: a line after it, written behind its prefix or lazily, reads as a later line of that
-// paragraph would. A typed block adds nothing to its lines' prefix, so the head opens none.
+// paragraph would. A wider item's number has as many digits as leave one space after its `.`, up
+// to the nine CommonMark allows: five spaces or more after the marker would read as one space and
+// indented code. A typed block adds nothing to its lines' prefix, so the head opens none.
 func (r *renderer) paragraphProbeHead() []byte {
 	var head []byte
 	previous := ""
@@ -309,8 +323,9 @@ func (r *renderer) paragraphProbeHead() []byte {
 		part := strings.TrimPrefix(frame.prefix, previous)
 		switch frame.node.Type {
 		case "list_item":
-			if len(part) > 2 {
-				head = append(append(head, "1. "...), part[3:]...)
+			if width := len(part); width > 2 {
+				digits := min(width-2, 9)
+				head = append(append(append(head, "100000000"[:digits]...), '.'), part[digits+1:]...)
 			} else {
 				head = append(head, "- "...)
 			}
@@ -349,7 +364,17 @@ func probeBlockKinds(source []byte) []ast.NodeKind {
 // a CRLF from opening a list item or underlining a heading and a typed block's opening from
 // reading as one; and as the browser editor's reader reads it, the CRLF a line ending as a line
 // feed is. It changes the paragraph where either reading says so.
+//
+// A line written behind less than the prefix of the lines of the typed block around the
+// paragraph, which only a list item, a quote or a footnote definition around that typed block
+// makes longer than none, never reads as written in the paragraph: it ends the paragraph, the
+// container takes the markers it opens with, or Go's reader reads it as continuing the typed
+// block's paragraph from outside the container and refuses it (lazyTypedParagraphAttr). So it
+// changes the paragraph whatever it holds, an ASCII letter included, and is not read.
 func (p *codeLineProbe) changes(above []byte, text int, form, line []byte, last bool) bool {
+	if len(form) < p.typedPrefix {
+		return true
+	}
 	if content := bytes.TrimLeft(line, " \t"); len(content) > 0 && isASCIILetter(content[0]) {
 		return false
 	}

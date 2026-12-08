@@ -1,8 +1,29 @@
 diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
-index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17dbe310adf 100644
+index f2e99d5106908e80831febb6493327942ca416cd..b87bb1c7446822d4c3ae8d054a3e52ec64870d44 100644
 --- a/lib/handle/inline-code.js
 +++ b/lib/handle/inline-code.js
-@@ -39,6 +39,22 @@ export function inlineCode(node, _, state) {
+@@ -1,17 +1,17 @@
+ /**
+  * @import {State} from 'mdast-util-to-markdown'
+- * @import {InlineCode, Parents} from 'mdast'
++ * @import {InlineCode, Nodes, Parents} from 'mdast'
+  */
+ 
+ inlineCode.peek = inlineCodePeek
+ 
+ /**
+  * @param {InlineCode} node
+- * @param {Parents | undefined} _
++ * @param {Parents | undefined} parent
+  * @param {State} state
+  * @returns {string}
+  */
+-export function inlineCode(node, _, state) {
++export function inlineCode(node, parent, state) {
+   let value = node.value || ''
+   let sequence = '`'
+   let index = -1
+@@ -39,6 +39,27 @@ export function inlineCode(node, _, state) {
    // We can’t escape characters in `inlineCode`, but because eols are
    // transformed to spaces when going from markdown to HTML anyway, we can swap
    // them out.
@@ -10,22 +31,27 @@ index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17d
 +  // legion: a value that holds a line ending and no blank line is written by
 +  // `joinUnsafeLines`, which decides each line ending once, from the last
 +  // back, reads the closing fence after a last line of spaces and tabs, and
-+  // also joins a line that opens a directive Go's reader refuses. The scan
-+  // below skips a line whose line ending a match took as the character after
-+  // its marker, and a line right after a CRLF it made one space, and never
-+  // sees the fence. A value holding a blank line is scanned below as it
-+  // always was.
++  // also joins a line that opens a directive Go's reader refuses, reading the
++  // last line on past the fence to the end of its markdown line
++  // (`textAfterSpan`). The scan below skips a line whose line ending a match
++  // took as the character after its marker, and a line right after a CRLF it
++  // made one space, and never sees the fence. A value holding a blank line is
++  // scanned below as it always was.
 +  if (
 +    /[\r\n]/.test(value) &&
 +    !/\n[\t ]*[\r\n]|\r(?:[\t ]+[\r\n]|\r)/.test(value)
 +  ) {
-+    return sequence + joinUnsafeLines(value, state) + sequence
++    return (
++      sequence +
++      joinUnsafeLines(value, state, textAfterSpan(node, parent, state)) +
++      sequence
++    )
 +  }
 +
    while (++index < state.unsafe.length) {
      const pattern = state.unsafe[index]
      const expression = state.compilePattern(pattern)
-@@ -74,3 +90,157 @@ export function inlineCode(node, _, state) {
+@@ -74,3 +95,225 @@ export function inlineCode(node, _, state) {
  function inlineCodePeek() {
    return '`'
  }
@@ -49,13 +75,17 @@ index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17d
 + * A line ending no pattern matches at is made a space too where the line
 + * after it, as written, opens a directive Go's reader refuses
 + * (`refusesDirective`), in every container: the line is read with a CRLF's
-+ * CR as its last character, as that reader reads it.
++ * CR as its last character, as that reader reads it, and the last line with
++ * the closing fence and `afterSpan` after it, the text written after the span
++ * to the end of its markdown line, which can hold the `{` that makes a text
++ * directive one that reader refuses.
 + *
 + * @param {string} value
 + * @param {State} state
++ * @param {string} afterSpan
 + * @returns {string}
 + */
-+function joinUnsafeLines(value, state) {
++function joinUnsafeLines(value, state, afterSpan) {
 +  /** @type {Array<RegExp>} */
 +  const atBreaks = []
 +  let index = -1
@@ -74,9 +104,11 @@ index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17d
 +  let following = value.length
 +  let followingJoined = false
 +  // The line after the line ending at `following` as it is written, to the
-+  // next line ending written as one, the fence after the last line: its first
-+  // three characters after `trimStart`, whether it holds a `{`, and the whole
-+  // of it, which only a line of three colons reads.
++  // next line ending written as one, and past the closing fence after the
++  // last line to the end of the span's markdown line (`afterSpan`): its first
++  // three characters after `trimStart`, up to the fence, past which no
++  // directive's opening reads, whether it holds a `{`, and the whole of it,
++  // which only a line of three colons reads.
 +  let followingLead = ''
 +  let followingBrace = false
 +  let followingLine = ''
@@ -121,9 +153,14 @@ index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17d
 +            .trimStart()
 +            .slice(0, 3)
 +    const brace =
-+      text.includes('{') || (followingJoined && followingBrace)
++      text.includes('{') ||
++      (following === value.length
++        ? afterSpan.includes('{')
++        : followingJoined && followingBrace)
 +    const whole =
-+      text + (after === ' ' ? after + followingLine : after)
++      text +
++      (after === ' ' ? after + followingLine : after) +
++      (following === value.length ? afterSpan : '')
 +    let joined = false
 +    index = -1
 +
@@ -182,4 +219,61 @@ index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17d
 +
 +  if (/^::[A-Za-z\d_-]/.test(lead)) return true
 +  return brace && /^:[A-Za-z\d_-]/.test(lead)
++}
++
++/**
++ * legion: the text written after the code span `node` up to the end of its
++ * markdown line, as far as the later children of `parent` show it: each one's
++ * literal text (`literalText`), up to the first line ending or hard break.
++ * The escapes and markers written around that text are left out: the text
++ * decides only whether the line holds a `{` and how a line of three colons
++ * reads, and a `{` it holds where the markdown holds none only makes a line
++ * ending a space.
++ * `containerPhrasing` keeps the index of the child it writes on top of
++ * `indexStack`, so the span is found there and not searched for.
++ *
++ * @param {InlineCode} node
++ * @param {Parents | undefined} parent
++ * @param {State} state
++ * @returns {string}
++ */
++function textAfterSpan(node, parent, state) {
++  if (!parent) return ''
++  const siblings = parent.children
++  const top = state.indexStack[state.indexStack.length - 1]
++  let index = siblings[top] === node ? top : siblings.indexOf(node)
++  let text = ''
++
++  while (++index < siblings.length) {
++    const piece = literalText(siblings[index])
++    const lineEnd = piece.search(/[\r\n]/)
++
++    if (lineEnd !== -1) return text + piece.slice(0, lineEnd)
++    text += piece
++  }
++
++  return text
++}
++
++/**
++ * legion: the text `node` writes as it is, in the order it writes it: its
++ * `value`, an image's `alt`, the literal text of its children, and a link's
++ * or an image's `url` and `title`; a hard break is a line ending.
++ *
++ * @param {Nodes} node
++ * @returns {string}
++ */
++function literalText(node) {
++  if (node.type === 'break') return '\n'
++  let text = 'value' in node && node.value ? node.value : ''
++
++  if ('alt' in node && node.alt) text += node.alt
++
++  if ('children' in node) {
++    for (const child of node.children) text += literalText(child)
++  }
++
++  if ('url' in node && node.url) text += node.url
++  if ('title' in node && node.title) text += node.title
++  return text
 +}

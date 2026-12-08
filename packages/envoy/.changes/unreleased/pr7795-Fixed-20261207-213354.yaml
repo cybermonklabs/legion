@@ -4,9 +4,13 @@ body: |-
   writes it, would change the paragraph: a heading, a list item, a footnote definition, a
   directive Go refuses, a setext underline or a matching table delimiter row, or a closing fence of
   three backticks or more. The code then stays in its paragraph at the top level, in a quote, a
-  list item or a footnote, and every other code span keeps the bytes it had. A code span's last
-  line of spaces in a list item or a footnote keeps its spaces. The browser writer also joins a
-  matching line after another match or a CRLF, and a line that opens a directive Go refuses.
+  list item or a footnote, and every other code span keeps the bytes it had, in an ordered list
+  item numbered with five digits or more too. In a typed block inside a quote, a list item or a
+  footnote, a line ending before a line Go writes without the container's prefix is a space, since
+  Go's reader refuses that line. A code span's last line of spaces in a list item or a footnote
+  keeps its spaces. The browser writer also joins a matching line after another match or a CRLF,
+  and a line that opens a directive Go refuses, reading the text after the span for a text
+  directive's brace.
   Go's reader removes one padding space from each end of code that contains a tab, as CommonMark
   and the browser reader do, so spaces around a tab no longer grow with each save; it counts a
   carriage return as a line ending there, as both writers now do, and keeps a tab that follows a
