@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -28,12 +29,12 @@ var backoff = kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}
 func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
+	client, kv := clientBucket(t, uri)
 	putKeys(t, kv, "one")
 	handle := scripted(kv, stallsAfter(0))
 	timers := &pending{}
 	now := newClock()
-	w := kvwatch.New("test cache", handle.handle(), newSeen(), kvwatch.WithAfterFunc(timers.afterFunc()),
+	w := kvwatch.New("test cache", handle.handle(), newSeen(), answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
 		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
 		kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
@@ -47,7 +48,7 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 		t.Fatal("the watcher needs a read while its re-read is armed and its connection is open")
 	}
 
-	conn.Close()
+	bustest.Close(t, client)
 	if !w.NeedsRead() {
 		t.Fatal("the retired watcher whose connection closed does not need a read; its re-read would only meet the closed connection")
 	}

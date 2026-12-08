@@ -7,6 +7,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +41,7 @@ func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			conn, kv := bucket(t, uri)
+			client, kv := clientBucket(t, uri)
 			for i := range 300 {
 				if _, err := kv.Put(fmt.Sprintf("k%04d", i), []byte("v")); err != nil {
 					t.Fatalf("put: %v", err)
@@ -70,7 +71,7 @@ func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 			testwait.Until(t, "this subscription's delivery to park on its full updates buffer", func() ([]string, bool) {
 				return deliveryBlocked(createdBy, "github.com/nats-io/nats%2ego.(*Conn).subscribeLocked")
 			})
-			conn.Close()
+			bustest.Close(t, client)
 
 			if row.stopFirst {
 				w.Stop()

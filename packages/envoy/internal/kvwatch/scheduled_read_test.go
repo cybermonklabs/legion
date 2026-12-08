@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -187,7 +188,7 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		into := newSeen()
 		timers := &pending{}
 		first := newHeldEnd(t)
-		w := kvwatch.New("test cache", scripted(kv, first.step()).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
+		w := kvwatch.New("test cache", scripted(kv, first.step()).handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
 			kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
 		t.Cleanup(w.Stop)
 		w.Start()
@@ -225,7 +226,8 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		// A disconnect clears it; the read the reconnect's Rewatch makes arms the next.
 		w.Disconnected()
 		scheduledReadsAre(t, timers, 3, false, "after a disconnect")
-		ending, _ := bucket(t, uri)
+		endingClient, _ := clientBucket(t, uri)
+		ending := endingClient.Connection()
 		if err := w.Rewatch(context.Background(), ending); err != nil {
 			t.Fatalf("the rewatch after the disconnect: %v", err)
 		}
@@ -233,7 +235,7 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		scheduledReadsAre(t, timers, 4, true, "after the read that followed the disconnect completed")
 
 		// The watcher's own end clears it: the connection it reads through closes.
-		ending.Close()
+		bustest.Close(t, endingClient)
 		testwait.Until(t, "the watcher's own end", func() (error, bool) {
 			err := w.Err()
 			return err, err != nil

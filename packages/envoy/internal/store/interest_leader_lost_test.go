@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,16 +22,14 @@ const lostReconnectWait = 20 * time.Millisecond
 // relayedRegistry dials a client through a relay that drops the sends of subject once armed and
 // opens the registry on that client's connection. It returns the relay, the client's connection
 // and the registry. The client and registry requests wait until the test's give-up, so only the
-// connection loss can end a dropped request before then.
+// connection loss can end a dropped request before then, and the client's own bounds run on a
+// clock held to that give-up (bustest.HeldClient).
 func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *natsgo.Conn, *Registry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
-	return relay, client.Connection(), openRegistry(t, client.Conn, WithRequestWait(untilGiveUp(t)))
+	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWait(untilGiveUp(t)))
+	conn := client.Connection()
+	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }
 
 // requireLostAtTheReconnect arms relay to drop the next send of its subject, makes call on a

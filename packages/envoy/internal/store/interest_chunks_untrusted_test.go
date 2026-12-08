@@ -47,7 +47,7 @@ func (kv historyFailingWatch) Watch(ctx context.Context, keys string, opts ...je
 // still reads whole.
 func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	clock := &manualClock{at: registryClockStart}
 	reg := openRegistry(t, conn, WithClock(clock.Now))
 	topics := kvchunktest.Topics("unread", 400)
@@ -102,7 +102,7 @@ func (kv *writingAfterDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOp
 // watcher is stopped here, so no chunk of the new record reaches the copy.
 func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	// Both registries log to the test's own logger, so the line this reads for (Registry.logger,
 	// interest_cache.go and interest_writes.go) comes from no other source.
 	logs, logger := ownLogs()
@@ -156,7 +156,7 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 			if !json.Valid([]byte(manifest)) {
 				t.Fatalf("the forged manifest with %s is not valid JSON, so the case would not reach its layout", what)
 			}
-			conn := kvchunktest.SmallPayloadNATS(t)
+			conn := smallPayloadConn(t)
 			reg := openRegistry(t, conn)
 			kv := rawInterests(t, conn)
 			for _, id := range []string{"ses_forged", "ses_forged_deregistered"} {
@@ -220,7 +220,7 @@ func (kv missingGetKeyValue) NewestFromLeader(ctx context.Context, key string) (
 // and so no collection takes the chunks of a record that still stands.
 func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	clock := &manualClock{at: registryClockStart}
 	reg := openRegistry(t, conn, WithClock(clock.Now))
 	topics := kvchunktest.Topics("kept", 400)
@@ -253,7 +253,7 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 // one is, so no route deletes a chunk a stored manifest names.
 func TestARemovalNamingAChunksKeyIsRefusedAndDeletesNothing(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	reg := openRegistry(t, conn)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_named", MachineID: "m1"}, kvchunktest.Topics("named", 400)); err != nil {
 		t.Fatalf("store the record: %v", err)
@@ -293,7 +293,7 @@ func TestARemovalNamingAChunksKeyIsRefusedAndDeletesNothing(t *testing.T) {
 // does not repeat.
 func TestAWriteOverADamagedManifestDeletesNoChunkItNames(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
 	topics := kvchunktest.Topics("owner", 400)
@@ -409,7 +409,7 @@ func copiedManifests(t *testing.T, kv natsgo.KeyValue, head []byte, layout kvchu
 // which deletes them.
 func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
 	topics := kvchunktest.Topics("owner", 400)
@@ -516,7 +516,7 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 		for path, do := range paths {
 			t.Run(shape+"/"+path, func(t *testing.T) {
 				t.Parallel()
-				conn := kvchunktest.SmallPayloadNATS(t)
+				conn := smallPayloadConn(t)
 				writer := openRegistry(t, conn)
 				other := openRegistry(t, conn)
 				kv := rawInterests(t, conn)
@@ -592,7 +592,7 @@ func requireCopyRow(t *testing.T, reg *Registry, kv natsgo.KeyValue, path string
 // names. The watcher is stopped here, so no chunk of the record reaches the chunk copy.
 func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	reg := openRegistry(t, conn)
 	useKV(t, reg, missingGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: "ses_early", leader: reg.watcher.KV()})
 	reg.watcher.Stop()

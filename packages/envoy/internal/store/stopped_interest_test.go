@@ -279,7 +279,7 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 // its previous layout left in the bucket.
 func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	clock := &manualClock{at: registryClockStart}
 	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
 	if err != nil {

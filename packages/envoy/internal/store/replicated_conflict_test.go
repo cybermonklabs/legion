@@ -7,26 +7,40 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // openReplicatedRegistry opens a registry whose buckets hold three copies each on a cluster of
 // three, on a connection to member 0, and has member 0 lead both, so a write the registry sends
-// reaches the leader without a route (testnats.Cluster.RaceKeyValue).
+// reaches the leader without a route (testnats.Cluster.RaceKeyValue). The connection is a bus
+// client's that keeps the wall clock, its bucket reads, requests and start waiting to the test's
+// give-up (bustest.AnsweredOnTheWallClock): a start on a cluster reads again a read a member left
+// unanswered while its group changed, at a read limit that must pass by itself. Both buckets are
+// made at the copies Open makes them at, and member 0 is made the leader of each, before Open
+// starts the watchers, so no first read of a watcher is sent across a move of a leader.
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.Servers[0].URL())
-	t.Cleanup(conn.Close)
+	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket} {
+		if _, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage}); err != nil {
+			t.Fatalf("create the %s bucket at three copies: %v", bucket, err)
+		}
+		cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
+	}
 	reg, err := openOnScanClock(t, t.Context(), conn, append(options, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
-	}
-	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket} {
-		cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	}
 	waitFor(t, reg.watcher.Ready)
 	return cluster, reg

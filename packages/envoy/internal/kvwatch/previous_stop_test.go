@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,15 +73,14 @@ func TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete(t *testing.T) {
 			var releasing sync.Once
 			release := func() { releasing.Do(func() { close(held.release) }) }
 			into := newSeen()
-			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, kvwatch.WithStreamProbeInterval(0))
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
 			t.Cleanup(w.Stop)
 			// Cleanups run last-in first-out: the held Stop is released before the watcher stops.
 			t.Cleanup(release)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)
 
-			conn := testnats.Connect(t, uri)
-			t.Cleanup(conn.Close)
+			conn := bustest.HeldClient(t, uri).Connection()
 			run, end := context.WithCancel(context.Background())
 			t.Cleanup(end)
 			watching := make(chan uint64, 1)

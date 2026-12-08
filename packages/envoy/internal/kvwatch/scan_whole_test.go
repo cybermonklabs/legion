@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -290,11 +291,10 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			inbox := scanGetInboxPrefix + row.name
-			conn, err := testnats.AwaitConnectSeed(t, uri, "", natsgo.CustomInboxPrefix(inbox))
-			if err != nil {
-				t.Fatalf("connect to the scan bucket's account: %v", err)
-			}
-			t.Cleanup(conn.Close)
+			// A bus client's connection (bustest.HeldClient), which names its inboxes under inbox
+			// (bus.WithInboxPrefix), so the bus's deadlines on the scan's bucket reads run on that
+			// client's clock, held to the test's give-up.
+			conn := bustest.HeldClient(t, uri, bus.WithInboxPrefix(inbox)).Connection()
 			ctx := testwait.Context(t)
 			kv, err := bus.OpenKeyValue(ctx, conn, jetStream(t, conn), bucket)
 			if err != nil {
@@ -326,10 +326,12 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 	}
 }
 
+// wholeScanBucket ensures the bucket name, in memory, on the connection of a bus client of its own
+// (bustest.HeldClient), closed when the test ends, so the deadlines the bus arms for the bucket
+// calls of the scans run on that client's clock, held to the test's give-up.
 func wholeScanBucket(t *testing.T, name string) bus.KeyValue {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
+	conn := bustest.HeldClient(t, testnats.URL(t)).Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

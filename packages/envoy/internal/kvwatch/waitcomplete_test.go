@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -84,8 +85,8 @@ func refillingWatcher(t *testing.T, kv bus.KeyValue) (*kvwatch.Watcher, *armed) 
 func TestWaitCompleteReturnsOnAFailedFirstStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
-	conn.Close()
+	client, kv := clientBucket(t, uri)
+	bustest.Close(t, client)
 	w := kvwatch.New("test cache", kv, newSeen())
 	t.Cleanup(w.Stop)
 
@@ -165,12 +166,12 @@ func TestWaitCompleteReturnsWhenCheckFindsTheBucketRecreated(t *testing.T) {
 func TestWaitCompleteReturnsWhenTheWatcherEndsOnItsOwn(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
+	client, kv := clientBucket(t, uri)
 	w, _ := refillingWatcher(t, kv)
 
 	ctx := t.Context()
 	answers := waitCompleteBlocked(t, ctx, w)
-	conn.Close()
+	bustest.Close(t, client)
 
 	err := answerWithin(t, "the watcher ending on its own", answers)
 	if err == nil || !errors.Is(err, w.Err()) {

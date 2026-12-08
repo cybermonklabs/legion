@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -206,7 +207,7 @@ func TestAWatcherRepairedAfterItsConsumerWentLogsOneWarn(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	end := make(ending, 1)
-	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), into,
+	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), into, answeredRewatch(t),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
@@ -246,7 +247,7 @@ func TestAWatcherWhoseBucketIsGoneReportsOnlyWhenItsWaitPasses(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	end := make(ending, 1)
-	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(),
+	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(), answeredRewatch(t),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
@@ -340,7 +341,7 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	end := make(ending, 1)
-	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(),
+	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(), answeredRewatch(t),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
@@ -354,7 +355,8 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	end.end(t)
 	waitForStopWarns(t, records, 1)
 	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: testBucketName})
-	live := testnats.Connect(t, uri)
+	liveClient := bustest.HeldClient(t, uri)
+	live := liveClient.Connection()
 	if err := w.Rewatch(testwait.Context(t), live); err != nil {
 		t.Fatalf("rewatch: %v", err)
 	}
@@ -364,8 +366,9 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	// stale episode, so it can answer before the replacement's read has completed.
 	eventually(t, "the replacement's read to complete", w.Following)
 	deleteTestBucket(t, js)
-	// Rewatch opens its own handle, so end the replacement's subscription by closing its connection.
-	live.Close()
+	// Rewatch opens its own handle, so end the replacement's subscription by closing its connection,
+	// through the connection's client.
+	bustest.Close(t, liveClient)
 	waitForStopWarns(t, records, 2)
 	if got := arm.waits(); got != 2 {
 		t.Fatalf("two stops armed %d waits (%v), want two repair waits", got, arm.askedDelays())

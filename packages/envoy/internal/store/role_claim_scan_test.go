@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -337,13 +338,14 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 	t.Run("a closed connection", func(t *testing.T) {
 		t.Parallel()
 		server := startRoleScanServer(t, claimsOnly(3000))
-		conn := connectForScan(t, server.uri)
+		client := scanClient(t, server.uri)
+		conn := client.Connection()
 		scan := newScanCase()
 		closed := make(chan struct{}, 1)
 		scan.probe.handed = func(run, claims int) {
 			if run == 1 && claims == 2000 {
 				closed <- struct{}{}
-				conn.Close()
+				client.Close()
 			}
 		}
 		scan.open(t, conn, nil)
@@ -460,7 +462,8 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		t.Parallel()
 		server := startRoleScanServer(t, claimsOnly(20))
 		hold := testnats.StartHandshakeHold(t, server.uri)
-		conn := connectForScan(t, hold.URL())
+		client := scanClient(t, hold.URL())
+		conn := client.Connection()
 		t.Cleanup(hold.Release)
 		gate := &scanGate{held: 10, heldRuns: 1}
 		scan := newScanCase()
@@ -502,7 +505,7 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		// The scan still waits for a reading begun after the run ended, and the clock does not move,
 		// so none comes. The connection's close ends that wait, and the start with it, on the run
 		// that ended.
-		conn.Close()
+		bustest.Close(t, client)
 		result := scan.result(t)
 		if runs := scan.probe.count(); runs != 1 {
 			t.Fatalf("Open made %d runs: the scan took the reading begun before run 1 ended, which the held handshake delivered after it, for the one that decides what follows the run (%v)", runs, result.err)
@@ -676,21 +679,29 @@ func twoRoleScanServers(t *testing.T) (a, b roleScanServer) {
 	return a, b
 }
 
-// connectForScan connects to uri as the listener's bus client does in what this test reads: it
-// reconnects for ever, a second after a drop (bus's ReconnectWait), so a scan can meet a reconnect.
-// Its connect timeout, which bounds each attempt's dial and handshake, is what is left until the
-// shared wait gives up (untilGiveUp), so no attempt ends before the test command's guard does: a
-// handshake a case holds ends when the case lets it. It closes when the test ends, before any
-// server or forwarder it reaches.
+// connectForScan is the connection of a client of the case's own (scanClient), for a case that
+// never closes it itself.
 func connectForScan(t *testing.T, uri string) *natsgo.Conn {
 	t.Helper()
-	conn, err := natsgo.Connect(uri, natsgo.Name(t.Name()), natsgo.Timeout(untilGiveUp(t)),
-		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(time.Second))
-	if err != nil {
-		t.Fatalf("connect to %s: %v", uri, err)
-	}
-	t.Cleanup(conn.Close)
-	return conn
+	return scanClient(t, uri).Connection()
+}
+
+// scanClient connects to uri as the listener's bus client does in what this test reads: a bus
+// client (bustest.HeldClient), which reconnects for ever, a second after a drop (bus's
+// ReconnectWait), so a scan can meet a reconnect. Its connect timeout, which bounds each reconnect
+// attempt's handshake, is what is left of the test's wait (testnats.OwnConnectTimeout), so no
+// attempt ends before the test command's guard does: a handshake a case holds ends when the case
+// lets it. No case holds the first handshake, which the client makes under the bus's own connect
+// timeout before any hold. The client's own bounds, a start's and those of the bucket calls made
+// on its connection, run on a clock held to the shared give-up, and its requests wait to it. It
+// closes when the test ends, before any server or forwarder it reaches; a case that closes the
+// connection closes the client, since a close of the connection alone would have the client dial
+// another in its place.
+func scanClient(t *testing.T, uri string) *bus.Client {
+	t.Helper()
+	client := bustest.HeldClient(t, uri)
+	testnats.OwnConnectTimeout(t, client.Connection())
+	return client
 }
 
 // untilGiveUp is what is left until the shared wait gives up (testwait.GiveUpAt), for a client
@@ -733,14 +744,17 @@ func newScanCase() *scanCase {
 
 // open opens the registry on conn on a goroutine of its own through the scan's seams
 // (scanProbe.seams), with watch wrapping the bucket each run reads, nil for the bucket as it is,
-// and returns at once: the case moves the scan's clock while Open runs. A registry Open returns is
-// stopped when the test ends, one it returns after that too.
+// and returns at once: the case moves the scan's clock while Open runs. The registry's handles and
+// watchers wait the time left to the shared give-up (untilGiveUp, WithRequestWait), as the bus
+// client of conn does. A registry Open returns is stopped when the test ends, one it returns after
+// that too.
 func (c *scanCase) open(t *testing.T, conn *natsgo.Conn, watch func(bus.KeyValue) bus.KeyValue) {
 	t.Helper()
 	seams := c.probe.seams(c.seamClock, watch)
 	ctx := testwait.Context(t)
+	wait := untilGiveUp(t)
 	go func() {
-		registry, err := Open(ctx, conn, WithReplicas(1), withRoleScanSeams(seams))
+		registry, err := Open(ctx, conn, WithReplicas(1), WithRequestWait(wait), withRoleScanSeams(seams))
 		c.outcome = openResult{registry: registry, err: err, at: c.clock.Now()}
 		close(c.done)
 	}()

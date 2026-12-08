@@ -8,6 +8,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,12 +41,13 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 	for _, test := range []struct {
 		name string
 		// end ends the subscription of w, whose scan is held, and returns once it has asked for
-		// that end. release lets the held record go.
-		end func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, uri string, release func())
+		// that end. release lets the held record go. client is the bus client whose connection w
+		// reads through.
+		end func(t *testing.T, w *kvwatch.Watcher, client *bus.Client, uri string, release func())
 		// stopped is the terminal error the end leaves, "" for none.
 		stopped string
 	}{
-		{name: "a replacing watch stops it", end: func(t *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, uri string, release func()) {
+		{name: "a replacing watch stops it", end: func(t *testing.T, w *kvwatch.Watcher, _ *bus.Client, uri string, release func()) {
 			_, other := bucket(t, uri)
 			done := make(chan error, 1)
 			watching := make(chan uint64, 1)
@@ -61,11 +64,11 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				t.Fatalf("the replacing watch: %v", err)
 			}
 		}},
-		{name: "its connection closes", stopped: "test cache watcher stopped", end: func(t *testing.T, _ *kvwatch.Watcher, conn *natsgo.Conn, _ string, release func()) {
-			conn.Close()
+		{name: "its connection closes", stopped: "test cache watcher stopped", end: func(t *testing.T, _ *kvwatch.Watcher, client *bus.Client, _ string, release func()) {
+			bustest.Close(t, client)
 			release()
 		}},
-		{name: "End stops it at shutdown", end: func(t *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, _ string, release func()) {
+		{name: "End stops it at shutdown", end: func(t *testing.T, w *kvwatch.Watcher, _ *bus.Client, _ string, release func()) {
 			w.End(testwait.Context(t))
 			release()
 		}},
@@ -79,7 +82,7 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 					t.Fatalf("put: %v", err)
 				}
 			}
-			conn, kv := bucket(t, uri)
+			client, kv := clientBucket(t, uri)
 			ids := make(chan uint64, 1)
 			consume := make(chan uint64, 1)
 			holdCtx := testwait.Context(t)
@@ -116,7 +119,7 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				t.Fatal("no goroutine of nats.go's waits on the running watch's context: the release checked below would prove nothing")
 			}
 
-			test.end(t, w, conn, uri, release)
+			test.end(t, w, client, uri, release)
 
 			testwait.Until(t, "nats.go's goroutine on the ended watch's context to be released", func() (int, bool) {
 				n := natsContextWaits(creator)

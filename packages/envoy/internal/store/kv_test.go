@@ -24,6 +24,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -507,11 +508,15 @@ func TestMergeForUpsertTakesAPlansWithheldTopicsOutOfTheStoredRow(t *testing.T) 
 // --- Integration Tests (a real NATS server) ---
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made an interest or role bucket.
+// testnats.URL hands t, where no earlier test made an interest or role bucket. The connection is a
+// bus client's (bustest.HeldClient), so the deadlines the bus arms for the bucket calls made on it
+// run on that client's clock, held to the test's give-up, and its requests wait to that give-up.
+// cleanup closes the client, which ends the connection for good: a close of the connection alone
+// would have the client dial another in its place. The test's end closes it too.
 func connectNATS(t *testing.T) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	return conn, conn.Close
+	client := bustest.HeldClient(t, testnats.URL(t))
+	return client.Connection(), func() { bustest.Close(t, client) }
 }
 
 // putInterest stores item under its own session's key, straight to the bucket, as the row the
@@ -687,9 +692,8 @@ func TestWatch_PropagatesPurge(t *testing.T) {
 func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	conn := testnats.Connect(t, uri)
-	// Safety net: a double close is a no-op.
-	t.Cleanup(conn.Close)
+	client := bustest.HeldClient(t, uri)
+	conn := client.Connection()
 
 	// Pre-populate and open
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -712,7 +716,7 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	waitForMatches(t, reg, "the watch to load ses_survive, stored before Open", "m1", "notifications.test", 1)
 
 	// Kill NATS — KV is now unreachable
-	conn.Close()
+	bustest.Close(t, client)
 	srv.Terminate(t)
 
 	// Match should still return correct results from cache
@@ -1165,7 +1169,7 @@ func TestUpsert_TransientGetErrorPropagatesAndDoesNotClobber(t *testing.T) {
 	// Close the NATS connection BEFORE the cache has been warmed for this key.
 	// coldRegistry skips the eager load, so the cache is empty and Upsert will
 	// fall through to the interest bucket's Get, which now returns a transient error.
-	conn.Close()
+	cleanup()
 
 	_, err := reg.Upsert(
 		Interest{SessionID: "ses_atlas", MachineID: "m1", Dir: "/workspace"},
@@ -2435,7 +2439,7 @@ func TestPing_ClosedConnReturnsError(t *testing.T) {
 		t.Fatalf("sanity: Ping before close returned error: %v", err)
 	}
 
-	conn.Close()
+	cleanup()
 
 	if err := reg.Ping(); err == nil {
 		t.Fatal("Ping after conn close should return error")
@@ -4103,8 +4107,9 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 		t.Fatalf("read the proxy's URL: %v", err)
 	}
 	proxy.User = target.User
-	stalled := testnats.Connect(t, proxy.String())
-	defer stalled.Close()
+	client := bustest.HeldClient(t, proxy.String())
+	stalled := client.Connection()
+	defer bustest.Close(t, client)
 
 	// The scan's timers run on a fake clock the test moves, and its watch says when the scan stops
 	// it; the probe reads the scan's runs, their watches and the claims handed for the moves past its
@@ -4118,7 +4123,7 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 	seams := probe.seams(clock, signalled)
 	done := make(chan openResult, 1)
 	go func() {
-		registry, err := Open(t.Context(), stalled, WithReplicas(1), withRoleScanSeams(seams))
+		registry, err := Open(t.Context(), stalled, WithReplicas(1), WithRequestWait(client.RequestWait()), withRoleScanSeams(seams))
 		done <- openResult{registry: registry, err: err}
 	}()
 	// The link goes quiet once the watch has had its deliveries, and the scan has read every one of

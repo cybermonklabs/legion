@@ -46,8 +46,11 @@ import (
 // options are Open's own (WithLogger, WithClock, WithReplicas and the rest), passed through; the
 // helper sets the scan's seams itself, after them. Before them it gives the registry a timer clock
 // (WithTimerClock) that nothing moves, so a claim's cleanup window (claimCleanupWindow) never ends
-// under the parallel tests' load; a case that starts one of the registry's loops passes a
-// WithTimerClock of its own, which it moves.
+// under the parallel tests' load, and the time left to the shared give-up (untilGiveUp) as the
+// JetStream MaxWait of its handles and watchers (WithRequestWait), the span the bus client of the
+// connection waits (bustest.Answered), so a call the server answers late is not ended at 10 s; a
+// case that starts one of the registry's loops passes a WithTimerClock of its own, which it moves,
+// and a case that needs another wait passes a WithRequestWait of its own.
 func openOnScanClock(t testing.TB, ctx context.Context, conn *natsgo.Conn, options ...OpenOption) (*Registry, error) {
 	t.Helper()
 	fake := clocktest.New(registryClockStart)
@@ -57,8 +60,9 @@ func openOnScanClock(t testing.TB, ctx context.Context, conn *natsgo.Conn, optio
 		err      error
 	}
 	done := make(chan opened, 1)
+	wait := untilGiveUp(t)
 	go func() {
-		withTimers := append([]OpenOption{WithTimerClock(clocktest.New(registryClockStart))}, options...)
+		withTimers := append([]OpenOption{WithTimerClock(clocktest.New(registryClockStart)), WithRequestWait(wait)}, options...)
 		registry, err := Open(ctx, conn, append(withTimers, withRoleScanSeams(pace.seams(fake)))...)
 		done <- opened{registry: registry, err: err}
 	}()

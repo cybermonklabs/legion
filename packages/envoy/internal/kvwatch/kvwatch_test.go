@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -467,12 +468,24 @@ func watchAll(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher,
 	return kv.WatchAll(ctx)
 }
 
-// bucket opens the test bucket on its own connection, which the test can close to end a watcher
-// the way a lost connection does.
+// bucket opens the test bucket on a connection of its own, a bus client's (clientBucket), for a
+// test that reads it, rewatches onto it or closes it only when the test ends.
 func bucket(t *testing.T, uri string) (*natsgo.Conn, bus.KeyValue) {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
+	client, kv := clientBucket(t, uri)
+	return client.Connection(), kv
+}
+
+// clientBucket opens the test bucket on the connection of a bus client of its own
+// (bustest.HeldClient), so the deadlines the bus arms for the bucket calls made on it run on that
+// client's clock, held to the test's give-up, and its requests wait to that give-up. The client
+// closes when the test ends. A test closes it itself (bustest.Close) to end a watcher the way a
+// lost connection does: a close of the connection alone would have the client dial another in its
+// place.
+func clientBucket(t *testing.T, uri string) (*bus.Client, bus.KeyValue) {
+	t.Helper()
+	client := bustest.HeldClient(t, uri)
+	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -481,7 +494,17 @@ func bucket(t *testing.T, uri string) (*natsgo.Conn, bus.KeyValue) {
 	if err != nil {
 		t.Fatalf("bucket: %v", err)
 	}
-	return conn, kv
+	return client, kv
+}
+
+// answeredRewatch is the request wait (kvwatch.WithRequestWait) of a watcher that a test rewatches
+// onto a live connection: the time left to the test's give-up, the wait the bus client of that
+// connection takes (bustest.AnsweredWait), in place of the watcher's own 10 s for its Rewatch's
+// lookup of the bucket and the legacy handle it installs, so a lookup the server answers late is
+// not ended early. Under -timeout 0 it sets none, and the watcher keeps its own. A test puts it
+// before its own options, so one of those still wins.
+func answeredRewatch(t testing.TB) kvwatch.Option {
+	return kvwatch.WithRequestWait(bustest.AnsweredWait(t))
 }
 
 // wrap is kv, a legacy handle opened on conn (a recreated bucket), as the bus.KeyValue a watcher
@@ -581,8 +604,8 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 func TestAFailedFirstStartIsReadyAndRecordsItsError(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
-	conn.Close()
+	client, kv := clientBucket(t, uri)
+	bustest.Close(t, client)
 	w := kvwatch.New("test cache", kv, newSeen())
 
 	w.Start()
@@ -626,8 +649,8 @@ func TestAStartedWatcherNeedsNoReadUntilItsFirstWatchFails(t *testing.T) {
 	t.Run("after the first watch failed", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
-		conn, kv := bucket(t, uri)
-		conn.Close()
+		client, kv := clientBucket(t, uri)
+		bustest.Close(t, client)
 		w := kvwatch.New("test cache", kv, newSeen())
 
 		w.Start()
@@ -657,12 +680,12 @@ func (s *startReadingStreams) Stream(ctx context.Context, name string) (jetstrea
 func TestAFirstStartFailingAfterARewatchLeavesTheLiveWatcherHealthy(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	firstConn, first := bucket(t, uri)
+	firstClient, first := clientBucket(t, uri)
 	liveConn, _ := bucket(t, uri)
-	firstConn.Close()
+	bustest.Close(t, firstClient)
 	into := newSeen()
 	streams := &startReadingStreams{JetStream: first.Streams(), id: make(chan uint64, 1)}
-	w := kvwatch.New("test cache", bus.NewKeyValue(first.Legacy(), first.WatchHandle(), streams), into)
+	w := kvwatch.New("test cache", bus.NewKeyValue(first.Legacy(), first.WatchHandle(), streams), into, answeredRewatch(t))
 	t.Cleanup(w.Stop)
 	if err := w.Rewatch(testwait.Context(t), liveConn); err != nil {
 		t.Fatalf("rewatch: %v", err)
@@ -698,8 +721,8 @@ func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 	t.Run("no replacement", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
-		conn, kv := bucket(t, uri)
-		conn.Close()
+		client, kv := clientBucket(t, uri)
+		bustest.Close(t, client)
 		logger, records := jsonLogger(t)
 		w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithLogger(logger))
 
@@ -716,12 +739,12 @@ func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 	t.Run("a rewatch replaced it", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
-		firstConn, first := bucket(t, uri)
+		firstClient, first := clientBucket(t, uri)
 		liveConn, _ := bucket(t, uri)
-		firstConn.Close()
+		bustest.Close(t, firstClient)
 		logger, records := jsonLogger(t)
 		into := newSeen()
-		w := kvwatch.New("test cache", first, into, kvwatch.WithLogger(logger))
+		w := kvwatch.New("test cache", first, into, answeredRewatch(t), kvwatch.WithLogger(logger))
 		t.Cleanup(w.Stop)
 		if err := w.Rewatch(context.Background(), liveConn); err != nil {
 			t.Fatalf("rewatch: %v", err)
@@ -773,12 +796,12 @@ func atError(records []map[string]any) []string {
 func TestAFirstStartFailingDuringARewatchScanWaitsForThatScan(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	firstConn, first := bucket(t, uri)
+	firstClient, first := clientBucket(t, uri)
 	liveConn, live := bucket(t, uri)
 	if _, err := live.Put("held", []byte("1")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	firstConn.Close()
+	bustest.Close(t, firstClient)
 	entered := make(chan struct{})
 	holdCtx := testwait.Context(t)
 	release := make(chan struct{})
@@ -797,7 +820,7 @@ func TestAFirstStartFailingDuringARewatchScanWaitsForThatScan(t *testing.T) {
 	}
 	streams := &startReadingStreams{JetStream: first.Streams(), id: make(chan uint64, 1)}
 	w := kvwatch.New("test cache", bus.NewKeyValue(first.Legacy(), first.WatchHandle(), streams), withApply{seen: into, before: apply},
-		kvwatch.WithAfterFunc((&pending{}).afterFunc()))
+		answeredRewatch(t), kvwatch.WithAfterFunc((&pending{}).afterFunc()))
 	t.Cleanup(w.Stop)
 	if err := w.Rewatch(testwait.Context(t), liveConn); err != nil {
 		t.Fatalf("rewatch: %v", err)
@@ -825,12 +848,12 @@ func TestAFirstStartFailingDuringARewatchScanWaitsForThatScan(t *testing.T) {
 func TestAWatcherThatEndsOnItsOwnRecordsItsError(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
+	client, kv := clientBucket(t, uri)
 	into := newSeen()
-	w := kvwatch.New("test cache", kv, into)
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t))
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
-	conn.Close()
+	bustest.Close(t, client)
 	testwait.Until(t, "the ended watcher's error", func() (error, bool) {
 		err := w.Err()
 		return err, err != nil
@@ -860,10 +883,10 @@ func TestAWatcherThatEndsOnItsOwnRecordsItsError(t *testing.T) {
 func TestAReplacedWatcherEndingRecordsNothing(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	firstConn, first := bucket(t, uri)
+	firstClient, first := clientBucket(t, uri)
 	secondConn, _ := bucket(t, uri)
 	reading := make(chan uint64, 1)
-	w := kvwatch.New("test cache", scripted(first, reader(watchAll, reading)).handle(), newSeen())
+	w := kvwatch.New("test cache", scripted(first, reader(watchAll, reading)).handle(), newSeen(), answeredRewatch(t))
 	t.Cleanup(w.Stop)
 	w.Start()
 	consumeID := testwait.Receive(t, "the first watcher's consume id", reading)
@@ -873,7 +896,7 @@ func TestAReplacedWatcherEndingRecordsNothing(t *testing.T) {
 	if err := w.Rewatch(testwait.Context(t), secondConn); err != nil {
 		t.Fatalf("rewatch: %v", err)
 	}
-	firstConn.Close()
+	bustest.Close(t, firstClient)
 	returned(t, "the replaced watcher to finish consuming", consumeID)
 	if err := w.Err(); err != nil {
 		t.Fatalf("the replaced watcher's end was recorded: %v", err)
@@ -964,7 +987,7 @@ func TestCheckReportsABucketRecreatedUnderALiveWatcher(t *testing.T) {
 	into := newSeen()
 	now := newClock()
 	// No periodic probe, which would find the recreate before Check does.
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1005,10 +1028,10 @@ func TestCheckReportsABucketRecreatedUnderALiveWatcher(t *testing.T) {
 func TestStopMakesTheEndSilentAndRewatchANoOp(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
+	client, kv := clientBucket(t, uri)
 	into := newSeen()
 	reading := make(chan uint64, 1)
-	w := kvwatch.New("test cache", scripted(kv, reader(watchAll, reading)).handle(), into)
+	w := kvwatch.New("test cache", scripted(kv, reader(watchAll, reading)).handle(), into, answeredRewatch(t))
 	t.Cleanup(w.Stop)
 	w.Start()
 	consumeID := testwait.Receive(t, "the first watcher's consume id", reading)
@@ -1016,7 +1039,7 @@ func TestStopMakesTheEndSilentAndRewatchANoOp(t *testing.T) {
 		t.Fatalf("WaitReady: %v", err)
 	}
 	w.Stop()
-	conn.Close()
+	bustest.Close(t, client)
 	returned(t, "the stopped watcher to finish consuming", consumeID)
 	if err := w.Err(); err != nil {
 		t.Fatalf("a stopped watcher's end was recorded: %v", err)
@@ -1157,7 +1180,7 @@ func TestAStaleEpisodeOutlastsFailedReadsUntilOneCompletes(t *testing.T) {
 	into := newSeen()
 	now := newClock()
 	arm := &armed{}
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(arm.afterFunc()),
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(arm.afterFunc()),
 		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -1256,7 +1279,7 @@ func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
 		arm := &armed{}
 		now := newClock()
 		handle := scripted(kv, append([]watchStep{stallsAfter(1)}, steps...)...)
-		w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(arm.afterFunc()),
+		w := kvwatch.New("test cache", handle.handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(arm.afterFunc()),
 			kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
 		t.Cleanup(w.Stop)
 		w.Start()
@@ -1348,7 +1371,7 @@ func TestAReadThatEndsEarlyCompletesNothing(t *testing.T) {
 	into := newSeen()
 	into.hold("gone-from-the-bucket")
 	arm := &armed{}
-	w := kvwatch.New("test cache", scripted(kv, endsEarly(1)).handle(), into,
+	w := kvwatch.New("test cache", scripted(kv, endsEarly(1)).handle(), into, answeredRewatch(t),
 		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -1423,14 +1446,13 @@ func TestABucketRecreatedWithAShorterTTLShortensTheStaleBound(t *testing.T) {
 func TestADisconnectStartsAStaleEpisodeThatTheReadAfterTheReconnectEnds(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri})
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
+	// The client keeps the wall clock, since the test stops and starts its server, and its requests,
+	// its start and the bounds of its bucket reads wait to the test's give-up
+	// (bustest.AnsweredOnTheWallClock).
+	client := bustest.Client(t, uri, bustest.AnsweredOnTheWallClock(t)...)
 	conn := client.Connection()
 	// The test's own requests (the bucket's create and its put) go through a context of the test's
-	// (testnats.MaxWait), not the client's, whose requests end on the product's own bound.
+	// (testnats.MaxWait), not the client's.
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -1444,7 +1466,7 @@ func TestADisconnectStartsAStaleEpisodeThatTheReadAfterTheReconnectEnds(t *testi
 	}
 	into := newSeen()
 	now := newClock()
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now))
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithRequestWait(client.RequestWait()), kvwatch.WithNow(now.Now))
 	t.Cleanup(w.Stop)
 	client.AddDisconnectHook(w.Disconnected)
 	client.AddReconnectHook(w.Rewatch)
@@ -1535,7 +1557,7 @@ func TestAReplacedWatchersBufferedEntryIsDropped(t *testing.T) {
 	}
 
 	hold, step := holdsAfter(t, 2)
-	w := kvwatch.New("test cache", scripted(kv, step).handle(), withApply{seen: newSeen(), before: apply},
+	w := kvwatch.New("test cache", scripted(kv, step).handle(), withApply{seen: newSeen(), before: apply}, answeredRewatch(t),
 		kvwatch.WithAfterFunc((&pending{}).afterFunc()))
 	t.Cleanup(w.Stop)
 	t.Cleanup(releaseApply)
@@ -1631,7 +1653,7 @@ func TestConcurrentRewatchesOntoARecreatedBucketKeepTheNewKeys(t *testing.T) {
 	t.Cleanup(release)
 	into := newSeen()
 	// No periodic probe: the test's two Rewatches are the only reads of the recreated bucket.
-	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), slow, kv.Streams()), into, kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), slow, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1756,7 +1778,7 @@ func TestAWatchOfTheOldStreamDoesNotReplaceANewerOne(t *testing.T) {
 		}
 	})
 	into := newSeen()
-	w := kvwatch.New("test cache", held.handle(), into)
+	w := kvwatch.New("test cache", held.handle(), into, answeredRewatch(t))
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Receive(t, "the first watch to arm its watcher", held.watched)
@@ -1820,7 +1842,7 @@ func TestADiscardedWatchOfTheOldStreamIsDrainedUntilItEnds(t *testing.T) {
 		}
 	})
 	into := newSeen()
-	w := kvwatch.New("test cache", held.handle(), into, kvwatch.WithAfterFunc((&pending{}).afterFunc()))
+	w := kvwatch.New("test cache", held.handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc((&pending{}).afterFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	testwait.Receive(t, "the first watch to arm its watcher", held.watched)

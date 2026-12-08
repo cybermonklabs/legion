@@ -54,7 +54,7 @@ func requireMatchesEvery(t *testing.T, what string, view, registered []string) {
 // evicting it as a record it cannot decode. This build reads the same manifest as the full record.
 func TestAnEarlierBuildReadsAChunkedRecordAsTheSameSession(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	reg := openRegistry(t, conn)
 	registered := overlapTopics()
 	if _, err := reg.Upsert(Interest{SessionID: "ses_overlap", MachineID: "m1", Dir: "/overlap"}, registered); err != nil {
@@ -163,7 +163,7 @@ func TestAChunkedRecordViewFallsBackToTheReductionThenRefuses(t *testing.T) {
 // new one. The control is the same topics under a covering wildcard, stored in chunks.
 func TestARecordWithNoViewThatFitsIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
+	conn := smallPayloadConn(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
 	var uncovered []string

@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -961,7 +962,11 @@ type refusedPass struct {
 // test, which then closes the connection on a goroutine of its own, so no callback waits on the
 // connection it closes. The close ends the purge's request at once: nats.go clears every pending
 // request of a connection it closes, and the request answers natsgo.ErrConnectionClosed. A closed
-// connection sends no second purge, so each pass takes a connection of its own.
+// connection sends no second purge, so each pass takes a connection of its own. No bus client owns
+// it, and none need: the pass's reads of the bucket's stream and its scans go through the
+// registry's handles, on the registry's own connection, and the JetStream context made here takes
+// only the purge, nats.go's PurgeStream under the test's wait (testnats.MaxWait), so no deadline
+// of the bus's is armed on it.
 func (g grantedServer) refusedPurge(t *testing.T, collector *interestMarkerCollector) refusedPass {
 	t.Helper()
 	// reports carries the error the handler reported, or nil once the pass returned first, which
@@ -1005,8 +1010,8 @@ func (g grantedServer) refusedPurge(t *testing.T, collector *interestMarkerColle
 }
 
 // grantedServer is a tracing NATS server with one nkey user, the connection a test's registry and
-// passes share, and the interest bucket on that server, with the server's URL and the user's seed
-// for a connection of a pass's own (refusedPurge).
+// passes share, a bus client's, and the interest bucket on that server, with the server's URL and
+// the user's seed for a connection of a pass's own (refusedPurge).
 type grantedServer struct {
 	srv      *testnats.Server
 	url      string
@@ -1025,7 +1030,9 @@ type grantedServer struct {
 // startGrantedServer starts a tracing NATS server whose one nkey user may publish to everything
 // except deny, opens a registry on it as the listener does (one connection, its own JetStream
 // context), with options (openRegistry), and seeds the interest bucket with markers behind live
-// keys.
+// keys. The connection is a bus client's (bustest.HeldClient) connected as the user, whose seed it
+// is handed alone (bus.WithEnvironment, testnats.SeedOnly), so the deadlines the bus arms for the
+// registry's bucket calls run on that client's clock, held to the test's give-up.
 func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) grantedServer {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -1039,10 +1046,15 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 	srv, uri := testnats.StartConfig(t, config, []string{"-DV", "-js"}, false)
 	// StartConfig returned once the server refused a credential-less client with its own
 	// authorization violation, so it is up, speaking the client protocol and enforcing this user.
-	// The handler hands conn's permissions violations to the case without ever blocking nats.go's
-	// callback goroutine: one past what the channel holds is dropped, and no case causes more.
+	conn := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
+	// The handler hands conn's permissions violations to the case, after the client's own handler
+	// (which records a refused publish) has had each, without ever blocking nats.go's callback
+	// goroutine: one past what the channel holds is dropped, and no case causes more. It is set as
+	// soon as the client has connected, before the bucket is seeded or the registry opened.
 	violations := make(chan error, 1)
-	conn, err := testnats.AwaitConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+	report := conn.ErrorHandler()
+	conn.SetErrorHandler(func(nc *natsgo.Conn, sub *natsgo.Subscription, err error) {
+		report(nc, sub, err)
 		if !errors.Is(err, natsgo.ErrPermissionViolation) {
 			return
 		}
@@ -1050,11 +1062,7 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 		case violations <- err:
 		default:
 		}
-	}))
-	if err != nil {
-		t.Fatalf("connect to the granted NATS: %v", err)
-	}
-	t.Cleanup(conn.Close)
+	})
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
