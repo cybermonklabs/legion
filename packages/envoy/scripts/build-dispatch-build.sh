@@ -7,11 +7,10 @@
 # Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
 # builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
 # `-X main.buildCommit`; a commit whose tree holds the testhooks build tag is built with
-# `-tags testhooks` too, as dispatchd-test, the build every launcher of the test hooks starts. The
-# rule, which every launcher that may build an older commit applies: a tree holds the tag when its
-# packages/envoy/cmd/dispatch holds a .go file whose //go:build line names testhooks. A tree from
-# before the tag is built with no tag; it mounts its hooks only with the switch every launcher still
-# sets for such a build.
+# `-tags testhooks` too, as dispatchd-test, the build every launcher of the test hooks starts. This
+# script decides it by the rule: a tree holds the tag when its packages/envoy/cmd/dispatch holds a
+# .go file whose //go:build line names testhooks. A tree from before the tag is built here with no
+# tag; it mounts its hooks only with the switch every launcher still sets for such a build.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.

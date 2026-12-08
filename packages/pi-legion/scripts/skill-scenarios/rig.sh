@@ -1573,14 +1573,21 @@ listener_answers() {
 # Build before the readiness wait: a cold Go build is not a running server, and can take longer
 # than a short scenario's service bound. The build is dispatchd-test (-tags testhooks), which takes
 # the DISPATCH_TEST_* settings run-server.sh passes and the production build refuses at startup.
-# run-server.sh executes this label's completed build.
+# It is written under $work, at a path of its own for each checkout, and never inside the label's
+# tree: an older label's packages/envoy/.gitignore ignores only /dispatch-e2e, so a binary of
+# another name there is an untracked file, which tree_key (label-texts.sh) counts in the label's
+# key, and the key would then no longer name the binaries already built for the label. The build
+# lock stays in the checkout, where every label's .gitignore ignores it. run-server.sh executes
+# this completed build.
 start_dispatch() {
-  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log
+  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log server
+  server=$work/dispatch-server/$(printf '%s' "$checkout" | sha256sum | cut -c1-16)/dispatchd-test
   : >"$log"
-  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch) >>"$log" 2>&1 ||
+  mkdir -p -- "${server%/*}" || fail "could not make ${server%/*} for Dispatch's build"
+  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -tags testhooks -o "$server" ./cmd/dispatch) >>"$log" 2>&1 ||
     fail "Dispatch's build failed; see $log"
   DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
-    DISPATCH_E2E_SERVER_BIN="$checkout/packages/envoy/dispatchd-test" \
+    DISPATCH_E2E_SERVER_BIN=$server \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
