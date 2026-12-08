@@ -50,14 +50,14 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work
 
-When an issue must wait on a sibling, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
-A blocker's close is its Dispatch issue reaching `done`, which comes after its merge, its deploy and its production check.
+When an issue must wait on a sibling's code in the same repository, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
+A blocker's close is its Dispatch issue reaching `done`, after merge and closing checks, including the production check where configured.
 That link fits code waits, never a wait on the blocker's deploy alone.
 Legion starts the issue once its blockers close.
 
-A code wait takes a `blocked_by` link to the sibling.
-Where the deployment's instructions allow it, a branch stacked on the sibling's unmerged branch takes the place of that link.
+Where the deployment instructions allow it, a branch stacked on the sibling's unmerged branch takes the place of that link.
 Such a branch waits on the sibling's merge, never on its deploy.
+For cross-repository code, follow "Across repositories" above.
 
 A wait that only another change's deploy needs, where the deploy workflows of one deployment apply both changes, takes no `blocked_by` link and holds no start, merge or acceptance.
 The dependent's work starts at once and merges when its own work is done.
