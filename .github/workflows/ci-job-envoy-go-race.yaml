@@ -378,7 +378,7 @@ jobs:
   # runner's four CPUs, and then forced_order_v2_10_29_test alone, which its `exclusive` tag asks
   # (packages/envoy/scripts/BUILD.bazel says why): the step ends 30 minutes past its own start and
   # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
-  # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
+  # hold.
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
