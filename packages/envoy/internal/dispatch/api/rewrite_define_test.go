@@ -1350,7 +1350,13 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	}, "agent-token"); reply.Code != http.StatusAccepted {
 		t.Fatalf("the writer's answer: %d %s, want 202", reply.Code, reply.Body.String())
 	}
+	// Each Define's own send succeeded against the rig's listener and settled its mark, after
+	// which a failure records nothing. Each side question is marked owed again, as a send whose
+	// receipt never came leaves it, so the failure recorded below is that send's: the unanswered
+	// one's clears its question, and the answered one's, owed as an answer the release before
+	// this one took leaves it, keeps its question for the answer.
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
+		rig.oweSideQuestion(id)
 		if err := rig.served.recordSideQuestionNotSent(id); err != nil {
 			t.Fatalf("record definition %s's side question as not sent: %v", id, err)
 		}

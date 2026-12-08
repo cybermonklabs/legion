@@ -51,9 +51,12 @@ import (
 // request may still be sending it: one send, under the definition's key (sideQuestionFrame), so
 // the listener drops a frame that did land. It takes no claim: where the request's send, or the
 // settle after it, has not ended when the sweep reads the row, both send under that key, and the
-// listener drops the second. A side question whose wait ended unsent is one nothing can send,
-// since no answer to it would be taken, and the sweep settles it by clearing it, so its definition
-// reads none rather than unanswered (settleLapsedSideQuestions).
+// listener drops the second. Whichever of the two ends first, a send that succeeded keeps the side
+// question with the writer and the question it sent, and the other's failure clears it only while
+// no success and no answer has settled it (settleSideQuestion, recordSideQuestionNotSent). A side
+// question whose wait ended still owed is one nothing can send, since no answer to it would be
+// taken, and the sweep settles it by clearing it, so its definition reads none rather than
+// unanswered (settleLapsedSideQuestions).
 //
 // An owed attempt nothing can send is settled instead of sent: a comment mention attempt whose
 // comment no longer holds its mention, and one whose document is no longer a project's, which the
@@ -499,7 +502,8 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 // rather than waiting and then unanswered. Each round is one statement that settles a batch
 // (sweepBatchSize), oldest first, and the rounds go on while one settles a full batch. A row a
 // pass leaves, one whose wait ends after its last round, is the next pass's, and no send takes it
-// meanwhile: the send read (owedDeliveries) takes only a side question whose wait is open.
+// meanwhile: the send read (owedDeliveries) takes only a side question whose wait is open, and
+// its send reads the wait again when its turn comes (resumeSideQuestion).
 func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 	var total int64
 	for {
