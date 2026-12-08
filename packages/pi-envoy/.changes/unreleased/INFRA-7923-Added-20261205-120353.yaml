@@ -24,9 +24,15 @@ body: |-
     Answers reducer version 2 invalidates incompatible earlier stored states.
     The agent stream
     and shown pictures restore from live context without reading pre-cut bodies, a compaction
-    that keeps no entry (an empty `firstKeptEntryId`) included. Older hosts use
-    the same reducers over full history. Plugin bundles keep the host's history-fence constructor
-    external, and no plugin custom entry is copied into a reducer-enabled resume record.
+    that keeps no entry (an empty `firstKeptEntryId`) included. Live-context reducer version 2
+    also keeps the latest `/clear` and live-view navigation marker before the cut, so a resumed
+    session names the conversation its whole branch names, and a `/clear` or navigation after the
+    cut rebuilds the stream without older entries. A viewer's first watch of a ring restored behind
+    the cut, a rebuild of a watched ring, and a page of older turns load them before reading them,
+    and a refresh or a viewer's answer that waited acts only while its session is still open.
+    Older hosts use the same reducers over full history. Plugin bundles keep the host's
+    history-fence constructor external, and no plugin custom entry is copied into a
+    reducer-enabled resume record.
 time: 2026-12-05T12:03:53Z
 custom:
     Issue: INFRA-7923

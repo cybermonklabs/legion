@@ -22822,6 +22822,168 @@ console.log(JSON.stringify(args));
       expect(reads).toEqual([]);
     });
 
+    // Oh My Pi moves its one session manager to another session before it tells extensions, and
+    // it can do so while a compaction's picture read waits for the session's older entries. The
+    // read again after that load, and the change of the shown set, are the compacted session's
+    // alone: the session the host moved to is not read for it, and neither session's shown set
+    // takes the other's pictures. A compaction of the session the host is on, once its own load
+    // settles, still makes its shown set its new live context's. One whose read ran for its
+    // session, where the host moves before the handler acts on it, changes no shown set.
+    test("a compaction whose picture read waits while the host moves leaves each session its own shown pictures", async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?pictures-compaction-moved"
+      );
+      const address = (slug: string) => `dispatch://LEGION-1/artifact/compaction-moved-${slug}@v1`;
+      // One of the host's sessions, resumed from its newest compaction: a person's turn that
+      // shows its picture, whose body reads are counted. Once the host compacts it again
+      // (`compact`), its live read needs the entries before the loaded cut, and fences until the
+      // load the test holds is released. `moveAfterLoadedRead` has the host move at once after the
+      // session's next read once that load settles, before the reader goes on.
+      const opened = (id: string, slug: string) => {
+        const counts = { bodies: 0, loads: 0, reads: 0 };
+        const load = Promise.withResolvers<void>();
+        let loaded = false;
+        let compacted = false;
+        let afterLoadedRead: (() => void) | undefined;
+        const { role, content } = pictureTurn(address(slug));
+        const entries = [
+          {
+            id: `${slug}-turn`,
+            type: "message",
+            message: {
+              role,
+              get content() {
+                counts.bodies += 1;
+                return content;
+              },
+            },
+          },
+        ];
+        return {
+          counts,
+          id,
+          compact: () => {
+            compacted = true;
+          },
+          moveAfterLoadedRead: (move: () => void) => {
+            afterLoadedRead = move;
+          },
+          release: () => load.resolve(),
+          manager: {
+            getBranch: () => entries,
+            getEntries: () => entries,
+            isHistoryLoaded: () => loaded,
+            loadHistory: async () => {
+              counts.loads += 1;
+              await load.promise;
+              loaded = true;
+            },
+            readReducer<State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer {
+              counts.reads += 1;
+              if (compacted && !loaded) {
+                throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
+              }
+              if (loaded && afterLoadedRead !== undefined) {
+                queueMicrotask(afterLoadedRead);
+                afterLoadedRead = undefined;
+              }
+              return fullAnswer(reducer, entries, entries, Date.now(), query);
+            },
+          },
+        };
+      };
+      const compacting = opened("ses_pictures_compacting", "compacting");
+      const movedTo = opened("ses_pictures_moved_to", "moved-to");
+      const elsewhere = opened("ses_pictures_elsewhere", "elsewhere");
+      // The host's one session manager, on the compacting session until the host moves it.
+      let open = compacting;
+      const base = sessionContext(compacting.id);
+      const manager = {
+        ...base.sessionManager,
+        getSessionId: () => open.id,
+        getBranch: () => open.manager.getBranch(),
+        getEntries: () => open.manager.getEntries(),
+        isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+        loadHistory: () => open.manager.loadHistory(),
+        readReducer: <State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer => open.manager.readReducer(reducer, query),
+      };
+      const context: SessionContext = { ...base, sessionManager: manager };
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      try {
+        expect([...shownPictures(compacting.id)]).toEqual([address("compacting")]);
+
+        // The host compacts the session, and the compaction's picture read waits for its older
+        // entries. The host moves its manager to the other session, and that load then settles
+        // before the event that names the move.
+        compacting.compact();
+        const stale = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the compaction's load", () => compacting.counts.loads === 1);
+        open = movedTo;
+        compacting.release();
+        await settled("the compaction the host moved away from", Promise.resolve(stale));
+        expect([...shownPictures(compacting.id)]).toEqual([address("compacting")]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        expect(movedTo.counts).toEqual({ bodies: 0, loads: 0, reads: 0 });
+
+        // The event takes the other session up: its shown set is its own live context's, and the
+        // session the host left forgets what it was shown.
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+        expect(shownPictures(compacting.id).size).toBe(0);
+
+        shownPictures(movedTo.id).add(address("cut-off"));
+        movedTo.compact();
+        const own = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the open session's compaction load", () => movedTo.counts.loads === 1);
+        movedTo.release();
+        await settled("the open session's compaction", Promise.resolve(own));
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+
+        // The host moves on to a third session, and that session compacts. Its picture read runs
+        // for it once its load settles, and the host moves back before the handler acts on what
+        // the read found: neither the session the read was for nor the one the host is on changes
+        // its shown set.
+        open = elsewhere;
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(elsewhere.id)]).toEqual([address("elsewhere")]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        shownPictures(elsewhere.id).add(address("elsewhere-cut-off"));
+        elsewhere.compact();
+        elsewhere.moveAfterLoadedRead(() => {
+          open = movedTo;
+        });
+        const left = fixture.handlers.get("session_compact")?.({}, context);
+        await until("the third session's compaction load", () => elsewhere.counts.loads === 1);
+        const readsBefore = { elsewhere: elsewhere.counts.reads, movedTo: movedTo.counts.reads };
+        elsewhere.release();
+        await settled("the compaction the host left after its read", Promise.resolve(left));
+        expect(context.sessionManager.getSessionId()).toBe(movedTo.id);
+        expect(elsewhere.counts.reads).toBeGreaterThan(readsBefore.elsewhere);
+        expect(movedTo.counts.reads).toBe(readsBefore.movedTo);
+        expect([...shownPictures(elsewhere.id)]).toEqual([
+          address("elsewhere"),
+          address("elsewhere-cut-off"),
+        ]);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+      } finally {
+        compacting.release();
+        movedTo.release();
+        elsewhere.release();
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    });
+
     test("a session that shuts down forgets the pictures it was shown", async () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})

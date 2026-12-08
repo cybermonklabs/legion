@@ -55,7 +55,12 @@ import {
   ROLE_RECORD,
   transcriptRoleRecord,
 } from "./session-records";
-import { liveContextReducer, transcriptMessages } from "./transcript-messages";
+import {
+  AGENT_STREAM_BRANCH_ENTRY,
+  liveContextReducer,
+  transcriptBranchView,
+  transcriptMessages,
+} from "./transcript-messages";
 
 class Fence extends Error {}
 const fence = (operation: string) => new Fence(operation);
@@ -456,9 +461,51 @@ test("live context reads no pre-cut body and gives the same stream and picture c
   expect(
     resumedAcross(liveContextReducer(fence), entries, entries, undefined, ["m1"], RESUME)
   ).toEqual({
-    messages: transcriptMessages(liveContext(entries)),
+    messages: [...transcriptMessages(liveContext(entries))],
     pictures: transcriptPictures(liveContext(entries)),
+    branch: transcriptBranchView(entries),
   });
+});
+
+// A reader of the stream's branch alone (a refresh's branch decision, a page's check) reads no
+// message body, in the live context or before its cut. The pictures read each live body once,
+// when they are first read, and no body before the cut.
+test("live context reads a live body only for its pictures, once, and no pre-cut body", () => {
+  const bodies: string[] = [];
+  const said = (name: string, role: string, timestamp: number) => ({
+    type: "message",
+    message: {
+      role,
+      timestamp,
+      get content() {
+        bodies.push(name);
+        return `${name} ${timestamp}`;
+      },
+    },
+  });
+  const entries = history([
+    said("old", "user", 0),
+    said("kept", "user", 1),
+    { type: "compaction", firstKeptEntryId: "m1", summary: "summary" },
+    said("tail", "assistant", 2),
+  ]);
+  const reducer = liveContextReducer(fence);
+  for (const read of [
+    () => resumedAcross(reducer, entries, entries, undefined, ["m1"], RESUME),
+    () => fullAnswer(reducer, entries, entries, RESUME, undefined),
+  ]) {
+    bodies.length = 0;
+    const answer = read();
+    expect(answer.branch.leaf).toBe("m3");
+    expect(answer.branch.messages).toHaveLength(2);
+    expect(answer.messages).toHaveLength(2);
+    expect(bodies).toEqual([]);
+    const { pictures } = answer;
+    expect(bodies).toEqual(["kept", "tail"]);
+    expect(answer.pictures).toBe(pictures);
+    expect(bodies).toEqual(["kept", "tail"]);
+    expect(pictures).toEqual(transcriptPictures(liveContext(entries)));
+  }
 });
 
 // The host writes an empty `firstKeptEntryId` for a compaction that keeps no entry (a killed
@@ -481,14 +528,79 @@ test("a compaction keeping no entry reads from itself; one keeping a pre-cut ent
   }
   expect(resumedAcross(liveContextReducer(fence), empty, empty, undefined, ["m2"], RESUME)).toEqual(
     {
-      messages: transcriptMessages(liveContext(empty)),
+      messages: [...transcriptMessages(liveContext(empty))],
       pictures: transcriptPictures(liveContext(empty)),
+      branch: transcriptBranchView(empty),
     }
   );
   const retained = rows("m1");
   expect(() =>
     resumedAcross(liveContextReducer(fence), retained, retained, undefined, ["m2"], RESUME)
   ).toThrow(Fence);
+});
+
+// The stream names its conversation from the navigation marker after the branch's latest
+// `/clear`, else from that `/clear`, and pages only behind a cut that hides a message after it.
+// A record keeps those of the entries before its cut as metadata, never their bodies.
+test("live context keeps the stream branch's latest reset and marker across cuts", () => {
+  const said = (role: string, timestamp: number) => ({
+    type: "message",
+    message: { role, timestamp, content: `${role} ${timestamp}` },
+  });
+  const rows = [
+    said("user", 0),
+    custom(AGENT_STREAM_BRANCH_ENTRY, { id: "before-reset" }),
+    { type: "reset_boundary" },
+    said("user", 3),
+    custom(AGENT_STREAM_BRANCH_ENTRY, { id: "after-reset" }),
+    said("assistant", 5),
+    { type: "compaction", firstKeptEntryId: "m5", summary: "first" },
+    said("assistant", 7),
+    { type: "compaction", firstKeptEntryId: "m7", summary: "second" },
+    said("assistant", 9),
+  ];
+  // Every message before the second cut throws when its body is read.
+  const cutAway = (entries: HostEntry[]): HostEntry[] => {
+    for (const entry of entries.slice(0, 7)) {
+      if (entry.type !== "message") continue;
+      Object.defineProperty(entry, "message", {
+        get() {
+          throw new Error("pre-cut body read");
+        },
+      });
+    }
+    return entries;
+  };
+  const reducer = liveContextReducer(fence);
+  const entries = cutAway(history(rows));
+  const across = resumedAcross(reducer, entries, entries, undefined, ["m5", "m7"], RESUME);
+  expect(across.branch).toEqual(transcriptBranchView(entries));
+  expect(across.branch).toMatchObject({
+    branchId: "branch:after-reset",
+    hasEarlier: true,
+    historyStart: 3,
+    leaf: "m9",
+    resetId: "reset:m2",
+  });
+  expect(across.branch.messages).toEqual([
+    { role: "assistant", timestamp: 7, content: "assistant 7" },
+    { role: "assistant", timestamp: 9, content: "assistant 9" },
+  ]);
+
+  // A `/clear` in the loaded tail starts the view over: the marker before it names nothing.
+  const cleared = cutAway(history([...rows, { type: "reset_boundary" }, said("user", 11)]));
+  const restarted = resumedAcross(reducer, cleared, cleared, undefined, ["m5", "m7"], RESUME);
+  expect(restarted.branch).toEqual(transcriptBranchView(cleared));
+  expect(restarted.branch).toMatchObject({
+    branchId: undefined,
+    hasEarlier: false,
+    historyStart: 11,
+    leaf: "m11",
+    resetId: "reset:m10",
+  });
+
+  // A state an earlier version stored carries no branch metadata: the host refuses it.
+  expect(reducer.validate({ entries: [], bounded: true })).toBe(false);
 });
 
 test("generated mixed histories preserve every reader answer or fence before returning one", () => {
@@ -675,8 +787,9 @@ test("generated mixed histories preserve every reader answer or fence before ret
     expect(arm === true ? "block" : "warn").toBe(checkMode(undefined, entries));
     compare(EXPERIMENT_ARM, undefined, arm);
     compare(liveContextReducer(fence), undefined, {
-      messages: transcriptMessages(liveContext(branch)),
+      messages: [...transcriptMessages(liveContext(branch))],
       pictures: transcriptPictures(liveContext(branch)),
+      branch: transcriptBranchView(branch),
     });
   }
   expect(checked.size).toBe(13);

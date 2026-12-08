@@ -388,6 +388,15 @@ Reducer version 2 invalidates older answers states that did not retain Stop stat
 Failed-call ids that no retained result names are represented by a dropped-key filter, so a later result cannot make an old failed call count as a successful step.
 Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
 The stream and picture readers use the live context without reading pre-cut message bodies.
+A read of the stream's branch alone reads no message body.
+The pictures read the live bodies only when a reader asks for them, inside that reader's history read.
+The live-context reducer, version 2, also keeps metadata of the entries before the cut.
+It keeps their count, the latest `/clear`'s place and id, the live view's navigation marker after it, and whether a message follows that `/clear`.
+So a resumed session names the same conversation as a read of its whole branch, and it observes the same `/clear` and navigation moves.
+A viewer's first watch of a ring restored behind the cut, a rebuild of a ring a viewer watches, and a page of older turns wait for the session's older entries before they read them.
+A branch refresh or a viewer's answer that waits for them acts only while its session is still the one the host has open.
+The stream's own restore at the session's start reads none of those entries.
+The start still loads them first where another reducer's declared bound cannot answer its read, such as a live turn's tag first handled more than 72 hours before the resume record.
 The host package remains external to the bundle so the fence has one constructor.
 Older hosts run the same reducers over full history and keep their existing carry behavior.
 

@@ -80,6 +80,10 @@ export interface SessionContext {
      * every walk of the branch to its root does, until the older entries are loaded.
      */
     readonly getBranch?: () => readonly unknown[];
+    /** The active branch's leaf, or null when the branch is empty. */
+    readonly getLeafId?: () => string | null;
+    /** One transcript entry by id, without building the active branch. */
+    readonly getEntry?: (id: string) => unknown;
     /**
      * Every entry the session holds, on every branch of its tree, in the order they were written
      * (the header excluded; `ReadonlySessionManager.getEntries`). An entry `pi.appendEntry` wrote

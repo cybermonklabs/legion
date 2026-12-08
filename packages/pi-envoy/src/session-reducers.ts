@@ -24,7 +24,7 @@ import {
   ROLE_RECORD,
 } from "./session-records";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
-import { liveContextReducer } from "./transcript-messages";
+import { AGENT_STREAM_BRANCH_ENTRY, liveContextReducer } from "./transcript-messages";
 
 /** Custom types read by the delivery and conversation reducers. AskGate's declarations are
  *  composed with these by the extension entry. */
@@ -42,6 +42,7 @@ export const ENVOY_UNCARRIED = [
   CONSUMER_STATE_ENTRY,
   ANSWERS_SENT_ENTRY,
   STOP_WITHDRAWN_ENTRY,
+  AGENT_STREAM_BRANCH_ENTRY,
 ] as const;
 
 /** The delivery and conversation reducers, using the caller's canonical history-fence error. */
