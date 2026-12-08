@@ -71,6 +71,8 @@
 - For a Bazel leg, the reader takes each `testResult` event of a `bun_test` target from `bep.json`, and the `test.xml` that result names, which the action keeps under the artifact's `testlogs/`.
   A `bun_test` target is one named `bun_test` or `bun_test_<lane>`, the names `defs.bzl` gives that macro's targets: the build events give every target of the Bun macros the kind `sh_test rule`, and hold none of the runner's arguments.
   A target of such a name is no `bun_test` target, and the reader leaves it out, when its package's `BUILD.bazel` gives that name, as a literal string, to a call of another function and to no `bun_test` call, as `.github/scripts/BUILD.bazel` gives `bun_test_reports_test` to a `harness_test`.
+  Before looking for a BUILD file, the reader accepts only the empty root package or a canonical relative POSIX package: no leading slash, empty component, `.` or `..` component, backslash or NUL.
+  A target with an invalid package label stays `unknown`, both during selective extraction and when reading an offline store; a BUILD file cannot hide it as a non-Bun target.
   The reader reads that report with `.github/scripts/bun_test_record.py`'s `read_report`, as it reads a wrapper's, so a nested test keeps its describe blocks in its name.
   A test's file is from the directory bun ran in: the `directory` of the target's `bun_test` call in its package's `BUILD.bazel`, else the package.
   The reader reads that call from the checkout it runs in, or from the one `--root DIR` names, so read a run from a checkout whose `BUILD.bazel` files hold the run's `bun_test` calls.

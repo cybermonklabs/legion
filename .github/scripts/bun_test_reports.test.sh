@@ -1363,6 +1363,89 @@ read_bazel "$work/s-bazel-harness-alone"
 check "alone, configured and listed in targets.txt with no result: exits 0, printing nothing" \
   "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
 
+echo "case: malformed package labels stay UNKNOWN before any BUILD lookup"
+# Each malformed path resolves to a real BUILD that assigns bun_test to another macro. Without
+# package validation that lookup silently hides the target, rather than finding a missing file.
+mkdir -p "$ws/label-paths/child"
+for sentinel in "$work/package-parent" "$work/package-absolute" "$ws/label-paths/internal" \
+  "$ws/label-paths/dot" "$ws/label-paths/empty"; do
+  mkdir -p "$sentinel"
+  printf 'harness_test(name = "bun_test")\n' > "$sentinel/BUILD.bazel"
+done
+relabel_bazel() { # Keep the real Bun XML and its output URI; change only the fixture's label.
+  "$python" - "$1/bazel-bep-bz-bz-1" "$2" <<'EOF'
+import json, sys
+from pathlib import Path
+leg, label = Path(sys.argv[1]), sys.argv[2]
+events = [json.loads(line) for line in (leg / "bep.json").read_text().splitlines()]
+for event in events:
+    ident = event["id"]
+    if "pattern" in ident:
+        ident["pattern"]["pattern"] = [label]
+        for child in event.get("children", []):
+            child["targetConfigured"]["label"] = label
+    for kind in ("targetConfigured", "testResult"):
+        if kind in ident:
+            ident[kind]["label"] = label
+(leg / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+(leg / "targets.txt").write_text(label + "\n")
+EOF
+}
+read_package_label() { # One malformed label, in BEP alone or targets.txt alone.
+  local package=$2 input=$3 dir="$work/s-package-$1-$3"
+  local label="//$package:bun_test"
+  bazel_store "$dir" //scripts/bz:bun_test=PASSED
+  if [ "$input" = bep ]; then
+    relabel_bazel "$dir" "$label"
+    : > "$dir/bazel-bep-bz-bz-1/targets.txt"
+  else
+    printf '%s\n' "$label" >> "$dir/bazel-bep-bz-bz-1/targets.txt"
+  fi
+  read_bazel "$dir"
+}
+read_package_label parent ../package-parent bep
+check "invalid parent package in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label parent ../package-parent targets
+check "invalid parent package in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label absolute "$work/package-absolute" bep
+check "absolute package in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label absolute "$work/package-absolute" targets
+check "absolute package in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label internal label-paths/child/../internal bep
+check "internal parent component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label internal label-paths/child/../internal targets
+check "internal parent component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label dot label-paths/./dot bep
+check "dot package component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label dot label-paths/./dot targets
+check "dot package component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label empty label-paths//empty bep
+check "empty package component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label empty label-paths//empty targets
+check "empty package component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+
+echo "case: valid root and ordinary package labels still read real Bun reports"
+printf 'bun_test(name = "bun_test")\n' > "$ws/BUILD.bazel"
+bazel_store "$work/s-package-root" //scripts/bz:bun_test=PASSED
+relabel_bazel "$work/s-package-root" //:bun_test
+read_bazel "$work/s-package-root" --require-file scripts/bz/c.test.ts
+check "root Bun package still reads its report" \
+  "$(is "$status:$(unknowns):$(row 'c passes')" '0:0:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //:bun_test", "status": "pass"}')"
+bazel_store "$work/s-package-ordinary" //packages/bz:bun_test=FAILED
+read_bazel "$work/s-package-ordinary" --require-file packages/bz/src/a.test.ts
+check "ordinary Bun package still reads its report" \
+  "$(is "$status:$(unknowns):$(row 'outer > inner > passes')" '0:0:{"attempt": 1, "file": "packages/bz/src/a.test.ts", "job_id": 301, "line": 4, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "status": "pass"}')"
+
 # A stand-in gh on PATH answers the reader's REST reads of run 7 from files, so the reader's own
 # job listing is held: GH_ANSWERS names a directory with one file per path it answers (`--slurp`
 # wraps the one page in a list, as gh does), and a path it holds no file for fails as GitHub's

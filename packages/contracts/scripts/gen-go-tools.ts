@@ -1,4 +1,4 @@
-import { dispatchToolSpecs } from "../src/dispatch-tools";
+import { type DispatchToolSpec, dispatchToolSpecs } from "../src/dispatch-tools";
 import type { SchemaApi, SchemaNode } from "../src/tool-schema";
 
 // The slice of a schema the Go side needs to check a proposed call: what each argument holds,
@@ -56,11 +56,30 @@ function recordedFields(shape: Record<string, RecordedNode>): [string, RecordedF
 // `refineObject` records the object alone: a cross-field rule is the tool's and the route
 // handler's to enforce, and the catalogue's check is of the arguments an action names, not of
 // how they agree.
+// `literal` keeps exact string membership as an enum, numbers and booleans as their kinds, and
+// mixed primitive kinds as any; exact membership beyond that is the argument parser's to enforce.
+// Null is recorded separately. An empty nullable enum represents null alone: Go checks
+// nullability before enum membership, rejecting every non-null value.
 const recordingApi: SchemaApi<RecordedNode> = {
   string: (opts = {}) => recordedNode({ kind: "string", min: opts.min, max: opts.max }),
   number: (opts = {}) => recordedNode({ kind: "number", min: opts.min, max: opts.max }),
   boolean: () => recordedNode({ kind: "boolean" }),
   enum: (values) => recordedNode({ kind: "enum", values }),
+  literal: (values) => {
+    const nonNull = values.filter((value) => value !== null);
+    const nullable = nonNull.length !== values.length;
+    let node: RecordedNode;
+    if (nonNull.every((value) => typeof value === "string")) {
+      node = recordedNode({ kind: "enum", values: nonNull });
+    } else if (nonNull.every((value) => typeof value === "number")) {
+      node = recordedNode({ kind: "number" });
+    } else if (nonNull.every((value) => typeof value === "boolean")) {
+      node = recordedNode({ kind: "boolean" });
+    } else {
+      node = recordedNode({ kind: "any" });
+    }
+    return nullable ? node.nullable() : node;
+  },
   array: (item, opts = {}) =>
     recordedNode({ kind: "array", item: item.field, min: opts.min, max: opts.max }),
   unknown: () => recordedNode({ kind: "any" }),
@@ -107,8 +126,8 @@ function renderToolField(name: string, field: RecordedField): string {
 // own arguments and a call those arguments accept. Which of them the catalogue holds is the
 // server's to decide from its own route table, so nothing here says which tool writes: this is
 // what the TypeScript knows and the Go cannot read.
-export function renderDispatchTools() {
-  const tools = dispatchToolSpecs
+export function renderDispatchTools(specs: readonly DispatchToolSpec[] = dispatchToolSpecs) {
+  const tools = specs
     .map((spec) => {
       const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
         .map(([name, field]) => `${renderToolField(name, field)},`)

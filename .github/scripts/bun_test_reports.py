@@ -67,8 +67,9 @@ These are every such line:
       hold, or its test.xml breaks clause 2 (`clause 2: …`); one line for each failed entry of
       clause 4; Bazel's status for it is neither PASSED nor FLAKY and its report shows no failure
       that explains it; a `bazel test` holds no result for it, though the leg's targets.txt or
-      bep.json names it; or its BUILD file under --root does not say which directory bun ran it
-      in.
+      bep.json names it; its label's package is neither the root nor a canonical relative POSIX
+      package, which the reader checks before it looks for any BUILD file; or its BUILD file under
+      --root does not say which directory bun ran it in.
   {"job_id", "job", "attempt", "report": null, "unknown"}, for a job's whole record:
     - the job ended cancelled or timed out (beside the runs it has): its steps after the cancel
       did not run;
@@ -386,8 +387,12 @@ def literal(node):
 def bun_calls(root: Path, package: str):
     """(name, directory) of each bun_test call of the package's BUILD file under `root`, each a
     literal string, None for a directory the call does not give, or UNREAD, and the literal names
-    the file gives its calls of other functions (a harness_test's); or the reason the file cannot
-    be read."""
+    the file gives its calls of other functions (a harness_test's); or the reason the package is
+    invalid (neither the root nor a canonical relative POSIX package, which it checks before it
+    looks for a BUILD file) or its BUILD file cannot be read."""
+    if package and ("\\" in package or "\0" in package
+                    or any(part in ("", ".", "..") for part in package.split("/"))):
+        return None, None, f"the package {package!r} is not a canonical relative POSIX package"
     build = next((root / package / file for file in ("BUILD.bazel", "BUILD") if (root / package / file).is_file()),
                  None)
     if build is None:
@@ -412,9 +417,9 @@ def bun_calls(root: Path, package: str):
 def other_target(root: Path, package: str, name: str) -> bool:
     """Whether the package's BUILD file under `root` gives `name`, a literal string, to a call of a
     function other than bun_test and to no bun_test call: such a target is named as defs.bzl names
-    a bun_test's and is none (//.github/scripts:bun_test_reports_test is a harness_test). A file
-    that cannot be read, or gives the name to no call, says no, so bun_directory names the target
-    unknown rather than leave a bun_test out."""
+    a bun_test's and is none (//.github/scripts:bun_test_reports_test is a harness_test). An
+    invalid package, a file that cannot be read, or one that gives the name to no call says no, so
+    bun_directory names the target unknown rather than leave a bun_test out."""
     calls, others, why = bun_calls(root, package)
     return why is None and name in others and all(called != name for called, _ in calls)
 

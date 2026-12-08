@@ -756,7 +756,10 @@ async function startDaemonController(
   // Random, as the daemon's boot token is (see the capability above).
   await writeFile(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
 
-  const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
+  const responses = new Map<
+    string,
+    ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>
+  >();
   const closed: { error?: unknown } = {};
   const rpc = spawnRpc(
     binary,

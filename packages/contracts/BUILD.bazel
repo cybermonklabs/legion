@@ -37,7 +37,7 @@ bun_test(
 )
 
 # Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
-# tsc over src/, whose tests import @legion/test-fixtures).
+# tsc over src/ (whose tests import @legion/test-fixtures), gen-go.ts and gen-go.test.ts).
 bun_script_test(
     name = "typecheck",
     data = glob(
