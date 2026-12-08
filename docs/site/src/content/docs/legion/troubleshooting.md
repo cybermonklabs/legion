@@ -2799,13 +2799,72 @@ tells nothing: that completion decides the issue.
   a rollout. The limit is one acknowledgement window for each of a review's three bounded reads
   and one more for the fact's transaction and its wait on the apply lock, never below ten
   minutes, so `worker_rpc_timeout_seconds` is the key that changes it.
+- **`intake: fact stage timing`** is a temporary, bounded diagnostic of the three live intake
+  consumers, including facts that finish inside their acknowledgement window.
+  Each consumer gets its first 1,000 decoded fact handlings during the first ten minutes of intake.
+  Separate allowances prevent a busy consumer from taking another consumer's sample.
+  There are at most 3,000 fact lines, three start lines and three end lines per daemon intake.
+  Replays, API and supervision facts, undecodable messages, and messages with no fact are not sampled.
+  Sampling changes no consumer filter, transaction, retry or lock rule.
+
+  `intake: stage timing sample started` names each `consumer`, `facts_per_consumer` and `window`.
+  Each fact line names its `consumer`, `subject_class`, concrete `fact` type, `event_key`,
+  `delivered`, and, when metadata parsed, `stream_seq` and `delivery_seq`.
+  `event_key` is the SHA-256 of the event ID after the store's text normalization.
+  The raw ID, subject, payload and error text are not included.
+  Classes are `push`, `pr`, `review`, `checks`, `wake`, or a concrete Dispatch fact type.
+  `outcome` is `applied` (including committed refusals), `duplicate`, `no_transaction`, `waiting`,
+  `retry`, or `commit_unknown`.
+  An unknown commit remains unknown even if the store confirms it later.
+
+  The six durations and `total` measure only the sampled `handleMessage` call.
+  Work before that call is not timed: decoding, and the transaction that notes a repeated delivery.
+  Work after it is not timed either: the acknowledgement, nak or termination,
+  and any write or deletion of the message's failure record.
+  All six duration fields are present, in this order:
+
+  - `prepare`: the call's work before it asks for the pool's turn, including preparation and handler reads.
+  - `turn_wait`: waiting for the in-process fact turn.
+  - `lock_wait`: acquiring a connection, beginning the transaction and taking the advisory lock.
+  - `handler`: the transaction body after the lock, including deduplication, handlers and settlers.
+  - `commit`: the return from that body through the commit and first hook's turn release.
+    On failure it includes rollback or commit-outcome settlement instead.
+  - `after_commit`: the remaining commit hooks and return from the handling.
+
+  `total` is their sum.
+  Text logs show duration strings, and JSON logs show nanoseconds.
+  `last_stage` names the last stage entered.
+  If handling stops early, that stage includes the time until return, and later fields are zero.
+  `commit_observed` says whether the first commit hook ran before the handling returned.
+  For a known commit, the handling returns after all hooks.
+  An unresolved commit line times only the return, not any hooks the outcome watcher runs later.
+  Timestamps stay in memory, and the timing line is written once after the handling returns.
+  No timing log or extra database statement runs under the fact lock.
+
+  The window closes at ten minutes or when intake stops, whichever comes first.
+  Its end lines wait for sampled handlings already in progress to return.
+  `intake: stage timing sample ended` reports `sampled`, `excluded` and `reason` for each consumer.
+  `excluded` counts decoded fact handlings left out by that consumer's count limit during the window.
+  Facts after the window closes are neither timed nor counted.
+  Quiet consumers can therefore end with fewer than 1,000 samples, including none.
+  Read the stage durations rather than treating filtering or a shared lock as a measured cause.
+  The pull request that corrects the measured cause also removes this diagnostic.
+
 - <a id="a-handling-that-outlives-its-window"></a>**`an intake fact outlived its acknowledgement window and was held in progress while it ran`**
   (an info line with `consumer`, `event_id`, `delivered` and `took`). The handling took longer
   than the consumer's acknowledgement window (`worker_rpc_timeout_seconds`), and intake reported
   the delivery in progress for `took`. The fact was applied: this is a fact that is slow, not one
-  that failed, and this is the only line that says how long a fact took. One of them asks nothing
-  of an operator; a `took` creeping towards the handler limit, or many at once, names where to
-  look for the slow read behind them.
+  that failed.
+  One of them asks nothing of an operator.
+  If `took` approaches the handler limit, or many slow facts occur, inspect their stage records when available.
+  When metadata is available, match a slow fact to its stage record by `consumer`, `stream_seq` and `delivery_seq`.
+  The sequence fields are present only when the delivery's metadata parsed.
+  `delivery_seq` distinguishes separate deliveries of the same event.
+  Only a selected handling has an `intake: fact stage timing` record.
+  The sample selects each consumer's first 1,000 decoded fact handlings that start during its first ten minutes.
+  A selected handling can finish after that window.
+  Slow-fact logging continues after sampling stops.
+  A delivery outside the sample has no stage timing record.
 
   The three entries above link here rather than say this again. Four things decide whether a
   second delivery of one event follows.

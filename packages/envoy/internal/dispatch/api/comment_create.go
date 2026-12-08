@@ -1242,7 +1242,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+	// Publishing stores the event's body tree. Store the full body only if the event cut it.
+	if event.Payload.(model.CommentEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+	}
 	// On a context the client's going away does not cancel: a send this sender refuses gives its
 	// attempt's claim back, which must not be left undone because the caller hung up.
 	//
