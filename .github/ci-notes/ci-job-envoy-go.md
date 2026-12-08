@@ -147,6 +147,10 @@ and Postgres:
 No test leaves its leg: a part skips nothing of its package's target, so `model_test`,
 `cicase_test` and `mergewindow_test` still run each of them in `envoy-go/legs`, which subtracts
 the three parts so that each target is in one unit alone.
-The graph selects the fixed-name job when its proof unit is reached.
-Once selected, its proof step uses `whole-unit: 'true'` to run all three declared targets, regardless of the reached subset.
+The graph and existing lane terms still select the outer `envoy-go` caller in `.github/workflows/ci.yaml`.
+Whenever that caller runs, this fixed-name job runs without another test of its unit's presence in `bazel_units`.
+A later component can inherit a check's `ci_check` while its own diff reaches none of this unit's proof targets.
+The named check run must still prove that check at the current head.
+A skipped job or an earlier head's pass is no proof at the current head.
+Its proof step uses `whole-unit: 'true'` to run all three declared targets, regardless of the reached subset.
 The job's setup is the legs' less what none of these tests reads: no test image, no Quint and no connections sampler.
