@@ -2996,7 +2996,7 @@ for shape in 'alternation:{docker/**,.dockerignore}' 'closer:docker/}'; do
   check "  as a brace picomatch expands" "$(contains "$out" "jobs.changes filter worker_image has ${pattern//\*/\\*}, a brace picomatch expands")"
 done
 
-# That a brace is a literal rather than an expansion is workflow_paths.test.sh's rule; these two
+# workflow_paths.py treats a brace as a literal rather than an expansion; these two
 # assert what this checker does with one: it refuses it in a GitHub paths filter by name, and it
 # leaves the sources a .dockerignore brace does not drop owed.
 echo "case: braces in a GitHub path filter are refused, and a .dockerignore reads them literally"

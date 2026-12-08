@@ -134,8 +134,7 @@
 # so an unsnapshotted change cannot read green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
-# CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml, and its tests
-# in ci.yaml's test job.
+# CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml.
 set -euo pipefail
 
 # The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
