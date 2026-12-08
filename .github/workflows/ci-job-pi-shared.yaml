@@ -26,6 +26,7 @@ on:
 
 jobs:
   pi-shared:
+    name: pi-shared-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 11
     env:

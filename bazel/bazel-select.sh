@@ -121,6 +121,14 @@
 #       plain-only tests, bazel/coverage-list.py --from-graph reads the tag sets and race flag
 #       each unit's steps give its targets, and bazel/cache-fill.sh builds each job's units where
 #       they run.
+#       Finite matrices produce one run per concrete runner shape, using ci_router_outputs'
+#       expression evaluator. A bazel-test call's changes and leg select work at runtime, not
+#       its runner/cache/configuration shape. Runtime-selected axes used only there stay in
+#       unresolved_matrix; an unknown runner, cache key or configuration fails the inventory
+#       instead of dropping a cache user.
+#       Each run also reports its concrete matrix and setup_bazel_calls: each call's evaluated
+#       job, raw restore_cache and raw restore_disk_cache flags. The run-level restore_cache
+#       retains the cache fill's existing meaning (any call with restore-cache enabled).
 #
 # BAZEL names the Bazel command (default: bazel). BAZEL_SELECT_DIR, BAZEL_REACHED_DIR and
 # BAZEL_AFFECTED_DIR default to bazel-select, bazel-reached and bazel-affected under
@@ -145,7 +153,9 @@ case "$verb" in
       (.inputs // {}) as $inputs
       | ($inputs["as-pull-request-labels"] // "" | tostring) as $given
       | (if $event != "workflow_dispatch" or ($given | test("^\\s*$")) then null
-         else ($given | try fromjson catch null) as $labels
+         # Collect the parse result before binding it: jq 1.6 otherwise catches downstream
+         # refusal errors here as if fromjson had failed.
+         else ($given | [try fromjson catch null][0]) as $labels
          | if ($labels | type) != "array" or any($labels[]; type != "string") then
              refused("is \($given | tojson), which is no JSON array of label names")
            elif ($inputs["every-job"] | tostring) == "true" then
@@ -198,6 +208,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from itertools import product
 
 import yaml
 
@@ -287,6 +298,113 @@ def job_workflows():
     return found
 
 
+def caller_inputs(path, owner):
+    """Workflow-call inputs on each path from this CI job to the unit's workflow.
+
+    Runtime inputs are absent from the static context, not expression strings masquerading as
+    values. Reading one refuses evaluation; only runner/cache/configuration reads must resolve.
+    """
+    from ci_router_outputs import Evaluator, Refused, interpolate
+
+    if str(path) == str(CI):
+        return [{}]
+    found = []
+
+    def visit(caller, inputs, seen):
+        uses = str(caller.get("uses", ""))
+        if not uses.startswith("./" + WORKFLOWS) or uses[2:] in seen:
+            return
+        destination = uses[2:]
+        document = load(destination)
+        triggers = document.get("on", document.get(True)) or {}
+        specs = ((triggers.get("workflow_call") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
+        passed = {name: (spec or {}).get("default", False if (spec or {}).get("type") == "boolean" else "")
+                  for name, spec in specs.items()}
+        for name, value in (caller.get("with") or {}).items():
+            try:
+                passed[name] = interpolate(value, Evaluator({"inputs": inputs}))
+            except Refused:
+                passed.pop(name, None)
+        if destination == str(path):
+            found.append(passed)
+        else:
+            for child in (document.get("jobs") or {}).values():
+                visit(child or {}, passed, seen | {destination})
+
+    visit(jobs_of_ci()[owner], {}, set())
+    if not found:
+        raise Failed(f"{owner}: no workflow_call path reaches {path}")
+    return found
+
+
+def run_contexts(path, sub, owner):
+    """Finite matrix shapes, keeping irrelevant runtime-selected leg axes symbolic."""
+    from ci_router_outputs import Evaluator, Refused, interpolate
+
+    # Track only the inputs run_of reads. In particular, bazel-test's changes and leg choose
+    # work on this run; they cannot change its runner, cache ownership or build configuration.
+    shape = [sub.get("runs-on", "")]
+    for step in sub.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        uses = str(step.get("uses", ""))
+        if uses.endswith("/actions/setup-bazel"):
+            fields = ("job", "restore-cache", "restore-disk-cache")
+        elif uses.endswith("/actions/bazel-test"):
+            fields = ("job", "unit", "list-only", "command", "flags")
+        else:
+            continue
+        shape.extend((step.get("with") or {}).get(field, "") for field in fields)
+    needed = set(re.findall(r"\bmatrix\.([A-Za-z0-9_-]+)", json.dumps(shape), re.I))
+    for inputs in caller_inputs(path, owner):
+        context = {"inputs": inputs}
+        matrix = (sub.get("strategy") or {}).get("matrix") or {}
+        unresolved = {}
+        try:
+            matrix = interpolate(matrix, Evaluator(context)) if isinstance(matrix, str) else matrix
+        except Refused as error:
+            if needed:
+                raise Failed(f"{path}: cannot resolve a run-shape matrix: {error}") from error
+            unresolved["matrix"] = matrix
+            matrix = {}
+        if not isinstance(matrix, dict):
+            raise Failed(f"{path}: a run-shape matrix is not an object")
+        axes = {}
+        for key, value in matrix.items():
+            try:
+                value = interpolate(value, Evaluator(context)) if isinstance(value, str) else value
+            except Refused as error:
+                if key in needed or (key in ("include", "exclude") and needed):
+                    raise Failed(f"{path}: matrix.{key} affects the run shape but cannot be resolved: {error}") from error
+                unresolved[key] = value
+                continue
+            if not isinstance(value, list):
+                raise Failed(f"{path}: matrix.{key} is not an array")
+            axes[key] = value
+        includes, excludes = axes.pop("include", []), axes.pop("exclude", [])
+        if any(not isinstance(row, dict) for row in includes + excludes):
+            raise Failed(f"{path}: matrix include/exclude entries must be objects")
+        originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
+        # Match concrete matrix values, as cache_matrix_rows does, not expression ==.
+        rows = [(row, dict(row)) for row in originals
+                if not any(all(key in row and row[key] == value for key, value in excluded.items())
+                           for excluded in excludes)]
+        added = []
+        for included in includes:
+            matched = False
+            for original, row in rows:
+                if all(key not in original or original[key] == value for key, value in included.items()):
+                    row.update(included)
+                    matched = True
+            if not matched:
+                added.append(included)
+        variants = [row for _, row in rows] + added
+        if not matrix or (not axes and not includes):
+            variants = [{}]
+        for row in variants:
+            yield {**context, "matrix": row}, unresolved
+
+
 def read_units(runs=None):
     """{job: {unit: {"legs": n, "patterns": [...]}}} from every BAZEL_UNIT the workflows of
     ci.yaml's jobs write (the header says how), each checked: the job it names is a job of ci.yaml that
@@ -324,7 +442,10 @@ def read_units(runs=None):
                     continue
                 units[job][unit] = entry
                 if runs is not None:
-                    runs.setdefault(job, {}).setdefault(unit, []).append(run_of(path, sub_id, sub, unit))
+                    runs.setdefault(job, {}).setdefault(unit, []).extend(
+                        run_of(path, sub_id, sub, unit, job, context, unresolved)
+                        for context, unresolved in run_contexts(path, sub, job)
+                    )
             if runs is not None:
                 # A bazel-test step must run a unit that a BAZEL_UNIT of its own sub-job names:
                 # if the step's if: reads the unit in bazel_units, the step never runs; if it has
@@ -341,24 +462,41 @@ def read_units(runs=None):
     return units
 
 
-def run_of(path, sub_id, sub, unit):
-    """Where a sub-job runs a unit: its runner, whether it sets Bazel up and restores its Actions
-    caches, and each bazel-test step of it whose `unit` is this unit, with that step's command and
-    flags. A step with `list-only` runs no target, so it is none of them."""
+def run_of(path, sub_id, sub, unit, owner, context, unresolved):
+    """One concrete runner/cache/configuration shape of a sub-job's unit."""
+    from ci_router_outputs import Evaluator, Refused, input_enabled, interpolate
+
+    def value(text, strict=True):
+        try:
+            return str(interpolate(text, Evaluator(context)))
+        except Refused as error:
+            if strict:
+                raise Failed(f"{path} job {sub_id}: cannot resolve run shape {text!r}: {error}") from error
+            return str(text)
+
     steps = [step for step in (sub.get("steps") or []) if isinstance(step, dict)]
     setup_steps = [step for step in steps if str(step.get("uses", "")).endswith("/actions/setup-bazel")]
+    setup_calls = [{"job": value((step.get("with") or {}).get("job", "")),
+                    "restore_cache": input_enabled(value((step.get("with") or {}).get("restore-cache", "true"))),
+                    "restore_disk_cache": input_enabled(value((step.get("with") or {}).get("restore-disk-cache", "true")))}
+                   for step in setup_steps]
     runs_unit = []
     for step in steps:
         given = step.get("with") or {}
-        if (str(step.get("uses", "")).endswith("/actions/bazel-test") and str(given.get("unit", "")) == unit
-                and str(given.get("list-only", "false")).strip().lower() != "true"):
-            runs_unit.append({"command": str(given.get("command") or "test"), "flags": str(given.get("flags") or "").split()})
-    restore_cache = any(
-        str((step.get("with") or {}).get("restore-cache", "true")).strip().lower() != "false"
-        for step in setup_steps
-    )
-    return {"workflow": str(path), "job": sub_id, "runs_on": str(sub.get("runs-on", "")),
-            "setup_bazel": bool(setup_steps), "restore_cache": restore_cache, "steps": runs_unit}
+        if (str(step.get("uses", "")).endswith("/actions/bazel-test")
+                and value(given.get("unit", "")) == unit
+                and value(given.get("job", owner)) == owner
+                and value(given.get("list-only", "false")).strip().lower() != "true"):
+            flags = str(given.get("flags") or "")
+            # Runtime test filters do not change cache-fill's build configuration. A dynamic
+            # configuration or matrix value does, and must never disappear from the inventory.
+            strict = "matrix." in flags or bool(re.search(r"--config=\S*\$\{\{", flags))
+            runs_unit.append({"command": value(given.get("command") or "test"),
+                              "flags": value(flags, strict=strict).split()})
+    return {"workflow": str(path), "job": sub_id, "runs_on": value(sub.get("runs-on", "")),
+            "matrix": context["matrix"], "unresolved_matrix": unresolved,
+            "setup_bazel": bool(setup_steps), "restore_cache": any(call["restore_cache"] for call in setup_calls),
+            "setup_bazel_calls": setup_calls, "steps": runs_unit}
 
 def answered_outputs():
     """The outputs of the changes job this script answers, in the file's order."""

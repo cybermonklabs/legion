@@ -411,6 +411,25 @@ step_test(
     ],
 )
 
+# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# It writes e2e/test-results in the checkout, so this target runs alone.
+step_test(
+    name = "e2e_ask_card",
+    timeout = "moderate",
+    command = [
+        "bun",
+        "run",
+        "e2e:ask-card:run",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(

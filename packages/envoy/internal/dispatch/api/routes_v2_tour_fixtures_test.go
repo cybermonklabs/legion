@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -57,15 +59,14 @@ func (tourAgentStream) History(_ context.Context, sessionID, before string) (age
 	if sessionID != plannerSessionID || before != tourHistoryCursor {
 		return nil, agentstream.ErrNoResponder
 	}
-	return agentstream.Frame(agentHistoryEmptyPage), nil
+	return agentstream.Frame(tourHistoryPage), nil
 }
 
-// tourHistoryCursor is the cursor the tour's history route step asks for, and
-// agentHistoryEmptyPage the one earlier page, empty, that plannerSessionID answers it with. The
-// agent stream history tests of the testhooks build read the page too.
+// tourHistoryCursor and tourHistoryPage are the one earlier page the tour's relay answers: the
+// cursor the history route's step asks for, and the empty page plannerSessionID answers it with.
 const (
-	tourHistoryCursor     = "probe"
-	agentHistoryEmptyPage = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[]}`
+	tourHistoryCursor = "probe"
+	tourHistoryPage   = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[]}`
 )
 
 func (tourAgentStream) Interrupt(send, _ context.Context, sessionID, _ string) (agentstream.Frame, error) {
@@ -79,6 +80,9 @@ func (tourAgentStream) Interrupt(send, _ context.Context, sessionID, _ string) (
 }
 
 func (tourAgentStream) Watch(string) error { return nil }
+
+// Disconnected answers as a source with no connection to lose does, as agentstream.Memory does.
+func (tourAgentStream) Disconnected() <-chan struct{} { return nil }
 
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
 // tests needing its fakes drive too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
@@ -104,13 +108,17 @@ type routeTour struct {
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
+	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
+	// ask as it stands and defines `tour`.
+	rewriteModel *modeltest.Model
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
-// broker that decides a broker-issued token and the store of the dashboard builds' files faked.
+// broker that decides a broker-issued token, Rewrite and Define's model and the store of the
+// dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -124,6 +132,10 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
+		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
+	)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
@@ -132,6 +144,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
+		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
@@ -145,6 +158,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
+		rewriteModel:   stand,
 	}
 }
 

@@ -91,7 +91,7 @@ build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which runs no host go and restores no Go family) and
+(not its dispatch-memory-cistore, which restores no Go family) and
 dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
@@ -295,9 +295,10 @@ connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
 ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
 filled; every leg of the three jobs restores it.
 
-The lane's tests are Bazel runs under `--config=race`, whose objects Bazel's own caches hold,
-so the host go of the lane reads two parts of this entry. Every leg's sizing step reads the
-sizing program's objects and the modules. The `forced-order` unit of `envoy-go-race`
+`envoy-go-race-docs` keeps its native `go test -race` run and reads this entry's race objects and modules.
+The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
+Every leg's native sizing step also reads the sizing program's objects and modules.
+The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, the packages it shares with the
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
@@ -605,7 +606,10 @@ workflow_dispatch run: a run of any other event (pull_request, pull_request_targ
 issue_comment, workflow_run and the rest) may hold another person's code, so it restores the entry
 and never saves it. The workflow's push to main is where the entry lands in the scope every later
 run reads. Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
-reads composite-action restores too, and the "Caches" paragraph of
+reads each restore of a composite action once for every call, with that call's inputs or the
+action's defaults, and holds its key and paths to a fill workflow's save of its family.
+Each action's own save writes its family, so for these two families the rule checks only that
+a save writes each. The "Caches" paragraph of
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
 of their restores and saves.
 
@@ -625,12 +629,12 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
-earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's entry is
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores).
+The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
+job restores, keyed on the model's Lean toolchain pin, and the two earlier Dispatch builds
+dispatch-two-builds restores, each keyed on a release commit and the build script's hash.
+The Bazel repository and per-job disk caches are described in #the-bazel-caches.
+The changes job's entry is ci-caches-changes.yaml's, which runs once per commit rather than one run
+at a time (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores).
 
 ## No entry holds the browsers or the browser suite's apt packages
 
@@ -676,8 +680,8 @@ in that run, its builds 98 s of it.
 ## What the refill-superseded job deletes, and why it is a job of its own
 
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet and go-browser-binaries that the fills replaced, deleted once each fill has
-saved its new one. Each fill saves a new entry, over a
+go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
+deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
 entries, which can be another family's live one. For each family and architecture this keeps one

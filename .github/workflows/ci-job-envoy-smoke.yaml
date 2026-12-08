@@ -35,6 +35,7 @@ env:
 
 jobs:
   envoy-smoke:
+    name: envoy-smoke-share
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -139,11 +140,17 @@ jobs:
           unit: dispatchd-test-image
           flags: --config=testhooks --test_timeout=1200 --test_env=DISPATCHD_TEST_IMAGE
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
-      # be determined, and the listing shows the image ships both files.
+      # be determined, and the listing shows the image ships both files. The grep prints the
+      # section of the notices that holds ce-noslop's MIT license, which ships because
+      # envoy-dispatch embeds ce-noslop's plain-words rules
+      # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE), and fails the
+      # step when no line of the notices names ce-noslop.
       - name: List the image's third-party notices
-        run: >-
-          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
-          /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+        run: |
+          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+          docker run --rm --entrypoint grep "$ENVOY_SMOKE_IMAGE" -F -A 4 'ce-noslop' \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert.
       - name: Container smoke test (testcontainers)

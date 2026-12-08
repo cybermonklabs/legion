@@ -83,6 +83,7 @@ env:
 
 jobs:
   text-checks:
+    name: text-checks-share
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['envoy'] != null
     runs-on: ubuntu-24.04-arm
     # The job took 377 s and the repository walks, run apart under --config=race (which this job

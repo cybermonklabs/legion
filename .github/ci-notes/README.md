@@ -1,7 +1,8 @@
 # A workflow file holds the structure of its jobs, and nothing else
 
 A file of `.github/workflows/` names its jobs, their triggers, their conditions, their runners and what they call.
-No file holds path filters: the `.github/workflows/ci.yaml#changes` job selects jobs and targets through Bazel (`bazel/affected.sh <base> <head>`, which runs bazel-diff over both commits and stores no result between runs) and `bazel/bazel-select.sh`, reading each job's `BAZEL_UNIT` and `BAZEL_TARGETS` from the workflows it calls.
+No workflow consults path filters for CI selection: `.github/workflows/ci.yaml#changes` selects modelled jobs and targets through Bazel (`bazel/affected.sh <base> <head>`, which runs bazel-diff over both commits and stores no result between runs) and `bazel/bazel-select.sh`, reading each executing unit's `BAZEL_UNIT` and `BAZEL_TARGETS`.
+Native fallbacks retain their complete commands independently of graph reach; prepared target declarations do not turn them into completed execution ports.
 A `run:` body of more than 10 lines is a script under `.github/scripts/`, run by its path, with each budget comment on the line it sizes, but for two kinds of job.
 A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh` and `.github/scripts/check-private-names.sh`, each run by its path behind `$GITHUB_WORKSPACE/`.
 The longer bodies of `ci.yaml` are moved, and so are those of `dispatch-browser.yaml`, of `release.yaml` and of `ci-job-tool-fallback.yaml`, but for those two kinds of job.

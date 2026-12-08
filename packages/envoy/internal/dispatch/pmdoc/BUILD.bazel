@@ -55,6 +55,7 @@ go_library(
         "multiblock.go",
         "nesting.go",
         "node.go",
+        "node_exchange.go",
         "nohooks.go",
         "panic.go",
         "parse.go",
@@ -69,6 +70,7 @@ go_library(
         "refusals.go",
         "removal.go",
         "render.go",
+        "render_html_line.go",
         "render_inline.go",
         "render_list_spacing.go",
         "render_scope.go",
@@ -166,6 +168,8 @@ go_test(
         "footnotes_test.go",
         "fragment_test.go",
         "frozen_test.go",
+        "hard_break_before_html_grid_test.go",
+        "hard_break_before_html_test.go",
         "headline_tags_test.go",
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
@@ -180,6 +184,7 @@ go_test(
         "mark_name_test.go",
         "multiblock_test.go",
         "nesting_test.go",
+        "node_exchange_test.go",
         "node_test.go",
         "node_token_test.go",
         "nonfinite_json_test.go",
@@ -210,6 +215,7 @@ go_test(
         "render_test.go",
         "render_written_test.go",
         "renderer_version_test.go",
+        "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
         "staged_nohooks_test.go",
@@ -381,12 +387,15 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, and the fixture table tests/live-headless-parity.test.ts holds the editor's
-# reading to.
+# the schema files, the fixture table for tests/live-headless-parity.test.ts, and the hard-break
+# grid for tests/hard-break-before-html.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["schema/**"]) + ["testdata/fixtures.json"],
+    srcs = glob(["schema/**"]) + [
+        "testdata/fixtures.json",
+        "testdata/hard-break-before-html-grid.json",
+    ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 

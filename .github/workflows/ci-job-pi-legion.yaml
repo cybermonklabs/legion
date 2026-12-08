@@ -53,6 +53,7 @@ env:
 
 jobs:
   pi-legion:
+    name: pi-legion-share
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # The budget, added up part by part from slow runs of this job rather than
@@ -128,7 +129,8 @@ jobs:
       # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
-      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
+      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run`, and
+      # daemon-pane_test.go with `go test -c`, inside packages/daemon.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -171,6 +173,7 @@ jobs:
           job-status: ${{ job.status }}
 
   pi-legion-build:
+    name: pi-legion-build-share
     if: inputs.job == 'pi-legion-build'
     # arm64, as every job of ci.yaml that needs no x86_64 machine runs: what kept pi-legion on
     # ubuntu-24.04 is the pinned Oh My Pi build, whose release ships linux-x64 alone, and this job

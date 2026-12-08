@@ -23,8 +23,9 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py postgres-packages [--root <dir>]
 
 `spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
-counter and natslive) and `envoy-go-checks / envoy-go-checks`, by the jobs API names in
-COUNTED_JOBS. A job-run counts when its conclusion is `success`; every other job-run is listed
+counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
+names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
+`success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
 
@@ -322,23 +323,31 @@ JOBS_PAGE = 30
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
 
-# The jobs counted, in the order the tables print them, by the names the jobs API gives.
+# The current job names, in the order the tables print them.
 COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 1)",
     "envoy-go / envoy-go (leg 2)",
     "envoy-go / envoy-go (leg 3)",
     "envoy-go / envoy-go (leg 4)",
     "envoy-go / envoy-go (leg 5)",
-    "envoy-go / envoy-go (alone)",
-    "envoy-go / envoy-go (race-impossible)",
-    "envoy-go / envoy-go (skip counter)",
-    "envoy-go / envoy-go (natslive)",
-    "envoy-go-checks / envoy-go-checks",
+    "envoy-go / envoy-go (alone share)",
+    "envoy-go / envoy-go (race-impossible share)",
+    "envoy-go / envoy-go (skip counter share)",
+    "envoy-go / envoy-go (natslive share)",
+    "envoy-go-checks / envoy-go-checks-share",
 )
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
 GO_JOBS = COUNTED_JOBS[:9]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
+# Compare historical runs under the current role names without changing their recorded jobs.
+HISTORICAL_JOB_NAMES = {
+    "envoy-go / envoy-go (alone)": ALONE_JOB,
+    "envoy-go / envoy-go (race-impossible)": RACE_IMPOSSIBLE_JOB,
+    "envoy-go / envoy-go (skip counter)": SKIP_COUNTER_JOB,
+    "envoy-go / envoy-go (natslive)": NATSLIVE_JOB,
+    "envoy-go-checks / envoy-go-checks": COUNTED_JOBS[-1],
+}
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
 # .github/actions/bazel-test wrote for the pg-stat unit's one target; and now the events it writes
@@ -528,6 +537,7 @@ def jobs_by_name(run_id: int, *, first_attempt: bool = False, names: set[str] | 
     selected = {}
     for job in read_jobs(run_id, first_attempt=first_attempt):
         name = job.get("name")
+        name = HISTORICAL_JOB_NAMES.get(name, name)
         if names is not None and name not in names:
             continue
         if name in selected:
@@ -2177,9 +2187,12 @@ BACKEND_COUNT_TARGETS = (
 BAZEL_LEG = re.compile(r"bazel-test: (\S+)/(\S+) leg (\d+) of \d+ runs (\d+) target\(s\):")
 # The BEP file's overallStatus of a test that passed.
 BAZEL_PASSED = "PASSED"
-# The job that runs forced-order.sh's proof: race leg 6 before the Bazel cutover, and
-# the forced-order job of ci-job-envoy-go-race.yaml after it.
-RACE_FORCED_ORDER_JOBS = ("envoy-go-race / envoy-go-race (leg 6)", "envoy-go-race / envoy-go-race (forced-order)")
+# Current and historical jobs that run forced-order.sh's proof.
+RACE_FORCED_ORDER_JOBS = (
+    "envoy-go-race / envoy-go-race (leg 6)",
+    "envoy-go-race / envoy-go-race (forced-order share)",
+    "envoy-go-race / envoy-go-race (forced-order)",
+)
 TEST_JOB = "test / test"
 # The pool's wait step. In a base run from before the Bazel cutover it is how kept finds the
 # jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).

@@ -46,6 +46,7 @@ env:
 
 jobs:
   envoy-go-checks:
+    name: envoy-go-checks-share
     # ubuntu-24.04, the runner these script tests ran on when they shared a job with the pack step,
     # which needed it; that step is envoy-go-build's now.
     runs-on: ubuntu-24.04

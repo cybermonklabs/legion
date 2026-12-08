@@ -79,6 +79,7 @@ env:
 
 jobs:
   envoy-go-build:
+    name: envoy-go-build-share
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
     # on. The pack step below builds those archives as the release does, with no CGO_ENABLED, and
     # Go turns cgo on for a native build where gcc is present and off for a cross build: on this
