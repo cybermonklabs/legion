@@ -1,0 +1,63 @@
+name: zz independent pr7766 image proof round 2
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/proof-pr7766/**
+      - .github/workflows/zz-test-pr7766-runtime-r2.yaml
+permissions:
+  contents: read
+env:
+  PROOF_H: 86ed6899f49fc5e96f97871531d505d00615606c
+  PROOF_M: b187459fa44e9a6d4629ae8b374318b5514a06ef
+jobs:
+  worker-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          persist-credentials: false
+          sparse-checkout: .github/proof-pr7766
+      - name: Verify the proof parent and copy its drivers
+        env:
+          PROOF_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git -C proof-src fetch --no-tags --depth=1 origin "$PROOF_H"
+          parents=$(git -C proof-src cat-file -p "$PROOF_COMMIT" | awk '$1 == "parent" { print $2 }')
+          test "$parents" = "$PROOF_H"
+          echo "proof $PROOF_COMMIT tests delivery $PROOF_H"
+          git -C proof-src diff --name-only "$PROOF_H" "$PROOF_COMMIT" > "$RUNNER_TEMP/proof-paths"
+          cat "$RUNNER_TEMP/proof-paths"
+          if grep -v -E '^\.github/(proof-pr7766/[^/]+|workflows/zz-test-pr7766-runtime-r2\.yaml)$' "$RUNNER_TEMP/proof-paths"; then
+            exit 1
+          fi
+          cp -R proof-src/.github/proof-pr7766 "$RUNNER_TEMP/pr7766"
+          rm -rf proof-src
+          mkdir -p "$RUNNER_TEMP/pr7766-out"
+          printf 'PROOF_DIR=%s\nPROOF_OUT_ROOT=%s\n' "$RUNNER_TEMP/pr7766" "$RUNNER_TEMP/pr7766-out" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - name: Run the real callers in the exact-head worker image
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: bash "$PROOF_DIR/worker-image.sh"
+      - name: Keep raw commands, output and assertions
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-round2-image
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/pr7766-out
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise-x-omp-first/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/calls-*/mise-x-first/**
+            !${{ runner.temp }}/pr7766-out/worker-image-calls/outer-*/**
+            !${{ runner.temp }}/pr7766-out/inherited-ignore/old-mise/**
+            !${{ runner.temp }}/pr7766-out/inherited-ignore/fixtures/*/mise/**
