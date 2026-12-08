@@ -1394,7 +1394,7 @@ step_test(
 # golangci-lint pin and commands, run from packages/envoy
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 # The tool builds from the pinned module's own tree, found as forced-order.sh finds nats-server's
-# (`go list -m`, which fetches nothing, then `go mod download` on a cold cache), with its go.mod and
+# (`go list -m`, which may fetch version metadata, then `go mod download` on a cold cache), with its go.mod and
 # go.sum read-only. `go install <package>@<version>` would also look up the module's latest version
 # for a deprecation notice, which no module cache answers under GOPROXY=off. A build from a module
 # tree reports the version (devel), and dispatch-modules prove refuses a golangci-lint whose

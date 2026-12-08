@@ -155,6 +155,7 @@
             "//bazel:all",
             "//bazel/bun:tool_row_test",
             "//bazel/dispatch:all",
+            "//bazel/tools:with_tools_test",
             "-//.github/scripts:ci_citations_test",
             "-//.github/scripts:check_azure_cli_lock_test",
             "-//.github/scripts:check_private_names_port_test",

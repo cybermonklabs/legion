@@ -550,9 +550,9 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 }
 
 // golangciModuleTree returns the directory of golangciModule at GolangciVersion in the module
-// cache, found as lint's boundary target finds it: `go list -m`, which fetches nothing, and only
-// where that names no directory, `go mod download` and `go list -m` again. Each runs in dir,
-// outside any workspace and with no GOFLAGS.
+// cache. Like lint's boundary target, it first uses `go list -m`, which may fetch version metadata.
+// If that names no directory, it runs `go mod download` and `go list -m` again. Each command runs
+// in dir, outside any workspace and with no GOFLAGS.
 func golangciModuleTree(ctx context.Context, dir string) (string, error) {
 	module := golangciModule + "@" + GolangciVersion
 	env := []string{"GOWORK=off", "GOFLAGS="}

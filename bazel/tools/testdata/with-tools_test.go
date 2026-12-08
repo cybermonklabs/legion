@@ -43,16 +43,13 @@ func TestMain(m *testing.M) {
 }
 
 // PTRACE_GETREGSET's NT_PRSTATUS layout is Linux's user_regs_struct on amd64 and
-// user_pt_regs on arm64. CI runs both architectures. Other hosts fail rather than skip a barrier.
+// user_pt_regs on arm64. Other hosts fail rather than skip a barrier.
 func openPath(pid int) (string, error) {
-	var regs [34]uint64
-	vector := syscall.Iovec{Base: (*byte)(unsafe.Pointer(&regs[0]))}
-	vector.SetLen(int(unsafe.Sizeof(regs)))
-	_, _, errno := syscall.Syscall6(syscall.SYS_PTRACE, 0x4204, uintptr(pid), 1, uintptr(unsafe.Pointer(&vector)), 0, 0)
-	runtime.KeepAlive(&regs)
-	if errno != 0 {
-		return "", fmt.Errorf("PTRACE_GETREGSET: %w", errno)
+	var registers syscall.PtraceRegs
+	if err := syscall.PtraceGetRegs(pid, &registers); err != nil {
+		return "", fmt.Errorf("PTRACE_GETREGSET: %w", err)
 	}
+	regs := unsafe.Slice((*uint64)(unsafe.Pointer(&registers)), unsafe.Sizeof(registers)/8)
 	var number, address uint64
 	switch runtime.GOARCH {
 	case "amd64":

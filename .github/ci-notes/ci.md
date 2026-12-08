@@ -991,9 +991,19 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
 The lint-base configuration's `//.github/scripts:shellcheck_check` runs .github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of .github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error` over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit, through the pathspec `:(attr:quality-class=shell)`.
 When the change edits .gitattributes, the script or a ShellCheck row, it reads every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches files the diff does not list.
-The Go command reads rows with `tools/bazelci/pins.ParseRows` and selects every row whose name starts with `shellcheck`, regardless of its section.
+`bazel-pins rows-changed` validates both manifests, then reads rows with `tools/bazelci/pins.ParseRows`.
+It selects every row whose name starts with `shellcheck`, regardless of its section, and compares their fields and non-comment row text.
 An edit outside those selected rows keeps the incremental scan.
-When the manifest changed, an unreadable or invalid manifest on either side, or an empty selection, selects the full scan.
+When the manifest changed, the script selects the full scan for any of these cases:
+
+- The selected rows differ or either selection is empty.
+
+- Either manifest is unreadable, invalid YAML or has selected fields outside the flat subset that `ParseRows` reads.
+
+- Git cannot supply the base manifest.
+
+- Neither `BAZEL_PINS` nor the Go fallback can run the command.
+
 `--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
 The base is CI_BASE_SHA (#the-commit-a-change-is-measured-against), which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the base, and which the script fetches from origin, one commit deep and without blobs, where the checkout lacks it; the daemon API contract check reads the same commit.
 When the `shell` class lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census, since every path still has a value, and would leave this check nothing to read and a pass.
@@ -1140,7 +1150,8 @@ An audit-mode run runs it again, as it does the other lint targets.
 It is in `lint-base`, whose `--test_env=CI_BASE_SHA` makes its key follow the base (#the-commit-a-change-is-measured-against), and it inherits `GITHUB_EVENT_NAME` from the Bazel command's environment (`env_inherit`), so the event is in its key and in no other target's: the mode script below reads both, the event and, on a pull request, the base.
 
 The target reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the quality report's pin, so the repository keeps one pin, and refuses a missing version with an `::error` on that file.
-It finds the pinned module's tree in the module cache with `go list -m`, which fetches nothing, and runs `go mod download` only when the cache holds no tree, as `packages/envoy/scripts/forced-order.sh` finds nats-server's.
+It finds the pinned module's tree in the module cache with `go list -m`, which may fetch version metadata.
+When that names no tree, it runs `go mod download` and looks up the tree again, as `packages/envoy/scripts/forced-order.sh` finds nats-server's.
 It then builds `./cmd/golangci-lint` there with the Go SDK the target holds, `GOWORK=off` and `GOFLAGS=-mod=readonly`, so the module's own go.mod and go.sum pin every dependency and nothing writes to the cache.
 `go install <package>@<version>` would also look up the module's latest version for a deprecation notice, and no module cache answers that under `GOPROXY=off`.
 A build from a module tree reports its version as `(devel)`, and `prove` (below) refuses a golangci-lint whose `version --short` is not the pinned release, so the build stamps the release with `-X main.version`, beside `-X main.date`, without which golangci-lint reports the module's version.
@@ -2607,7 +2618,10 @@ How it reads it:
 
 - An `always()` step stops bazel-remote after the job's last Bazel command (`remote-cache.sh stop`).
   Cleanup checks the PID's process start time and signals no unrelated process.
-  A forced shutdown fails cleanup after it ends the process.
+  Stopping the cache reader gives its owned process five seconds to handle TERM.
+  If it needs KILL, stop returns failure even after termination succeeds.
+  KILL only requests exit, so stop observes the same PID and start time for at most five further seconds before removing process state.
+  If that identity still runs, stop returns failure and retains the PID state for another cleanup attempt.
   The daily comparison still records its own bucket requests into `$RUNNER_TEMP/bazel-s3-requests`, as `bazel-cache daily` requires, and no step uploads that directory.
 
 Where each private value goes, and where it never goes:

@@ -418,6 +418,7 @@ func TestGolangciInstallBuildsThePinFromTheModuleCacheOffline(t *testing.T) {
 		}
 	})
 	for key, value := range map[string]string{
+		"GOCACHE":    t.TempDir(),
 		"GOMODCACHE": modcache, "GOSUMDB": "off", "GONOSUMDB": "", "GOPRIVATE": "", "GONOPROXY": "", "GOTOOLCHAIN": "local",
 	} {
 		t.Setenv(key, value)

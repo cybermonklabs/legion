@@ -16,10 +16,6 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every run and fails on drift.
 CI runs each target under `--config=ci`, which reads a test's result back from the remote cache that `.github/actions/setup-bazel` starts where a run already passed the same inputs, so a test whose inputs a change does not reach is served and not run (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
 `--config=ci --config=audit` runs every action and every test again and reads no result from a cache, as the daily audit run does.
-Stopping the cache reader gives its owned process five seconds to handle TERM.
-If it needs KILL, stop returns failure even after termination succeeds.
-KILL only requests exit, so stop observes the same PID and start time for at most five further seconds before removing process state.
-If that identity still runs, stop returns failure and retains the PID state for another cleanup attempt.
 A value a test reads must be the same in every kind of run, or its key differs in each and it is never served:
 `.bazelrc`'s ci configuration fixes the daemon's fuzz and property counts (`LEGION_RUN_FUZZ_ITERS=2000`, `LEGION_KEPT_PROPERTY_RUNS=8`), and each service a CI job starts for its tests is at a fixed `localhost` address with a published port.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);

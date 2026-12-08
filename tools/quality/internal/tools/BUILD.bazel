@@ -59,6 +59,7 @@ go_test(
         "//tools:quality/npm/package.json",  # keep
     ],
     embed = [":tools"],
+    tools = ["go"],
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
