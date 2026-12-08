@@ -235,14 +235,15 @@ func TestNatsServiceRefusesANameTooLongForItsRoles(t *testing.T) {
 	}
 }
 
-// On a named network the service depends on what it did before: its inputs' resources and its
-// mount targets, and nothing else.
+// On a named network the service waits for no egress: only its inputs' resources and what each
+// file system needs before the task can mount it, its mount targets and its NFS rules.
 func TestNatsServiceOnANamedNetworkWaitsForNoEgress(t *testing.T) {
 	_, children := runNats(t, exampleArgs())
 	want := inputDependencies(children["example-nats-service"])
 	for name, c := range children {
-		if c.Type == mountTargetType {
-			want = append(want, "urn:pulumi:s::p::"+natsServiceType+"$"+mountTargetType+"::"+name)
+		nfs := c.Type == ruleType && (strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress"))
+		if c.Type == mountTargetType || nfs {
+			want = append(want, "urn:pulumi:s::p::"+natsServiceType+"$"+c.Type+"::"+name)
 		}
 	}
 	require.ElementsMatch(t, want, children["example-nats-service"].RPC.GetDependencies())

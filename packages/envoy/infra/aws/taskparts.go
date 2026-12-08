@@ -50,29 +50,36 @@ func newEcsLogGroup(ctx *pulumi.Context, logical, group string, days int, tags p
 }
 
 // newGroupRule registers logical, a TCP rule of direction on group for port, to or from source.
-func newGroupRule(ctx *pulumi.Context, logical, direction string, group, source pulumi.StringInput, port int, child []pulumi.ResourceOption) error {
-	_, err := ec2.NewSecurityGroupRule(ctx, logical, &ec2.SecurityGroupRuleArgs{
+func newGroupRule(ctx *pulumi.Context, logical, direction string, group, source pulumi.StringInput, port int,
+	child []pulumi.ResourceOption,
+) (pulumi.Resource, error) {
+	return ec2.NewSecurityGroupRule(ctx, logical, &ec2.SecurityGroupRuleArgs{
 		Type: pulumi.String(direction), SecurityGroupId: group, SourceSecurityGroupId: source,
 		FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), Protocol: pulumi.String("tcp"),
 	}, child...)
-	return err
 }
 
 // newPeerRules registers ingressName (unset: <name>-<key>-ingress-task) on peer from taskGroup, and
-// <name>-task-egress-<key> to peer, except on 443, which the task's own egress already allows.
+// <name>-task-egress-<key> to peer, except on 443, which the task's own egress already allows. It
+// returns the rules it registered, which a task that reaches the peer waits for.
 func newPeerRules(ctx *pulumi.Context, name string, taskGroup pulumi.StringInput, key string, peer pulumi.StringInput, port int,
 	ingressName string, child []pulumi.ResourceOption,
-) error {
+) ([]pulumi.Resource, error) {
 	if ingressName == "" {
 		ingressName = name + "-" + key + "-ingress-task"
 	}
-	if err := newGroupRule(ctx, ingressName, "ingress", peer, taskGroup, port, child); err != nil {
-		return err
+	ingress, err := newGroupRule(ctx, ingressName, "ingress", peer, taskGroup, port, child)
+	if err != nil {
+		return nil, err
 	}
 	if port == 443 {
-		return nil
+		return []pulumi.Resource{ingress}, nil
 	}
-	return newGroupRule(ctx, name+"-task-egress-"+key, "egress", taskGroup, peer, port, child)
+	egress, err := newGroupRule(ctx, name+"-task-egress-"+key, "egress", taskGroup, peer, port, child)
+	if err != nil {
+		return nil, err
+	}
+	return []pulumi.Resource{ingress, egress}, nil
 }
 
 // afterPolicies orders a child after policies, the resource policies an operator keeps on the
@@ -126,9 +133,10 @@ func (t *tailnetNodeState) volume() ecs.TaskDefinitionVolumeArgs {
 
 // oneTaskAtATime sets the service to stop its task before it starts the next, so the node the new
 // task starts is the one the old task stopped being, under the same name, rather than a second node
-// that takes a suffixed name; it returns what the service waits for besides.
+// that takes a suffixed name; it returns what the service waits for besides: the store's mount
+// targets and its NFS rules (fileSystem.ready).
 func (t *tailnetNodeState) oneTaskAtATime(service *ecs.ServiceArgs) []pulumi.Resource {
 	service.DeploymentMaximumPercent = pulumi.Int(100)
 	service.DeploymentMinimumHealthyPercent = pulumi.Int(0)
-	return t.fs.mountTargets
+	return t.fs.ready()
 }

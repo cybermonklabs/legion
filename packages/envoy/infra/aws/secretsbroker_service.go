@@ -191,7 +191,7 @@ func (b *brokerBuild) build() error {
 	if err := b.resolveDatabase(); err != nil {
 		return err
 	}
-	if err := newPeerRules(b.ctx, b.s.name, b.taskGroup, "database", b.db.securityGroup, 5432, "", b.child); err != nil {
+	if err := b.peerRules("database", b.db.securityGroup, 5432, ""); err != nil {
 		return err
 	}
 	if err := b.newBootstrap(); err != nil {
@@ -209,9 +209,24 @@ func (b *brokerBuild) build() error {
 	return b.newPrivateDns()
 }
 
-// groupRule registers logical, a TCP rule on group for port, to or from source.
+// groupRule registers logical, a TCP rule on group for port, to or from source, and adds it to
+// groupRules, which the service and each run-once task wait for.
 func (b *brokerBuild) groupRule(logical, direction string, group, source pulumi.StringInput, port int) error {
-	return newGroupRule(b.ctx, logical, direction, group, source, port, b.child)
+	rule, err := newGroupRule(b.ctx, logical, direction, group, source, port, b.child)
+	if err != nil {
+		return err
+	}
+	b.groupRules = append(b.groupRules, rule)
+	return nil
+}
+
+// peerRules registers newPeerRules between the task's group and peer, and adds them to groupRules,
+// so a task that reaches the peer, as the bootstrap reaches the database on 5432, starts only once
+// both directions are open.
+func (b *brokerBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
+	rules, err := newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
+	b.groupRules = append(b.groupRules, rules...)
+	return err
 }
 
 // newNetwork registers the task's group <name>-task-sg with its egress to HTTPS anywhere and each
@@ -233,7 +248,7 @@ func (b *brokerBuild) newNetwork() error {
 		}
 	}
 	for _, p := range b.args.Peers {
-		if err := newPeerRules(b.ctx, s.name, b.taskGroup, p.Key, p.SecurityGroupId.ToStringOutput(), p.Port, p.IngressLogicalName, b.child); err != nil {
+		if err := b.peerRules(p.Key, p.SecurityGroupId.ToStringOutput(), p.Port, p.IngressLogicalName); err != nil {
 			return err
 		}
 	}

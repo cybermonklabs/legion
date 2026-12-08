@@ -4174,7 +4174,9 @@ keeps in `public` of `agent_secrets`, now and through default privileges later, 
 `pg_read_all_data` away from it: that role reads every database on the server, and the login's
 `rds-db:connect` names the server and the user rather than a database, so on a server that also
 holds another application's database (`existingDatabase`) the dump's login would read that one
-too.
+too. The nightly dump is of the whole database, so a table in a schema other than `public` of
+`agent_secrets`, which the broker never makes, stops it with `permission denied for schema`: keep
+such a table out of the broker's database, or give `bootstrapSql` that grants it.
 
 ### Inputs
 

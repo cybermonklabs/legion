@@ -194,12 +194,23 @@ func (b *dispatchBuild) newTaskGroup() error {
 
 // peerRules registers ingressName (unset: <name>-<key>-ingress-task) on peer from the task's group,
 // and <name>-task-egress-<key> to peer, except on 443, which the task's own egress already allows.
+// Each rule joins groupRules, so a task that reaches the peer, as the bootstrap reaches the
+// database on 5432, starts only once both directions are open.
 func (b *dispatchBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
-	return newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
+	rules, err := newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
+	b.groupRules = append(b.groupRules, rules...)
+	return err
 }
 
+// groupRule registers <name>-<part>, a TCP rule of direction on group for port, to or from source,
+// and adds it to groupRules.
 func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.StringInput, port int) error {
-	return newGroupRule(b.ctx, b.s.logical(part), direction, group, source, port, b.child)
+	rule, err := newGroupRule(b.ctx, b.s.logical(part), direction, group, source, port, b.child)
+	if err != nil {
+		return err
+	}
+	b.groupRules = append(b.groupRules, rule)
+	return nil
 }
 
 // newRoles registers the execution roles whose secrets' policies name them before anything that
