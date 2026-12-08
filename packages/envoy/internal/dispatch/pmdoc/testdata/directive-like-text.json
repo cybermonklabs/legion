@@ -709,6 +709,26 @@
     {
       "markdown": "> - [ ]\r>   :0{x}\r",
       "refused": true
+    },
+    {
+      "markdown": "- [ ]  \r\u00a0:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]  \r  \u00a0:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [x]  \r  \u00a0::1 answers on port 80\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]  \r      :0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "1. [ ]  \r       :a{x}\r",
+      "refused": true
     }
   ]
 }
