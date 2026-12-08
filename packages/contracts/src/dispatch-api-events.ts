@@ -115,9 +115,9 @@ interface DispatchEventBase {
   readonly notify: boolean;
   readonly created_at: string;
   /** The list fields of the issue the event belongs to, as the event's write left them
-   *  (`DispatchEventIssueList`): on every event an issue owns, whatever its type. Absent from an
-   *  event no issue owns, and from one a Dispatch release before the field wrote, which a reader
-   *  takes as an issue whose fields it does not know. */
+   *  (`DispatchEventIssueList`), including its parent and known nearest-first ancestors.
+   *  Present on every event an issue owns, whatever its type. Absent from an event no issue
+   *  owns and from one written before the member existed. Missing ancestry means unknown. */
   readonly issue_list?: DispatchEventIssueList;
   /** The display tree of every stored text the payload carries, keyed by that text's path in
    *  this envelope (`payload.body`, `payload.options.0.label`). It rides beside the payload, so

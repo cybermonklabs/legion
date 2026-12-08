@@ -23,11 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// four tests here write files the repository commits: packages/contracts/fixtures/live,
-// packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/
-// dispatch-version-blocks and testdata/status-change.
-var updateFixtures = flag.Bool("update", false, "rewrite the fixtures the tests of this package commit: packages/contracts/fixtures/live, packages/contracts/fixtures/ask-reply-recipients.json, packages/contracts/fixtures/dispatch-version-blocks and testdata/status-change")
+// updateFixtures is this package's one -update flag: a test binary takes one flag of a name.
+// Fixture tests use it for the live frames, ask recipients, version blocks, status-change
+// answers, v1 ask bytes and the issue-list event capture.
+var updateFixtures = flag.Bool("update", false, "rewrite committed fixtures: packages/contracts/fixtures/live, ask-reply-recipients.json, dispatch-version-blocks, dispatch-issue-list-api-capture.json, testdata/status-change and v1 ask bytes")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {

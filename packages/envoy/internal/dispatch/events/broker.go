@@ -159,19 +159,20 @@ const ownerClosedAtJSON = `coalesce((
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
 
-// issueListColumn is the issue_list the insert stores (model.EventIssueList), or null where no
-// issue row has the event's key, as for every event no issue owns: the issue's status, labels and
-// assignee as the row holds them in the statement's snapshot, which holds every write the
-// transaction made before it, and the priority it resolves to as its stored row of issue_resolved
-// holds it, read by the table's key. The resolved priority is left out, not written as null, which
-// says the issue resolves none, wherever the insert cannot know it: where the issue has no stored
-// row, as an issue its own transaction created or one the fill has not reached, and where the
-// write batch is marked ResolvedPriorityPending (store.WriteBatch.MarkResolvedPriorityPending). The insert climbs no parent chain.
+// issueListColumn stores the owning issue's status, labels, assignee and parent as this statement
+// reads its row. A root has parent null. The same by-key read of issue_resolved supplies both the
+// resolved priority and the nearest-first ancestors; the insert walks no parent chain. A marked
+// batch ($8, ResolvedPriorityPending) or an absent stored row supplies neither stored value.
+// A stored null ancestors supplies no ancestors member: unknown, not the known empty root chain.
+// The entire member is null only where no issue owns the event.
 const issueListColumn = `(select jsonb_build_object(
 					'status', i.status,
 					'labels', to_jsonb(i.labels),
-					'assignee', i.assignee)
+					'assignee', i.assignee,
+					'parent', i.parent_key)
 				|| coalesce((select jsonb_build_object('resolved_priority', r.priority)
+					|| case when r.ancestors is not null
+						then jsonb_build_object('ancestors', r.ancestors) else '{}'::jsonb end
 					from issue_resolved r
 					where r.issue_key = i.key
 					  and not $8::boolean),

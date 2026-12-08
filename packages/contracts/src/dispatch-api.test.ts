@@ -1977,6 +1977,8 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
   expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
 });
 
+// Negative control: a decoder that does not declare parent/ancestors drops the stored chain;
+// one that substitutes [] for an absent chain turns pending ancestry into a known root.
 test("issue list membership survives inbound decoding", async () => {
   const liveFixture = JSON.parse(
     await Bun.file(new URL("../fixtures/live/event.json", import.meta.url)).text()
@@ -1996,6 +1998,8 @@ test("issue list membership survives inbound decoding", async () => {
     status: "todo",
     labels: ["ui"],
     assignee: "octocat@example.com",
+    parent: null,
+    ancestors: [],
     resolved_priority: 1,
   });
   const capturedReading = readDispatchPayload(samples.events.numeric);
@@ -2010,6 +2014,8 @@ test("issue list membership survives inbound decoding", async () => {
     status: "triage",
     labels: [],
     assignee: null,
+    parent: null,
+    ancestors: [],
     resolved_priority: null,
   });
   expect(parsedNullable.issue_list && "resolved_priority" in parsedNullable.issue_list).toBe(true);
@@ -2028,6 +2034,7 @@ test("issue list membership survives inbound decoding", async () => {
     status: "in_progress",
     labels: ["ui"],
     assignee: "octocat@example.com",
+    parent: null,
   });
   expect(
     parsedPriorityWrite.issue_list && "resolved_priority" in parsedPriorityWrite.issue_list
@@ -2039,6 +2046,7 @@ test("issue list membership survives inbound decoding", async () => {
       status: "in_progress",
       labels: ["ui"],
       assignee: "octocat@example.com",
+      parent: null,
     });
     expect(
       priorityWriteReading.event.issue_list &&
@@ -2053,6 +2061,7 @@ test("issue list membership survives inbound decoding", async () => {
     status: "todo",
     labels: ["ui"],
     assignee: null,
+    parent: null,
   });
   expect(
     parsedUnlinkComment.issue_list && "resolved_priority" in parsedUnlinkComment.issue_list
@@ -2064,6 +2073,28 @@ test("issue list membership survives inbound decoding", async () => {
     expect(
       unlinkReading.event.issue_list && "resolved_priority" in unlinkReading.event.issue_list
     ).toBe(false);
+  }
+
+  for (const sample of [parsedPriorityWrite, parsedUnlinkComment]) {
+    expect(sample.issue_list && "ancestors" in sample.issue_list).toBe(false);
+  }
+  // A child's chain must survive both inbound readers as nearest-first keys, not just roots.
+  const childEvent = {
+    ...samples.events.numeric,
+    issue_list: {
+      status: "todo",
+      labels: ["ui"],
+      assignee: null,
+      parent: "CAP-2",
+      resolved_priority: 1,
+      ancestors: ["CAP-2", "CAP-1"],
+    },
+  };
+  expect(DispatchEventSchema.parse(childEvent).issue_list).toEqual(childEvent.issue_list);
+  const childReading = readDispatchPayload(childEvent);
+  expect(childReading.kind).toBe("event");
+  if (childReading.kind === "event") {
+    expect(childReading.event.issue_list).toEqual(childEvent.issue_list);
   }
 
   const { issue_list: _omitted, ...olderEvent } = liveFixture.event;

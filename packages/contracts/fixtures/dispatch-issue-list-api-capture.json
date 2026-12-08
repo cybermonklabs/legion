@@ -1,8 +1,7 @@
 {
   "provenance": {
-    "captured_at": "2026-12-06T16:54:34.402399322Z",
-    "command": "cd packages/envoy \u0026\u0026 go test -p=1 -gcflags=github.com/sjawhar/envoy/internal/dispatch/api=-c=1 -timeout 20m -count=1 -v -run '^TestCaptureIssueListDecoderSamples$' ./internal/dispatch/api",
-    "driver": "Temporary issue_list_capture_test.go used newRegisteredTestServer, dispatchRequest and the production handlers against a disposable PostgreSQL database, then was removed after capture.",
+    "command": "cd packages/envoy && DISPATCH_TEST_DATABASE_URL=\"$LEGION_TEST_PG_DSN\" go test -count=1 -timeout 20m -run '^TestTheIssueListCaptureIsWhatTheHandlersAnswer$' ./internal/dispatch/api -update",
+    "driver": "Committed api/issue_list_capture_test.go drives newRegisteredTestServer and dispatchRequest through the production handlers on a disposable test database.",
     "login": "octocat@example.com",
     "requests": [
       {
@@ -134,7 +133,7 @@
       "GOMAXPROCS": "1",
       "GOMEMLIMIT": ""
     },
-    "source": "Complete raw events selected from GET /api/v1/issues/{key}/events; no event field was added, removed or changed. Earlier numeric and priority-write events were re-read byte-for-byte after later membership edits."
+    "source": "The original four recorded events with ancestry expectations updated by hand. Run the committed capture test with -update off-pod to replace these with normalized production-handler output and add its child sample."
   },
   "events": {
     "nullable": {
@@ -187,6 +186,8 @@
         "status": "triage",
         "labels": [],
         "assignee": null,
+        "parent": null,
+        "ancestors": [],
         "resolved_priority": null
       }
     },
@@ -242,6 +243,8 @@
           "ui"
         ],
         "assignee": "octocat@example.com",
+        "parent": null,
+        "ancestors": [],
         "resolved_priority": 1
       }
     },
@@ -316,7 +319,8 @@
         "labels": [
           "ui"
         ],
-        "assignee": "octocat@example.com"
+        "assignee": "octocat@example.com",
+        "parent": null
       }
     },
     "unlink_comment": {
@@ -372,7 +376,8 @@
         "labels": [
           "ui"
         ],
-        "assignee": null
+        "assignee": null,
+        "parent": null
       }
     }
   }

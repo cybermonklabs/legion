@@ -1,12 +1,15 @@
 kind: Added
 body: |-
   `DispatchEvent` declares `issue_list`, the list fields of the issue an event belongs to as the
-  event's write left them (`DispatchEventIssueList`: `status`, `labels`, `assignee` and
-  `resolved_priority`), on every event an issue owns. `DispatchEventIssueListSchema` and
-  `DispatchEventSchema` retain it on inbound decoding, keeping an absent `resolved_priority`
-  distinct from `null`. `resolved_priority` is null where the issue resolves none and absent where
-  Dispatch could not know it when it wrote the event, which a reader takes as unknown. The member is
-  optional: an event no issue owns, and one a Dispatch release before it wrote, carries none.
+  event's write left them (`DispatchEventIssueList`: `status`, `labels`, `assignee`, `parent`,
+  `resolved_priority` and known nearest-first `ancestors`), on every event an issue owns.
+  `DispatchEventIssueListSchema` and `DispatchEventSchema` retain the member on inbound decoding.
+  A null parent means a root, while absent ancestors mean unknown and `[]` is a known empty chain.
+  The append reads ancestry and resolved priority in one by-key lookup of the stored row, with
+  both absent while a priority or parent write is pending or that row is absent; ancestry is also
+  absent until the stored chain is filled. A known null resolved priority means none.
+  The member is optional: an event no issue owns, and one a Dispatch release before it wrote,
+  carries none. A committed handler test can recapture the shared decoder fixture with `-update`.
 time: 2026-12-06T13:32:10Z
 custom:
   Issue: pr7559

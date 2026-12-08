@@ -3854,6 +3854,29 @@ A process reads the record at its first such listing, again at most once a secon
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
 
+Migrations `20261208100000_issue_resolved_ancestors` and `20261208100001_issue_resolved_ancestors_fill` add stored ancestry without resetting the original `issue_resolved_fill` record.
+`20261208100000` adds `issue_resolved.ancestors text[]`, nullable with no default, and replaces `issue_resolved_recompute` with the same signature.
+Each recomputed row stores the keys above its issue, nearest first (parent first), to the root or the existing 32-link bound; a root stores `'{}'`.
+The single climb now continues above the old resolution stop, but its three flags keep their existing step rules: all are false above that stop, so none of those additional rows changes the repository, depth flag, priority, priority source or component owner.
+The changed-row comparison includes ancestry, and the existing parent-update trigger already recomputes the whole subtree.
+Rows written before this migration keep `ancestors` null until the fill reaches them: null means unknown, never an empty chain.
+The previous build names its own columns and calls the unchanged recompute signature, so both builds serve beside this additive change.
+
+The column migration holds `ACCESS EXCLUSIVE` on `issue_resolved` for a catalog-only add: it reads and rewrites no existing row, and replacing the function locks no table.
+Its 500 ms `lock_timeout` ends an attempt waiting for that lock, releasing writers queued behind the attempt; once acquired, the lock covers only the catalog write, not a backfill.
+It locks no second existing table, so it cannot hold an `issues` lock while waiting for a write that reaches `issue_resolved` at commit.
+`20261208100001` touches only its new singleton progress table, `issue_resolved_ancestors_fill`, and records `migration_xid = pg_current_xact_id()` strictly after the recompute replacement commits.
+Both migrations' censuses answer `0`; the first is catalog-only and the second touches no existing table.
+
+Every process starts `api.RunIssueResolvedAncestorsFill` at boot with no lease.
+Its dedicated `store.IssueResolvedAncestorsFill` uses `CursorFill`: wait past `migration_xid`, take `priority_members_lock` exclusive before the progress row, recompute one keyset batch with `issue_resolved_recompute(keys, false)`, advance the cursor, and commit.
+A restart resumes from the committed cursor; the last batch records `done` and `completed_at`.
+The ancestry batch size starts at 500 (`store.IssueResolvedAncestorsBatch`) and is independent of the original fill's size so deployment measurements can tune it without changing that fill.
+It logs `dispatch: the issue_resolved ancestors fill began`, `… is filling` every 30 s, `… finished`, `… is waiting for transactions older than the migration`, or `… has nothing to do: every issue stored before this release has its ancestors`.
+A transient failure logs at ERROR and retries about 30 s later; a missing progress row or table logs once and stops.
+The event append reads ancestors in the same by-key lookup as resolved priority, with no walk, and leaves ancestors absent on a pending batch, an absent stored row or a null stored chain.
+Rolling back leaves both migrations in place; triggers still keep ancestry, and the dedicated fill resumes when this build returns.
+
 Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
 The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
 No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes from that first stored time and names it in the give-way's title.
@@ -3899,7 +3922,7 @@ An issue enters and leaves it as its status or close changes; an event append ch
 It is built `concurrently`, outside the runner's transaction, as `20261117100010` is, and its census answers `0`.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
-`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
+`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the four fills (the membership's, the fields', `issue_resolved`'s and its ancestry's) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
 The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
 So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
 The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
@@ -4731,7 +4754,7 @@ The previous release neither reads nor writes them, so the two roll side by side
 An event that release records keeps the values this release wrote last, or null, and every event written since - by either release - moves its owner's `last_seq` past them, so a copy this release sends waits until this release records the event again: while the previous release holds the publisher hold, copies on an owner with an unpublished earlier event wait longer, and pass none of its events.
 This release also writes both again for every unpublished event a batch reads not due, when either changed.
 
-Migration `20261206131324_events_issue_list` adds `events.issue_list`, nullable `jsonb` with no default: on an event an issue owns, that issue's `status`, `labels`, `assignee` and `resolved_priority` as the event's write left them (`model.EventIssueList`).
+Migration `20261206131324_events_issue_list` adds `events.issue_list`, nullable `jsonb` with no default: on an event an issue owns, that issue's `status`, `labels`, `assignee`, `parent`, `resolved_priority` and known `ancestors` as the event's write left them (`model.EventIssueList`).
 The event's insert writes it, in the statement that moves the issue's `updated_at` (`events.Broker.QueueAppend`), and nothing writes it again.
 Every read of the log selects it beside the payload and answers it as the event's `issue_list` member, left out where the column is null: on an event no issue owns, and on each event written before the migration or by the release before it.
 The column is a catalog change that rewrites no row, and the `ALTER` holds `events` `ACCESS EXCLUSIVE` for that alone; its census answers `0`, and no backfill writes it, since an issue's present fields are not the ones it had when an earlier event was written.
@@ -10112,10 +10135,14 @@ A document version also names each block it changed or deleted that something ci
 An issue write that adds or removes a `blocked_by` entry names each blocker it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every blocker the new issue holds.
 A changed target that is an issue's own content (a document of the issue or a block of it, an ask of it or a part of it, a comment, a message, or a block of one) also names that issue, as a target of kind `issue`, once and after the other targets, unless the write names that issue already; a comment, a message and their blocks still name no target of their own.
 Those issues count toward the cap of `issue` (`refs.CountedChangeLimit`), so a page holding that issue's references read (`GET /api/v1/issues/{key}/references`, whose `linked_from` lists what links into the issue's content) refreshes it on that target.
-Every event an issue owns carries `issue_list` beside its payload: the issue's `status`, `labels`, `assignee` and `resolved_priority` as the event's write left them (`model.EventIssueList`), a comment, a message and an ask as much as an `issue.*` event.
+Every event an issue owns carries `issue_list` beside its payload: the issue's `status`, `labels`, `assignee`, `parent`, `resolved_priority` and known `ancestors` as the event's write left them (`model.EventIssueList`), a comment, a message and an ask as much as an `issue.*` event.
 The event's insert reads them in the statement that moves the issue's `updated_at`, so a list ordered by last update tests an issue it holds no row of against its view and its filters from the event alone, with no read.
 They name no project, which the envelope's `project` does, and no pin, which is one person's own; and they are the event's own record, which a later write does not change.
 The resolved priority is the issue's stored row of `issue_resolved`, read by its key, and null where the issue resolves none; it is left out, which a reader takes as unknown, where the insert cannot know it: on every event of a transaction whose write batch is marked `ResolvedPriorityPending` (`store.WriteBatch.MarkResolvedPriorityPending`) because it moved a priority or a parent, since that table's triggers recompute at the commit, and on an event of an issue that has no stored row yet, as one its own transaction created.
+The parent is the issue row's own `parent_key`, null for a root, as the statement reads it.
+The same by-key lookup of `issue_resolved` reads `ancestors`, nearest first, without another lookup or a chain walk.
+Ancestors are absent on the pending batch, when the stored row is absent, or while the stored column is null; `[]` means a known empty root chain, never unknown.
+`TestTheIssueListCaptureIsWhatTheHandlersAnswer` commits reproducible decoder samples through production handlers; its `-update` flag rewrites `packages/contracts/fixtures/dispatch-issue-list-api-capture.json`, including a child comment and pending priority-write and unlink samples.
 An event no issue owns carries no `issue_list`, and neither does an event written before the field or, while a release rolls, by a process of the release before it.
 Each field is absent from an event written before it existed.
 

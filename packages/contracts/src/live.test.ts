@@ -400,6 +400,16 @@ test("an event frame carries the event's decimal id and the event itself", () =>
   expect<unknown>(DispatchEventIssueListSchema.parse(event.event.issue_list)).toEqual(
     event.event.issue_list
   );
+  // Negative control: a schema that drops ancestry fails this known-root round trip, and
+  // `default([])` fails the pending-chain absence check.
+  expect(event.event.issue_list?.parent).toBeNull();
+  expect(event.event.issue_list?.ancestors).toEqual([]);
+  const pending = DispatchEventIssueListSchema.parse({
+    status: "todo", labels: [], assignee: null, parent: "ACME-1",
+  });
+  expect("ancestors" in pending).toBe(false);
+  const child = { ...pending, ancestors: ["ACME-1", "OTHER-1"] };
+  expect(DispatchEventIssueListSchema.parse(child)).toEqual(child);
 });
 
 test("an ended frame names its subscription and why Dispatch ended it", () => {

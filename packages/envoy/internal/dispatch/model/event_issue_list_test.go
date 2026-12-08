@@ -11,7 +11,13 @@ import (
 // encodes with no issue_list member, so a reader is handed the envelope it was handed before.
 // An event that carries the fields keeps each one through a scan of the column and an encode, and
 // keeps the three states of its resolved priority apart: a priority, null (the issue resolves
-// none) and absent (unknown), which no decode turns into null.
+// none) and absent (unknown), which no decode turns into null. It keeps the three states of its
+// ancestors apart the same way: a chain nearest first, the empty chain of a root ([]) and absent
+// (unknown), and its parent, null for a root, on every member.
+//
+// Negative control: Ancestors tagged `omitempty` encodes a root's known empty chain with no
+// ancestors member, so `[]` reads back as unknown, and the row "a root's known empty chain" fails
+// with `encodes as {...,"resolved_priority":null}, want {...,"resolved_priority":null,"ancestors":[]}`.
 func TestAnEventWrittenBeforeTheIssueListReadsAndEncodesWithNone(t *testing.T) {
 	t.Parallel()
 	const before = `{"id":7,"issue_key":"ACME-1","artifact_id":null,"project":"ACME","seq":3,` +
@@ -46,16 +52,24 @@ func TestAnEventWrittenBeforeTheIssueListReadsAndEncodesWithNone(t *testing.T) {
 	// envelope encodes it.
 	for name, carried := range map[string]struct{ column, want string }{
 		"a known priority": {
-			column: `{"labels": ["L", "ui"], "status": "in_progress", "assignee": "bob", "resolved_priority": 1}`,
-			want:   `{"status":"in_progress","labels":["L","ui"],"assignee":"bob","resolved_priority":1}`,
+			column: `{"labels": ["L", "ui"], "parent": null, "status": "in_progress", "assignee": "bob", "ancestors": [], "resolved_priority": 1}`,
+			want:   `{"status":"in_progress","labels":["L","ui"],"assignee":"bob","parent":null,"resolved_priority":1,"ancestors":[]}`,
 		},
-		"a priority known to be none": {
-			column: `{"labels": [], "status": "triage", "assignee": null, "resolved_priority": null}`,
-			want:   `{"status":"triage","labels":[],"assignee":null,"resolved_priority":null}`,
+		"a priority known to be none beside a chain not yet filled": {
+			column: `{"labels": [], "parent": null, "status": "triage", "assignee": null, "resolved_priority": null}`,
+			want:   `{"status":"triage","labels":[],"assignee":null,"parent":null,"resolved_priority":null}`,
 		},
-		"an unknown priority": {
-			column: `{"labels": [], "status": "triage", "assignee": null}`,
-			want:   `{"status":"triage","labels":[],"assignee":null}`,
+		"an unknown priority and chain": {
+			column: `{"labels": [], "parent": "ACME-2", "status": "triage", "assignee": null}`,
+			want:   `{"status":"triage","labels":[],"assignee":null,"parent":"ACME-2"}`,
+		},
+		"a child's chain nearest first": {
+			column: `{"labels": [], "parent": "ACME-2", "status": "todo", "assignee": null, "ancestors": ["ACME-2", "ACME-1"], "resolved_priority": 2}`,
+			want:   `{"status":"todo","labels":[],"assignee":null,"parent":"ACME-2","resolved_priority":2,"ancestors":["ACME-2","ACME-1"]}`,
+		},
+		"a root's known empty chain": {
+			column: `{"labels": [], "parent": null, "status": "todo", "assignee": null, "ancestors": [], "resolved_priority": null}`,
+			want:   `{"status":"todo","labels":[],"assignee":null,"parent":null,"resolved_priority":null,"ancestors":[]}`,
 		},
 	} {
 		var event Event

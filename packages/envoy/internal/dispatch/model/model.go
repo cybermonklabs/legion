@@ -5168,12 +5168,13 @@ type Event struct {
 
 // EventIssueList is what an issue list filters its rows by, of the issue an event belongs to, as
 // the event's write left it: Issue's Status, Labels and Assignee, in the type and the form an
-// issue read answers them (the labels as the row stores them, the assignee's login), and the
-// priority the issue resolves to where the event's insert can know it. The insert reads them in
-// the statement that moves the issue's updated_at (events.Broker.QueueAppend), so they are the row
-// the transaction's earlier statements left, and a read of the log gives each event the fields it
-// was written with: a later write moves no stored event's fields, and appends an event of its own
-// with the fields it leaves.
+// issue read answers them (the labels as the row stores them, the assignee's login), the issue's
+// own parent, the priority the issue resolves to where the event's insert can know it, and the
+// chain of issues above it where the insert can know that. The insert reads them in the statement
+// that moves the issue's updated_at (events.Broker.QueueAppend), so they are the row the
+// transaction's earlier statements left, and a read of the log gives each event the fields it was
+// written with: a later write moves no stored event's fields, and appends an event of its own with
+// the fields it leaves.
 //
 // It names neither the project, which the envelope's Project carries, nor a pin, which is one
 // person's own and goes on no event every reader is sent: a list tests a pin against its own
@@ -5182,6 +5183,10 @@ type EventIssueList struct {
 	Status   string   `json:"status"`
 	Labels   []string `json:"labels"`
 	Assignee *string  `json:"assignee"`
+	// Parent is the key of the issue's parent as the insert read the issue's row (parent_key), nil
+	// for a root, which encodes as null: it is on every member, read from the row the event's own
+	// transaction left, so an event of a reparent carries the parent it wrote.
+	Parent *string `json:"parent"`
 	// ResolvedPriority is the priority the issue resolves to, read by the insert from the
 	// issue's stored row of issue_resolved, in one of three states, held as the JSON it is so a
 	// decode and an encode keep each one: a priority from 0 to 3; null, the issue resolves none;
@@ -5192,6 +5197,16 @@ type EventIssueList struct {
 	// before it. The writer marks its write batch (store.WriteBatch.MarkResolvedPriorityPending). A reader takes an
 	// absent priority as unknown, never as none.
 	ResolvedPriority json.RawMessage `json:"resolved_priority,omitempty"`
+	// Ancestors is the keys of the issues above the issue, nearest first (its parent first), up to
+	// the root or the chain's depth bound of 32 links (refs.IssueDepthCap), as the issue's stored
+	// row of issue_resolved holds them (issue_resolved.ancestors), read by the insert in the same
+	// read of that row as ResolvedPriority. It holds three states, which a decode and an encode
+	// keep apart: a chain; empty and not nil, a root, which encodes as []; and nil, which omitzero
+	// leaves out, the insert cannot know it. It is nil wherever ResolvedPriority is absent, and
+	// where the stored row holds no chain yet (ancestors null, a row stored before
+	// 20261208100000_issue_resolved_ancestors that store.FillIssueResolvedAncestors has not
+	// reached). A reader takes absent ancestors as unknown, never as an empty chain.
+	Ancestors []string `json:"ancestors,omitzero"`
 }
 
 // ScanIssueList sets IssueList from the events.issue_list column a read of the log scanned whole:

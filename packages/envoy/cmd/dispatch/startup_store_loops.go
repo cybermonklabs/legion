@@ -118,6 +118,10 @@ func (startup *startupState) startStoreLoops() {
 	// fields from the table once `priority_members_fields_fill.done` reads true
 	// (api.RunPriorityMembersFieldsFill).
 	go api.RunPriorityMembersFieldsFill(ctx, database)
+	// The nullable ancestry column (20261208100000) has its own resumable CursorFill and progress
+	// row (20261208100001), leaving issue_resolved_fill's completion record untouched. Until a
+	// row is filled its null ancestors mean unknown, not an empty root chain.
+	go api.RunIssueResolvedAncestorsFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

@@ -1059,7 +1059,7 @@ func liveFixtureEvent() model.Event {
 		CreatedAt: time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC),
 		Payload:   json.RawMessage(`{"id":"3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f","body":"` + liveFixtureEventBody + `"}`),
 		IssueList: &model.EventIssueList{
-			Status: "todo", Labels: []string{"ui"}, Assignee: new("octocat@example.com"), ResolvedPriority: json.RawMessage("1"),
+			Status: "todo", Labels: []string{"ui"}, Assignee: new("octocat@example.com"), Parent: nil, ResolvedPriority: json.RawMessage("1"), Ancestors: []string{},
 		},
 	}
 }

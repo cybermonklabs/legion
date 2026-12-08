@@ -23,6 +23,20 @@ func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	fillStopsWhenProgressGone(t, "drop table issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
+// TestRunIssueResolvedAncestorsFillStopsWhenItsProgressRowIsGone covers a removed singleton.
+// Negative control: retrying a missing record arms a timer instead of returning.
+func TestRunIssueResolvedAncestorsFillStopsWhenItsProgressRowIsGone(t *testing.T) {
+	// Not parallel: fillStopsWhenProgressGone swaps the default logger.
+	fillStopsWhenProgressGone(t, "delete from issue_resolved_ancestors_fill", "RunIssueResolvedAncestorsFill", &store.IssueResolvedAncestorsFill)
+}
+
+// TestRunIssueResolvedAncestorsFillStopsWhenItsProgressTableIsGone covers SQLSTATE 42P01.
+// Negative control: failing to wrap a missing table in the fill's sentinel arms a retry.
+func TestRunIssueResolvedAncestorsFillStopsWhenItsProgressTableIsGone(t *testing.T) {
+	// Not parallel: fillStopsWhenProgressGone swaps the default logger.
+	fillStopsWhenProgressGone(t, "drop table issue_resolved_ancestors_fill", "RunIssueResolvedAncestorsFill", &store.IssueResolvedAncestorsFill)
+}
+
 // TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns holds a priority's whole list to one
 // answer from before the fill of issue_resolved begins until after it has recorded itself done,
 // as a deployment that boots this release serves it. Over the corpus of production's counts with

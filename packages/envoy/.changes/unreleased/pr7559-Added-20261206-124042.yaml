@@ -8,6 +8,11 @@ body: |-
   `issues_created_order` index covers creation time and key. `dispatch-seed` accepts explicit
   `--projects` and `--issues` counts down to one, including a report with no parent issue,
   while keeping its existing defaults.
+  Every issue-owned event also stores its own `parent` and known nearest-first `ancestors` in
+  `issue_list`. The append reads ancestry in the same by-key lookup of `issue_resolved` as resolved
+  priority and leaves it absent while pending or unknown. A nullable ancestry column and an
+  updated recompute preserve the existing resolved values; a dedicated resumable boot fill
+  backfills old rows without resetting the original fill's completion record.
 time: 2026-12-06T12:40:42Z
 custom:
     Issue: pr7559

@@ -250,3 +250,12 @@ The migration records the fill done itself on a database that holds no searchabl
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 Nothing in this release reads the table: a later release builds its indexes on the filled table.
+
+**Stored issue ancestry has its own resumable fill.**
+`20261208100000_issue_resolved_ancestors` adds nullable `issue_resolved.ancestors` and replaces the existing recompute without changing its signature or triggers.
+It writes nearest-first ancestors to the root or 32 links while preserving every other resolved value.
+No migration fills existing rows: null means unknown and an empty array means a known root.
+`20261208100001_issue_resolved_ancestors_fill` commits the ancestry fill's own progress row after that replacement.
+`Store.FillIssueResolvedAncestors` uses `CursorFill` with its own batch size and readiness state, waiting past the migration's xid, taking the projection advisory lock before its progress row, and committing its cursor with each keyset batch.
+It neither resets nor reuses `issue_resolved_fill`; a restart resumes after its own committed cursor.
+`cmd/dispatch/README.md`, “Database migrations”, describes both migrations' locks and the boot fill's log lines.

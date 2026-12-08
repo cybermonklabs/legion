@@ -70,8 +70,10 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	resolved := builds.startCurrent(t, nil)
-	testwait.Until(t, "this build's boot fills of priority_members and issue_resolved to record themselves done", func() (bool, bool) {
-		done := priorityMembersFillDone(t, builds) && issueResolvedFillDone(t, builds)
+	// The census compares the stored ancestry too (20261208100000), which the rows the previous
+	// build wrote before this build migrated hold null until the ancestry fill writes them.
+	testwait.Until(t, "this build's boot fills of priority_members, issue_resolved and its ancestry to record themselves done", func() (bool, bool) {
+		done := priorityMembersFillDone(t, builds) && issueResolvedFillDone(t, builds) && issueResolvedAncestorsFillDone(t, builds)
 		return done, done
 	})
 
@@ -241,6 +243,17 @@ func issueResolvedFillDone(t *testing.T, builds *twoBuilds) bool {
 	done, err := builds.database.IssueResolvedFillDone(context.Background())
 	if err != nil {
 		t.Fatalf("read the fill of issue_resolved: %v", err)
+	}
+	return done
+}
+
+// issueResolvedAncestorsFillDone is whether the record of the fill of issue_resolved's ancestry
+// reads done (store.IssueResolvedAncestorsFillDone).
+func issueResolvedAncestorsFillDone(t *testing.T, builds *twoBuilds) bool {
+	t.Helper()
+	done, err := builds.database.IssueResolvedAncestorsFillDone(context.Background())
+	if err != nil {
+		t.Fatalf("read the fill of issue_resolved's ancestry: %v", err)
 	}
 	return done
 }

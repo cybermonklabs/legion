@@ -25,7 +25,9 @@
         "ui"
       ],
       "assignee": "octocat@example.com",
-      "resolved_priority": 1
+      "parent": null,
+      "resolved_priority": 1,
+      "ancestors": []
     },
     "trees": {
       "payload.body": {
