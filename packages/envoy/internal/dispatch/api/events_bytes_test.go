@@ -806,10 +806,23 @@ func (f *eventsFixture) versionPayload(t *testing.T, parts versionParts, preRule
 	return eventsPayload{source: source, owner: eventsOnIssue, actor: actor, payload: eventsPayloadOf(t, source, payload)}
 }
 
+// reviewPayload is a captured non-carry review in the head's payload shape. The old payload
+// remains in the fixture for replay; the current writer also emits carries_version as null.
+func reviewPayload(t *testing.T, eventType string, p eventsPayload) eventsPayload {
+	t.Helper()
+	raw, err := json.Marshal(p.payload)
+	if err != nil {
+		t.Fatalf("encode the %s payload of %s: %v", eventType, p.source, err)
+	}
+	p.payload = eventsPayloadOf(t, p.source, typedEventPayload[model.ArtifactReviewEventPayload](t, eventType, raw))
+	return p
+}
+
 // headPayload is the payload the writer at the head builds of eventType at its largest: the
-// largest of the fixture's payloads of the type at its caps; and for artifact.version the payload
-// docs.ArtifactVersionEventPayload builds for the fixture's longest name, its largest version and
-// its largest reference changes, which carries no diff, unless the switch is on.
+// largest of the fixture's payloads of the type at its caps, with reviews in the head's shape;
+// and for artifact.version the payload docs.ArtifactVersionEventPayload builds for the fixture's
+// longest name, its largest version and its largest reference changes, with no diff unless the
+// switch is on.
 func (f *eventsFixture) headPayload(t *testing.T, eventType string) eventsPayload {
 	t.Helper()
 	if eventType == "artifact.version" {
@@ -835,6 +848,9 @@ func (f *eventsFixture) headPayload(t *testing.T, eventType string) eventsPayloa
 	var best eventsPayload
 	size := -1
 	for _, p := range f.payloads[eventType] {
+		if eventType == "artifact.approved" || eventType == "artifact.changes_requested" {
+			p = reviewPayload(t, eventType, p)
+		}
 		capped, _ := eventAtCap(t, eventType, p)
 		if encoded := encodedSize(t, capped.payload); encoded > size {
 			best, size = capped, encoded
@@ -1380,10 +1396,10 @@ func productionShape() (map[string]int, []string) {
 // measureProductionShape empties the events table (emptyEvents) and appends the production-shaped
 // sequence through the broker, in one transaction that holds its owners' locks first, each event
 // of a type with the next of the type's payloads as its writer builds them at the head: the
-// fixture's payloads of the type, and for artifact.version each of the fixture's versions as
-// docs.ArtifactVersionEventPayload builds it, with no diff. It reads back the events the table
-// holds by type, and fails unless they are the sequence's own and no other, before it answers the
-// bytes the sequence added and its length.
+// fixture's payloads of the type, reviews in the head's shape, and for artifact.version each of
+// the fixture's versions as docs.ArtifactVersionEventPayload builds it, with no diff. It reads
+// back the events the table holds by type, and fails unless they are the sequence's own and no
+// other, before it answers the bytes the sequence added and its length.
 func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -1393,6 +1409,8 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 		for _, p := range f.payloads[eventType] {
 			if eventType == "artifact.version" {
 				p = f.versionPayload(t, versionPartsOf(t, p), eventsBytesPreRuleWrites)
+			} else if eventType == "artifact.approved" || eventType == "artifact.changes_requested" {
+				p = reviewPayload(t, eventType, p)
 			}
 			written[eventType] = append(written[eventType], f.event(t, eventType, p))
 		}

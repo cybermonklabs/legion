@@ -1208,7 +1208,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	if comment.AskID != nil || comment.ReplyTo != nil {
 		if login := directPersonLogin(comment.Author); login != "" {
-			if err := queueExec(ledger, ownReplyDismissal, login, commentThread(comment), comment.CreatedAt); err != nil {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				queueOwnReplyDismissal(r.Context(), b, "", login, commentThread(comment), comment.CreatedAt)
+				return nil
+			}); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
