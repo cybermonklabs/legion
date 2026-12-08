@@ -34,6 +34,7 @@ Each item below names a variable, then its purpose.
   The first is the current value; the API accepts every value, comparing a bearer with each in constant time.
   The document websocket takes no bearer at all: it is a person's cookie connection only.
   Whitespace at either end is ignored; startup refuses an empty entry (two whitespace characters in a row, a CR LF among them) or a repeated one, naming its position, never its value.
+  Unset, empty or nothing but whitespace, no shared token is set: the API matches no bearer as one, so a request that presents a former value gets 401 as any unknown bearer does, and every caller presents a credential of its own.
   A request that authenticates with a value after the first logs one WARN line, `dispatch: request authenticated with a previous shared agent token`, with `entry` (the value's position), `address` (the caller's address, `auth.ForwardedAddress`: the rightmost `X-Forwarded-For` entry, or the connection's own address without one, and from a proxy that `DISPATCH_TRUSTED_PROXY_RANGES` lists the client entry that proxy appended, below), `user_agent` and `path`, at most once per address and User-Agent every 10 minutes, and never a token.
   Each field keeps its first 256 bytes, and the server remembers up to 10,000 callers; one past that is logged on each request.
   Callers that share an address and User-Agent share a line, so the log says whether a value on its way out is still in use, not who uses it.
@@ -285,6 +286,12 @@ A deployment that moves from its tailnet address to a load balancer's address se
 Under `envoy-infra`'s `gcp:Dispatch`, step 1 sets `publicOrigin` to the load balancer's address and keeps the tailnet inputs, and the component renders the tailnet name as the first entry of `DISPATCH_SERVED_ORIGINS`.
 Step 3 unsets the tailnet inputs and lists the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
 Where the load balancer needs more than 5 seconds to stop sending requests to a stopping pod, raise `preStopSeconds` and `terminationGracePeriodSeconds` (Running more than one process, below).
+
+`DISPATCH_CONVERSATION_FRAME_ORIGINS` lists, comma-separated, the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), each an `https` origin written as `DISPATCH_SERVED_ORIGINS` writes one.
+That page answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, which can name no site; unset or empty, it carries no frame protection, the answer it had before any page carried one.
+Every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the setting holds (Routes, below).
+The start is refused, naming the entry by its position, for an entry that is not `https` and for one on the host name, at any port, of `DISPATCH_SERVER_URL`, of a served or a former address or of a `DISPATCH_PROOF_ORIGINS` entry (`parseConversationFrameOrigins`, `checkConversationFrameOrigins`): a page on Dispatch's own host name is Dispatch's, and a frame of Dispatch inside Dispatch needs no setting.
+Under `envoy-infra`'s `gcp:Dispatch` the input `conversationFrameOrigins` renders it.
 
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names (`10.129.0.0/23`, not `10.129.0.5/23`).
 It is empty by default, so Dispatch trusts no proxy.
@@ -837,6 +844,16 @@ A repository with no entry has no cap, and the window judges it as it did before
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it, with no change of code.
 
+`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
+Both are set or neither; unset, approval is a standing approving review in every repository.
+A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.
+A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it: the window reads the rules at each evaluation.
+Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
+Set both, and run a Dispatch release that reads the check, before any repository's rules require it.
+From the first complete pass after the restart that reads the settings, each pull request the reconcile reads holds a read of the check, or the check marked unread where GitHub's answer is no read of it, in review mode too.
+The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
+So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
+
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
@@ -855,7 +872,10 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 
 Six tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
-`pull_request_window_facts` holds draft, fork, stack, queue, closed-head and conflicting-head observations.
+`pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base conflict observations.
+It also stores complete historical approval evidence separately from standing opinions, with the first-approved boundary and a freshness timestamp.
+With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
+Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
@@ -869,7 +889,8 @@ Statements that change rows of the first five notify the evaluator on `dispatch_
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
-An approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`), since GitHub counts no approval from an account that cannot write to the repository, and a public repository takes an approving review from any account.
+A standing approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`).
+GitHub counts no approval from an account that cannot write to the repository, but a public repository accepts reviews from any account.
 A review event proves no write access: its approval is kept without write access, counts for nothing, and wakes a refresh, which reads the pull request's reviews writers-only.
 A writer's approval therefore counts a refresh after its event: about two seconds, and up to four minutes while a complete pass holds the lease.
 
@@ -882,13 +903,13 @@ Outside the merge queue, a pull request that GitHub answers `CONFLICTING` at its
 It holds nothing, so a lower-ranked conflicting pull request can get a success.
 
 `delivery.ReadWindow` reads the head rows and the reviews in two statements.
-The evaluator's read (`delivery.LoadWindowSnapshot`) and the tail plan's read (`delivery.ReadWindowTail`) run both statements in one read-only REPEATABLE READ transaction, so both statements read one snapshot.
+The evaluator's read (`delivery.Attributor.LoadWindowSnapshot`) and the tail plan's read (`delivery.ReadWindowTail`) run both statements in one read-only REPEATABLE READ transaction, so both statements read one snapshot.
 The review statement itself identifies unconfirmed approvals, which covers a reader outside such a transaction, where each statement reads its own snapshot.
 For that reader, a replacement between the statements counts as a confirmed approval or makes the reviews unread.
 A recorded writers-only read ends that state whether it returns or omits the approval.
 The omitted case includes an approval from an account that cannot write.
 
-A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
+A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed, or while the pull request holds an approval and an approval history an event overtook.
 The last observed membership stays unread until a queue read answers it at the current head.
 The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
 A sparse record preserves failed checks it omits.
@@ -905,8 +926,14 @@ It reads paginated rules in full.
 A failed read does not refresh the stored rule facts.
 A pass due while the lease is held elsewhere, by a sibling's refresh say, stays owed: it is tried again about two seconds later, with no refresh of this process in between, until it runs or another process's pass serves those five minutes.
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
-For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
+For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, and each open pull request with an approval whose approval history is out of date (`approval_history_at` differs from `updated_at`), then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
 A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit ends that repository's reads and marks unread each approval of it the refresh did not read, and the refresh goes on to the next repository; the refresh's deadline ends it and marks unread each approval it did not read; and any other failure leaves its other reads to run.
+In a repository in check mode, a checks settlement at the head of a pull request's facts that names a run of the approval check asks a refresh for one direct read of that pull request (`approval_check_asked`, `askWindowApprovalCheckRead`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed; so the run counts within a refresh, not at the next complete pass.
+Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks at most once.
+No read writes `approval_check_asked`, so a read that stored a run still running stops no ask of that run's completion.
+The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
+An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
+An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
@@ -957,8 +984,25 @@ GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, 
 An `UNKNOWN`, null or absent answer retains the last pair while GitHub computes the next answer.
 Only a pair matching the head row's current head and base applies.
 A push or retarget therefore does not reuse a conflict from a different pair.
+With an approval check configured, the same fields also ask GitHub for the check at the pull request's head (`delivery.windowApprovalCheckSelection`): the head branch's last commit, the check suites there of the configured App, each with its own App and commit, and each suite's latest run of the check's name.
+The suites are filtered by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
+A filter is a request, not proof: a run counts only where GitHub's answer names the configured App as its suite's App, the pull request's head (`headRefOid`) as its suite's commit and the check's name as the run's own, and of those the run with the greatest id is the newest.
+An App has one check suite at a commit unless it creates more, and the runs' filter answers one run in a suite, so the read asks for two suites and two runs in each (`windowApprovalCheckPage`).
+An answer GitHub refused a part of, one whose last commit is not the head, or one with more than two suites or two runs is no read: it marks the check unread, never that no run counts.
+The read is written with the other facts under the same event fence, at the head it read, and the window reads it only at the head row's head.
+In check mode a pull request with no read of the check at its head has it unread where its head's checks name a run of the check's name, or its last read found a run at another head; with neither, it has no run of the check.
+One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the listener's CI record still holds it running.
+A settlement asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
+A read answers each run the head's checks named before it began only where the head's checks did not change during the read, so a run of another App's is unread until one such read.
+The listener's CI record keeps only the newest run id of each check name, so where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
+The bound is that pass, which reaches `readRetained`: a complete pass starts every `WindowReconcileInterval` (5 minutes) and ends within `windowPassTimeout` (4 minutes), and a pass that a rate limit, its deadline or a failed read stops does not read the repository whole.
+Where no pass reads it whole, the window gives way `mergewindow.GitHubReadBound` (15 minutes) after the last complete read began, and then holds no head (`BuildSnapshot`, below).
+In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds with another conclusion than the checks give it, each whose check is unread, and each whose last read found a run at another head: the listener's CI record keys runs by name and names no App, so GitHub's answer decides.
+A run of that name by another App is read again at each pass while the head's checks name it, since no read holds it.
+In review mode, or with no approval check, the pass reads nothing more, and with none configured every query is byte for byte the query of a window without one.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the failed checks of approved heads without a GitHub check rollup.
+The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
+It also supplies the checks of a head with a run of the approval check read there.
 An absent, expired or failed CI read does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
@@ -966,16 +1010,19 @@ A partial queue response establishes only the entries it identifies.
 Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
-A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
+A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, or whose approval history is incomplete or cannot be read, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
+Of the reads that leave reviews unread, only a review or history query that fails fails the pass: more pages than the bound, a null page, a page cursor that does not advance and a history that every read of it meets in the same form leave that one pull request's reviews unread and fail nothing.
 A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
-The live driver observed one primary point per list or queue query with the current selection.
+The live driver observed one primary point per queue query, and per list query with the selection before the approval history (`reviews`) joined it.
+On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point with that selection, and 2 with the approval history.
+The same day it priced the approval check's selection alone on a list page of 100 of that repository's open pull requests: 4 points with two suites and two runs in each, which the read asks (`windowApprovalCheckPage`), 4 with two suites and one run, 3 with one of each and 7 with five of each, against 1 point for the page without the selection.
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
@@ -997,11 +1044,12 @@ That assertion is not a latency guarantee for current GitHub reads.
 The list replaces the search, rather than adding a second enumeration.
 For a calculated example of 470 open pull requests, `readOpen` needs `ceil(open pull requests / 100) = ceil(470 / 100) = 5` list queries.
 This is a sizing example, not an observed repository count.
-At the live driver's observed primary cost, those five list queries cost five primary points and five secondary points.
+At the dry run's price of the selection with the approval history, those five list queries cost ten primary points and five secondary points.
+With an approval check configured each list page also carries the check's selection, which the dry run priced alone at 4 points a page against 1 without it; no dry run priced the whole selection with two suites and two runs.
 The baseline adds a separate one-page queue read, with no further review pages, retained direct reads or head repairs.
 It takes six GraphQL queries and one branch-rules HTTP read.
 Further review pages, retained direct reads and attribution reads add their existing costs.
-In a separate measurement, a gVisor run of `TestWindowReconcileLive` on 2026-12-06 read eight list pages and one queue page from GitHub.
+In a separate measurement, a gVisor run of `TestWindowReconcileLive` on 2026-12-06 read eight list pages and one queue page from GitHub, with the selection before the approval history joined it.
 Those queries cost nine primary points.
 That pass took 38.70 seconds, including 12.47 seconds in GitHub queries and 24.94 seconds of pacing waits.
 The driver read the real GitHub list, queue and rules through the role's App credential.
@@ -1010,13 +1058,68 @@ These times do not measure production attribution repairs.
 
 ### The `merge-window` check run
 
-The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit.
+The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
-A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, and logs the project and the value, or the error.
+Each process retries a pass until one of its own runs, so a process of the release that stored the value takes the `merge-window` lease for its own pass, and only that release posts verdicts.
+A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database) and proves approval evidence before judging heads.
+It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
-Approval carry uses the worker's commit-parentage rule.
-It permits ordinary merge conflict resolution; it does not prove that a merge commit's tree contains no other edits or that the approved diff is unchanged.
+Outside a confirmed queue place, readiness in review mode needs a standing approval at the head, or one carried there through clean base merges alone.
+Each such merge must have two parents and the same tree as a fresh re-merge of those parents.
+Carrying an approval through a clean suffix does not waive the independent reads required at its source commit.
+A clean base merge needs no new review.
+
+With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
+Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
+A required check that failed, that still runs, or that has no run at the head leaves the pull request not ready, and the verdict names the check and how it stands.
+The window's own `merge-window` check run is never one of these checks.
+No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
+A pull request in the merge queue stays ready by its place there, whatever its checks say.
+
+In a repository in check mode, approval is only a run of the approval check by its App at the current head, concluded `success`, and the line's basis says `approval check <name> passed at <sha7>`.
+An approving review alone, a run of the same name by another App and a run at an older head supply no approval, and the window carries no approval across a merge of the base, so the evaluator asks the conflict worker for no approval proof there: the check's writer posts the check at the resulting head.
+A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and the verdict names the check and how it stands; an approval check that was not read leaves readiness unread.
+Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
+A pull request in the merge queue stays ready by its place there in both modes.
+
+In review mode, each conflict-resolving base merge strictly after the first approved commit needs an independent read; in check mode the window reads no merge.
+The read is an approval at that merge or a later commit, from neither its author account nor its committer account.
+Both actors of each required merge must have linked GitHub accounts.
+Otherwise the pull request is not ready, and the verdict names that merge.
+These requirements do not apply to merges at or before the first approved commit.
+With complete review history, a first approval at the current head needs no conflict-worker or account proof.
+
+A base merge, in the carry and in the independent read alike, is a merge of the pull request's own base branch.
+For a layer of a stack, that branch is the head branch of the one open pull request of the repository below it, and the evaluator asks the conflict worker about the layer's merges at that pull request's head.
+So a merge of the lower layer into the layer is judged as a merge of the default branch is: one that resolved a conflict needs an independent read, and a clean one carries an approval, whose line says `approved at <sha7>, carried across merges of <its base branch>`.
+Where no open pull request has that head branch, the head of the base is not known, and an approval that needs the merges since an earlier commit is not ready: the verdict says `not ready: the head of base branch <ref> is not known` until the pull request is retargeted or such a pull request opens.
+An approval at the head, where the first approval is at the head too, needs no such read and still counts.
+
+Standing eligibility and historical coverage are separate.
+A stale approval can still record an independent read, even when later edits prevent it from establishing readiness.
+Different reviewers can cover different merges, including each other's merges.
+No reviewer needs to be independent of every merge.
+After a conflict merge, the independent read is the review when behavior and check inputs are unchanged.
+This evidence rule does not require another testing or review round in that case.
+
+The reconcile reads the history of `APPROVED` and `DISMISSED` reviews and each review's `authorCanPushToRepository` authority, separately from the latest standing opinions.
+It excludes `COMMENTED` replies from that history so they do not exhaust its page bound.
+A dismissal revokes its named review's reads, but a later `CHANGES_REQUESTED` preserves earlier reads.
+The historical first-approved boundary never advances after a dismissal.
+A cold read reconstructs dismissed approvals from `ReviewDismissedEvent.previousReviewState`.
+
+History and dismissal reads use `windowReviewPages`, leaving reviews unread rather than truncating old evidence.
+Incomplete history, unsupported worker proof and failed account reads leave approval evidence unread.
+A successful read that finds an unlinked actor, or establishes no independent reviewer, instead makes the pull request not ready and names the merge.
+An unread candidate does not suppress another approval whose evidence is complete.
+
+The evaluator reads current commit-account links for each changed input, including a new review ID at the same commit.
+GitHub's account links can change, so the evaluator does not cache them indefinitely by commit.
+An unchanged completed input repeats no proof work.
+Immutable Git range and re-merge verdicts remain cached.
+
 The completed input is shared in Postgres under the evaluator's lease.
 A changed pass invalidates it before posting, and only a complete pass restores it, so a partial pass or another replica cannot skip a stale verdict.
 It is the input of one build: the commit the image build stamps (`buildversion.ConnectionBuild`), the version of the verdict rules and the conflict method's version, so a new release judges each repository once again, and writes only the verdicts that change.
@@ -1027,6 +1130,12 @@ A pull request waits while its merge would add a conflict to a ready pull reques
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
 Its approvals do not make it a holder.
 A pull request whose read queue place matches its head stays ready and retains its hold.
+A pull request's issue is the one its attribution names.
+Only when a read decided that attribution names none, and no link read is owed, can an external link supply the issue.
+The link must name the pull request's own URL.
+Dispatch compares URLs without case and under either name of a renamed repository.
+If several issues link it, the first issue key in byte order supplies the rank.
+This lets an issue link a pull request in a second repository without changing attribution's repository rule.
 A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 The window asks the worker that question, at any rank, of each queue entry and of each pull request whose queue place it has not read, where that pull request may land on the default branch: its trunk is the default branch or was not read.
 The queue read records the head it found each entry at, and where that head differs from the pull request's head and is not the head of the asking pull request or of the layer asked about, the window asks about both heads.
@@ -1105,17 +1214,14 @@ While all Dispatch processes are down, the existing check stays.
 After a complete read stores a `read_at` within the bound, the window judges every head again.
 A hold that applies then stands again, a new entry waits for a place while the queue is at its cap, and no queued entry is removed.
 The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
-The summary has one line for each pull request at the head, with its rank and readiness.
-Ready forms are `approved at <sha7>` or `queued`.
+The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>`, `approved at <sha7>, carried across merges of <base>` for an approval of an earlier head that the head carries, or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 Unread readiness says `<fact> not read`.
 Otherwise it says `not ready`, with the refusal reason when one exists.
 For example: `not ready: GitHub answers that #<n> at <sha7> conflicts with <base>`.
-A held line lists every holder, its rank, readiness and files named by git.
 A line of a pull request that waits for the queue cap names the queue's length, the cap and how many pull requests, ready or not, wait above it.
 That count holds each pull request that waits for the cap before it, and each layer that waits for layers below it that each wait for the cap or are so counted, since that layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
-The summary holds at most 60,000 bytes.
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
 The title of a wait for the queue cap names no number that moves as the queue does, so a new queue length or count above is a patch of the summary.
@@ -4374,10 +4480,7 @@ Its census answers `0`: the one table it writes is `20261126040000`'s, which hol
 The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`);
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
 Only the seed migration writes the bootstrap queue, so the first pass that runs without an error and leaves it empty ends its drain, which logs that once and reads the queue no more for the life of the process; a database whose seed found no text costs the duty that one read and count.
-Its lease, `refs-forms-store`, is one no earlier build takes.
-A build that drains `refs_forms_owed` under `refs-forms` drains neither queue of the Decisions page.
-A build that drains it under `refs-forms-decisions` drains no store forms queue (below).
-Under a shared name, a period one of their processes served would skip this build's pass, which drains the debt the relays write.
+Its lease is `refs-forms-store`, which no earlier build takes: the paragraph of the store forms queue's relay migration, `20261206140100_refs_forms_store_relay_trigger`, below says why.
 The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
@@ -4400,11 +4503,6 @@ The duty's lease, `refs-forms-store`, differs from the release before's, `refs-f
 A process of either build serves a period of its own forms duty without draining this queue.
 Under a shared name, this build's process would find that period served and skip its pass.
 So in a roll forward or back, the queue would wait while such a process kept serving each period first.
-
-Under its own name, each build's duty serves its own periods.
-It runs on the one connection the lease pool reserves for the forms drain.
-Both builds can then take one source in one period, which costs work and loses nothing.
-This build re-indexes a row only under the source's owner lock, and only while the row holds the `enqueued_at` it was listed with (`refs.StillOwed`).
 After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
 it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
@@ -4564,15 +4662,21 @@ Older builds ignore the column.
 A newer build waits for an open read or a newer open event to clear an observation that an older build leaves in place.
 Its census answers `0`.
 
-Migration `20261206113015_pull_request_window_facts_conflicting_head` adds the nullable `conflicting_head` and `conflicting_base_ref` columns.
-The window records the answered head and base branch under the same event fence as its other facts.
-A `MERGEABLE` answer clears both columns.
-An `UNKNOWN`, null or absent answer leaves them unchanged.
-The recorded conflict applies only while both match the head row's current head and base.
-The migration adds no default or check and rewrites no rows.
-The runner bounds acquisition of the table lock.
-The migration holds it through commit.
-Older builds ignore the columns, and the window reads what they leave only at the head and base it was answered at.
+Migration `20261206113015_pull_request_window_facts_conflicting_head` adds nullable `conflicting_head` and `conflicting_base_ref` columns.
+A `CONFLICTING` answer records the head and base branch together, and a `MERGEABLE` answer clears them.
+`UNKNOWN`, null or an omitted answer preserves the last observation, which applies only at that same head and base branch.
+The columns have no defaults or checks, so the migration reads and rewrites no rows.
+The runner bounds acquisition of the table lock, which lasts through commit.
+Older builds ignore the columns and leave existing observations unchanged.
+Its census answers `0`.
+
+Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
+The JSON stores the first-approved boundary and complete historical review evidence separately from each reviewer's latest opinion.
+The history is current only while `approval_history_at` equals the facts row's `updated_at`.
+Absent or overtaken history is unread until the reconcile completes another read.
+Older builds can serve on this additive schema, but their facts writes cannot certify historical evidence.
+The columns have no defaults or constraints, so the migration changes only the catalog and rewrites no rows.
+The runner bounds acquisition of the table lock, which lasts through commit.
 Its census answers `0`.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
@@ -6960,7 +7064,7 @@ Where the answer's status already went out, the server sends no more of the body
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
 
-- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
+- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`, `/approval_gate/*/approval/documents`, `/approval_gate/*/approval/content_sha256`, `/approval_gate/*/approval/content_sha256_source`.
 
 - `GET /api/v1/issues`, whose answer without a page is an array and whose page holds the issues under `issues`: `/*/route_status`, `/*/route_holder`, `/*/route_status_reason`, `/*/components/ids`, `/*/components/unknown`, `/issues/*/route_status`, `/issues/*/route_holder`, `/issues/*/route_status_reason`, `/issues/*/components/ids`, `/issues/*/components/unknown`.
 
@@ -6984,7 +7088,7 @@ An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/asks/open`: `/asks/*/waiting_on_person`.
 
-- `GET /api/v1/inbox`: `/*/snoozed_until`, `/*/referenced_by_count`, `/*/revision`, `/*/options/*/id`, `/*/answer/id`, `/*/waiting_on_person`, `/*/approval/documents`, `/*/question`, `/*/options`, `/*/multiple`, `/*/urgency`, `/*/question_tree`, `/*/thread/route_status`, `/*/thread/route_holder`, `/*/thread/route_status_reason`, `/*/thread/replies/*/body`, `/*/thread/replies/*/reply_block/text`, `/*/thread/replies/*/reply_block/removed`, `/*/thread/replies/*/reply_block/text_tree`, `/*/thread/replies/*/deliveries/*/state`, `/*/thread/replies/*/deliveries/*/reply_id`, `/*/thread/replies/*/deliveries/*/envelope_id`, `/*/thread/replies/*/deliveries/*/resolve_error`, `/*/thread/replies/*/deliveries/*/created_at`, `/*/thread/replies/*/deliveries/*/delivery`, `/*/thread/replies/*/deliveries/*/session_id`, `/*/thread/replies/*/anchor/orphaned`, `/*/anchor/block_id`, `/*/thread/replies/*/anchor/block_id`.
+- `GET /api/v1/inbox`: `/*/snoozed_until`, `/*/referenced_by_count`, `/*/revision`, `/*/options/*/id`, `/*/answer/id`, `/*/waiting_on_person`, `/*/approval/documents`, `/*/question`, `/*/options`, `/*/multiple`, `/*/urgency`, `/*/question_tree`, `/*/thread/route_status`, `/*/thread/route_holder`, `/*/thread/route_status_reason`, `/*/thread/replies/*/body`, `/*/thread/replies/*/reply_block/text`, `/*/thread/replies/*/reply_block/removed`, `/*/thread/replies/*/reply_block/text_tree`, `/*/thread/replies/*/deliveries/*/state`, `/*/thread/replies/*/deliveries/*/reply_id`, `/*/thread/replies/*/deliveries/*/envelope_id`, `/*/thread/replies/*/deliveries/*/resolve_error`, `/*/thread/replies/*/deliveries/*/created_at`, `/*/thread/replies/*/deliveries/*/delivery`, `/*/thread/replies/*/deliveries/*/session_id`, `/*/thread/replies/*/anchor/orphaned`, `/*/anchor/block_id`, `/*/thread/replies/*/anchor/block_id`, `/*/approval_gate/*/approval/documents`, `/*/approval_gate/*/approval/content_sha256`, `/*/approval_gate/*/approval/content_sha256_source`.
 
 - `GET /api/v1/agents/{session_id}/answers`: `/items/*/ask/question`, `/items`, `/total`.
 
@@ -7093,6 +7197,11 @@ The keyword legs of issues, comments, messages and asks read the keyword table o
 The document leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
 It reads a document whose newest version at the cut is its newest version now through `document_search`.
 The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded at or before the cut with the query's model.
+The post legs read immutable ownership and author columns from present rows, and mutable filter columns from the shadows only when a filter uses them.
+They read displayed anchors and ask blocks for the result page, and every meaning leg but the issue leg reads the issue of the windows it keeps after its walk, once for each issue.
+The ask and message legs test each post once for all of its windows, and a search of one project tests that project's posts alone.
+Every meaning leg but the document leg tests whether the reader may see a window's item before it reads the item.
+Each candidate limit counts only windows that pass its tests, with no separate cap on windows rejected before it.
 A post deleted after the cut gives no hit and no snippet.
 An ask whose wording at the cut no record gives, because a restore of its decided wording changed it with no event (above), is found by the keyword leg by the wording of its newest event at the cut.
 Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
@@ -7199,7 +7308,10 @@ Stop and replay do not wait for the NATS connection lock or reply subscription c
 `stopped` always includes `withdrawn`, even when empty.
 The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
 Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
-Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
+Each new withdrawal marks the newest attempt to that session that existed when Stop was pressed, and appends one quiet `message.withdrawn` receipt.
+A retry made after the press stays unmarked, for an answer in time and for a late one.
+The press time is the database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that read.
+When a `stopped` answer names a withdrawal and that read fails or does not end by the five-second deadline, Dispatch answers `500` and records no withdrawal; for a late reply it records nothing and logs `record_error`.
 Dispatch commits these writes before replying `200`, including during graceful shutdown.
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.
@@ -7207,7 +7319,8 @@ A previously marked attempt still appears in the answer but receives no new writ
 `nothing_to_stop` changes nothing.
 `cannot_stop` includes the session's reason.
 No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
-A timeout warns that the turn may still stop.
+Its `cause` says which: `no_responder` when no session listened, so nothing stopped; `timeout` when the session did not answer in time; `unreadable` when the session answered with a frame the route cannot read.
+A timeout warns that the turn may still stop, and the live view says the same for `timeout` and `unreadable`.
 Dispatch cannot recall a publish already in progress.
 While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
 Dispatch skips late collection if shutdown is already in progress.
@@ -7227,7 +7340,8 @@ Each item below names a rule, then what a caller meets.
 
 - Refusals
 
-  Every refusal is `{code, error}`, the code a constant of one list (`internal/dispatch/api/apicode`), and one condition answers one code on every route: a loop through parents and one through dependencies are both `409 ISSUE_CYCLE`.
+  Every refusal carries at least `{code, error}`, the code a constant of one list (`internal/dispatch/api/apicode`), and one condition answers one code on every route: a loop through parents and one through dependencies are both `409 ISSUE_CYCLE`.
+  A refusal also carries the fields its route declares, such as `current` and `mismatches` on a stale edit (`editPreconditionError`) and `cause` on the stop route's `409 AGENT_NO_ANSWER`.
   `/api/v1` keeps its own codes, each rendered from the same constant under the name and status `/api/v1` gave it.
 
 - The query and the body
@@ -7254,7 +7368,7 @@ Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so 
 On `/api/v2`, `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
 A read whose `If-None-Match` matches is answered `304` with no body, carrying the same `ETag`, `Cache-Control` and `Vary` as the `200` and no `Content-Type`, `Content-Encoding` or `Content-Length`.
 A route that sets its own `ETag` keeps it: the comment lists of an issue and of a document and an issue's events read their validators from metadata before they read their rows, an issue's references and `GET /api/v2/reference-targets` hash their own answer once they have read it, and these five answer their own `304`.
-`GET /api/v2/artifacts/{id}/versions/{number}` tags a file's or an image's bytes, inline or with `download=true`, and a document's Markdown download with the quoted hex SHA-256 of the stored SHA-256, or of the Markdown, a newline and the file name that `Content-Disposition` names, so a rename moves the tag, and answers its own `304` with the `ETag` and `Cache-Control` of its `200` and no `Content-Type`, `Content-Length` or `Content-Disposition`; a document version's JSON is tagged as every other answer is.
+`GET /api/v2/artifacts/{id}/versions/{number}` tags a file's or an image's bytes, inline or with `download=true`, and a document's Markdown download with the quoted hex SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that `Content-Disposition` names, a newline and the `Content-Type` the `200` sends, so a rename moves the tag, as does a change of that type, such as a JavaScript type answered as `text/plain; charset=utf-8`, and answers its own `304` with the `ETag` and `Cache-Control` of its `200` and no `Content-Type`, `Content-Length` or `Content-Disposition`; a document version's JSON is tagged as every other answer is.
 A row whose answer carries no `ETag` names why in its shape (`routeShape.NoETag`): `GET /api/v2/agents/{session_id}/answers`, `/api/v2/asks`, `/api/v2/me/threads`, `/api/v2/delivery/timeline`, `/api/v2/delivery/measures`, `/api/v2/delivery/pipeline`, `/api/v2/projects/{key}/legion/board`, `/api/v2/search-results` and `/api/v2/search-coverage`.
 A `/api/v1` answer carries none of this: the five list routes keep their own `ETag`s and answer `304` only where the first `If-None-Match` field line is exactly the tag, and a file version keeps its bare stored hash and answers no `304`.
 A version read with its blocks, `include=blocks` and `/api/v1`'s `blocks=true`, gives each block the same id on each read (the id its stored text names, or one named from the stored text and the block's place, `docs.VersionRenderingBlocks`), so an unchanged version with `include=blocks` answers `304`; for the same reason, `GET /api/v1/issues/{key}/artifacts/{slug}/blocks` and `GET /api/v1/projects/{key}/artifacts/{slug}/blocks` read at a past time (`as_of`) give a typed block whose stored text names no id the same id on each read.
@@ -7277,6 +7391,17 @@ A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Cont
 Every JavaScript, CSS and SVG answer under `/assets/` carries `Vary: Accept-Encoding`, the smaller files that have no copy among them.
 A file of another build is read the same way, with one store read that names its accepted copies and then the file, best first, so a build published before the web build wrote copies is sent as it is, after that one read; the cache keeps the answer under that list of keys.
 The dashboard's pages (`index.html` and the shell served for a browser route) carry `Cache-Control: no-cache` and an `ETag` of their bytes, no `Last-Modified`, and its hashed `/assets` files `public, max-age=31536000, immutable`, so a browser keeps no page from another build.
+Every page Dispatch serves (`index.html`, any other `.html` file of the build, the shell served for a browser route, and the sign-in callback's refusal page) carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` (over plain HTTP too, where a browser ignores it), `X-Content-Type-Options: nosniff`, a report-only policy and an enforced frame protection (`setPageHeaders`, `internal/dispatch/routes/page_headers.go`).
+The report-only policy is `Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' <hash sources>; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports`.
+`<hash sources>` is a `'sha256-…'` source for each inline script of the page served, which Dispatch reads from that page itself, once for each build's page, so a new web build needs no change to the server.
+`connect-src 'self'` takes the page's own `/ws/` sockets, which CSP Level 3 matches with `'self'`; a browser that does not match them sends a report.
+The policy names its route with `report-uri` alone, and no page carries `Reporting-Endpoints`: a browser that reads `report-to` ignores `report-uri`, Playwright's Chromium sent no `report-to` report in a local test, and Chrome, Firefox and Safari each send a `report-uri` report.
+The frame protection is enforced from the start: every page but an issue's conversation page carries `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+An issue's conversation page, `/issues/<key>/conversation` with nothing after it and any query, the path the web app's `parseIssuePath` reads as the conversation route, carries `Content-Security-Policy: frame-ancestors` and the origins `DISPATCH_CONVERSATION_FRAME_ORIGINS` names, in its order, and no `X-Frame-Options`, which cannot name a site;
+with the setting unset or empty it carries neither, as before any page carried a frame protection.
+The page is matched on the path as the browser sent it, never the cleaned path the file lookup reads, since the web app routes on the path the browser keeps: a path that only cleans to it, with a trailing slash, an encoded slash, or dot segments behind an encoded slash (`/credentials/..%2fissues%2fACME-1%2fconversation`), is another page and refuses every frame.
+Every file the dashboard serves, under `/assets` or not, and its `404` carry `X-Content-Type-Options: nosniff` from the router itself.
+A browser reports what the report-only policy would block to `POST /api/csp-reports` (below) and blocks nothing; INFRA-7181 enforces the policy later.
 The web dist's `source-maps/` directory is never served: `/source-maps` and every path below it answer `404 {"code":"STATIC_NOT_FOUND","error":"not found"}` to every caller, before any file is looked for, and so does every other path whose last element ends in `.map`, in any case, before any file or the database is looked at: the build writes no map into `dist/assets`, but a map left there would be published under `assets/` with the build's assets and served to anyone as a hashed `/assets` file.
 A page of the app (a person's page, whose login is an email whose domain can be `.map`, or an issue's item) is still the app's page.
 A signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (below).
@@ -7356,6 +7481,22 @@ Each item below names a path with its method and identity, then its purpose.
   `400 DEV_SIGNIN_INPUT` without `login`, or for a `next` off the dashboard origin (another host, port or scheme, `//host`, userinfo, a relative path, a backslash), before anyone is recorded or any cookie minted; `403 DEV_SIGNIN_FORBIDDEN` for a non-loopback peer or a request carrying `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` or `Via`.
   Each mint logs at WARN with the email and the peer.
   Not mounted otherwise.
+
+- `/api/csp-reports` (POST; none)
+
+  Take a browser's reports of what a page's report-only policy would block: one `application/csp-report` body, `{"csp-report": {...}}`, the report a policy's `report-uri` sends, read the same way as `application/json`, which some browsers send it as, or an `application/reports+json` list of Reporting API reports, of which each entry of `type` `csp-violation` is a report and every other entry is skipped.
+  A report names a directive: its `effective-directive` (`effectiveDirective` in a list), else the first word of its `violated-directive`.
+  It takes no credential and reads none, and the cookie-origin guard (`enforceCookieOrigin`) lets it through whatever cookie, `Origin` or `Sec-Fetch-Site` it carries: a browser sends a page's report with or without the reader's cookie and with an `Origin` of its own choice, and the route writes nothing as anyone.
+  Each report logs one INFO line, `dispatch: CSP report`, with `directive` (lowercased, or `other` for a name CSP Level 3 does not have), `format` (`csp-report` for the first two types, `reports+json` for a list), `blocked_origin` (what was blocked: an `http`, `https`, `ws` or `wss` URL's origin; a keyword a browser writes in place of a URL as it is, such as `inline`, `eval`, `data` or `blob`; another URL's scheme alone, with no colon, such as `data` or `chrome-extension`; `none` for an empty value; or `other`), `page` (the path of the page's URL, at most 256 bytes) and `disposition` (`report`, `enforce` or `other`), and counts once in `envoy_dispatch_csp_reports_total{directive, format}` (`/metrics`, below).
+  No line holds a whole URL, a query, a fragment, userinfo, a sample, a source file or the policy, since each can hold a reader's data.
+  The process takes at most 10 reports a second from every caller together, with a burst of 100, which holds ten readers who load at one time a page with ten refused images; it counts a body's reports once the body is read, and takes them all together or none of them.
+  `204` with no body;
+  `415 CSP_REPORT_TYPE_UNSUPPORTED` for any other `Content-Type`, or none;
+  `413 CSP_REPORT_TOO_LARGE` for a body over 64 KiB, or one of more than 100 reports, which the limit could never take at once;
+  `400 CSP_REPORT_INVALID` for a body that does not decode as its type's shape or holds no report;
+  `429 CSP_REPORTS_RATE_LIMITED` with `Retry-After` in whole seconds, at least 1, for a body whose reports the limit has no room for now.
+  A refusal logs no report and counts none, and counts once in `envoy_dispatch_csp_reports_refused_total{reason}`, `reason` being `too_large` (the `413`s), `not_a_report` (the `400`), `content_type` (the `415`) or `rate` (the `429`), so a flood of reports writes one access-log line for each request and no report line, and the refused count says whether the report count is whole.
+  Any other method is the JSON `404` of an unknown `/api` path.
 
 - `/api/github/rest/...` (GET; cookie or trusted header)
 
@@ -7498,6 +7639,8 @@ Each item below names a path with its method and identity, then its purpose.
   `envoy_dispatch_document_replacements_unguarded_total`, with no label, counts the whole-document uploads that replaced a document naming no token for the version they replace, which Dispatch takes unchecked until every deployed `dispatch` client sends one (INFRA-4980); each also logs one INFO line naming the artifact and the document (`api.noteUnguardedReplacement`), and no caller: the access log's line for the same upload names the caller and its User-Agent, so the two are joined on the upload's path and time.
   `envoy_dispatch_file_replacements_unguarded_total`, with no label, counts the same for files and pictures: the uploads that replaced one naming no token for the version they replace, which Dispatch takes unchecked until every client, the dashboard's upload included, sends one; each also logs one INFO line naming the artifact and the file (`api.noteUnguardedFileReplacement`), and no caller.
   `envoy_dispatch_search_record_failures_total`, with no label, counts the search records that could not be stored, each of whose searches answered as it would have; each also logs one WARN line naming the record's id and its source (`api.storeSearchRecord`), and never its words, caller or client ([Search](#search)).
+  `envoy_dispatch_csp_reports_total{directive, format}` counts the CSP reports `POST /api/csp-reports` took, `directive` being the directive each names, lowercased, or `other` for a name CSP Level 3 does not have, and `format` `csp-report` or `reports+json`, so the labels' values are bounded though anyone who reaches the route writes them;
+  `envoy_dispatch_csp_reports_refused_total{reason}` counts the requests it took no report of, `reason` being `too_large`, `not_a_report`, `content_type` or `rate`.
   `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes`, with no label, are the process's cache of parsed question blocks: the document versions it holds and an estimate of their bytes (`refs.QuestionBlocksCache.Stats`, read at each scrape).
   It is answered above the router, so it is never the dashboard's shell, and whoever reaches the HTTP port can read it.
   Nothing scrapes it yet.
@@ -7608,9 +7751,13 @@ Each item below names a path with its method and identity, then its purpose.
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
   past them, or once the log is reset, it ends as `behind` and the page subscribes again.
   An agent view holds at most 8 MiB of queued frames and ends as `behind` past that.
+  Every agent view open when Dispatch's agent-stream NATS connection drops or closes also ends as `behind`, since a frame a session publishes before the reconnect reaches no view; the connection's own log line, `envoy nats disconnected` with a `name` that begins with `dispatch-agent-stream`, marks each outage.
+  An agent view whose session listens on its control subject but answers no replay request within 2 s (`agentStreamReplayTimeout`) sends none of the session's frames until the session answers the request of a later re-arm, every 10 s: the page marks a gap before a frame that comes ahead of any replay, but can load that gap only from the cursor a replay gives, so the replay goes first; a session nobody listens for gets its frames at once.
+  Such a held view ends as `behind` should its queue pass 8 MiB first, and the view the page opens again asks the session for its replay once more.
+  It also ends as `behind` should a re-arm find nobody listening, and the view the page opens again is told that the session is not answering.
   A page that stops reading meets the socket's own bounds first (#2449):
   the writer's 10 s write deadline (`liveSocketWriteWait`) ends the socket, which holds at most 16 of the hub's frames (`liveSocketQueue`) and 64 stream frames (`liveSocketStream`);
-  the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
+  the agent view's 8 MiB bounds what it buffers while the socket writes slower than the session produces, and what a held view buffers until the session answers.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
@@ -7632,6 +7779,9 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List open asks newest-first, including their issue key, title, and assignee.
+  An ask on an issue carries `approval_gate`.
+  The field lists a root's configured steps in order, or a single line for the issue's primary document when no steps apply.
+  Each line gives the `step` if configured, the `artifact_id` and the document's `approval`; a missing document has null for the last two.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 
@@ -7645,7 +7795,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/me/replies?kind=&state=&limit=&offset=&cursor=&issue=|artifact=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List the caller's Inbox threads, in the state's own order, of the kinds `kind` names:
-  `reply`, the default, the threads they wrote in (an ask, a comment thread, an issue message thread) where somebody else has written since they last read it, less an open ask on an open issue that waits on them, which the Inbox already lists;
+  `reply`, the default, the threads they wrote in (an ask, a comment thread, an issue message thread) where somebody else has replied, less an open ask on an open issue that waits on them, which the Inbox already lists;
   `agent`, their one-off messages to an agent session (a BTW, a broadcast's copy, or a Send or an Aside the session did not take as a turn of its live conversation) holding a reply from that session;
   `reply,agent`, both in one order.
   `state` is `unread`, the default and the Inbox count's own read, which lists the rows somebody else has written in since they read them, newest reply first;
@@ -7655,6 +7805,8 @@ Each item below names a path with its method and identity, then its purpose.
   A row names the thread, its owner, its issue's own priority (`priority`), the priority that issue resolves to (`resolved_priority`) and the issue that priority comes from (`priority_from`), the last two always present and null on a row with no issue, its project, its subject, its root's deep link, the newest reply's author, first line and time, the caller's read mark, whether it is unread, how many writes they have not read, and its dismissal mark when it has been dismissed.
   A row of kind `ask`, `comment` or `message` also carries `root_author`, the actor who wrote the thread's root in the shape of the reply's `author`: the ask's asker, the root comment's author or the root message's author, as it is stored, so a root the Legion daemon wrote reads as its session, `legion-daemon:<PROJECT>`.
   An `agent` row carries none.
+  With `state=inbox` or `state=dismissed`, an issue thread also carries `approval_gate`, in the same shape as an Inbox ask.
+  The `state=unread` read, Agent rows and project-document rows do not carry the gate.
   `issue` or `artifact` narrows to one owner (both is `400 INVALID_QUERY`, and either leaves out every agent row, which has neither).
   An absent `limit` is every row, which is what the Inbox reads; a `limit` the caller names is 1–200.
   The answer carries `as_of`, the database time of the one snapshot every row was read in, which is what Mark all read passes back as its read mark.
@@ -7687,8 +7839,10 @@ Each item below names a path with its method and identity, then its purpose.
   The route writes a row's mark only while the row still holds what the page drew, so a dismissal buries no write nobody has read:
   a row's version moves on every write by somebody else, and why no comparison of this request's mark with the row's own times can stand in for that check is written on migration `20261105093501`'s increment.
   Seven more `400 INVALID_QUERY`: a row `threads` names that `seen_replies` leaves out, a key naming a row `threads` does not, a `reply:` entry that is not that row's one `version` (of the wrong type, or missing it, as an Agent entry in its place does; a member this build does not declare is ignored there, as it is in a body), an `agent:` entry that is not the `newest_reply` and `unread_replies` the page drew (the same three), an id that is not a uuid, `seen_replies` on a `restore` (which draws the rows back and checks nothing), and `seen_replies` with the narrowing, where the server draws the rows itself.
-  A dismissal marks the thread read as well, so a dismissed thread counts as unread nowhere;
-  a later write by somebody else brings it back unread, and the caller's own reply leaves it dismissed.
+  A dismissal marks the thread read as well, so a dismissed thread counts as unread nowhere.
+  A person's own answer or reply to an Inbox thread also dismisses it, at the write's timestamp and in the same transaction.
+  An Agent reply writes the unread replies' individual read marks, not a session-wide read mark.
+  A later reply from somebody else brings the thread back unread, and the person's own reply leaves it dismissed.
   An Ask row's id, a row id of neither shape and an id that is not a uuid are each `400 INVALID_QUERY`.
   Answers `{dismissed}`, how many threads it changed; a request that changes nothing answers 0 and appends no event.
 
@@ -8337,6 +8491,13 @@ Each item below names a path with its method and identity, then its purpose.
   When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A create under a parent of another project is judged as a root of the new issue's own project, which the check does not judge.
 
+  - A new child of a parent in its own project takes the rank immediately after that parent's lowest-ranked open descendant in the project.
+    Here, open means any status except `done`.
+    The walk continues through done descendants, so an open issue under one can still determine placement.
+    If no open descendant exists, the child goes immediately after the parent.
+    Creation leaves all existing ranks and manual board moves unchanged (`newIssueRank`, `internal/dispatch/api/issue_rank.go`).
+    With no parent, or a parent in another project, the issue goes after its project's last issue.
+
   - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
     Under a P0 parent, the same requirement applies unless the writer is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
@@ -8939,6 +9100,7 @@ Each item below names a path with its method and identity, then its purpose.
     A failed read is never stored as no.
     A commit that still needs a repository read is unknown when that read cannot answer.
     GitHub's 422 `not_available` to a compare read (a diff too long to generate) is no failure but its answer that the branch does not carry the commit, as `ahead` is, so where no other branch carries the commit the result reads `other_commit`, not `unknown`.
+    The same answer reaches the read of whether a commit holds a merge (`Branches.CommitHolds`, which `comparisonReader.holds` calls): there `landingOf` and the basis loop take such a commit as not holding the merge (`mergeAbsent`, `BranchDoesNotCarry`), not as unknown, and a writer's read stores that answer in `commit_holds` for good.
     No repository read is needed to reject a known absent merge or an `after_merge` check with no merge anywhere.
     An earlier branch of an `after_merge` check is the one exception, and only where GitHub refused the read of it
     — a 403 or a 404, which a base branch GitHub no longer holds answers with: that says the branch does not carry the commit, and the default branch decides.
@@ -9446,8 +9608,10 @@ Each item below names a path with its method and identity, then its purpose.
   `{id}` must be a UUID.
   A file whose bytes are in the bucket is `502 FILE_STORE_UNAVAILABLE` when the bucket does not answer, `503` on a server with no bucket configured.
   A file or image version, whoever owns it, is served as `Content-Disposition: attachment` under the artifact's stored name, with `-v<number>` before the name's last `.` for a version older than the latest (`report-v2.pdf`; `Makefile-v1` and `.env-v1` for a name with no `.` after its first character), so a saved file is not named after the version number its address ends in.
+  Its `Content-Type` is the type the version was stored under, but a JavaScript type, any of the MIME Sniffing standard's (`text/javascript`, `application/javascript` and the others, a part of a comma-separated list included), is answered as `text/plain; charset=utf-8` with the same bytes (`versionAnswerType`): under `nosniff` a browser runs no answer of another type as a script, so no answer of this server lets a person's upload pass the page policy's `script-src 'self'`; the stored type does not change.
   It carries `Cache-Control: private, max-age=31536000, immutable` beside its `ETag` (the bytes' sha256), since a version's bytes never change and the route is authenticated;
   a document version read without `?download=true`, and every error, carries no cache header.
+  So a browser that stored a file version's answer at this address under a JavaScript type from a build before this one may keep using that copy without a request for up to a year, while at the download address (below, `private, no-cache`) it asks again before each use and is answered `text/plain; charset=utf-8`.
   `?download=true` is the download address, which the web app's Download links use (exactly `true`; any other value answers as without it):
   every kind answers there `Content-Disposition: attachment` under that name and `Cache-Control: private, no-cache`, so a browser asks again before it uses a copy it holds and saves under the name of the moment, an older version's `-v<number>` included once a newer version arrives.
   A document version answers there its Markdown, the text the JSON's `markdown` field holds, rather than the JSON, as `text/markdown; charset=utf-8`, its name given `.md` first when it ends in neither `.md` nor `.markdown`, whatever their case (`Launch notes-v1.md`).

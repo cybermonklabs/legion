@@ -17,11 +17,11 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery, myRepliesKey } from "../../api/queries";
+import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -78,6 +78,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
+import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
@@ -279,7 +280,7 @@ type ThreadOwner = Extract<ComposerOwner, { kind: "issue" } | { kind: "artifact"
  *  another thread - an Agent row's thread too, though its session has threads besides. The draft
  *  matrix's Inbox files seed a stopped reply under it. */
 export function threadSendKey(threadId: string): readonly unknown[] {
-  return ["inbox-thread-reply", threadId];
+  return [INBOX_THREAD_SEND, threadId];
 }
 
 /**
@@ -340,7 +341,6 @@ function CommentThreadBody({
   owner: ThreadOwner;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const markNewest = useThreadRead(
     thread,
     owner.kind === "issue" ? { issue: owner.issueKey } : { artifact: owner.artifactId }
@@ -419,10 +419,7 @@ function CommentThreadBody({
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
-            onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: commentsKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            }}
+            onSent={noReturn}
             owner={owner}
             replyParent={root}
             replyTo={{
@@ -504,7 +501,6 @@ function MessageThreadBody({
   openAtFirstUnread: boolean;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messagesKey = ["issue-messages", issueKey];
@@ -551,10 +547,7 @@ function MessageThreadBody({
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
-            onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: messagesKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            }}
+            onSent={noReturn}
             owner={{ issueKey, kind: "issue" }}
             replyParent={root}
             replyTo={{

@@ -510,8 +510,7 @@ func readsHTML(tags ...string) func(*testing.T, string) {
 		t.Helper()
 		var read []string
 		for _, node := range collect(ReadForDisplay(snippet, DisplayLatest), func(node *Node) bool { return node.Type == "html" }) {
-			value, _ := node.Attrs["value"].(string)
-			read = append(read, value)
+			read = append(read, attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
 		}
 		if !slices.Equal(read, tags) {
 			t.Errorf("%q reads the HTML %q, want %q", snippet, read, tags)
