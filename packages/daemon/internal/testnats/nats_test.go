@@ -132,7 +132,8 @@ func TestAKilledTestBinaryLeavesNoContainer(t *testing.T) {
 	})
 }
 
-// This test binary, which TestAKilledTestBinaryLeavesNoContainer starts again, links no module of
+// This test binary, which TestAKilledTestBinaryLeavesNoContainer and
+// TestTheResetRefusesAnExternalServerOlderThan2153 each start again, links no module of
 // testcontainers-go (testbinary.LinksNoTestcontainers), so no start of it pays that library's
 // package init (container.go).
 func TestThisTestBinaryLinksNoTestcontainers(t *testing.T) { testbinary.LinksNoTestcontainers(t) }
@@ -619,11 +620,6 @@ func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			config := jetstream.StreamConfig{Name: row.stream, Subjects: []string{"full.>"}}
-			// The row before this one deleted its stream, the account's last. On a server older
-			// than 2.15.3 that delete's cleanup could take the account's streams directory from
-			// under this create (CreateStream's doc says how). Image and every external server the
-			// pool takes is 2.15.3 or later, whose delete starts no directory cleanup, so
-			// CreateStream makes this create once.
 			stream := CreateStream(t, js, config)
 			t.Cleanup(func() {
 				if err := js.DeleteStream(context.Background(), row.stream); err != nil {
@@ -651,11 +647,12 @@ func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 		})
 	}
 	// A store failure the server answers is the test's own failure, made once: CreateStream tries
-	// no create again, so the test fails at once with the server's answer, and whether it passes no
-	// longer turns on a store failure clearing within a fixed wait. A server of 2.15.3, which the
-	// pool hands out, starts no cleanup that could cause one, so the failure is planted: the client
-	// answers its first create with it (storeFailsOnce). The plant is checked first, so a run in
-	// which CreateStream never reached it fails there and not at the check the row is for.
+	// no create again, so the test fails at once with the server's answer. The interleaving that
+	// could bring one about on an older server, a create racing the removal of the account's
+	// directories after a delete, is not available on 2.15.3, which the pool hands out
+	// (CreateStream's doc says how), so the failure is planted: the client answers its first create
+	// with it (storeFailsOnce). The plant is checked first, so a run in which CreateStream never
+	// reached it fails there and not at the check the row is for.
 	t.Run("a store failure the server answers once", func(t *testing.T) {
 		planted := &storeFailsOnce{JetStream: js}
 		again := &fatalRecorder{TB: t}

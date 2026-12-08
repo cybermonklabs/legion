@@ -553,9 +553,9 @@ func connectionsAt(monitor string) ([]Connection, error) {
 	return connections, nil
 }
 
-// oldestServer is the oldest nats-server the pool hands out, Image's release, whose stream delete
-// starts no cleanup of the account's directories after it answers. v2.15.1's does, and a create
-// that comes before that cleanup has run can lose its stream's directory to it (CreateStream).
+// oldestServer is the oldest nats-server the pool hands out, Image's release. A stream delete on
+// an older server can leave a removal of the account's directories running that a later create
+// can race and lose its stream's directory to; CreateStream's doc names the source lines.
 const oldestServer = "2.15.3"
 
 // oldestRelease is oldestServer's major, minor and patch, read once with natsversion.Parse, which
@@ -614,9 +614,9 @@ func readVersionRefusal(ctx context.Context, monitor string) (refused, err error
 // versionRefusal answers nil for varz, a server's /varz body, when it reports nats-server
 // oldestServer or later, and an error naming the version it reports for any other: an older
 // release, a prerelease of oldestServer (2.15.3-RC.1), which comes before that release, and a body
-// with no version that can be read, since a server whose version is unknown is not known to start
-// no cleanup after a delete. It reads the version with envoy's natsversion.Parse, as the daemon
-// reads a connection's server version.
+// with no version that can be read, since a server whose version is unknown is not known to leave
+// no removal of the account's directories for a create to race (CreateStream). It reads the
+// version with envoy's natsversion.Parse, as the daemon reads a connection's server version.
 func versionRefusal(varz []byte) error {
 	var reported struct {
 		Version string `json:"version"`
@@ -667,17 +667,22 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 }
 
 // CreateStream creates the stream config describes on js, a client of the server URL has emptied
-// for t, and returns it. It makes one create, and any error fails the test at once.
+// for t, and returns it. It makes one create, and any error that create answers fails the test at
+// once: the fixture tries no create again, whatever the error, so a test that fails reports the
+// server's own answer. That is the fixture's choice, not a claim that a create cannot fail.
 //
-// No cleanup of the server's own is left for that create to meet. A nats-server older than 2.15.3
-// can answer a stream delete before it is done with the account's directories: v2.15.1's
-// (*stream).stop starts a goroutine that removes the account's streams directory once it is empty
-// (server/stream.go:8926-8931), and a create that comes before that goroutine has run can lose the
-// directory and be answered "error creating store for stream", err_code 10049. Image and every
-// external server the pool takes is 2.15.3 or later (the reset refuses an older one,
-// refuseOlderServer), whose delete starts no directory cleanup: v2.15.3's (*stream).stop removes
-// the deleted stream's store and starts nothing after it (server/stream.go:9022-9035). So a
-// create that fails is the test's own failure.
+// A nats-server older than 2.15.3 can answer a stream delete with a removal of the account's
+// directories still to run: v2.15.1's (*stream).stop starts a goroutine that removes the account's
+// streams directory once it is empty, and then the account's directory
+// (server/stream.go:8926-8931), and a create that comes before that goroutine has run can lose its
+// directory to it and be answered "error creating store for stream", err_code 10049. v2.15.3's
+// (*stream).stop does not remove the account's directories: it calls store.Delete(false)
+// (server/stream.go:9022-9035), and fileStore.Delete renames the deleted store to streams/.<name>
+// and removes that renamed store in the background (server/filestore.go:12284-12295). Image and
+// every external server the pool takes is 2.15.3 or later (the reset refuses an older one,
+// refuseOlderServer), so a create here does not race a removal of the account's directories. It
+// can come while a renamed store's removal still runs, and the purge in empty accounts for what
+// that removal can leave behind.
 //
 // The stream the create answers is read once and must be empty; the purge in empty says how a
 // create can come back holding an earlier stream's store. A stream handed to a test holding an

@@ -237,6 +237,9 @@ on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,
 and a create that comes before that cleanup has run can lose its stream's directory to it.
+Both commands above end in `&` and start the server in the background, and `go run` builds it before it listens:
+start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
+Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
 That server's JetStream store must be on this host,
 writable by the user running the tests, and named by an absolute path
 (`nats-server -js -sd /abs/path`): one `testnats` row
