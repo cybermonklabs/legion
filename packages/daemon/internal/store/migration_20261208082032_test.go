@@ -1,0 +1,168 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const runPermitVersion = 20261208082032
+
+// The cutover grants only runs with evidence of a start. Its way back changes
+// only the selected project's new permission columns, never an earlier reader's rows.
+func TestRunPermitMigrationAndWayBack(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, runPermitVersion-1)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	truth := func(query string) bool {
+		t.Helper()
+		var got bool
+		if err := st.Pool().QueryRow(ctx, query).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, held_from, released_for_wait_at) values
+		('LEGION-1', 'LEGION-1', 'LEGION', 'slot holder designing', 'admitted', 3, 'todo', 'A', 1, null, null),
+		('LEGION-2', 'LEGION-2', 'LEGION', 'released while designing', 'admitted', 3, 'todo', 'B', 2, null, '2026-12-01 09:00:00+00'),
+		('LEGION-3', 'LEGION-3', 'LEGION', 'working without a slot', 'implementing', 3, 'in_progress', 'C', 3, null, null),
+		('LEGION-4', 'LEGION-4', 'LEGION', 'waiting on a person', 'implementing', 3, 'in_progress', 'D', 4, null, null),
+		('LEGION-5', 'LEGION-5', 'LEGION', 'waiting on children', 'implementing', 3, 'in_progress', 'E', 5, null, null),
+		('LEGION-6', 'LEGION-6', 'LEGION', 'held from testing', 'held', 3, 'testing', 'F', 6, 'testing', null),
+		('LEGION-7', 'LEGION-7', 'LEGION', 'never started queued root', 'admitted', 3, 'todo', 'G', 7, null, null),
+		('LEGION-8', 'LEGION-8', 'LEGION', 'held before a start', 'held', 3, 'todo', 'H', 8, 'admitted', null),
+		('LEGION-9', 'LEGION-9', 'LEGION', 'done with a stale slot', 'done', 3, 'done', 'I', 9, null, null),
+		('LEGION-10', 'LEGION-10', 'LEGION', 'parked with a stale slot', 'implementing', 3, 'backlog', 'J', 10, null, null),
+		('LEGION-11', 'LEGION-3', 'LEGION', 'unstarted member', 'admitted', 3, 'todo', 'K', 11, null, null),
+		('LEGION-12', 'LEGION-12', 'LEGION', 'acceptance without a slot', 'accepting', 3, 'needs_review', 'L', 12, null, null),
+		('LEGION-13', 'LEGION-13', 'LEGION', 'retro without a slot', 'retro', 3, 'retro', 'M', 13, null, null),
+		('LEGION-14', 'LEGION-14', 'LEGION', 'merge without a slot', 'merging', 3, 'in_progress', 'N', 14, null, null),
+		('OTHER-1', 'OTHER-1', 'OTHER', 'another project', 'implementing', 3, 'in_progress', 'A', 1, null, null)`)
+	exec(`update issues set phase = 'awaiting_person', awaiting_ask = 'ask-person' where key = 'LEGION-4'`)
+	exec(`update issues set phase = 'awaiting_children', children_wait_start = 'implementing',
+		children_wait_task = 'continue the work', children_wait_reason = 'open child',
+		children_wait_since = '2026-12-01 10:00:00+00' where key = 'LEGION-5'`)
+	exec(`insert into slots (issue, index, admitted_at) values
+		('LEGION-1', 0, '2026-12-01 08:00:00+00'),
+		('LEGION-9', 1, '2026-12-01 08:00:00+00'),
+		('LEGION-10', 2, '2026-12-01 08:00:00+00')`)
+	exec(`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_until) values
+		(101, 'supervise', 'LEGION-3', '{"op":"start","phase":"implementing","task":"work","needsSlot":true}',
+			2, '2026-12-08 10:00:00+00', 'retry', '2026-12-08 11:00:00+00'),
+		(102, 'supervise', 'OTHER-1', '{"op":"start","phase":"implementing","task":"other work"}',
+			1, '2026-12-08 10:00:00+00', 'retry', null)`)
+	legacyRows := func() string {
+		t.Helper()
+		var got string
+		if err := st.Pool().QueryRow(ctx, `select jsonb_build_object(
+			'issues', (select jsonb_agg(to_jsonb(i) - array['run_permit_generation', 'run_permit_granted_at',
+				'run_permit_source', 'run_permit_owner', 'run_permit_session'] order by key) from issues i),
+			'slots', (select jsonb_agg(to_jsonb(s) order by issue) from slots s),
+			'outbox', (select jsonb_agg(to_jsonb(o) order by id) from outbox o))::text`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := legacyRows()
+	migrateThrough(t, st, runPermitVersion)
+	if got := legacyRows(); got != before {
+		t.Fatal("the cutover changed a row an earlier release reads")
+	}
+	got := rowsAsText(t, st, `select key from issues where run_permit_generation is not null order by key`)
+	want := []string{"LEGION-1", "LEGION-12", "LEGION-13", "LEGION-14", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6", "OTHER-1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("permitted runs after cutover = %v, want %v", got, want)
+	}
+	if !truth(`select bool_and(run_permit_generation = generation and run_permit_source = 'admission'
+		and run_permit_granted_at is not null and run_permit_owner is null and run_permit_session is null)
+		from issues where run_permit_generation is not null`) {
+		t.Fatal("the cutover did not write complete admission permissions at each current generation")
+	}
+	if !truth(`select run_permit_granted_at = '2026-12-01 08:00:00+00' from issues where key = 'LEGION-1'`) ||
+		!truth(`select run_permit_granted_at = released_for_wait_at from issues where key = 'LEGION-2'`) {
+		t.Fatal("the cutover lost the recorded slot or wait time")
+	}
+	for _, assignment := range []string{
+		`run_permit_generation = 3`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'unknown'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force', run_permit_session = 'session'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'force', run_permit_owner = '', run_permit_session = 'session'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'admission', run_permit_owner = 'owner'`,
+		`run_permit_generation = 3, run_permit_granted_at = now(), run_permit_source = 'admission', run_permit_session = 'session'`,
+	} {
+		_, err := st.Pool().Exec(ctx, `update issues set `+assignment+` where key = 'LEGION-7'`)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.ConstraintName != "issues_run_permit_shape" {
+			t.Fatalf("incomplete permission %s: %v, want the shape constraint", assignment, err)
+		}
+	}
+	// Both projects now have attributed force permission, so clearing one proves
+	// that the way back removes attribution too without changing the other's grant.
+	exec(`update issues set run_permit_source = 'force', run_permit_owner = 'credential-owner'
+		where key in ('LEGION-1', 'OTHER-1')`)
+	if !truth(`select bool_and(run_permit_owner = 'credential-owner' and run_permit_session is null)
+		from issues where key in ('LEGION-1', 'OTHER-1')`) {
+		t.Fatal("owner-only force permission did not preserve the absent session")
+	}
+	exec(`update issues set run_permit_session = '' where key = 'LEGION-1'`)
+	if !truth(`select run_permit_owner = 'credential-owner' and run_permit_session = ''
+		from issues where key = 'LEGION-1'`) {
+		t.Fatal("owner-only force permission did not preserve the empty session")
+	}
+	exec(`update issues set run_permit_session = 'request-session' where key = 'OTHER-1'`)
+	before = legacyRows()
+	exec(strings.ReplaceAll(wayBackOf(t, runPermitVersion, "the run permit migration"), "<PROJECT>", "LEGION"))
+	if got := legacyRows(); got != before {
+		t.Fatal("the way back changed an issue, slot or queued row the earlier release reads")
+	}
+	const emptyPermit = `num_nonnulls(run_permit_generation, run_permit_granted_at,
+		run_permit_source, run_permit_owner, run_permit_session) = 0`
+	if !truth(`select bool_and(` + emptyPermit + `) from issues where project = 'LEGION'`) {
+		t.Fatal("the way back left some permission or force attribution in its project")
+	}
+	if !truth(`select run_permit_generation = 3 and run_permit_source = 'force'
+		and run_permit_owner = 'credential-owner' and run_permit_session = 'request-session'
+		from issues where key = 'OTHER-1'`) {
+		t.Fatal("the way back changed another project's permission")
+	}
+	// The earlier writer knows none of the new columns. It can end and restart
+	// work while rolled back, and the next migration pass must not reuse its old grant.
+	exec(`update issues set generation = generation + 1, phase = 'admitted', status = 'todo' where key = 'LEGION-1'`)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward: %v", err)
+	}
+	if !truth(`select ` + emptyPermit + ` from issues where key = 'LEGION-1'`) {
+		t.Fatal("rolling forward revived a permission the earlier writer made stale")
+	}
+	if !truth(`select count(*) = 1 from schema_version where version = 20261208082032`) {
+		t.Fatal("the way back removed the shared migration version")
+	}
+	// Only a fresh grant may permit this generation; it must not recover force attribution.
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: "LEGION-1", Index: 0, AdmittedAt: at})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !truth(`select run_permit_generation = 4 and run_permit_source = 'admission'
+		and run_permit_owner is null and run_permit_session is null
+		from issues where key = 'LEGION-1'`) {
+		t.Fatal("the fresh grant did not create new admission permission without force attribution")
+	}
+}

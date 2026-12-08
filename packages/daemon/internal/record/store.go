@@ -172,6 +172,7 @@ var issueColumns = `key, tree, project, title, parent, phase, generation, status
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
+	`run_permit_generation, run_permit_granted_at, run_permit_source, run_permit_owner, run_permit_session, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
@@ -375,6 +376,10 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutIssue can put back an owed mark
 // already cleared.
+// Run permits are never copied from issue either: the update keeps the stored grant
+// only within the same generation and while the written issue remains in the workflow.
+// A workflow exit or generation change ends it in this same statement, so even a stale
+// copy carrying an old permit cannot restore permission after the run ends.
 //
 // ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
 // and the columns are left as the rows hold them so a rollback to a daemon that still reads
@@ -450,7 +455,12 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		observed_step_role = excluded.observed_step_role,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
-		children_wait_readmission = excluded.children_wait_readmission
+		children_wait_readmission = excluded.children_wait_readmission,
+		run_permit_generation = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_generation end,
+		run_permit_granted_at = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_granted_at end,
+		run_permit_source = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_source end,
+		run_permit_owner = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_owner end,
+		run_permit_session = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_session end
 		returning ` + observedIssueColumns + `, now()`
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
@@ -533,7 +543,8 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission}
+		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
+		InWorkflow(issue)}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -927,6 +938,9 @@ func scanIssue(row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
+	var permitGeneration *int64
+	var permitAt *time.Time
+	var permitSource, permitOwner, permitSession *string
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -940,7 +954,8 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed,
+		&permitGeneration, &permitAt, &permitSource, &permitOwner, &permitSession, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -996,6 +1011,16 @@ func scanIssue(row scanner) (*Issue, error) {
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
 			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC(), Owed: *bindingOwed}
+	}
+	if permitGeneration != nil {
+		issue.RunPermit = &RunPermit{Generation: uint64(*permitGeneration), GrantedAt: permitAt.UTC(),
+			Source: RunPermitSource(*permitSource)}
+		if permitOwner != nil {
+			issue.RunPermit.Owner = *permitOwner
+		}
+		if permitSession != nil {
+			issue.RunPermit.Session = *permitSession
+		}
 	}
 	if generation < 0 {
 		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
@@ -3080,6 +3105,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
+	if err := s.clearRunPermits(ctx, tx, by, key); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
 	// What each holder took of the approved design goes with the gate it was taken from: the
 	// next generation registers its gate again, and its work starts from what that gate
 	// approves, which its first working phase takes as its baseline (workflow's Engine.enter),
@@ -3122,6 +3150,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := s.ClearRunPermit(ctx, tx, issue, generation); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -4475,6 +4506,8 @@ func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, wa
 // for a move, none for an index written again. The read and the upsert are two statements for the
 // reason PutIssue's are, and the switch decides the read and the queue alone, as in PutIssue. The
 // row is due at the transaction's own time, now(), read with the write.
+// The same statement grants admission permission to the issue's current run when
+// it has none, preserving an existing force permit and its original grant time.
 func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 	state := s.state.Load()
 	var held *int
@@ -4484,9 +4517,17 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 		}
 	}
 	var due time.Time
-	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)
+	if err := tx.QueryRow(ctx, `with granted as (
+		insert into slots (issue, index, admitted_at) values ($1, $2, $3)
 		on conflict (issue) do update set index = excluded.index, admitted_at = excluded.admitted_at
-		returning now()`, slot.Issue, slot.Index, slot.AdmittedAt).Scan(&due); err != nil {
+		returning issue
+	), permitted as (
+		update issues set run_permit_generation = generation, run_permit_granted_at = $3,
+			run_permit_source = 'admission', run_permit_owner = null, run_permit_session = null
+		from granted where issues.key = granted.issue and phase <> $4 and not (status = any($5))
+			and run_permit_generation is distinct from generation
+	)
+	select now()`, slot.Issue, slot.Index, slot.AdmittedAt, string(phase.Done), OutOfWorkflowStatuses).Scan(&due); err != nil {
 		return fmt.Errorf("put slot for %s: %w", slot.Issue, err)
 	}
 	noteRecordWrite(ctx)
