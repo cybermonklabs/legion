@@ -34,7 +34,10 @@ client=-1
 monitor=-1
 if [ -f "$state/client-port" ]; then read -r client < "$state/client-port"; fi
 if [ -f "$state/monitor-port" ]; then read -r monitor < "$state/monitor-port"; fi
-"$binary" -p "$client" -m "$monitor" -sd "$state/store" > "$state/server.log" 2>&1 &
+# Empty the log before the server starts, so the loop below never reads a missing file or a
+# restarted server's previous lines, which name the same ports.
+: > "$state/server.log" || exit 1
+"$binary" -p "$client" -m "$monitor" -sd "$state/store" >> "$state/server.log" 2>&1 &
 pid=$!
 printf '%s\n' "$pid" > "$state/pid"
 ends=$((SECONDS + 60))

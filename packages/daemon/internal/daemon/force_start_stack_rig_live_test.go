@@ -69,6 +69,7 @@ type forceStackRig struct {
 	lines           *bufio.Scanner
 	process         *exec.Cmd
 	driverLog       *syncBuffer
+	handed          []string
 	sequence        int
 	actors          map[string]dispatch.ForceStartActor
 }
@@ -267,8 +268,10 @@ func (r *forceStackRig) proveOwnerBoots() {
 
 func (r *forceStackRig) startDriver() {
 	r.t.Helper()
+	podToken := r.broker.broker.MintAccountPodToken(r.t, ciphertest.DaemonAccount, "force-start-acceptance-pod", time.Hour)
+	r.handed = append(r.handed, r.broker.dispatch.token, podToken)
 	shared := r.broker.file("stack-shared", r.broker.dispatch.token)
-	pod := r.broker.file("stack-pod", r.broker.broker.MintAccountPodToken(r.t, ciphertest.DaemonAccount, "force-start-acceptance-pod", time.Hour))
+	pod := r.broker.file("stack-pod", podToken)
 	config := map[string]string{"url": r.broker.url, "broker": r.broker.broker.URL, "owner": r.broker.broker.Operator, "private": r.private, "out": r.out, "root": r.broker.root, "legion": os.Getenv("LEGION_E2E_FORCE_START_LEGION"), "browser": os.Getenv("LEGION_E2E_FORCE_START_BROWSER"), "sharedFile": shared, "podFile": pod}
 	body, err := json.Marshal(config)
 	if err != nil {
@@ -278,7 +281,8 @@ func (r *forceStackRig) startDriver() {
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		r.t.Fatal(err)
 	}
-	r.process = exec.Command("bun", filepath.Join(r.broker.root, "scripts/e2e/force-start-browser.ts"), path)
+	// The driver lives in the @legion/dispatch-e2e workspace, where @playwright/test resolves.
+	r.process = exec.Command("bun", filepath.Join(r.broker.root, "packages/dispatch/e2e/force-start-driver.ts"), path)
 	r.process.Dir = r.broker.root
 	// No ambient Dispatch, broker or session configuration reaches the driver.
 	r.process.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.private, "TMPDIR=" + os.TempDir()}
@@ -304,11 +308,47 @@ func (r *forceStackRig) startDriver() {
 		_ = r.process.Wait()
 	})
 	var ready struct {
-		Ready bool `json:"ready"`
+		Ready bool   `json:"ready"`
+		Error string `json:"error"`
 	}
-	if !r.lines.Scan() || json.Unmarshal(r.lines.Bytes(), &ready) != nil || !ready.Ready {
-		r.t.Fatal("standalone browser driver did not start; private stderr withheld")
+	if !r.lines.Scan() {
+		r.t.Fatalf("standalone browser driver did not start; its stderr:\n%s", r.driverStopped())
 	}
+	if err := json.Unmarshal(r.lines.Bytes(), &ready); err != nil || !ready.Ready {
+		reason := ready.Error
+		if reason == "" {
+			reason = r.lines.Text()
+		}
+		r.t.Fatalf("standalone browser driver did not start: %s\nits stderr:\n%s", r.withhold(reason), r.driverStopped())
+	}
+}
+
+// withhold is text with each token the rig handed the driver replaced. The driver already
+// withholds every credential it holds; this covers a token it had not read yet.
+func (r *forceStackRig) withhold(text string) string {
+	for _, secret := range r.handed {
+		text = strings.ReplaceAll(text, secret, "[withheld]")
+	}
+	return text
+}
+
+// driverStopped ends the driver's orders, waits for it to exit and answers its stderr. The driver
+// writes there only an error no order caught, with every credential it holds withheld, and Bun's
+// own refusal to load it, which comes before the driver reads any credential.
+func (r *forceStackRig) driverStopped() string {
+	_ = r.input.Close()
+	exited := make(chan struct{})
+	go func() {
+		_ = r.process.Wait()
+		close(exited)
+	}()
+	select {
+	case <-exited:
+	case <-time.After(30 * time.Second):
+		_ = r.process.Process.Kill()
+		<-exited
+	}
+	return r.withhold(strings.TrimSpace(r.driverLog.String()))
 }
 
 func (r *forceStackRig) drive(order map[string]any) forceStackReply {
@@ -321,18 +361,19 @@ func (r *forceStackRig) drive(order map[string]any) forceStackReply {
 		r.t.Fatal(err)
 	}
 	if !r.lines.Scan() {
-		r.t.Fatal("standalone driver ended without its case result; private stderr withheld")
+		r.t.Fatalf("standalone driver ended without its case result; its stderr:\n%s", r.driverStopped())
 	}
 	var answer struct {
 		OK     bool            `json:"ok"`
 		Result json.RawMessage `json:"result"`
 		Error  string          `json:"error"`
+		Detail string          `json:"detail"`
 	}
 	if err := json.Unmarshal(r.lines.Bytes(), &answer); err != nil {
 		r.t.Fatal(err)
 	}
 	if !answer.OK {
-		r.t.Fatalf("%v: %s", order["op"], answer.Error)
+		r.t.Fatalf("%v: %s\n%s", order["op"], answer.Error, r.withhold(answer.Detail))
 	}
 	var reply forceStackReply
 	if err := json.Unmarshal(answer.Result, &reply); err != nil {

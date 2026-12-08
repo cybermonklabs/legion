@@ -1,19 +1,29 @@
-// Standalone driver for force_start_stack_live_test.go. No Playwright reset fixture.
-// Input and credential files are private. Only the allowlisted evidence reaches out/.
+/** `bun packages/dispatch/e2e/force-start-driver.ts <config.json>`: the browser and command driver
+ *  of TestForceStartRunningStack (packages/daemon/internal/daemon/force_start_stack_live_test.go).
+ *  It reads one JSON order a line on stdin and answers each with one JSON line on stdout. It lives
+ *  in @legion/dispatch-e2e, so @playwright/test, the broker client and the page helpers resolve
+ *  from its own directory. It uses no Playwright reset fixture.
+ *
+ *  The configuration and every credential file are private. Only allowlisted, non-secret evidence
+ *  reaches `out`. Each error the driver reports is its real one, with each credential it holds,
+ *  any signed token and any private key withheld: a failed start and an order's failure are
+ *  answered on stdout, and an error no order caught is on stderr as well. */
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { writeSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as later } from "node:timers";
 import { promisify } from "node:util";
+import { finishDeviceLogin, startDeviceLogin } from "@legion/cipher-client/device-login";
+import { dpopKeyOf, importDpopKey } from "@legion/cipher-client/dpop";
 import { type Browser, chromium, expect } from "@playwright/test";
 import { z } from "zod";
-import { finishDeviceLogin, startDeviceLogin } from "../../packages/cipher-client/src/device-login";
-import { dpopKeyOf } from "../../packages/cipher-client/src/dpop";
-import { openIssueDetails } from "../../packages/dispatch/e2e/issue-details";
-import { withIssuePage } from "../../packages/dispatch/e2e/issue-page-option";
-import { fileTokenCredential } from "../../packages/envoy-client/src/file-token-credential";
+import { expectTimeout } from "./expect-timeout";
+import { issueDetailsButton, openIssueDetails } from "./issue-details";
+import { withIssuePage } from "./issue-page-option";
 
 const exec = promisify(execFile);
 interface Config {
@@ -92,6 +102,46 @@ interface HTTPAnswer {
   status: number;
   body: Record<string, unknown>;
 }
+/** Every credential this driver has read, minted or been answered, and every code of a sign-in. */
+const secrets = new Set<string>();
+/** The first line of a private key's PEM block. */
+const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY/;
+/** A compact signed token: a pod token, a DPoP proof, or a broker token this driver never held. */
+const SIGNED_TOKEN = /\beyJ[\w-]+\.[\w-]+\.[\w-]+/g;
+/** `text` with each held credential, any signed token and any private key withheld, for an error
+ *  the rig logs. */
+function redact(text: string): string {
+  const key = PRIVATE_KEY.exec(text);
+  let shown = key === null ? text : `${text.slice(0, key.index)}[private key withheld]`;
+  for (const secret of [...secrets].sort((a, b) => b.length - a.length))
+    if (secret.length > 3) shown = shown.replaceAll(secret, "[withheld]");
+  return shown.replace(SIGNED_TOKEN, "[signed token withheld]");
+}
+/** `error`'s name, message, stack and causes. */
+function describe(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const stack = error.stack ?? "";
+  const head = stack.includes(error.message) ? "" : `${error.name}: ${error.message}\n`;
+  const cause = error.cause === undefined ? "" : `\ncaused by: ${describe(error.cause)}`;
+  return `${head}${stack}${cause}`;
+}
+/** How long the order then running may go on after an error no order caught. */
+const STRAY_GRACE_MS = 120_000;
+/** Each error no order caught, redacted: a wait the page's close rejected, a route handler's
+ *  refusal, a pending request that failed before its `end`. The order then running fails with
+ *  them once it settles, so its own error is answered first, and the driver ends; one that does
+ *  not settle ends with the driver, `STRAY_GRACE_MS` after the first. Each is on stderr as well,
+ *  which the rig prints for a driver that ended with no answer. */
+const stray: string[] = [];
+function keepStray(error: unknown) {
+  const text = redact(describe(error));
+  if (stray.length === 0) later(() => process.exit(1), STRAY_GRACE_MS).unref();
+  stray.push(text);
+  writeSync(2, `${text}\n`);
+  process.exitCode = 1;
+}
+process.on("uncaughtException", keepStray);
+process.on("unhandledRejection", keepStray);
 const config: Config = ConfigSchema.parse(JSON.parse(await readFile(process.argv[2]!, "utf8")));
 if (
   resolve(config.private) === resolve(config.out) ||
@@ -101,17 +151,18 @@ if (
 await mkdir(config.out, { recursive: true });
 await mkdir(config.private, { recursive: true, mode: 0o700 });
 const credentials = new Map<string, Credential>();
-const secrets = new Set<string>();
 const pending = new Map<string, Promise<unknown>>();
 const controllers = new Map<string, AbortController>();
 let browser: Browser | undefined;
 let serial = 0;
 let failure = "standalone driver response";
+/** `expect` for what the page shows, at the browser suite's wait for the server and the page
+ *  (`expectTimeout`): no test runner sets one here, and Playwright's own default is 5 s. */
+const expectPage = expect.configure({ timeout: expectTimeout });
 function safe(text: string): string {
   if ([...secrets].some((secret) => secret.length > 3 && text.includes(secret)))
     throw new Error("credential appeared in evidence; output withheld");
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(text))
-    throw new Error("private key appeared in evidence; output withheld");
+  if (PRIVATE_KEY.test(text)) throw new Error("private key appeared in evidence; output withheld");
   return text;
 }
 // A faulty credential endpoint must still fail without printing its credential.
@@ -147,12 +198,16 @@ async function headers(
 ): Promise<Record<string, string>> {
   if (c.kind === "cookie") return { Cookie: c.cookie!, Origin: new URL(config.url).origin };
   if (c.kind === "broker_token") {
-    // Reuse the actual CLI's file credential. Every request gets its own method/URL proof.
+    // As the `dispatch` command's DISPATCH_BROKER_TOKEN_FILE credential does: both files are read
+    // for each request, the token goes to Dispatch's origin alone, and the proof names this
+    // request's method, URL and token.
+    if (new URL(url).origin !== new URL(config.url).origin)
+      throw new Error("a broker token goes to Dispatch's origin alone");
+    const token = (await readFile(c.tokenFile!, "utf8")).trim();
+    const key = await importDpopKey(await readFile(c.keyFile!, "utf8"), "acceptance key file");
     return {
-      ...(await fileTokenCredential(
-        { tokenFile: c.tokenFile!, keyFile: c.keyFile! },
-        config.url
-      ).headers(method, url)),
+      Authorization: `DPoP ${token}`,
+      DPoP: await key.proof({ method, url, accessToken: token }),
     };
   }
   return { Authorization: `Bearer ${c.token}` };
@@ -189,7 +244,7 @@ async function request(order: Order, signal?: AbortSignal): Promise<HTTPAnswer> 
   } catch {
     parsed = { text: answer.text };
   }
-  const body = Array.isArray(parsed) ? { items: parsed } : object(parsed);
+  const body: Record<string, unknown> = Array.isArray(parsed) ? { items: parsed } : object(parsed);
   const nested = body.request === undefined ? undefined : object(body.request);
   await appendFile(
     join(config.out, "http-trace.ndjson"),
@@ -405,11 +460,9 @@ async function command(order: Order) {
   return answer;
 }
 async function browserCase(order: Order) {
-  browser ??= await chromium.launch({
-    executablePath: config.browser,
-    headless: true,
-    args: ["--no-sandbox"],
-  });
+  // Playwright itself adds --no-sandbox (chromiumSandbox is unset) and --disable-dev-shm-usage,
+  // which Chromium needs as a non-root user in the Job's gVisor container.
+  browser ??= await chromium.launch({ executablePath: config.browser, headless: true });
   const c = credential(order.as);
   const context = await browser.newContext({
     baseURL: config.url,
@@ -481,24 +534,26 @@ async function browserCase(order: Order) {
     ).toBe(order.visible);
     await scopeResponse.finished();
     if (order.newPage) {
-      await expect(page.getByTestId("issue-column")).toBeVisible();
-      await expect(page.locator("[data-issue-page]")).toHaveCount(1);
+      await expectPage(page.getByTestId("issue-column")).toBeVisible();
+      await expectPage(page.locator("[data-issue-page]")).toHaveCount(1);
       await page.keyboard.press("Shift+M");
-      await expect(page.getByTestId("desktop-margin-shell")).toBeVisible();
+      await expectPage(page.getByTestId("desktop-margin-shell")).toBeVisible();
     } else {
+      // The helper waits Playwright's default, so the header is awaited here first.
+      await expectPage(issueDetailsButton(page)).toBeVisible();
       await openIssueDetails(page);
-      await expect(page.locator("[data-issue-page]")).toHaveCount(0);
+      await expectPage(page.locator("[data-issue-page]")).toHaveCount(0);
     }
     failure = "browser scoped control visibility";
     const control = page.getByRole("button", { name: `Force start ${order.issue}`, exact: true });
-    if (order.visible) await expect(control).toBeVisible();
-    else await expect(control).toHaveCount(0);
+    if (order.visible) await expectPage(control).toBeVisible();
+    else await expectPage(control).toHaveCount(0);
     await page.screenshot({ path: join(config.out, `${prefix}-desktop.png`), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     if (order.newPage)
-      await expect(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
-    if (order.visible) await expect(control).toBeVisible();
-    else await expect(control).toHaveCount(0);
+      await expectPage(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
+    if (order.visible) await expectPage(control).toBeVisible();
+    else await expectPage(control).toHaveCount(0);
     await page.screenshot({ path: join(config.out, `${prefix}-phone.png`), fullPage: true });
     let result: Record<string, unknown> = {},
       status: number | undefined;
@@ -519,7 +574,7 @@ async function browserCase(order: Order) {
         const displayed = page
           .getByRole("status")
           .filter({ hasText: z.string().parse(result.request_id) });
-        await expect(displayed).toContainText(
+        await expectPage(displayed).toContainText(
           order.state === "started" ? "Started." : z.string().parse(result.code)
         );
       }
@@ -527,7 +582,7 @@ async function browserCase(order: Order) {
         failure = "browser named prerequisite refusal";
         expect(result.code, failure).toBe(order.code);
         if (!order.state)
-          await expect(
+          await expectPage(
             page
               .getByRole("alert")
               .filter({ hasText: z.string().parse(result.error ?? result.message) })
@@ -604,29 +659,51 @@ async function act(order: Order): Promise<unknown> {
       throw new Error("unknown driver order");
   }
 }
-await signIn("owner", config.owner);
-await signIn("nonholder", "nonholder@example.com");
-for (const [name, file, kind] of [
-  ["shared", config.sharedFile, "shared"],
-  ["pod", config.podFile, "pod"],
-] as const) {
-  const token = (await readFile(file, "utf8")).trim();
-  secrets.add(token);
-  credentials.set(name, { kind, token, tokenFile: file, owner: config.owner });
-}
-process.stdout.write(`${JSON.stringify({ ready: true })}\n`);
-for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+/** Signs in both people and reads both handed tokens, then says it is ready; a failure is answered
+ *  as `{ready: false, error}` with every credential withheld, and the driver exits 1. */
+async function start(): Promise<boolean> {
   try {
-    const order: Order = OrderSchema.parse(JSON.parse(line));
-    failure = `${order.op}: real credential or consumer-visible assertion`;
-    const result = await act(order);
-    process.stdout.write(`${safe(JSON.stringify({ ok: true, result: publicValue(result) }))}\n`);
-    if (order.op === "close") break;
-  } catch {
-    // Errors can include HTTP headers or subprocess environment. Keep those private.
-    process.stdout.write(`${JSON.stringify({ ok: false, error: failure })}\n`);
+    await signIn("owner", config.owner);
+    await signIn("nonholder", "nonholder@example.com");
+    for (const [name, file, kind] of [
+      ["shared", config.sharedFile, "shared"],
+      ["pod", config.podFile, "pod"],
+    ] as const) {
+      const token = (await readFile(file, "utf8")).trim();
+      secrets.add(token);
+      credentials.set(name, { kind, token, tokenFile: file, owner: config.owner });
+    }
+  } catch (error) {
+    process.stdout.write(`${JSON.stringify({ ready: false, error: redact(describe(error)) })}\n`);
     process.exitCode = 1;
-    break;
+    return false;
+  }
+  process.stdout.write(`${JSON.stringify({ ready: true })}\n`);
+  return true;
+}
+/** Answers each order until `close`. The first failure is answered with the assertion it reached
+ *  (`error`) and the real error, then each error no order caught, with every credential withheld
+ *  (`detail`), and ends the driver. */
+async function serve() {
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    try {
+      const order: Order = OrderSchema.parse(JSON.parse(line));
+      failure = `${order.op}: real credential or consumer-visible assertion`;
+      const result = await act(order);
+      // A rejection no order caught is reported on the turn after it, so one passes first.
+      const turn = Promise.withResolvers<void>();
+      setImmediate(turn.resolve);
+      await turn.promise;
+      if (stray.length > 0) throw new Error("an error no order caught ends this driver");
+      process.stdout.write(`${safe(JSON.stringify({ ok: true, result: publicValue(result) }))}\n`);
+      if (order.op === "close") break;
+    } catch (error) {
+      const detail = [redact(describe(error)), ...stray].join("\ncaught by no order: ");
+      process.stdout.write(`${JSON.stringify({ ok: false, error: failure, detail })}\n`);
+      process.exitCode = 1;
+      break;
+    }
   }
 }
+if (await start()) await serve();
 await browser?.close();

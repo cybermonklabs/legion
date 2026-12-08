@@ -31,6 +31,10 @@
 # existing surfaces. The browser never resets the running database or supplies a
 # fake API answer. A shell cookie has no /api path for an agent page. Every real
 # agent API request carries the tested bearer or a fresh method/URL-bound DPoP proof.
+# The Go test drives the pages, the API and both commands through
+# packages/dispatch/e2e/force-start-driver.ts, run by bun inside the
+# @legion/dispatch-e2e workspace, where @playwright/test resolves. A driver that fails
+# or stops early has its real error in go-test.log, with each credential withheld.
 #
 # Output: first-prompt-<issue>.json correlates request/act/decision/permit/task/entry;
 # page cases write desktop/phone PNGs, result PNGs and a header-free HTTP trace;

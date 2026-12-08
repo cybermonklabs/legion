@@ -614,6 +614,8 @@ Each item below names a script, then what it proves.
   It opens only the shell with a cookie for agent cases, then continues every real API request with the tested bearer or a fresh method-and-URL-bound DPoP proof.
   It uses the actual scope endpoint, never a synthetic API response or the browser suite's reset fixture.
   The signal source is the race-safe test-owned `forceStackSignals.read`, installed through the admission reader, not a production signal collector.
+  The pages, the API and both commands are driven by `packages/dispatch/e2e/force-start-driver.ts`, which the Go test runs with `bun` inside the `@legion/dispatch-e2e` workspace, where `@playwright/test`, the broker client and the issue-page helpers resolve.
+  A driver that fails to start or stops early puts its real error in `go-test.log`, with each token, cookie, sign-in code and private key it holds withheld.
 
   Upload only `LEGION_E2E_FORCE_START_OUT`.
   Browser cases write desktop and phone PNGs, post-action PNGs, HTTP traces and the actual result.

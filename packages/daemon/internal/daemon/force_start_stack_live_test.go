@@ -112,6 +112,7 @@ func (r *forceStackRig) grantsAndCredentials() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.handed = append(r.handed, ordinaryToken.AccessToken)
 	tokenFile := r.broker.file("ordinary-broker.token", ordinaryToken.AccessToken)
 	r.drive(map[string]any{"op": "import-broker", "name": "ordinary-broker", "path": tokenFile,
 		"key": ordinaryRole.keyDir + "/" + cipherclient.RoleKeyFile, "login": ordinaryRole.session})
