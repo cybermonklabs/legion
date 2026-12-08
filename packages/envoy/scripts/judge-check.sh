@@ -1193,7 +1193,12 @@ check_k10b() {
 	printf 'module github.com/sjawhar/envoy\n\ngo 1.25.0\n' >"$scratch/go.mod"
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
 	local control_imports control_found=""
-	control_imports="$(cd "$scratch" && GOWORK=off GOFLAGS=-mod=mod GOPROXY=off go list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"
+	# With -mod=mod, go list looks for the SDK's module. GOPROXY=off does not stop a direct fetch
+	# of a module that GONOPROXY matches, and an unset GONOPROXY takes the value of GOPRIVATE.
+	# GONOPROXY=none matches no module. GOENV=off stops go from reading the `go env -w` file. With
+	# an empty GOENV, go reads that file at its default path. With -e, go list names the import
+	# even when the SDK does not resolve.
+	control_imports="$(cd "$scratch" && GOWORK=off GOFLAGS=-mod=mod GOPROXY=off GONOPROXY=none GOENV=off go list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"
 	printf '%s\n' "$control_imports" >"$WORK_DIR/control-imports.txt"
 	for sdk in $sdks; do
 		grep -qF "$sdk" "$WORK_DIR/control-imports.txt" && control_found="$control_found $sdk"
