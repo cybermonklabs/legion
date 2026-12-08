@@ -131,6 +131,11 @@ Under `storetest.Main`, the first test that asks for a template of the binary's 
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
+A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
+A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `FromEmpty` is set: a `Build` that brings a database from empty to an earlier release's schema starts there.
+A `Built` that sets both `From` and `FromEmpty` fails each test that asks for it.
+Two `Built` templates that share one `From` copy one template of it, made once.
+A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
 pgx sizes a pool with no size of its own at the greater of 4 and the machine's CPU count, so on a large machine one test could ask for more connections than PostgreSQL's default 100 allow, and pass only on a small one.

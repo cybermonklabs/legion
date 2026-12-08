@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -28,7 +30,174 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 	}
+	if os.Getenv(eagerBuiltChildEnv) != "" {
+		os.Exit(RunEagerBuilt(func() int {
+			eagerBuildsBeforeRun = eagerBuilds.Load()
+			return m.Run()
+		}, eagerBuilt))
+	}
 	os.Exit(Main(m))
+}
+
+// eagerBuiltChildEnv makes TestMain run RunEagerBuilt of eagerBuilt in place of Main, in a copy of
+// this test binary that TestRunEagerBuiltMakesItsTemplateBeforeTheTests starts.
+const eagerBuiltChildEnv = "STORETEST_EAGER_BUILT_CHILD"
+
+// eagerBuilds counts the runs of eagerBuilt's Build, and eagerBuildsBeforeRun is that count as
+// RunEagerBuilt called run.
+var (
+	eagerBuilds          atomic.Int64
+	eagerBuildsBeforeRun int64
+)
+
+// eagerBuilt is the Built a copy's TestMain names to RunEagerBuilt: a copy of the row set's
+// template (Open's in the copy) whose Build writes one row into storetest_row_set.
+var eagerBuilt = Built{Key: "storetest eager Built", Build: func(ctx context.Context, databaseURL string) error {
+	eagerBuilds.Add(1)
+	return execOnBuild(ctx, databaseURL, "insert into storetest_row_set values (true)")
+}}
+
+// execOnBuild runs statements, in order, on a connection of its own to the template databaseURL
+// names, which it closes before it returns.
+func execOnBuild(ctx context.Context, databaseURL string, statements ...string) error {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("connect to the build: %w", err)
+	}
+	defer conn.Close(ctx)
+	for _, statement := range statements {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
+// A Built that sets FromEmpty copies template1, not Open's template, so its Build brings an empty
+// database to a schema of its own; two Builts whose From is that one each copy what its Build
+// wrote, and its Build runs once for both. Each clone holds the prefix's row and its own Build's,
+// which inserts into the table only the prefix's Build creates, and no schema_migrations, which
+// Open's template holds.
+func TestABuiltFromEmptyStartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *testing.T) {
+	t.Parallel()
+	var prefixBuilds, firstBuilds, secondBuilds atomic.Int64
+	prefix := Built{Key: filledKey(t), FromEmpty: true, Build: func(ctx context.Context, databaseURL string) error {
+		prefixBuilds.Add(1)
+		return execOnBuild(ctx, databaseURL, "create table built_from_empty_rows (n integer primary key)", "insert into built_from_empty_rows values (1)")
+	}}
+	first := Built{Key: filledKey(t), From: &prefix, Build: func(ctx context.Context, databaseURL string) error {
+		firstBuilds.Add(1)
+		return execOnBuild(ctx, databaseURL, "insert into built_from_empty_rows values (2)")
+	}}
+	second := Built{Key: filledKey(t), From: &prefix, Build: func(ctx context.Context, databaseURL string) error {
+		secondBuilds.Add(1)
+		return execOnBuild(ctx, databaseURL, "insert into built_from_empty_rows values (3)")
+	}}
+
+	for _, each := range []struct {
+		built Built
+		want  []int32
+	}{{first, []int32{1, 2}}, {second, []int32{1, 3}}} {
+		clone := OpenBuilt(t, each.built)
+		var rows []int32
+		var versionTable bool
+		if err := clone.Pool.QueryRow(t.Context(), "select (select array_agg(n order by n) from built_from_empty_rows), to_regclass('schema_migrations') is not null").Scan(&rows, &versionTable); err != nil {
+			t.Fatalf("read the clone of %q: %v", each.built.Key, err)
+		}
+		if !slices.Equal(rows, each.want) {
+			t.Errorf("the clone of %q holds rows %v; want %v, the prefix's row and its own Build's", each.built.Key, rows, each.want)
+		}
+		if versionTable {
+			t.Errorf("the clone of %q holds schema_migrations: its prefix copied Open's template, not template1", each.built.Key)
+		}
+	}
+	if got := prefixBuilds.Load(); got != 1 {
+		t.Errorf("the FromEmpty prefix's Build ran %d times for the two Builts that copy it; want 1", got)
+	}
+	if gotFirst, gotSecond := firstBuilds.Load(), secondBuilds.Load(); gotFirst != 1 || gotSecond != 1 {
+		t.Errorf("the two Builts' Builds ran %d and %d times; want 1 each", gotFirst, gotSecond)
+	}
+}
+
+// A Built that sets both From and FromEmpty names two sources: every OpenBuilt of it fails with
+// an error that names its key and says it cannot set both, and neither Build runs.
+func TestABuiltThatSetsBothFromAndFromEmptyFails(t *testing.T) {
+	t.Parallel()
+	ready(t) // Skip on the test goroutine if the database URL is unset, not inside fatalOf.
+	var builds atomic.Int64
+	count := func(context.Context, string) error {
+		builds.Add(1)
+		return nil
+	}
+	from := Built{Key: filledKey(t), Build: count}
+	built := Built{Key: filledKey(t), From: &from, FromEmpty: true, Build: count}
+
+	failure := fatalOf(t, func(t testing.TB) { OpenBuilt(t, built) })
+	for _, want := range []string{fmt.Sprintf("%q", built.Key), "cannot set both From and FromEmpty"} {
+		if !strings.Contains(failure, want) {
+			t.Errorf("OpenBuilt failed with %q; want it to say %q", failure, want)
+		}
+	}
+	if again := fatalOf(t, func(t testing.TB) { OpenBuilt(t, built) }); again != failure {
+		t.Errorf("a second OpenBuilt failed with %q; want the first error, %q", again, failure)
+	}
+	if got := builds.Load(); got != 0 {
+		t.Errorf("a Build ran %d times for a Built that sets both From and FromEmpty; want none", got)
+	}
+}
+
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild is the copy's test of
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTests: eagerBuilt's Build had run once when
+// RunEagerBuilt called run, and OpenBuilt clones what it wrote without running it again. It runs
+// only in a copy that row starts.
+func TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild(t *testing.T) {
+	if os.Getenv(eagerBuiltChildEnv) == "" {
+		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunEagerBuiltMakesItsTemplateBeforeTheTests")
+	}
+	if eagerBuildsBeforeRun != 1 {
+		t.Fatalf("eagerBuilt's Build had run %d times when RunEagerBuilt called run; want 1", eagerBuildsBeforeRun)
+	}
+	clone := OpenBuilt(t, eagerBuilt)
+	var rows int
+	if err := clone.Pool.QueryRow(t.Context(), "select count(*) from storetest_row_set").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("OpenBuilt's clone holds %d rows of its Build (%v); want the 1 it wrote into the copy of Open's template", rows, err)
+	}
+	if got := eagerBuilds.Load(); got != 1 {
+		t.Fatalf("eagerBuilt's Build ran %d times once OpenBuilt returned; want the 1 RunEagerBuilt ran", got)
+	}
+}
+
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTests: RunEagerBuilt makes each Built its TestMain
+// names before run, so no test pays for it, and drops it after. A copy whose TestMain is
+// RunEagerBuilt of eagerBuilt, over a set of the row's own, must write its line that it made
+// eagerBuilt's template before its first === RUN, its test must pass (the Build ran before run and
+// OpenBuilt cloned the template without running it again), and the template its clone line names
+// must be gone once the copy has exited.
+func TestRunEagerBuiltMakesItsTemplateBeforeTheTests(t *testing.T) {
+	t.Parallel()
+	s := rowScheme(t)
+	admin := rowAdmin(t, s)
+	child := startRowChild(t, admin, "of the row", rowSet(s, rowDigest(t), ""), []string{"-test.run=^TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild$", "-test.v"}, eagerBuiltChildEnv+"=1")
+	if err := child.wait(t); err != nil {
+		t.Fatalf("the copy failed: %v\n%s", err, child.report())
+	}
+	output := child.output.String()
+	if !strings.Contains(output, "--- PASS: TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild (") {
+		t.Fatalf("the copy's test did not pass\n%s", child.report())
+	}
+	madeAt := strings.Index(output, fmt.Sprintf("storetest: template %q made in ", eagerBuilt.Key))
+	runAt := strings.Index(output, "=== RUN")
+	if madeAt < 0 || runAt < 0 || madeAt > runAt {
+		t.Fatalf("the copy wrote no line that it made %q before its first === RUN: its test paid for the template\n%s", eagerBuilt.Key, child.report())
+	}
+	clones := cloneLines(output)
+	if len(clones) != 1 || !strings.HasPrefix(clones[0].template, "dispatch_template_") {
+		t.Fatalf("the copy's clone lines are %+v; want one, of a template of the binary's own, dispatch_template_…\n%s", clones, child.report())
+	}
+	if databaseExists(t, admin, clones[0].template) {
+		t.Fatalf("eagerBuilt's template %s is still on the server after the copy exited: Run did not drop it\n%s", clones[0].template, child.report())
+	}
+	t.Logf("the copy made eagerBuilt's template %s before its first test, which cloned it, and dropped it at its end", clones[0].template)
 }
 
 // rowOpenSet is STORETEST_OPEN_SET's object: the scheme a row's templates take (Prefix, BuildClass,
