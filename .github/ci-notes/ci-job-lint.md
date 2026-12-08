@@ -117,7 +117,7 @@ The fix it prints is the one command: run `bazel run //:gazelle` from the reposi
 
 The packages are the directories of the `.go` files that `git diff --no-renames --name-only HEAD^1 HEAD` lists, each one that still exists in the checkout.
 `--no-renames` names both sides of a move, so a file moved out of a package checks the package it left as well as the one it joined.
-The root `BUILD.bazel`'s `gazelle:exclude` paths and globs are applied to the changed files before the listing or setup.
+The root `BUILD.bazel` holds `gazelle:exclude` paths and globs, and they are applied to the changed files before the listing or setup.
 Each value and its descendant form use Git's `:(exclude,glob)` pathspecs: `**` matches zero or more directories, and an excluded directory's contents stay excluded.
 This leaves Go fixtures under `testdata`, sources under `node_modules`, and `tools/` and `packages/envoy/infra/`, which use their own Go workspaces, outside the check.
 HEAD is the merge commit GitHub builds the run on and HEAD^1 the base branch's commit under it, so the diff is the pull request's own change, and main's commits since the branch's base are no part of it.
