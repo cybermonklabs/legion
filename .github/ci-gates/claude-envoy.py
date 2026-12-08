@@ -7,6 +7,7 @@ GATE = gate("claude_envoy", "claude-envoy", runs=contract_runs(at("claude-envoy"
     (".github/actions/install-zsh/**", at("claude-envoy", "Install zsh")),
     (".github/scripts/install-frozen-bun.sh", at("claude-envoy", BUN_INSTALL_STEP)),
     (TEST_FIXTURES_SRC, "packages/claude-envoy/tests import @legion/test-fixtures"),
+    (f"{FIX}/command-reply-outcomes.json", "`packages/claude-envoy/tests/mod-link.test.ts#commandReplies` and `packages/claude-envoy/tests/user-turn-router.test.ts#commandReplies` read it"),
 ) + contract_outputs(at("claude-envoy", CONTRACTS_WRITE)) + setup_go("claude-envoy", f"{ENVOY}/go.mod")
   + biome(at("claude-envoy", "Lint Claude Envoy plugin"))
   + bun_job("claude-envoy", install_step=BUN_INSTALL_STEP)

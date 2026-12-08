@@ -56,6 +56,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -291,6 +292,11 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		pack.Dir = root
 		tarball, err := pack.Output()
 		if err != nil {
+			// Output keeps the script's stderr in the exit error alone; it holds the cause.
+			var exited *exec.ExitError
+			if errors.As(err, &exited) {
+				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+			}
 			t.Fatalf("pack %s: %v", pkg, err)
 		}
 		dest := filepath.Join(work, pkg)
