@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,15 +46,16 @@ func writeV1SameSide(t *testing.T, commit string, reads []v1SameFixture) string 
 	return dir
 }
 
+// v1SameCounts are the numbers of the comparison's last line.
+type v1SameCounts struct{ identical, refusals, reads, differences int }
+
+var v1SameCountsLine = regexp.MustCompile(`: (\d+) identical bodies and (\d+) equal refusals of (\d+) reads, (\d+) differences\n`)
+
 // TestTheV1SameComparisonNamesEachDifferentBody holds c-v1-same's comparison (loadgen
-// issue-reads-v1same compare) to two captures of one template: the v1 issue read's bodies that
-// differ only in their top-level referenced_by_count, equal bodies of another entry, and two
-// equal refusals at a cut of a route that refuses one pass, counted. Its negative control: one
-// version's author changed between the two reads names that body as different, at the path of
-// the author. And each of these fails, named: a referenced_by_count that is not the top-level
-// member; a success expected and a 404 answered on both sides, which two equal refusals cannot
-// pass; a refusal expected and a 200 answered; two refusals of different codes; two
-// Content-Types; and a read missing from one side.
+// issue-reads-v1same compare) to two captures of one template: equal bodies (the issue read's
+// top-level referenced_by_count masked) and equal 400 AS_OF_NOT_SERVED refusals pass, counted;
+// each other answer fails, naming the one read it is about. Its negative control: one version's
+// author changed between the two reads names that body as different, at the path of the author.
 func TestTheV1SameComparisonNamesEachDifferentBody(t *testing.T) {
 	const json1 = "application/json; charset=utf-8"
 	issueBody := func(count int, author string, nested int) string {
@@ -64,10 +66,11 @@ func TestTheV1SameComparisonNamesEachDifferentBody(t *testing.T) {
 	issue := v1SameRead{Key: "0000000000000001", Entry: "GET /api/v1/issues/{key}", Variant: "trees=0;as_of=none;form=plain", Target: "PRJA-1", Path: "/api/v1/issues/PRJA-1", Headers: []string{"credential: agent"}, Expect: "success"}
 	row := v1SameRead{Key: "0000000000000002", Entry: "GET /api/v1/artifacts/{id}", Variant: "trees=1;as_of=cut;form=plain", Target: "doc-1", Path: "/api/v1/artifacts/00000000-0000-4000-8000-000000000001?as_of=2026-12-01T00:00:00.5Z", Headers: []string{"Dispatch-Trees: 1", "credential: agent"}, Expect: "success"}
 	summary := v1SameRead{Key: "0000000000000003", Entry: "GET /api/v1/issues/{key}/summary", Variant: "trees=0;as_of=cut;form=plain", Target: "PRJA-1", Path: "/api/v1/issues/PRJA-1/summary?as_of=2026-12-01T00:00:00.5Z", Headers: []string{"credential: agent"}, Expect: "refusal"}
+	const notServed = `{"code":"AS_OF_NOT_SERVED","error":"as_of: GET /api/v1/issues/{key}/summary holds no history; it answers the present only"}`
 	base := []v1SameFixture{
 		{issue, 200, json1, issueBody(3, "session-2", 1)},
 		{row, 200, json1, `{"id":"00000000-0000-4000-8000-000000000001","slug":"doc-1"}`},
-		{summary, 400, json1, `{"code":"AS_OF_NOT_SERVED","error":"this route answers the present only"}`},
+		{summary, 400, json1, notServed},
 	}
 	withHead := func(change func(reads []v1SameFixture) []v1SameFixture) []v1SameFixture {
 		head := slices.Clone(base)
@@ -77,44 +80,78 @@ func TestTheV1SameComparisonNamesEachDifferentBody(t *testing.T) {
 		}
 		return head
 	}
-	for _, r := range []struct {
+	// both is the base and the head with the read at index answered alike on both sides.
+	both := func(index, status int, contentType, body string) ([]v1SameFixture, []v1SameFixture) {
+		answer := func(reads []v1SameFixture) []v1SameFixture {
+			reads[index].status, reads[index].contentType, reads[index].body = status, contentType, body
+			return reads
+		}
+		return answer(slices.Clone(base)), withHead(answer)
+	}
+	type comparison struct {
 		name string
 		base []v1SameFixture
 		head []v1SameFixture
-		// want is the difference's text after its key, entry, variant and target; "" for a pass.
-		want string
-	}{
-		{name: "bodies the same but the top-level referenced_by_count, and equal refusals, pass", head: withHead(nil)},
+		// differs is the one read named different, nil for a pass; at is what its line must
+		// name of where the two differ, "" for nothing more than the read.
+		differs *v1SameRead
+		at      string
+		counts  v1SameCounts
+	}
+	failsBoth := func(name string, index, status int, contentType, body string, counts v1SameCounts) comparison {
+		b, h := both(index, status, contentType, body)
+		return comparison{name: name, base: b, head: h, differs: &base[index].read, counts: counts}
+	}
+	successFails := v1SameCounts{identical: 1, refusals: 1, reads: 3, differences: 1}
+	refusalFails := v1SameCounts{identical: 2, refusals: 0, reads: 3, differences: 1}
+	for _, r := range []comparison{
+		{name: "bodies the same but the top-level referenced_by_count, and equal refusals, pass", head: withHead(nil),
+			counts: v1SameCounts{identical: 2, refusals: 1, reads: 3}},
 		{name: "one version's author changed between the two reads names that body", head: withHead(func(h []v1SameFixture) []v1SameFixture {
 			h[0].body = issueBody(7, "session-3", 1)
 			return h
-		}), want: "0000000000000001 GET /api/v1/issues/{key} trees=0;as_of=none;form=plain PRJA-1: the bodies differ at $.artifacts[0].versions[1].authors[0].id"},
+		}), differs: &issue, at: "$.artifacts[0].versions[1].authors[0].id", counts: successFails},
 		{name: "a referenced_by_count below the top level is compared", head: withHead(func(h []v1SameFixture) []v1SameFixture {
 			h[0].body = issueBody(7, "session-2", 2)
 			return h
-		}), want: "0000000000000001 GET /api/v1/issues/{key} trees=0;as_of=none;form=plain PRJA-1: the bodies differ at $.artifacts[0].referenced_by_count"},
-		{name: "a success expected and a 404 on both sides fails", base: func() []v1SameFixture {
-			b := slices.Clone(base)
-			b[1].status, b[1].body = 404, `{"code":"NOT_FOUND"}`
-			return b
-		}(), head: withHead(func(h []v1SameFixture) []v1SameFixture {
-			h[1].status, h[1].body = 404, `{"code":"NOT_FOUND"}`
-			return h
-		}), want: "0000000000000002 GET /api/v1/artifacts/{id} trees=1;as_of=cut;form=plain doc-1: a success expected, and the base answered 404, the head 404"},
+		}), differs: &issue, at: "$.artifacts[0].referenced_by_count", counts: successFails},
+		failsBoth("a success expected and the same 404 on both sides fails", 1, 404, json1, `{"code":"NOT_FOUND","error":"not found"}`, successFails),
+		failsBoth("a success expected and the same 403 OAUTH_SCOPE_REQUIRED on both sides fails", 1, 403, json1, `{"code":"OAUTH_SCOPE_REQUIRED","error":"this route needs the person scope"}`, successFails),
+		failsBoth("a success expected and the planned refusal on both sides fails", 1, 400, json1, notServed, successFails),
 		{name: "a refusal expected and a 200 answered fails", head: withHead(func(h []v1SameFixture) []v1SameFixture {
 			h[2].status, h[2].body = 200, `{"summary":""}`
 			return h
-		}), want: "0000000000000003 GET /api/v1/issues/{key}/summary trees=0;as_of=cut;form=plain PRJA-1: a refusal expected, and the base answered 400, the head 200"},
+		}), differs: &summary, counts: refusalFails},
 		{name: "two refusals of different codes fail", head: withHead(func(h []v1SameFixture) []v1SameFixture {
-			h[2].body = `{"code":"INVALID_QUERY"}`
+			h[2].body = `{"code":"INVALID_QUERY","error":"as_of: GET /api/v1/issues/{key}/summary holds no history; it answers the present only"}`
 			return h
-		}), want: "0000000000000003 GET /api/v1/issues/{key}/summary trees=0;as_of=cut;form=plain PRJA-1: the refusals differ: the base 400 AS_OF_NOT_SERVED, the head 400 INVALID_QUERY"},
-		{name: "two Content-Types fail", head: withHead(func(h []v1SameFixture) []v1SameFixture {
+		}), differs: &summary, counts: refusalFails},
+		failsBoth("a refusal expected and the same 400 of another code on both sides fails", 2, 400, json1, `{"code":"INVALID_QUERY","error":"ids is required"}`, refusalFails),
+		failsBoth("a refusal expected and the same 403 on both sides fails", 2, 403, json1, `{"code":"OAUTH_SCOPE_REQUIRED","error":"this route needs the person scope"}`, refusalFails),
+		failsBoth("a refusal expected and the same 500 on both sides fails", 2, 500, json1, `{"code":"INTERNAL","error":"internal error"}`, refusalFails),
+		failsBoth("a refusal expected and the same body that does not parse on both sides fails", 2, 400, "text/html", `<html>bad request</html>`, refusalFails),
+		failsBoth("a refusal expected and the same empty body on both sides fails", 2, 400, "", ``, refusalFails),
+		failsBoth("a refusal expected and the same empty code on both sides fails", 2, 400, json1, `{"code":"","error":""}`, refusalFails),
+		failsBoth("a refusal expected and the same missing code on both sides fails", 2, 400, json1, `{"error":"bad request"}`, refusalFails),
+		failsBoth("a refusal expected and the same malformed code on both sides fails", 2, 400, json1, `{"code":7,"error":"bad request"}`, refusalFails),
+		{name: "two refusals whose bodies differ fail", head: withHead(func(h []v1SameFixture) []v1SameFixture {
+			h[2].body = `{"code":"AS_OF_NOT_SERVED","error":"as_of is not served here"}`
+			return h
+		}), differs: &summary, at: "$.error", counts: refusalFails},
+		{name: "refusal bytes are compared even when the JSON values are equal", head: withHead(func(h []v1SameFixture) []v1SameFixture {
+			h[2].body = notServed + "\n"
+			return h
+		}), differs: &summary, at: "byte", counts: refusalFails},
+		{name: "two refusals of two Content-Types fail", head: withHead(func(h []v1SameFixture) []v1SameFixture {
+			h[2].contentType = "text/plain"
+			return h
+		}), differs: &summary, at: `"text/plain"`, counts: refusalFails},
+		{name: "two Content-Types of a success fail", head: withHead(func(h []v1SameFixture) []v1SameFixture {
 			h[1].contentType = "text/plain"
 			return h
-		}), want: `0000000000000002 GET /api/v1/artifacts/{id} trees=1;as_of=cut;form=plain doc-1: Content-Type: the base "application/json; charset=utf-8", the head "text/plain"`},
+		}), differs: &row, at: `"text/plain"`, counts: successFails},
 		{name: "a read missing from one side fails", head: withHead(func(h []v1SameFixture) []v1SameFixture { return h[:2] }),
-			want: "0000000000000003 GET /api/v1/issues/{key}/summary trees=0;as_of=cut;form=plain PRJA-1: read at the base and not at the head"},
+			differs: &summary, counts: v1SameCounts{identical: 2, refusals: 0, reads: 2, differences: 1}},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			b := r.base
@@ -125,20 +162,42 @@ func TestTheV1SameComparisonNamesEachDifferentBody(t *testing.T) {
 			headDir := writeV1SameSide(t, "head-commit", r.head)
 			var out strings.Builder
 			err := issueReadsV1Same([]string{"compare", "-base", baseDir, "-head", headDir}, &out)
-			if r.want == "" {
-				if err != nil {
-					t.Fatalf("the comparison exits %v, want a pass:\n%s", err, out.String())
+			printed := out.String()
+			if r.differs == nil && err != nil {
+				t.Fatalf("the comparison exits %v, want a pass:\n%s", err, printed)
+			}
+			if r.differs != nil && err == nil {
+				t.Fatalf("the comparison passes, want it to name %s:\n%s", r.differs.Key, printed)
+			}
+			m := v1SameCountsLine.FindStringSubmatch(printed)
+			if m == nil {
+				t.Fatalf("the comparison prints no line of counts:\n%s", printed)
+			}
+			got := v1SameCounts{}
+			for i, n := range []*int{&got.identical, &got.refusals, &got.reads, &got.differences} {
+				*n, _ = strconv.Atoi(m[i+1])
+			}
+			if got != r.counts {
+				t.Errorf("the comparison counts %+v, want %+v:\n%s", got, r.counts, printed)
+			}
+			var different []string
+			for _, line := range strings.Split(printed, "\n") {
+				if strings.HasPrefix(line, "DIFFERENT ") {
+					different = append(different, line)
 				}
-				if !strings.Contains(out.String(), "2 identical bodies and 1 equal refusals of 3 reads, 0 differences") {
-					t.Errorf("the comparison prints %q, want 2 identical bodies and 1 equal refusal counted", out.String())
+			}
+			if r.differs == nil {
+				if len(different) != 0 {
+					t.Errorf("the comparison names %q, want no difference", different)
 				}
 				return
 			}
-			if err == nil {
-				t.Fatalf("the comparison passes, want it to name %q:\n%s", r.want, out.String())
+			d := r.differs
+			if want := "DIFFERENT " + d.Key + " " + d.Entry + " " + d.Variant + " " + d.Target + ": "; len(different) != 1 || !strings.HasPrefix(different[0], want) {
+				t.Fatalf("the comparison names %q, want one line of %q", different, want)
 			}
-			if !strings.Contains(out.String(), "DIFFERENT "+r.want+"\n") {
-				t.Errorf("the comparison prints:\n%s\nwant the line DIFFERENT %s", out.String(), r.want)
+			if r.at != "" && !strings.Contains(different[0], r.at) {
+				t.Errorf("the comparison names %q, want it to name %s", different[0], r.at)
 			}
 		})
 	}

@@ -10,7 +10,8 @@
 # Field meanings:
 #   trees    0 = without Dispatch-Trees: 1; 1 = with Dispatch-Trees: 1.
 #   as_of    answers = route.Read.AsOf is asOfAnswers (read at a cut and compared on its answer);
-#            refuses = any other readEntry.AsOf kind (read at a cut too and compared on its refusal).
+#            refuses = any other readEntry.AsOf kind (read at a cut too, where both builds must answer
+#            the same 400 AS_OF_NOT_SERVED, byte for byte).
 #   forms    plain = default query; blocks = with ?blocks=true; json = version JSON; download = with ?download=true.
 #   versions (version routes only) newest = latest version; older = a version older than latest.
 #   kinds    (version routes only) doc = markdown document; file = binary file (agent conversations hold files only).
@@ -45,6 +46,7 @@ GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=
 GET /api/v1/issues/{key}/asks | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/collaborators | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/comments | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/constraints | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/coverage | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/decisions | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/events | trees=0,1 | as_of=answers | forms=plain
@@ -54,6 +56,7 @@ GET /api/v1/issues/{key}/handoffs/{phase}/latest | trees=0,1 | as_of=refuses | f
 GET /api/v1/issues/{key}/legion | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/messages | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/messages/{id} | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/proposed | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/references | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/results | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/role-holders | trees=0,1 | as_of=refuses | forms=plain

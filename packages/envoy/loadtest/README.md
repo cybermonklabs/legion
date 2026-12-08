@@ -3999,11 +3999,16 @@ facts differ and each key one side holds alone, unless the two builds' OpenAPI d
 by it (listed).
 
 `issue-reads-v1same compare` reads the two capture directories of c-v1-same (`build.json`,
-`index.jsonl`, and each read's `<key>.status` and `<key>.body`), pairs the reads by key, and fails
-a read one side lacks, a status other than 200 where its entry expects success, a status below
-400 where it expects a refusal, two refusals of different statuses or codes, two Content-Types,
-and two bodies that differ but in the top-level `referenced_by_count` of `GET
-/api/v1/issues/{key}`; it prints the count of identical bodies and each difference.
+`index.jsonl`, and each read's `<key>.status` and `<key>.body`) and pairs the reads by key.
+A read missing on one side fails.
+An expected success must answer exactly 200 on both sides.
+An expected refusal is only an unsupported `as_of`: both sides must answer 400
+`AS_OF_NOT_SERVED`, not any matching error status or code.
+Every pair must have identical Content-Types and body bytes, refusals included.
+The only byte exception is the top-level `referenced_by_count` number of a successful
+`GET /api/v1/issues/{key}`.
+The comparison prints separate counts of identical successful bodies and equal refusals and
+identifies each difference.
 
 The seed and its tools run in this order: `issue-reads-shapes` (the shapes and the map), then
 `issue-reads-skeleton capture` (`skeletons.json`), then `issue-reads-capture-writes`

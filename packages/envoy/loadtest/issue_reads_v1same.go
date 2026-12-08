@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // loadgen issue-reads-v1same compare is the comparison of c-v1-same (dispatch://INFRA-7290, plan
@@ -25,13 +28,17 @@ import (
 // status code on its first line, its Content-Type on the second) and <key>.body (the body as
 // served). The reads pair by key.
 //
-// A read missing from one side fails; so does a read whose status is not 200 where its entry
-// expects success, or below 400 where it expects a refusal (a read at a cut of a route that
-// refuses one), and two refusals must hold the same status and code. Every pair of successful
-// bodies is compared byte for byte, the top-level referenced_by_count number of the answers of
-// GET /api/v1/issues/{key} alone masked (R4's one exception), and their Content-Types must be
-// the same. It prints the count of identical bodies and each difference (key, entry, variant,
-// target, and the first JSON path or byte offset that differs); any difference fails it.
+// A read missing from one side fails. A read whose entry expects success must answer 200 on both
+// sides; a read that expects a refusal (a read at a cut of a route that refuses one) must answer
+// the one refusal the plan sends for, an as_of to a route that holds no history, 400
+// AS_OF_NOT_SERVED (asOfGate answers it before the route's scopes and its handler run), on both
+// sides: any other status or code fails, the same on both sides included, and so does a body
+// that names no code. Both sides' Content-Types must be the same, and so must both sides' bodies,
+// byte for byte: a refusal's as a success's, the top-level referenced_by_count number of the
+// answers of GET /api/v1/issues/{key} alone masked (R4's one exception). It prints the count of
+// identical bodies, the count of equal refusals and each difference (key, entry, variant,
+// target, and what differs: the statuses and codes, the Content-Types, or the first JSON path or
+// byte offset where the bodies differ); any difference fails it.
 
 // v1SameIssueEntry is the entry whose answers' top-level referenced_by_count is masked.
 const v1SameIssueEntry = "GET /api/v1/issues/{key}"
@@ -144,19 +151,14 @@ func compareV1Same(base, head *v1SameSide) (v1SameResult, error) {
 		if err != nil {
 			return res, fmt.Errorf("head %w", err)
 		}
-		if b.Expect == "refusal" {
+		refusal := b.Expect == "refusal"
+		if refusal {
 			bc, hc := errorCodeOf(bb), errorCodeOf(hb)
-			switch {
-			case bs < 400 || hs < 400:
-				differ(b, "a refusal expected, and the base answered %d, the head %d", bs, hs)
-			case bs != hs || bc != hc:
-				differ(b, "the refusals differ: the base %d %s, the head %d %s", bs, bc, hs, hc)
-			default:
-				res.refusals++
+			if bs != http.StatusBadRequest || hs != http.StatusBadRequest || bc != contracts.DispatchAsOfNotServed || hc != contracts.DispatchAsOfNotServed {
+				differ(b, "a refusal %d %s expected, and the base answered %d %q, the head %d %q", http.StatusBadRequest, contracts.DispatchAsOfNotServed, bs, bc, hs, hc)
+				continue
 			}
-			continue
-		}
-		if bs != 200 || hs != 200 {
+		} else if bs != 200 || hs != 200 {
 			differ(b, "a success expected, and the base answered %d, the head %d", bs, hs)
 			continue
 		}
@@ -164,14 +166,18 @@ func compareV1Same(base, head *v1SameSide) (v1SameResult, error) {
 			differ(b, "Content-Type: the base %q, the head %q", bt, ht)
 			continue
 		}
-		if b.Entry == v1SameIssueEntry {
+		if !refusal && b.Entry == v1SameIssueEntry {
 			bb, hb = maskTopLevelNumber(bb, "referenced_by_count"), maskTopLevelNumber(hb, "referenced_by_count")
 		}
-		if bytes.Equal(bb, hb) {
-			res.identical++
+		if !bytes.Equal(bb, hb) {
+			differ(b, "the bodies differ %s", firstDifference(bb, hb))
 			continue
 		}
-		differ(b, "the bodies differ %s", firstDifference(bb, hb))
+		if refusal {
+			res.refusals++
+		} else {
+			res.identical++
+		}
 	}
 	return res, nil
 }
