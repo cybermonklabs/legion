@@ -378,7 +378,7 @@ test("project update metadata preserves flat project fields and older payloads",
     proven_sessions: false,
     rank_order: "priority_first",
     created_at: "2026-11-29T09:00:00Z",
-  };
+  } satisfies z.input<typeof ProjectUpdatedEventPayloadSchema>;
   expect(ProjectUpdatedEventPayloadSchema.parse(project)).toEqual(project);
   const payload = { ...project, changed: ["gated_steps", "future_gate_setting"] };
   expect(ProjectUpdatedEventPayloadSchema.parse(payload)).toEqual(payload);
