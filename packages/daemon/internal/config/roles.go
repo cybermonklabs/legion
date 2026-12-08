@@ -205,9 +205,9 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 // option of its own (`--resume=…`), and holds no white space, no control character, NUL among them,
 // and no format character, such as U+202E, which turns the text after it around where the model is
 // printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A role's model that is not is refused
-// by its key alone, never as written (readRole), and an entry of `models` by its key and index, its
-// value quoted, which escapes each such character (readModels); the reader takes every other word
-// there, a token among them.
+// by its key alone, never as written (readRole), and an entry of `models` by its key and index,
+// its value quoted only where it holds no token-shaped run (modelEntryNamed, readModels); the
+// reader takes every other word there, a token among them.
 func modelArgument(model string) bool {
 	return !strings.HasPrefix(model, "-") && !strings.ContainsFunc(model, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)

@@ -14,6 +14,7 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -77,16 +78,12 @@ func (a Agent) ID() AgentID {
 	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
 }
 
-// AgentOf is the agent of step place (from 1) of task, whose step is s.
-func AgentOf(task string, place int, s Step) Agent {
-	if s.Key != "" {
-		return Agent{Key: s.Key}
-	}
-	return Agent{Task: task, Place: place}
+// Key is the key of the agent id names, and false for the agent of a step with no key and for "",
+// which names no agent.
+func (id AgentID) Key() (string, bool) {
+	key, ok := strings.CutPrefix(string(id), "key:")
+	return key, ok && key != ""
 }
-
-// Owner says whether a is the owner of its task.
-func (a Agent) Owner() bool { return a.Key == "owner" }
 
 // StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
 // is stored. A step of the key owner names no agent, since its agent is the issue's own architect,
@@ -98,6 +95,28 @@ func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 	}
 	return stored
 }
+
+// RunsAsAgentName is the name of the agent whose claim runs a step of role whose agent key is key
+// and whose stored name is stored, a step that is not the key owner's: the stored name where it is
+// a name of role (claim.AgentOfRole), else role's own name. record.PlanStep.RunsAsAgent and the
+// store's slot inventory both read it, so the claim a start runs on and the slot never drift.
+func RunsAsAgentName(role claim.Role, key string, stored claim.Agent) claim.Agent {
+	if agent := StoredAgentName(key, stored); claim.AgentOfRole(agent, role) {
+		return agent
+	}
+	return claim.RoleAgentName(role)
+}
+
+// AgentOf is the agent of step place (from 1) of task, whose step is s.
+func AgentOf(task string, place int, s Step) Agent {
+	if s.Key != "" {
+		return Agent{Key: s.Key}
+	}
+	return Agent{Task: task, Place: place}
+}
+
+// Owner says whether a is the owner of its task.
+func (a Agent) Owner() bool { return a.Key == "owner" }
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
@@ -309,27 +328,14 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 	return def, source
 }
 
-// RolesOf is the roles the steps of p can name, each as RoleOf answers its name with p's role of
-// that name: each role of d and each role p defines, by name. It answers for a version as it is
-// judged or taken, as the daemon's resolution of a claim's role answers for one claim with the
-// role the stored plan of its issue defines. The answer is a fresh map, so a caller that changes
-// it leaves d's roles whole.
+// RolesOf resolves each plan role once and keeps unchanged deployment definitions as they are.
+// Its fresh map is safe for callers to change.
 func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 	planned := rolesByName(p)
-	of := func(name string) RoleDef {
-		var defined *PlanRole
-		if role, ok := planned[name]; ok {
-			defined = &role
-		}
-		def, _ := RoleOf(name, defined, d)
-		return def
-	}
 	roles := make(map[string]RoleDef, len(d.Roles)+len(planned))
-	for name := range d.Roles {
-		roles[name] = of(name)
-	}
-	for name := range planned {
-		roles[name] = of(name)
+	maps.Copy(roles, d.Roles)
+	for name, role := range planned {
+		roles[name], _ = RoleOf(name, &role, d)
 	}
 	return roles
 }
@@ -443,7 +449,8 @@ var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // ParseSteps reads the words of a `steps` attribute: each word is `role` or `role:key`, a
 // role and a key each matching [a-z][a-z0-9-]*, with white space between two words. Text of no
 // word is no step. The key `owner` is reserved for the owner of the task: the grammar takes it,
-// and Supported says which keys this release carries out.
+// and Supported says which keys this release carries out. The grammar bounds no length: Validate
+// refuses a key longer than MostKeyBytes, the most an agent's name holds.
 func ParseSteps(text string) ([]Step, error) {
 	words := strings.Fields(text)
 	steps := make([]Step, 0, len(words))
@@ -496,83 +503,76 @@ func Line(steps []Step, merges bool) []phase.Phase {
 	return append(line, phase.Retro, phase.Merging)
 }
 
-// CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
-// Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
-// phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
-// or to merging, and retro to merging, since the retro and the merge end every line that holds
-// them; and implementing to testing, reviewing or accepting, since every tester, reviewer and
-// acceptance step comes after the implementer's (stepReasons). The last 15 are the pairs of step,
-// step-step among them, the phase a role the deployment defines runs as: no task this release
-// takes holds such a step, since register_plan and a project's default_steps judge a plan against
-// Legion's roles alone, so they come with the piece that lets register_plan take a role of the
-// deployment. The configuration loader takes a hook's moves from this set alone (config's
-// readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
-// reason MoveBackRefusal gives.
+// CanMoveBack answers whether some task accepted by Refusals can move from from back to to.
+// The set enumerates Legion's five step roles and two testing-role stand-ins. Those may stand
+// anywhere, and two cover step-step. Further step roles add no phase pair.
+// The set holds 41 of phase.MovePairs' 57 pairs. The other 16 cannot be moves back: step phases
+// cannot return to retro or merging, retro cannot return to merging, and implementing cannot
+// return to its pull-request readers. The configuration loader uses this set for hook moves.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
 
-// MoveBackRefusal is why from-to, a pair of phase.MovePairs, is no move back CanMoveBack takes, and
-// "" for a pair it takes. A pair of step is refused for its step while the set holds no pair of
-// step (movesBackOfStep), which is while no task this release takes holds a step that runs as
-// step; every other pair the set refuses is a move back of no line. The words stand here, beside
-// the set, so a release whose checks move the set moves them with it; the configuration loader
-// prints them when it refuses a hook that names the pair (config's readHookMoves).
+// MoveBackRefusal explains a pair no accepted task makes as a move back.
 func MoveBackRefusal(from, to phase.Phase) string {
-	switch {
-	case CanMoveBack(from, to):
+	if CanMoveBack(from, to) {
 		return ""
-	case (from == phase.Step || to == phase.Step) && !movesBackOfStep():
-		return "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
 	}
 	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
-}
-
-// movesBackOfStep says whether CanMoveBack's set holds a pair of step: whether some task this
-// release takes holds a step that runs as step, since the line of such a task puts that step
-// before its retro, and the move from the retro back to it is in the set.
-func movesBackOfStep() bool {
-	for _, p := range phase.Order {
-		if CanMoveBack(phase.Step, p) || CanMoveBack(p, phase.Step) {
-			return true
-		}
-	}
-	return false
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
 	d := Deployment{Roles: BuiltinRoles()}
-	found := map[string]bool{}
+	roles := slices.Clone(builtinRoles)
+	for _, name := range []string{"stand-in-one", "stand-in-two"} {
+		role := RoleDef{Name: name, Type: TypeTesting, Backend: planRoleBackend}
+		d.Roles[name] = role
+		roles = append(roles, role)
+	}
+	pairs := map[[2]phase.Phase]bool{}
+	p := Plan{Tasks: []Task{{ID: DefaultTask}}}
+	used := make([]bool, len(roles))
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
+		p.Tasks[0].Steps = steps
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
 			// The plan's one task is the one no task needs, so it merges, and its line ends with
 			// the retro and the merge; a task another task needs walks the same line without them.
 			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
+					pairs[[2]phase.Phase{from, to}] = true
 				}
 			}
 		}
-		for _, role := range builtinRoles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
+		hasImplementer := slices.ContainsFunc(steps, func(step Step) bool { return step.Role == "implementer" })
+		for i, role := range roles {
+			if used[i] {
+				continue
+			}
+			// The two stand-ins are interchangeable.
+			if i == len(roles)-1 && !used[i-1] {
+				continue
+			}
+			// Appending steps cannot repair a pull-request reader before the implementer.
+			if readsPullRequest[role.Name] && !hasImplementer {
 				continue
 			}
 			step := Step{Role: role.Name}
 			if role.Name == "acceptance" {
 				step.Key = "owner" // Supported takes acceptance with this key alone
 			}
-			choose(append(slices.Clone(steps), step))
+			used[i] = true
+			choose(append(steps, step))
+			used[i] = false
 		}
 	}
-	choose(nil)
+	choose(make([]Step, 0, len(roles)))
+	found := make(map[string]bool, len(pairs))
+	for pair := range pairs {
+		found[phase.Pair(pair[0], pair[1])] = true
+	}
 	return found
 })

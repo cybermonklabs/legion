@@ -33,7 +33,7 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 	reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
 	first := roleRowOf(t, pool, engine, key, "critic")
 	reportsAtEntry(t, pool, engine, "review-failed", key, generation, "critic", "fail", stepCommitX, first.Entry)
-	if got := stepReviewedHead(t, pool, key, "critic"); got != stepCommitX {
+	if got := roleRowNow(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
 		t.Fatalf("the review recorded %q, want %s", got, stepCommitX)
 	}
 	mustTake(t, "stop the task", apply("stop", ownersStop(t, root, "a")))

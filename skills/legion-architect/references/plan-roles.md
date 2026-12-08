@@ -36,7 +36,11 @@ What the task must deliver.
 
 A role block is refused for a name that is not of the form `[a-z][a-z0-9-]*` with at most 32 characters.
 It is refused for a name Legion or the deployment defines already (`… which the deployment or Legion defines already; a role of a plan takes a name of its own.`), and for a `type` that is set and is not of that form (`… Dispatch's step record takes no other.`).
-Under the Kubernetes runtime it is refused where the slot of its agent, which takes the role's name, would hold a volume of the name of one of the operator's pod volumes, `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` then the agent's name (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, …`).
+Under the Kubernetes runtime, a role is refused when an agent's slot would duplicate an operator pod volume.
+The slot uses the role's own name or a numbered name assigned from the issue's history.
+Its volumes use `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` then that agent's name (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, …`).
+Legion checks the assigned names after naming the steps, including names kept by a later version.
 Under the tmux runtime it is refused for a name `<n>-gh` where `<n>` is another agent of the issue, a role of Legion, of the deployment or of the plan (`the plan defines the role <role>, the name of the GitHub directory the tmux runtime keeps for the agent <n> beside its files: …`), and where the deployment defines a role named for its agent and `-gh` (`the role <role> has the agent <agent>, whose GitHub directory the tmux runtime keeps beside its files as <agent>-gh, the name of the deployment's role <agent>-gh: …`): the tmux runtime keeps a claim's GitHub directory at `<claim>-gh` beside the claim's files, so the later of the two claims to launch fails.
+The tmux check also uses the assigned numbered names.
 A role block whose `model` the deployment does not list is refused at the first step of each task that names it (`step <n> of task <t> names the role <role>, whose model <m> the deployment does not list; it lists <m1>, <m2>.`, or `it lists none.`).
 Such a block that no step names is refused as a cause of the whole plan (`the plan defines the role <role> with the model <m>, which the deployment does not list; it lists <m1>, <m2>.`).

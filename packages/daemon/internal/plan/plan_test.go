@@ -395,23 +395,14 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair MovePairs holds but the 29 no line of a task Supported takes makes
-// as a move back, written out here rather than read from the checks: each step phase to retro or
-// to merging, and retro to merging, since the retro and the merge end every line, and
-// implementing to testing, reviewing or accepting, since the steps that read the implementer's
-// pull request come after it; and the 15 pairs of step, step-step among them, since no task this
-// release takes holds a step of a role the deployment defines. Among the 28 it holds: a move back
-// of another order than today's (testing-reviewing, on implementer reviewer tester), a planner's
-// move back to the implementer (planning-implementing, on implementer planner), and the merge's
-// move back to the retro.
+// CanMoveBack holds all 57 phase pairs except the 16 impossible moves below, independently listed.
+// Its 41 accepted pairs include alternate orders and moves into, out of, and between step phases.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
-		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
-		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
-		"step-step",
+		"step-retro", "step-merging",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)
@@ -420,7 +411,10 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
 		}
 	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro}} {
+	for _, move := range [][2]phase.Phase{
+		{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
+		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step},
+	} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
 		}

@@ -13,14 +13,16 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
-// Client is the Dispatch surface the workflow needs. It deliberately exposes only the reads and
-// writes the daemon owns; callers preserve the order ListIssues returns when deciding admission.
+// Client is the Dispatch surface the daemon needs. It exposes only reads and writes the daemon owns.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
 	// ListChildren is every issue whose Dispatch parent is parent, in any project, as summaries in
 	// Dispatch's order: a parent's children are not all of its own project, and the project
 	// listing names none of another. A summary carries no project; its key names it.
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
+	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
+	// the line that wait for a slot.
+	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -166,11 +168,14 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles and Session the session that holds it on the issue. The role is a
+// is one of the six Legion roles and Session the session that holds it on the issue, Claim the claim
+// it holds the role by and WorksStep whether that claim works the role's step. The role is a
 // string here rather than claim.Role, because this package names Dispatch's wire shapes.
 type RoleHolder struct {
-	Role    string `json:"role"`
-	Session string `json:"session"`
+	Role      string `json:"role"`
+	Session   string `json:"session"`
+	Claim     string `json:"claim,omitempty"`
+	WorksStep bool   `json:"works_step,omitempty"`
 }
 
 // StepWrite is the body of a step record's write, as Dispatch's route takes it, the actor aside:
@@ -827,6 +832,59 @@ const (
 	ChangeMoved   = "moved"
 )
 
+// DeliveryRankAnswer carries either a decision or Dispatch's reason it could not read one.
+type DeliveryRankAnswer struct {
+	Decision *RankDecision
+	Unread   *RankUnread
+}
+
+// RankDecision is Dispatch's ordering of the exact line and its comparison of the first key that
+// waits for a slot with each holder. First is "" where Dispatch answers null: no key waits.
+type RankDecision struct {
+	Project      string       `json:"project"`
+	Setting      string       `json:"rank_order"`
+	Bands        []RankBand   `json:"bands"`
+	First        string       `json:"first"`
+	Holders      []RankHolder `json:"holders"`
+	ReadSet      RankReadSet  `json:"read_set"`
+	HiddenInputs bool         `json:"hidden_inputs"`
+	ReadAt       time.Time    `json:"read_at"`
+}
+
+// RankBand carries the ordered returned and starting parts of a band.
+type RankBand struct {
+	Band     string   `json:"band"`
+	Returned []string `json:"returned"`
+	Starting []string `json:"starting"`
+}
+
+// RankHolder says whether the decision's first waiting key ranks above a holder.
+type RankHolder struct {
+	Issue      string `json:"issue"`
+	BelowFirst bool   `json:"below_first"`
+}
+
+// RankReadSet carries the sequences Dispatch read for visible inputs.
+type RankReadSet struct {
+	Issues   map[string]int64 `json:"issues"`
+	Projects map[string]int64 `json:"projects"`
+}
+
+// deliveryRankResponse decodes both top-level response shapes.
+type deliveryRankResponse struct {
+	RankDecision
+	Unread *RankUnread `json:"unread"`
+}
+
+// RankUnread is Dispatch's refusal to give a partial decision.
+type RankUnread struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+}
+
+// ErrNoDeliveryRankRoute wraps the router's 404 from a Dispatch without the delivery-rank route.
+var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
+
 // ErrNoChangesRoute is a Dispatch build that cannot say what changed between two versions: it
 // answered GET /api/v1/artifacts/{id}/changes with its router's 404 `no route for <METHOD> <path>`
 // (NoRoute), or with a 405, which is what a build without the route answers. ArtifactChanges wraps
@@ -1022,22 +1080,24 @@ const (
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
-// router's 404 under the code NOT_FOUND whose message starts "no route for "
-// (packages/envoy/internal/dispatch/routes/router.go, staticHandler; the TypeScript clients'
-// NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this way, and so does the
-// older build while a release rolls out, so no handler ran and the request is taken once the
-// release that serves the route is live. A handler's own 404 NOT_FOUND, for a resource it does not
-// hold, carries another message ("the document has no version 5" among them), so the message is
-// what tells the router's answer apart. No mechanism shares a value between this module and
-// Dispatch's, so the spellings change together.
+// router's 404 under the code NOT_FOUND for an /api/v1 path, or NO_ROUTE for an /api/v2 one, whose
+// message starts "no route for " (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
+// the TypeScript clients' NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this
+// way, and so does the older build while a release rolls out, so no handler ran and the request is
+// taken once the release that serves the route is live. A handler's own 404 NOT_FOUND, for a
+// resource it does not hold, carries another message ("the document has no version 5" among them),
+// so the message is what tells the router's answer apart from a v1 handler's. No mechanism shares a
+// value between this module and Dispatch's, so the spellings change together.
 func NoRoute(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode &&
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
+		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
 		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
 }
 
 const (
-	noRouteCode          = "NOT_FOUND"
+	noRouteCodeV1        = "NOT_FOUND"
+	noRouteCodeV2        = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "
 )
 

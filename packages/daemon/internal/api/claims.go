@@ -139,7 +139,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 // contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
 // read c's role in the answer and no relaunch can move the process onto a plugin that can. A
 // plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
-// of Legion's six (floorRole), so it refuses the whole answer for a role the deployment defines.
+// of Legion's six (floorRole), so it refuses the whole answer for any role outside those six.
 // Such a registration is stale, and its machine refuses it itself and relaunches the process onto
 // the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
 // claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
@@ -172,11 +172,11 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 	default:
 		return false
 	}
-	s.log.Warn("api: refused the registration of a role of the deployment from a plugin below "+
+	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
 		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
 		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
 		"remedy", remedy)
-	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is one this deployment defines, "+
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is outside Legion's six, "+
 		"and the plugin speaks daemon API contract %d, which reads a claim's role as one of Legion's "+
 		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy))
 	return true

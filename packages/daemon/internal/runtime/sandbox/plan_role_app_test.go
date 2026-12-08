@@ -102,13 +102,34 @@ func TestATickBuildsARoleOfTheDeploymentOnceForEveryIssuePod(t *testing.T) {
 			return staticCredential(ctx, issue, role, repo)
 		}, o.RoleApps)
 	}))
-	g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	g.spawn(testSpec(t, childToken, claim.RoleImplementer, "LEGION-209"))
+	names := []string{
+		g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name,
+		g.spawn(testSpec(t, childToken, claim.RoleImplementer, "LEGION-209")).Sandbox.Name,
+	}
+	secrets := g.kube.CoreV1().Secrets(testNamespace)
+	for _, name := range names {
+		secret := g.secret(roleSecretName(name, "checker"))
+		if secret == nil {
+			t.Fatalf("the pod %s has no checker Secret", name)
+		}
+		owner := string(secret.Data[GitHubDefaultKey])
+		secret.Data[GitHubHostsKey(owner)] = []byte(ghconfig.Render("ghs_stale", "stale", staticCredentialExpiry).Hosts)
+		if _, err := secrets.Update(g.ctx, secret, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mu.Lock()
 	built = nil
 	mu.Unlock()
 
 	g.r.refreshGitHubCredentials(g.ctx)
+	for _, name := range names {
+		secret := g.secret(roleSecretName(name, "checker"))
+		owner := string(secret.Data[GitHubDefaultKey])
+		if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != staticCredentialToken(claim.RoleImplementer) {
+			t.Errorf("the checker Secret of %s holds %q (%v), want the implement App credential", name, token, err)
+		}
+	}
 
 	mu.Lock()
 	defer mu.Unlock()

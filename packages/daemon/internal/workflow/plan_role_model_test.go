@@ -41,7 +41,6 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	before := listingModels("m-a", "m-b")
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, before, root, model, "implementer", "prober")
-	seedTreeLifecycle(t, pool, root.Key)
 	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
@@ -162,7 +161,6 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
-	seedTreeLifecycle(t, pool, root.Key)
 	after := listingModels("m-a")
 
 	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

@@ -242,13 +242,11 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 // own name, so no start ends another agent's process. The controller's pod keeps its one slot,
 // and reads no plan.
 //
-// The read of the plan's agents is bounded (call, PlanAgents); the reads of the roles of their
-// first steps (agentSlots) and of l's own role (namesApp) run on ctx. A plan that cannot be read
-// fails nothing, as the stored claims' failed read fails nothing in gitHubBundles: the pod gets the
-// slots of the kind's roles and of l's own claim, the launch is not charged to the claim's launch
-// budget for an outage of the store, and its update round adds any other agent's slot once the
-// plan reads again (slotsDrift). That holds of a read of the plan's agents and of a read of the
-// role of an agent's first step that the plan defines (agentSlots).
+// The agent inventory read is bounded (call, PlanAgents); role/App reads run on ctx.
+// An inventory or agent-role read failure falls back to the kind's and launching claim's slots.
+// This fallback alone does not fail the launch. An error reading the launching role's App keeps
+// its slot below, and the subsequent credential build can still fail that launch for retry.
+// The update round adds other effective slots after the inventory and their roles read again.
 func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
@@ -286,7 +284,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 // agentSlots are the agents of the plan in force of issue that get a slot of an issue pod beyond
 // roles: each name that no role of roles has, in the order of names, whose first step's role
 // names an App on issue (namesApp over Store.PlanAgents). A role that plan defines names the App
-// of its type there, so an agent named for it (`coder`) gets its slot. An agent whose first step's
+// of its type there, so its own (`coder`) and numbered (`coder-2`) agents get their slots. An agent whose first step's
 // role names no App — a role that neither Legion, the deployment nor the issue's plan defines —
 // gets no slot: no App is there to write into it before a claim of the agent runs
 // (gitHubBundles), and a build that asked for one would fail the whole launch. A plan whose agents

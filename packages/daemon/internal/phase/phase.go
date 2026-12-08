@@ -19,7 +19,7 @@ const (
 	// question and handed it to the person. It keeps the admission slot it took when the daemon
 	// started it, and its architect stays live in its own session, reading and answering the
 	// person's comments; the person's answer puts the root in the waiting line as well, within its
-	// priority, among the issues whose work came back, oldest first, and the pass that reads it delivers the
+	// band of Dispatch's delivery rank, among the issues whose work came back, oldest first, and the pass that reads it delivers the
 	// architect its task, taking no further slot.
 	AwaitingPerson Phase = "awaiting_person"
 	// AwaitingChildren is a parent that held a phase start because a Dispatch child of it is still
@@ -68,8 +68,8 @@ var All = []Phase{
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
 // pair of MovePairs (all 42 ordered pairs of the seven, the 14 pairs of step with one of them, and
-// step-step) that some task's line makes as a move back (plan.CanMoveBack, 28 of them), since it
-// reads the file with no plan, and refuses the other 29, which would never fire. plan.CanMoveBack's
+// step-step) that some task's line makes as a move back (plan.CanMoveBack, 41 of them), since it
+// reads the file with no plan, and refuses the other 16, which would never fire. plan.CanMoveBack's
 // doc says why. The engine counts the pair of each move back the task's own line reads
 // (Walk.MovesBack), and a pass. It lives here, not in internal/workflow, because internal/config
 // cannot import internal/workflow.

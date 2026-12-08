@@ -60,6 +60,8 @@ type specs struct {
 	// name (resolveClaimRole). Boot always sets it; it is nil only in a test whose specs literal
 	// leaves it out, and such a specs knows no role of the deployment.
 	roleOf func(name claim.Role) (config.Role, bool)
+	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
+	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// models are the models a role of an owner's plan can name (config.Config.ListedModels), in
 	// their order, which every architect's addressing lists (ModelsFragment). Nil is a deployment
 	// that lists none.
@@ -188,6 +190,14 @@ type specs struct {
 	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
 	// and in a pod's role-init alike. nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
+	// mergedHeads is the merged heads an issue's record names at the launch, read from the
+	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
+	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
+	// launch's own replacement of the issue's pod (its launchTaken), which leaves each head and its
+	// ancestors out. Boot sets it only under a runtime that makes that read
+	// (runtime.PodWorkspaceReader); under any other, tmux's among them, and in a test whose specs
+	// literal leaves it out, it is nil, and a launch reads and carries no head.
+	mergedHeads func(ctx context.Context, issue string) ([]string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -314,6 +324,15 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
 	}
+	// The merged heads are read right before the launch, as every other read of the issue's
+	// workspace reads them: a launch that cannot read them fails, as one whose repository cannot be
+	// read does, rather than have its pod's read count a merged pull request's final head as work
+	// the replacement took.
+	if s.mergedHeads != nil {
+		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
+		}
+	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
 		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue); err != nil {
@@ -411,12 +430,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
 // puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
 // the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
-// (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
-// (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
-// `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
-// (cmd/legion's ghChildGitConfig): they hold that git's fsmonitor off and its hooks at /dev/null
-// too. A pod's reviewer is told its own by the Sandbox runtime (mainEnvironment), which refuses
-// these names in a spec.
+// (sandbox.GitConfigPairs), then the fsmonitor off, the hooks at /dev/null and no automatic
+// maintenance (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are
+// there for `legion gh`, which hands the git gh runs only a caller's pairs that are one of those or
+// of workspace.ReviewGitConfig (cmd/legion's ghChildGitConfig): that git, which runs in the
+// reviewer's clone, reads the reviewer's pairs too. A pod's reviewer is told its own by the Sandbox
+// runtime (mainEnvironment), which refuses these names in a spec.
 func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
 	if s.ensureReviewClone != nil {
 		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
@@ -717,6 +736,9 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole) ([]string,
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		return s.overridden(c, func() ([]string, error) {
+			if _, configured := s.rolePromptFiles[c.Role]; configured {
+				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+			}
 			parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
 		})

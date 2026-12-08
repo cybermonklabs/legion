@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,7 +76,8 @@ type Intake struct {
 	attributor *Attributor
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool, its App client and
-	// the attributor's rename pairs.
+	// the attributor's rename pairs, and its page reads wait between their tries on the intake's
+	// clock (the tuning's), as every reader below an intake does.
 	ciResults *CIResults
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
@@ -88,6 +90,7 @@ type Intake struct {
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
+	in.ciResults.clock = tuning.clock
 	// The key reads the window's repositories when each message arrives: StartIntakes sets them
 	// once the intake is built, before any message can arrive.
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -121,7 +124,8 @@ type PushImports interface {
 // settings (route). It binds nothing before the settings cache's first read has answered
 // (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
 // with settings would route a merge, a workflow run and the event freshness by no settings and drop
-// them. A Run whose ctx ends before that read returns at once, having bound and held nothing.
+// them. A Run whose ctx ends before that read returns at once, having bound and held nothing. As it
+// begins that wait it runs its tuning's awaitingSettings hook, when a test set one.
 //
 // The durable carries one filter subject, githubIntakeSubject, which no setting changes, so no
 // setting rebinds it. Each message is routed by the settings the cache holds when its handler
@@ -148,6 +152,9 @@ type PushImports interface {
 // such run arrives here, and route hands a completed one to the reader of CI-results runs
 // (readCIResultsRun).
 func (in *Intake) Run(ctx context.Context) {
+	if hook := in.tuning.awaitingSettings.Load(); hook != nil {
+		(*hook)()
+	}
 	select {
 	case <-in.settings.Read():
 	case <-ctx.Done():
@@ -180,11 +187,13 @@ func (in *Intake) Run(ctx context.Context) {
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
 // request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos) and ignores every other kind and repository. It comes after the
-// handler, so the head row the window reads is this event's. None of its facts is a delivery
-// fact, so a review, a settlement and a merge group are answered not handled. A window write that
-// fails is logged and changes neither answer, so the envelope's delivery facts and freshness stand
-// and the window's reconcile repairs the facts within five minutes.
+// repositories (windowRepos), with the approval check of the intake's Attributor
+// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
+// every other kind and repository. It comes after the handler, so the head row the window reads
+// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
+// group are answered not handled. A window write that fails is logged and changes neither answer,
+// so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
+// facts within five minutes.
 //
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
@@ -226,7 +235,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
@@ -279,8 +288,8 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 	if written > 0 {
 		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, settings, in.events); err != nil {
-		slog.Error("dispatch delivery: record production deploys after an envelope", "error", err)
+	if _, err := RecordProductionDeploys(ctx, in.pool, settings); err != nil {
+		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
 
@@ -303,8 +312,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	case settings.DeployWorkflowPath:
 		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
 	case settings.PRChecksWorkflowPath:
-		// A pr_checks run is no part of the shipping rule (shippingRunJoin reads deploy runs
-		// alone), so storing one can ship nothing: the envelope ends with no deployed pass.
+		// A pr_checks run records no deploy (RecordProductionDeploys reads deploy runs alone), so
+		// storing one can ship nothing: the envelope ends with no deployed pass.
 		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, payload)
 		return false, err
 	default:
@@ -416,8 +425,9 @@ const githubIntakeSubject = "notifications.github.>"
 // failure it does not cover is a deadline that falls on a pull request's head write, or on
 // either of the reads before it, which leaves a head row no pass can offer (ErrHeadNotStored);
 // that envelope is handed back instead, for the bounded number of redeliveries deliver allows.
-// It is the default of the intake's own messageTimeout (intakeTuning), which a test shortens on
-// the intakes it builds.
+// It is the default of the intake's own messageTimeout (intakeTuning), and runs on the intake's
+// clock (heldDurable.clock), as the job intake's read does (JobIntake.fire), so a test moves a fake
+// past it rather than waiting it out.
 const intakeMessageTimeout = time.Minute
 
 // intakeMaxAckPending bounds how many messages NATS may have outstanding with this consumer at
@@ -432,11 +442,16 @@ const intakeMaxAckPending = 4
 // ackWait is how long NATS waits for an acknowledgement before redelivering. Derived from the
 // intake's maxAckPending and messageTimeout rather than chosen: when every outstanding message is
 // one key's, the last of maxAckPending waits for the ones before it, so the bound is their total
-// handling time, plus a minute for the acknowledgement itself to land. A test that shortens either
-// on its intakes gets an ack wait derived from what it set.
+// handling time, plus ackLanding (intakeAckLanding, a minute) for the acknowledgement itself to
+// land. A test that shortens any of them on its intakes gets an ack wait derived from what it set.
 func (t *intakeTuning) ackWait() time.Duration {
-	return time.Duration(t.maxAckPending)*t.messageTimeout + time.Minute
+	return time.Duration(t.maxAckPending)*t.messageTimeout + t.ackLanding
 }
+
+// intakeAckLanding is the part of the durable's ack wait left for an acknowledgement to land
+// once every message outstanding has had its intakeMessageTimeout (ackWait): a minute. It is the
+// default of the intake's own ackLanding (intakeTuning).
+const intakeAckLanding = time.Minute
 
 // deliveryConsumerConfig is the policy a take-over creates the durable with
 // (bus.DispatchDeliveryDurable, one push consumer over githubIntakeSubject), unless the deployed
@@ -488,8 +503,9 @@ func consumerGenerationMetadata() map[string]string {
 
 // deliver handles one message on its key's goroutine: it routes the envelope's payload by the
 // settings the cache holds, or by none while no settings are saved, under the intake's
-// messageTimeout, and acks: a malformed envelope has nothing to retry, and a route error (a failed
-// GitHub call, or that deadline passing) is caught up by the next reconcile pass rather than by
+// messageTimeout on its clock (heldDurable.clock), and acks: a malformed envelope has nothing to
+// retry, and a route error (a failed GitHub call, or that deadline passing) is caught up by the
+// next reconcile pass rather than by
 // NATS redelivery -- see the package doc comment -- as a push the importer failed to take is by
 // the importer's own five-minute pass. One route error is not, and is the second case below. The
 // deadline is what makes the ack wait
@@ -556,12 +572,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			return
 		}
 		if headNotStored {
-			d.handBackOwn(msg, headWriteRedeliverAfter)
+			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
 			return
 		}
 		d.acknowledge(msg)
 	}()
-	ctx, cancel := context.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
+	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
 	defer cancel()
 
 	envelope := message.envelope
@@ -573,7 +589,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
-	handled, err := in.route(ctx, in.settings.Load(), envelope.Payload)
+	// Each effect the handlers write is written once for the GitHub delivery the envelope carries
+	// (appliedOnce), however often NATS or the redelivery sweep hands the envelope back.
+	handled, err := in.route(withDeliveryID(ctx, envelope.SourceEventID), in.settings.Load(), envelope.Payload)
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
@@ -587,7 +605,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		in.tuning.log.Warn("dispatch delivery: a pull request's head row was not stored; handing the envelope back",
 			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
-			"redeliver_after", headWriteRedeliverAfter, "error", err)
+			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 		headNotStored = true
 		return
 	case err != nil:
@@ -615,6 +633,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 // seconds only sets the rate, which is short beside the five minutes of the reconcile this
 // message cannot wait for, and long enough that the cap's whole run of redeliveries is
 // measured in minutes rather than in round trips.
+//
+// It is the default of the intake's own headWriteRedeliverAfter (intakeTuning), which a row that
+// waits for the hand-back's redelivery shortens on the intakes it builds: the delay is the
+// server's, which no clock of this module reaches.
 const headWriteRedeliverAfter = 10 * time.Second
 
 // headWriteMaxDeliveries is how many deliveries one envelope whose head row could not be
@@ -747,7 +769,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, err
 	}
 
-	fetched, fetchErr := FetchPullRequest(ctx, in.github, owner, repo, number)
+	fetched, fetchErr := FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
 	if fetchErr != nil {
 		// The population/task-label decision needs the fetch (labels aren't in the webhook
 		// payload); without it we cannot tell whether this PR belongs in the population at all,
@@ -771,7 +793,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
 	}
 
-	if err := in.attributor.completePullRequest(ctx, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
+	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -792,11 +814,12 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 // read is the pull request's commit messages when the caller has already paged them — intake's
 // head write does, for a pull request its title, body and branch left unattributed — and nil
 // when it has not, which is reconcile's case and intake's commoner one; a non-nil read spares
-// this the same paginated call a second time.
-func (a *Attributor) completePullRequest(ctx context.Context, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
+// this the same paginated call a second time. Its commit pages wait between their tries on waits,
+// the caller's clock (readGitHubPage).
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {
-		paged, err := fetchCommitMessages(ctx, github, owner, repo, number)
+		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
@@ -854,7 +877,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 		return false, fmt.Errorf("workflow envelope: malformed run_id %q: %w", payload["run_id"], err)
 	}
 
-	fetched, err := FetchWorkflowRun(ctx, in.github, owner, repo, runID)
+	fetched, err := FetchWorkflowRun(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
@@ -866,7 +889,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.github, owner, repo, runID)
+	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		// The run row is already written; the reconcile's own run listing fetches this run's
 		// jobs too and will complete them.
@@ -900,10 +923,11 @@ const commitPageLimit = 16 << 20
 // read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
 // them itself rather than carrying forward whatever a stale row already had, see store.go's
 // UpsertPullRequest doc comment on why a partial row is never allowed to regress a complete one's
-// attribution). On an error it answers the messages of the pages it read.
-func fetchCommitMessages(ctx context.Context, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
+// attribution). On an error it answers the messages of the pages it read. Each page waits between
+// its tries on waits (readGitHubPage).
+func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
 	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	messages, _, err := fetchCommitMessagesWithToken(ctx, client, token, owner, repo, number)
+	messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
 	return messages, err
 }
 
@@ -911,7 +935,7 @@ func fetchCommitMessages(ctx context.Context, client *githubapp.Client, owner, r
 // token, by readGitHubPage's rule. It also answers how many commit pages it asked GitHub for, the
 // failed one included, so a caller can count what a read cost (reconcileAttributionInputs' call
 // budget).
-func fetchCommitMessagesWithToken(ctx context.Context, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
+func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
 	var messages []string
 	for page := 1; page <= maxCommitPages; page++ {
 		current, err := token()
@@ -919,7 +943,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, client *githubapp.Client,
 			return messages, page - 1, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
 		}
 		commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100&page=%d", url.PathEscape(owner), url.PathEscape(repo), number, page)
-		body, status, header, err := readGitHubPageWithin(ctx, client, current, commitsPath, commitPageLimit)
+		body, status, header, err := readGitHubPageWithin(ctx, waits, client, current, commitsPath, commitPageLimit)
 		if err != nil {
 			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
 		}
@@ -952,50 +976,27 @@ func sessionTrailers(messages []string) []string {
 	return sessions
 }
 
-// mapRunConclusion maps GitHub's raw run conclusion to this schema's narrower check constraint
-// (success, failure, cancelled only); any other value (including an empty string for a run still
-// in progress) is nil, matching FetchedRun's documented policy.
+// mapRunConclusion is the conclusion a run stores for GitHub's raw one: nil for every conclusion
+// delivery_runs does not accept, the empty one of a run still in progress among them.
 func mapRunConclusion(raw string) *DeliveryRunConclusion {
-	switch raw {
-	case "success":
-		c := DeliveryRunConclusionSuccess
-		return &c
-	case "failure":
-		c := DeliveryRunConclusionFailure
-		return &c
-	case "cancelled":
-		c := DeliveryRunConclusionCancelled
-		return &c
-	default:
+	c := DeliveryRunConclusion(raw)
+	if !slices.Contains(storedRunConclusions, c) {
 		return nil
 	}
+	return &c
 }
 
-// mapJobConclusion is mapRunConclusion's job-level counterpart: a job's schema accepts a wider
-// set (skipped, timed_out in addition to the three a run accepts).
+// mapJobConclusion is the conclusion a job stores for GitHub's raw one: nil for none and for every
+// conclusion delivery_run_jobs does not accept.
 func mapJobConclusion(raw *string) *DeliveryJobConclusion {
 	if raw == nil {
 		return nil
 	}
-	switch *raw {
-	case "success":
-		c := DeliveryJobConclusionSuccess
-		return &c
-	case "failure":
-		c := DeliveryJobConclusionFailure
-		return &c
-	case "cancelled":
-		c := DeliveryJobConclusionCancelled
-		return &c
-	case "skipped":
-		c := DeliveryJobConclusionSkipped
-		return &c
-	case "timed_out":
-		c := DeliveryJobConclusionTimedOut
-		return &c
-	default:
+	c := DeliveryJobConclusion(*raw)
+	if !slices.Contains(storedJobConclusions, c) {
 		return nil
 	}
+	return &c
 }
 
 // containsString reports whether values contains s, exactly.

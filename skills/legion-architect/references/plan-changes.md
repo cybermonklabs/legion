@@ -14,14 +14,22 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
-### A role under a running task
+- When a later version adds a task or changes its text, name the guides its change matches (`skill://legion-architect/references/plan.md#the-task-block`).
+
+### A role under a running or done task
 
 - A later version that changes the type, the model or the prompt of a role block that a step of the running task names is refused (`task <id> is running, so a later version can change only its text. …`).
   Stop the task with `stop_task` first, then give the version.
   A change of a role block that no step names changes no task.
 
-- A later version that takes away a role block that a step still names is refused whether the task runs or not (`… which neither the deployment nor the plan defines.`), and stopping the task does not help.
-  Keep the block, or change the task's steps too, and then the rule above for a running task applies.
+- A version that changes the type, model or prompt of a role a done task names changes that task (`TASK_DONE`).
+  Give other tasks a role of a new name and keep the old block unchanged.
+
+- If neither the deployment nor the later plan defines a role a step still names, the version is refused (`… which neither the deployment nor the plan defines.`).
+  Stopping the task does not supply the missing definition.
+  Keep the block or change the task's steps.
+  If a deployment role of that name remains, removing the block switches to that definition and changes the task.
+  Stop a running task before that change, as for any other change beyond its text.
 
 - Once an operator adds a role of the deployment with your role's name, your issue keeps its plan's role, but Legion refuses every later version that keeps a role of that name (`… which the deployment or Legion defines already; …`).
   A version that gives the role a new name changes each task whose steps name it, so Legion refuses it while such a task runs:
@@ -30,7 +38,8 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 ## A decision for an agent
 
 Your role prompt holds the rules for a decision for an agent: where the decision goes, when you also send it by message, which block holds the text of the task `default`, and when a comment and a message take the place of the text.
-Follow them there. This reference does not repeat them.
+Follow them there.
+This reference does not repeat them.
 
 ## The notices
 

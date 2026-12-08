@@ -379,16 +379,12 @@ func withoutRoleFlags(containers []corev1.Container) []corev1.Container {
 	return kept
 }
 
-// A role the issue's plan defines has no pod resources of its own: its launch names none of the
-// overlays role_config_files names for its name (launch.overlays, runtime.SpawnSpec.PlanRole), and
-// it acts as the App of its type in the slot it runs in. So a launch of it into a kept pod needs
-// that slot alone: the plan's coder, of the type implementation, keyed with the implementer (plan
-// `implementer:a coder:a`), runs in the implementer's slot, which the pod holds, and launches into
-// that pod though the pod has no slot named coder, which no build or drift ever gives it. The
-// control is the same launch of a coder no plan defines (PlanRole false), whose own resources the
-// pod lacks: it waits for the pod's update round, naming coder as the role of its step.
-//
-// The fault it guards: the plan's coder waits as the control does, and no round ever comes.
+// A plan role takes no deployment overlays keyed by its name, so a kept-pod launch judges its
+// actual slot alone. This legacy/injected alias deliberately launches coder on implementer's
+// claim in a pod holding that slot. New `implementer:a coder:a` transitions use coder's own
+// claim, and the production inventory gives coder a slot.
+// The control clears PlanRole, so the same alias must also have coder's deployment resources.
+// The pod lacks those resources, and the control waits for its update round.
 func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -418,6 +414,34 @@ func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 				t.Errorf("the launch went into the pod %s, want the kept pod %s", kept.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
 		})
+	}
+}
+
+// This injected coder alias names a missing implementer-2 slot, not deployment resources.
+func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotNamesTheSlot(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	g.clearActions()
+	spec := testSpec(t, secondImplementer, "coder", testTree)
+	spec.PlanRole = true
+	_, err := g.r.Spawn(refusalContext(t, g), spec)
+	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("the launch of the plan's coder in implementer-2 = %v, want ErrAwaitsPodUpdate", err)
+	}
+	if text := err.Error(); !strings.Contains(text, "implementer-2, the slot of the claim's agent") || strings.Contains(text, "the role of its step") {
+		t.Errorf("the refusal = %v, want the agent's slot implementer-2 and no role of its step", err)
+	}
+	var refusal *runtime.AwaitingPodRound
+	if !errors.As(err, &refusal) || refusal.Pod.Claim != secondImplementer || refusal.Pod.Sandbox == nil ||
+		refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
+		t.Errorf("the launch names %+v, want implementer-2's locator in the kept pod %s", err, loc.Sandbox.PodUID)
+	}
+	if writes := g.writes(); len(writes) > 0 {
+		t.Errorf("the launch wrote %v, want no write", writes)
+	}
+	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		t.Errorf("the issue's pod is %v, want the kept pod %s", pod, loc.Sandbox.PodUID)
 	}
 }
 

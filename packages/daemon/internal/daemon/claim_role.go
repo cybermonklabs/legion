@@ -54,8 +54,14 @@ func planRoleOf(st *store.Store) planRoleReader {
 	if st == nil {
 		return nil
 	}
+	return planRoleOnPool(st.Pool())
+}
+
+// planRoleOnPool reads through the caller's pool, in a read-only transaction of its own.
+// The outbox uses its pool rather than opening a second store connection.
+func planRoleOnPool(pool *store.Pool) planRoleReader {
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
-		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			defined, found, err = planRoleIn(tx)(ctx, issue, role)
 			return err

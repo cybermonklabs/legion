@@ -80,9 +80,10 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. A firing that reaches none of the roles it names - a task of a plan of several with no
-// step of any of them, or a hook that names only roles the plan in force of the issue defines -
-// writes nothing: no role was prompted, so there is no firing to record.
+// issue. Each prompt names its task's step worker claim (scopeWorkerNamed) where that is not the
+// role's own token. A row naming none goes to the role's own claim (record.ClaimOrOwn).
+// A firing that reaches no role writes nothing: its task has no step of those roles, or the
+// issue's plan defines every role the hook names.
 //
 // A hook names roles of the deployment. A role the plan in force of the issue defines is the
 // plan's role, even where the deployment defines a role of that name (plan.Overrides, of the one
@@ -116,7 +117,11 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			continue
 		}
 		prompted = append(prompted, string(role))
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
+		worker, err := e.scopeWorkerNamed(ctx, tx, s, role, nil)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
 			return err
 		}

@@ -10,8 +10,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   a4,
   answers,
@@ -48,6 +49,7 @@ const scratch = temporaryDirectories("approved-version-news-run-test");
 // need them naming what it lacks, and under GITHUB_ACTIONS fails each by its own name (hostGate).
 const setsidHost = hostGate({ programs: ["setsid"] });
 const gitHost = hostGate({ programs: ["git", "tar"] });
+const gitProgram = hostTool("git");
 
 // Part one's steps and the checks each makes, read from the script's own part_one_checks, so the
 // stand-in driver below prints what the script counts.
@@ -160,13 +162,20 @@ const sessionsFile = scriptValue("sessions_file");
 const promptsDir = scriptValue("prompts_dir");
 // Part one's driver files, which the control copies from the checkout into the base tree.
 const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map(scriptValue);
-// The Go of each seam the control copies into the base tree where the base defines none
-// (control_compat), at the path the script copies it from.
+// The Go of each seam the control copies into the base tree where the base defines none, or of
+// each function it points the copied files' calls at where the base lacks a seam of another
+// package (control_compat), at the path the script copies it from.
 const controlSeamFiles = [
-  "approved-version-news-control-transact.go.txt",
-  "approved-version-news-control-task.go.txt",
-  "approved-version-news-control-contract.go.txt",
-].map((name) => join("scripts", "e2e", "lib", name));
+  "transact",
+  "task",
+  "contract",
+  "verifying",
+  "promoted",
+  "fact",
+  "architect",
+  "serve",
+  "repository",
+].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
 // This checkout's sessions_file, line by line.
 const sessionsLines = readFileSync(join(repoRoot, sessionsFile), "utf8").split("\n");
 // The news marks: the text of every sessions…Mark constant of this checkout's part two driver,
@@ -199,11 +208,14 @@ const callerVariables = [
 ];
 
 function git(checkout: string, ...args: string[]): string {
-  const env = { ...process.env } as Record<string, string>;
-  for (const name of callerVariables) delete env[name];
+  if (gitProgram === null) throw new Error("This host has no git.");
+  const env = {
+    PATH: `${dirname(gitProgram)}:${process.env.PATH ?? ""}`,
+    ...versionControlEnvironment(join(dirname(checkout), "home")),
+  };
   const run = Bun.spawnSync(
     [
-      "git",
+      gitProgram,
       "-C",
       checkout,
       "-c",
@@ -306,9 +318,10 @@ const mergedForward: History = ({ git, commit }, c0) => {
 /**
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
  * script and the libraries it sources, this checkout's part two driver (sessions_file), part one's
- * three driver files and the Go of the control's two seams, each at the path it has here, a
- * placeholder of packages/envoy, which the control's base must hold, and the two prompt files part
- * two's base arm takes, with no news mark. HISTORY builds the rest on that commit.
+ * three driver files and the Go of each of the control's seams (controlSeamFiles), each at the
+ * path it has here, a placeholder of packages/envoy, which the control's base must hold, and the
+ * two prompt files part two's base arm takes, with no news mark. HISTORY builds the rest on that
+ * commit.
  */
 function scratchCheckout(dir: string, history: History) {
   const checkout = join(dir, "checkout");
@@ -393,6 +406,11 @@ function bothPartsRun(
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: partOneDriver });
   for (const name of callerVariables) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (/^(GIT_|JJ_)/.test(name)) delete env[name];
+  }
+  Object.assign(env, versionControlEnvironment(join(dir, "home")));
+  if (gitProgram !== null) env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   writeFileSync(join(dir, "full-plan"), `${plans.full}\n`);
   writeFileSync(join(dir, "pick-plan"), `${plans.pick ?? plans.full}\n`);
@@ -862,6 +880,11 @@ function controlRun(history: History) {
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: controlDriver });
   for (const name of callerVariables) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (/^(GIT_|JJ_)/.test(name)) delete env[name];
+  }
+  Object.assign(env, versionControlEnvironment(join(dir, "home")));
+  if (gitProgram !== null) env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   env.APPROVED_VERSION_NEWS_EVIDENCE_DIR = join(dir, "evidence");
   const result = Bun.spawnSync(

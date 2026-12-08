@@ -2,12 +2,14 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -181,8 +183,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		steps := OpenRoleSteps(issue)
-		if len(steps) == 0 || record.OutOfWorkflow(issue.Status) {
+		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
 		root, ok := byKey[issue.Tree]
@@ -204,50 +205,64 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if finished {
 			continue
 		}
-		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
-		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
-		// of the issue's phases rows), so a suspended agent on a step of another role is found
-		// under its own claim, and one claim that works the steps of two roles is answered once,
-		// for the first. The plan of the issue's run is read once, at its first suspended owner, for
-		// the scope of each.
-		workers, err := e.workersOf(ctx, tx, issue)
+		// Each running step's worker is an owner of its own, on the scope of its step's task at the
+		// phase the step runs as, with the claim and the row of that step (openStepWorkers), so a
+		// suspended agent on a step of another task or another role is found under its own claim,
+		// and one claim that works two steps is answered once, for the first. The rows and the plan
+		// are read only for an issue that holds a suspended claim of the role of one of those steps,
+		// and each owner's run is the one read of that claim (suspendedRuns).
+		runs, err := e.suspendedRuns(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		var answered []claim.Token
-		var stored *record.StoredPlan
-		planRead := false
-		for _, step := range steps {
-			token, err := workers.of(step.Role)
-			if err != nil {
-				return phaseOwners{}, err
+		if len(runs) == 0 {
+			continue
+		}
+		workers, err := e.openStepWorkers(ctx, tx, issue)
+		if err != nil {
+			return phaseOwners{}, err
+		}
+		for _, worker := range workers {
+			if run, suspended := runs[worker.Token]; suspended {
+				owners.suspended = append(owners.suspended, suspendedOwner{scope: worker.Scope, root: root, role: worker.Step.Role, token: worker.Token, run: run})
 			}
-			if slices.Contains(answered, token) {
-				continue
-			}
-			answered = append(answered, token)
-			run, err := e.store.RoleRun(ctx, tx, token, issue, step.Role)
-			if err != nil {
-				return phaseOwners{}, err
-			}
-			if held := run.Claim; held == nil || held.State != supervise.StateSuspended {
-				continue
-			}
-			if !planRead {
-				if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-					return phaseOwners{}, err
-				}
-				planRead = true
-			}
-			standing, err := scopeOfStepOn(issue, stored, step)
-			if err != nil {
-				return phaseOwners{}, err
-			}
-			owners.suspended = append(owners.suspended, suspendedOwner{scope: standing, root: root, role: step.Role, token: token, run: run})
 		}
 	}
 	return owners, nil
+}
+
+// suspendedRuns is the run of each stored claim of issue (record.Store.IssueClaims) of the role of
+// one of its open steps (OpenStepsOf) whose claim stands suspended, by token, read in one batch of
+// their runs (record.Store.RoleRuns). Only a stored claim stands suspended, so an issue with none
+// here has no suspended owner, and the boot's read of the owners (suspendedPhaseOwners) reads no
+// rows and no plan of it.
+func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.RoleRun, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	open := OpenStepsOf(issue)
+	var keys []record.RoleRunKey
+	for _, held := range claims {
+		if slices.ContainsFunc(open, func(step record.RunningStep) bool { return step.Role == held.Role }) {
+			keys = append(keys, record.RunKey(held.Token, issue, held.Role))
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := e.store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(runs, func(_ claim.Token, run record.RoleRun) bool {
+		return run.Claim == nil || run.Claim.State != supervise.StateSuspended
+	})
+	return runs, nil
 }
 
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,
@@ -290,10 +305,14 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
 // once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase). Then it reads again and judges each
-// issue that stands in verifying (judgeEachVerifying): a read whose row a restart stopped runs
-// again as the durable row it is, and one queued where none stands answers a read the release
-// before never made. Nothing is told again of a wait that stood in verifying before the boot.
+// pull requests (record.PullRequest.MergedIntoIssueBase). Then it reads again, completes the merge
+// snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete) from
+// its merged row (completeSnapshotFromRow), since a release before could enter verifying with
+// none, and judges each issue that stands in verifying (judgeEachVerifying): a read whose row a
+// restart stopped runs again as the durable row it is, and one queued where none stands answers a
+// read the release before never made. The read the boot asks of an issue whose snapshot its row
+// could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
+// told again of a wait that stood in verifying before the boot.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -320,20 +339,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if pr.MergedIntoIssueBase {
 			continue
 		}
-		if !issue.Merge.Merged() {
-			// A merge the release before recorded on the pull request's row alone, before the
-			// snapshot's column: the row is the evidence of it, and the snapshot is written from it
-			// as the merge's apply writes it, with the row's merged_at, which a row written before
-			// pull_requests had that column holds none of, so its time stays unknown.
-			if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base,
-				Repo: pr.Repo, MergedAt: pr.MergedAt}); err != nil {
-				return err
-			}
-			if issue, err = e.store.Issue(ctx, tx, listed.Key); err != nil || issue == nil {
-				return err
-			}
-		}
-		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 		if err != nil {
 			return err
 		}
@@ -346,6 +352,22 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err = e.store.Issues(ctx, tx)
 	if err != nil {
 		return err
+	}
+	// The list is read in this transaction just above, and the loop writes only the merge columns of
+	// the issue it reaches and the never-merged confirmation, which record.Issue does not hold, so
+	// each listed copy is the issue as it stands: no read again is needed.
+	for i := range issues {
+		issue := &issues[i]
+		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
+			continue
+		}
+		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if err := e.completeSnapshotFromRow(ctx, tx, issue, pr); err != nil {
+			return err
+		}
 	}
 	return e.judgeEachVerifying(ctx, tx, issues)
 }

@@ -10,25 +10,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// readModels is `models`: the models the file lists, in the file's order, which open the models a
-// role of an owner's plan may name (ListedModels). A value that is not a list is refused naming the
-// key and the value: a scalar quoted, a mapping or an alias by its kind, and a null as null, since
-// `models:`, `models: ~` and `models: null` each write the key, and only a file without the key
-// lists no models of its own. An entry that is not a string, an empty entry, an entry holding white
-// space, an entry a launch cannot pass as the one argument after `--model` (modelArgument, the rule
-// `roles.<name>.model` takes) and a model named twice are each refused naming the key and the
-// entry: a model's name is the one word a launch passes to its harness, so a list that names one
-// twice, or a name that is two words or reads as an option, is an operator's mistake rather than a
-// model. An empty list lists none (nil). None of them is taken with a warning first: the release
-// before refuses the key `models` itself, so no file an earlier release took holds one, and a load
-// that left a bad entry out would list fewer models, so the boot would stop each task whose plan
-// role names one (workflow's stopLostRoles).
+// readModels reads the ordered, unique model names. No key and an empty list both list none.
+// Invalid input refuses the load instead of dropping a model a running plan may need.
+// A refusal quotes a value only when it contains no token-shaped run. Otherwise it names the
+// scalar's kind or the entry's index, including both indices of a duplicate.
 func readModels(value *yaml.Node, key string) ([]string, error) {
 	if value.Kind != yaml.SequenceNode {
 		got := "a mapping"
 		switch {
 		case value.Tag == "!!null":
 			got = "null"
+		case value.Kind == yaml.ScalarNode && tokenShaped(value.Value):
+			got = "a scalar that holds a token's run"
 		case value.Kind == yaml.ScalarNode:
 			got = strconv.Quote(value.Value)
 		case value.Kind == yaml.AliasNode:
@@ -49,15 +42,28 @@ func readModels(value *yaml.Node, key string) ([]string, error) {
 		case model == "":
 			return nil, fmt.Errorf("%s[%d] is empty", key, index)
 		case strings.ContainsFunc(model, unicode.IsSpace):
-			return nil, fmt.Errorf("%s[%d] is %q, which holds white space: a model's name is one word", key, index, model)
+			return nil, fmt.Errorf("%s, which holds white space: a model's name is one word", modelEntryNamed(key, index, model))
 		case !modelArgument(model):
-			return nil, fmt.Errorf("%s[%d] is %q, which a launch cannot pass as the one argument after --model: a model's name does not begin with %q and holds no control or format character", key, index, model, "-")
-		case slices.Contains(models, model):
+			return nil, fmt.Errorf("%s, which a launch cannot pass as the one argument after --model: a model's name does not begin with %q and holds no control or format character",
+				modelEntryNamed(key, index, model), "-")
+		}
+		if first := slices.Index(models, model); first >= 0 {
+			if tokenShaped(model) {
+				return nil, fmt.Errorf("%s[%d] names the model %s[%d] names", key, index, key, first)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, model)
 		}
 		models = append(models, model)
 	}
 	return models, nil
+}
+
+// modelEntryNamed names an invalid entry without printing a token-shaped run.
+func modelEntryNamed(key string, index int, model string) string {
+	if tokenShaped(model) {
+		return fmt.Sprintf("%s[%d] is a name that holds a token's run", key, index)
+	}
+	return fmt.Sprintf("%s[%d] is %q", key, index, model)
 }
 
 // ListedModels are the models a role of an owner's plan may name: `models`, then the model of

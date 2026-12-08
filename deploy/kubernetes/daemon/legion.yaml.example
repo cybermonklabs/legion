@@ -41,6 +41,9 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
+# controller_p0: true                  # let the controller make work of this project P0 with its own
+#                                      # Dispatch credential, with no person's token; it needs
+#                                      # dispatch_token_broker: true. Off by default
 # controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
 #                                      # open, steps or none, before the daemon ends that launch and
 #                                      # counts the end against the session; once the session has
@@ -258,16 +261,16 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two different
-#                                      # workflow phases (testing-implementing,
-#                                      # reviewing-implementing, merging-implementing, or any
-#                                      # other of the 28 moves back a task's line can make,
-#                                      # such as testing-reviewing on a task whose review step
-#                                      # comes before its test step; a move into retro or
-#                                      # merging, or from implementing to a later step, is
-#                                      # refused, since it never fires), or
-#                                      # the word any, which a hook that leaves the key out takes
-#                                      # as well. every is a positive whole number: the hook
+#                                      # hook counts, each written <from>-<to> of two
+#                                      # workflow phases, including step-step for two custom
+#                                      # steps (testing-implementing, reviewing-implementing,
+#                                      # merging-implementing, or any of the 41 valid moves).
+#                                      # A task's order decides which moves are backward,
+#                                      # such as testing-reviewing when review comes first.
+#                                      # A move into retro or merging, or from implementing
+#                                      # to a pull-request-reading step, is refused.
+#                                      # Alternatively use any, the default when moves is absent.
+#                                      # every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
 #                                      # writes to, at least one of implementer, tester,

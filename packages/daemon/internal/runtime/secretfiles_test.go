@@ -18,8 +18,8 @@ import (
 // directory alone.
 func TestNoFileAClaimOwnsBearsTheNameOfAnotherClaimsToken(t *testing.T) {
 	for _, name := range claimFiles {
-		if claim.IsRoleName("reviewer-" + name) {
-			t.Errorf("a claim owns the file of its token, \"-\" and %q, and an agent may be named reviewer-%s, whose token is that file's name", name, name)
+		if claim.IsRoleName("a-" + name) {
+			t.Errorf("a claim owns the file of its token, \"-\" and %q, and an agent may be named a-%s, whose token is that file's name", name, name)
 		}
 	}
 }

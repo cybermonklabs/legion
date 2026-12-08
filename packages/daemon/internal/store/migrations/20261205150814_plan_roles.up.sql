@@ -25,8 +25,9 @@
 -- onto one. A task of an issue that stands out of the workflow at the boot, in triage, icebox or
 -- backlog, is not stopped at boot. It is stopped when it moves onto a step of such a role once the
 -- issue is back in the workflow. After the roll forward, the owner of each stopped task gives a
--- new version of its plan. Legion takes only a version later than the one in force. The same
--- version given again is dropped as a duplicate, and the task stays stopped.
+-- new version of its plan. Only a later version can change the stopped task.
+-- The version in force given again is answered taken and may add its giver, but changes no
+-- task or role, so the task stays stopped.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

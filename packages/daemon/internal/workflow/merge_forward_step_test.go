@@ -129,6 +129,9 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 			}
 
 			confirmsConflict(t, pool, requiresCI)
+			// The read's ask names the required check with no pass on the head; the ask an earlier
+			// release made names none.
+			checks := []string{"ci"}
 			if tc.at == phase.Testing {
 				// No conflict interrupts a tester's round (classify.ConflictDefersForRound), so the
 				// control stands on an ask an earlier release made in testing.
@@ -136,8 +139,9 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 					t.Fatalf("the confirmed conflict in testing queued %v, want nothing", got)
 				}
 				legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
+				checks = nil
 			}
-			askedOnce(t, pool, tc.at, tc.status, record.ConflictCheckNotGreen, tc.worker)
+			askedOnce(t, pool, tc.at, tc.status, record.ConflictCheckNotGreen, tc.worker, checks...)
 
 			asked := len(mergeForwardMessages(t, pool))
 			landsMergeForward(t, pool)
@@ -221,7 +225,7 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 				}
 				return
 			}
-			askedOnce(t, pool, phase.Step, "in_progress", record.ConflictCheckNotGreen, tc.role)
+			askedOnce(t, pool, phase.Step, "in_progress", record.ConflictCheckNotGreen, tc.role, "ci")
 		})
 		t.Run(tc.name+", a head push", func(t *testing.T) {
 			pool := seed(t)
@@ -332,7 +336,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 			}
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			asked := mergeForwardMessages(t, pool)
-			if want := []record.MergeForwardMessage{toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen)}; !reflect.DeepEqual(asked, want) {
+			if want := []record.MergeForwardMessage{withChecks(toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen), "ci")}; !reflect.DeepEqual(asked, want) {
 				t.Fatalf("merge-forward messages %+v, want %+v: the ask alone", asked, want)
 			}
 			if told := capNotices(t, pool, "checks-red"); told != 0 {
@@ -395,7 +399,7 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 			if got := issuePhase(t, pool); got != phase.Step {
 				t.Fatalf("after the completion at %s the issue is in %s, want step", tc.at, got)
 			}
-			want := []record.MergeForwardMessage{toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen),
+			want := []record.MergeForwardMessage{withChecks(toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen), "ci"),
 				toldOf(tc.asked, record.MergeForwardAsk, phase.Step, record.ConflictRulesUnread),
 				toldOf("checker", record.MergeForwardHold, phase.Step, record.ConflictRulesUnread)}
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {

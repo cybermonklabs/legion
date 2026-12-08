@@ -149,6 +149,9 @@ type Settings struct {
 	// RoleConfigFiles is `role_config_files`, the Oh My Pi overlays one role names and no other
 	// does, by role, `{}` while the file names none.
 	RoleConfigFiles map[string][]string `json:"role_config_files"`
+	// RolePromptFiles lists the configured built-in step role prompt paths, never their contents.
+	// It is absent while the file names none.
+	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
 	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
 	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
 	// the list the owner is told and register_plan judges a plan by, each shown as ModelsShown
@@ -685,6 +688,12 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
+	}
+	if len(cfg.RolePromptFiles) > 0 {
+		settings.RolePromptFiles = make(map[string]string, len(cfg.RolePromptFiles))
+		for role, file := range cfg.RolePromptFiles {
+			settings.RolePromptFiles[string(role)] = file.PathShown(role)
+		}
 	}
 	for role, bound := range cfg.WorkerStallBackstops {
 		if settings.WorkerStallBackstopHours == nil {

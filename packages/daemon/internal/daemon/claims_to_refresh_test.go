@@ -242,9 +242,7 @@ func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRo
 // with the aborted transaction's error (25P02) in place of the plan read's (42P01).
 func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
-	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.Runtime.Name = "kubernetes"
 	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
 	cfg.WorkerBackends = map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}
@@ -259,9 +257,8 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Pool().Exec(context.Background(), `alter table plan_roles rename to plan_roles_away`); err != nil {
-		t.Fatalf("rename the plan's roles away: %v", err)
-	}
+	restore := unreadablePlanRoles(t, st.Pool())
+	t.Cleanup(restore)
 	view := refreshCountSource(t, cfg, st)
 	view.noPluginInstall = stateNoPluginInstall(cfg)
 	err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -44,18 +44,6 @@ func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key st
 	}
 }
 
-// stepReviewedHead is the commit the newest run of role's review step of key read, as role's
-// phases row of the highest entry holds it (phases.reviewed_head, which recordStepReview writes).
-func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
-	t.Helper()
-	var head string
-	if err := pool.QueryRow(t.Context(), `select reviewed_head from phases where issue = $1 and role = $2 order by entry desc limit 1`,
-		key, string(role)).Scan(&head); err != nil {
-		t.Fatalf("read the reviewed commit of the %s's step of %s: %v", role, key, err)
-	}
-	return head
-}
-
 // A step of the type review whose role the owner's plan defines gets the commit its run before
 // read, as a reviewer and a role of the deployment's do: the plan defines
 // critic, of the type review, and task a is `implementer critic`; the critic's first task names no
@@ -106,7 +94,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 			if tc.typ != plan.TypeReview {
 				kept = ""
 			}
-			if head := stepReviewedHead(t, pool, key, "critic"); head != kept {
+			if head := roleRowNow(t, pool, key, "critic").ReviewedHead; head != kept {
 				t.Fatalf("the critic's step holds the commit %q after its fail at %s, want %q", head, stepCommitX, kept)
 			}
 			if tc.cleared {

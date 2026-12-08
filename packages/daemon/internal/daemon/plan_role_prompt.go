@@ -27,7 +27,7 @@ func ownersPromptText(prompt string) string {
 // launch writes for its claim (runtime.ClaimOwns), so it goes with the claim's other files once
 // the claim's process ends (pruning, pruneAllBut).
 func planRolePromptName(token claim.Token) string {
-	return string(token) + "-" + runtime.RolePromptFile
+	return runtime.ClaimFile(token, runtime.RolePromptFile)
 }
 
 // writePlanRolePrompt writes prompt, the role's text in the plan in force of the claim's issue, as

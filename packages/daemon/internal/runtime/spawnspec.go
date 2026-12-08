@@ -63,6 +63,11 @@ func GHConfigDir(stateDir string, token claim.Token) string {
 // the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
 const RolePromptFile = "role-prompt.md"
 
+// ClaimFile names a file a launch owns in SecretsDir, after its claim's token.
+func ClaimFile(token claim.Token, name string) string {
+	return string(token) + "-" + name
+}
+
 // claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
 // a "-": the file of each launch secret, named for it lowercased (launchSecrets, the tmux runtime's
 // secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy of its role's

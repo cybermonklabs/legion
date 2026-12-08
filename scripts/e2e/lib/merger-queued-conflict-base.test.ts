@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   expectNoMissingHelpers,
   nameMissingHelpers,
@@ -25,6 +26,7 @@ const scratch = temporaryDirectories("merger-queued-conflict-base-test");
 // Read once, at module scope: a host without git skips these rows naming it, and under
 // GITHUB_ACTIONS fails each by its own name (hostGate).
 const gitHost = hostGate({ programs: ["git"] });
+const gitProgram = hostTool("git");
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 // The driver the script reads the rule's mark from, and the prompts it finds the base by, each at
@@ -39,19 +41,18 @@ const mergerPrompt = join(promptsDir, "roles", "merger.md");
 const unmarked = "a merger prompt\n";
 const marked = `${unmarked}Post a comment that starts \`${mark} <head>:\`.\n`;
 
-// The caller's variables a scratch run drops, which would point git away from the scratch checkout.
-const callerVariables = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
-
-function scratchEnvironment(): Record<string, string> {
-  const env = { ...process.env } as Record<string, string>;
-  for (const name of callerVariables) delete env[name];
-  return env;
+function scratchEnvironment(checkout: string): Record<string, string> {
+  if (gitProgram === null) throw new Error("This host has no git.");
+  return {
+    PATH: `${dirname(gitProgram)}:${process.env.PATH ?? ""}`,
+    ...versionControlEnvironment(join(dirname(checkout), "home")),
+  };
 }
 
 function git(checkout: string, ...args: string[]): string {
   const run = Bun.spawnSync(
     [
-      "git",
+      gitProgram!,
       "-C",
       checkout,
       "-c",
@@ -60,7 +61,7 @@ function git(checkout: string, ...args: string[]): string {
       "user.email=fixture@example.invalid",
       ...args,
     ],
-    { env: scratchEnvironment() }
+    { env: scratchEnvironment(checkout) }
   );
   if (run.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`);
   return run.stdout.toString().trim();
@@ -127,7 +128,7 @@ root=$SCRATCH_ROOT check=arguments
 queued_base
 echo "base_sha=$base_sha"`,
     ],
-    { env: { ...scratchEnvironment(), SCRATCH_ROOT: checkout } }
+    { env: { ...scratchEnvironment(checkout), SCRATCH_ROOT: checkout } }
   );
   const out = run.stdout.toString();
   const err = run.stderr.toString();

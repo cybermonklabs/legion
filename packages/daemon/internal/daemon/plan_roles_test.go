@@ -80,10 +80,9 @@ func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, r
 	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{})}
 }
 
-// restartWith stops the daemon and boots it again on the same store, the same Dispatch and the
-// same ports, with the settings defining roles. The pane of each claim of the issues live names
-// outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the boot
-// token it has held since its launch; every other claimant is forgotten, its issue done.
+// restartWith stops and boots the daemon on the same store, Dispatch and ports with roles.
+// The step-record rig models panes as outliving the daemon; live claims reconnect below.
+// Every other claimant is forgotten because its issue is done.
 func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
 	r.t.Helper()
 	r.d.stop()
@@ -103,12 +102,7 @@ func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
 // model answering first, as stepClaimant.take does, and answers the task's text.
 func takeTask(c *stepClaimant) string {
 	c.r.t.Helper()
-	var prompt shimwire.Prompt
-	select {
-	case prompt = <-c.prompts:
-	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-	}
+	prompt := c.receive()
 	c.answer()
 	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	c.waitState(supervise.StateWorking)
@@ -176,8 +170,8 @@ func (r *planRolesRig) planRoleRefused(name, markdown string) string {
 
 // makePlanRoleCreatable writes, on the plan_role supertag node of Dispatch's own store, the node the
 // server builds its block schema from (pmdoc/schemanodes.Read), creatable_since at the version of
-// the schema Dispatch serves (GET /api/v1/schema/blocks), its embedded manifest's own version, 14
-// at this build, and waits until Dispatch serves plan_role as a type this build creates. The write
+// schema Dispatch serves (GET /api/v1/schema/blocks), its embedded manifest's own version, and
+// waits until Dispatch serves plan_role as a type this build creates. The write
 // fires the store's trigger on the channel dispatch_block_schema (migration 20261109051232), on
 // which the server's installer reads the nodes again (schemanodes.Installer) and installs them at
 // that version (pmdoc.Install), where a creatable_since of that version is one this build creates;
@@ -278,18 +272,15 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 		t.Fatalf("register_plan of prober on other-model = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
 	}
 
-	t.Run("control: the plan without its role block", func(t *testing.T) {
-		r.on(noBlock)
-		status, body := r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
-		want := "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
-		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
-			t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
-		}
-		err := r.walkImplementerProber()
-		if want := noBlock + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, want)
-		}
-	})
+	r.on(noBlock)
+	status, body = r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
+	want = "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
+	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
+		t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
+	}
+	if err := r.walkImplementerProber(); err == nil || !strings.Contains(err.Error(), noBlock+"'s gate opened and its first step is planning") {
+		t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, noBlock+"'s gate opened and its first step is planning")
+	}
 }
 
 // A deployment that lists no `models` and whose role checker names checker-model lists that one
@@ -383,12 +374,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 		t.Fatalf("%s, whose plan defines no role: %v", other, err)
 	}
 
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "has the name of a role the plan in force") {
-			lines = append(lines, line)
-		}
-	}
+	lines := textLines(logs.String(), "has the name of a role the plan in force")
 	if len(lines) != 1 || !strings.Contains(lines[0], "role=prober") || !strings.Contains(lines[0], kept) || strings.Contains(lines[0], other) {
 		t.Fatalf("the boot logged %q, want one line naming the role prober and %s alone", lines, kept)
 	}

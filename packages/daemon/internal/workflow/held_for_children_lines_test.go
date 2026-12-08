@@ -603,7 +603,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return err
 					}
-					return h.r.engine.mergeForward(ctx, tx, issue, s.walk, pr, record.ConflictMergeNext)
+					return h.r.engine.mergeForward(ctx, tx, issue, s.walk, pr, record.ConflictMergeNext, nil)
 				}))
 			}
 			return answers
@@ -998,7 +998,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"record/record.go Issue.Running as the record reads it, and RunningAt, RolesAt, WorkerAt, RunsAt of each role and StepOfAgent of each role's agent, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
+		{"record/record.go Issue.Running as the record reads it, and RunningAt, RolesAt, WorkerAt, RunsAt of each role and StepOfClaimAgent of each role's claim agent, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			answers := []string{fmt.Sprintf("running %+v", issue.Running)}
 			for _, at := range []phase.Phase{record.StandsAt(issue), phase.Merging} {
@@ -1009,7 +1009,7 @@ func heldParentReaders() []heldParentReader {
 				answers = append(answers, answer)
 			}
 			for _, role := range roles {
-				step, runs := issue.StepOfAgent(claim.Agent(role))
+				step, runs := issue.StepOfClaimAgent(claim.Agent(role))
 				answers = append(answers, fmt.Sprintf("the agent %s runs %+v %t", role, step, runs))
 			}
 			return answers
@@ -1040,11 +1040,11 @@ func heldParentReaders() []heldParentReader {
 				return heldStepRole(ctx, h.r.engine.store, tx, issue)
 			})
 		}},
-		{"workflow readyStep of each role, and OpenStepsOf, OpenRoleSteps, record.Issue.FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {
+		{"workflow readyStep of each role, and OpenStepsOf, record.Issue.FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			first, opens := issue.FirstOpenStep()
-			answers := []string{fmt.Sprintf("open steps %+v, one for each role %+v, first %+v %t, workers %v, promoted owners %v",
-				OpenStepsOf(issue), OpenRoleSteps(issue), first, opens, OpenWorkers(issue), PromotedOwners(issue))}
+			answers := []string{fmt.Sprintf("open steps %+v, first %+v %t, workers %v, promoted owners %v",
+				OpenStepsOf(issue), first, opens, OpenWorkers(issue), PromotedOwners(issue))}
 			for _, role := range roles {
 				step, ready := readyStep(issue, role)
 				answers = append(answers, fmt.Sprintf("the %s's ready step %+v %t", role, step, ready))

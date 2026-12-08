@@ -164,21 +164,11 @@ func TestAPlanRolesPromptCannotWriteTheLineThatClosesItsCopy(t *testing.T) {
 // from the role's text in the stored plan, whatever file it finds there.
 func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	const prompt = "# Prober\n\nProbe the change, then report each probe that failed."
 	stateDir := t.TempDir()
-	s := specs{stateDir: stateDir, project: "s1", prompts: composer,
-		planRole: func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-			return record.PlanRole{Issue: issue, Role: "prober", Type: "testing", Prompt: prompt}, true, nil
-		}}
-	token, err := claim.NewToken("s1", "LEGION-43", "prober")
-	if err != nil {
-		t.Fatal(err)
-	}
-	copied := runtime.SecretFilePath(stateDir, planRolePromptName(token))
+	c := proberOn(t, "LEGION-43")
+	launch := planRoleLauncher(t, stateDir, map[string]string{c.Issue: prompt})
+	copied := runtime.SecretFilePath(stateDir, planRolePromptName(c.Token))
 	for _, short := range []string{"", prompt[:len(prompt)/2]} {
 		if err := os.MkdirAll(filepath.Dir(copied), 0o700); err != nil {
 			t.Fatal(err)
@@ -186,10 +176,7 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 		if err := os.WriteFile(copied, []byte(short), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "LEGION-43", Tree: "LEGION-42", Role: "prober"})
-		if err != nil {
-			t.Fatalf("the prober's spawn spec over a copy holding %q: %v", short, err)
-		}
+		spec, _ := launch(c)
 		if !slices.Contains(spec.Prompt.RolePromptPaths, copied) {
 			t.Fatalf("the prober's role prompt paths = %q, want them to hold the copy %s", spec.Prompt.RolePromptPaths, copied)
 		}

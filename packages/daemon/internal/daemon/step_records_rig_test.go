@@ -87,6 +87,10 @@ type stepRecordsRig struct {
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
+	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
+	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	clock supervise.Clock
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -337,6 +341,9 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.clock != nil {
+		o.clock = r.clock
+	}
 	own := r.log()
 	if r.logTo != nil {
 		own = slog.New(slog.NewTextHandler(r.logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -1175,8 +1182,8 @@ type stepClaimant struct {
 	// oldest first.
 	alone      []string
 	aloneTurns aloneTurnQueue
-	// setModel is the launch's set model, which each read of its totals reports. It is
-	// stepRecordsModel at creation, and serve reads it under mu.
+	// setModel is the launch's model, or stepRecordsModel where the spec named none.
+	// serve reads it under mu.
 	setModel string
 	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
 	// (count). read numbers the reads answered and the final totals. mu guards all four, and

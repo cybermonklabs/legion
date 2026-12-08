@@ -154,8 +154,8 @@ func TestAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
 // The plan's prober launched into a pod the deployment's prober was started in keeps that pod,
 // whose template holds the deployment prober's overlay, and its start still names none of it.
 //
-// The control is keptOverlays with the plan role's own entries left in, by hand: the deployment
-// prober's own entry the pod's record holds is then told, and the kept launch names the overlay.
+// Negative control: remove the PlanRole exclusion in keptOverlays. The deployment prober's
+// stored overlay is then included in the kept launch and the assertion below fails.
 func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(withDeploymentProber))

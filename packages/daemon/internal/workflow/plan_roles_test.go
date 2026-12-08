@@ -88,7 +88,6 @@ func TestAStepOfARoleOfAPlanIsNoLostRole(t *testing.T) {
 	given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then probe it.", "implementer", "prober"))
 	given.Plan.Roles = []plan.PlanRole{{Name: "prober", Type: plan.TypeTesting, Prompt: "# Prober\n\nProbe the change."}}
 	mustTake(t, "the plan that defines prober", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
-	seedTreeLifecycle(t, pool, key)
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
 	// The implementer's completion carries its real claim token, so a stop of the task, whose

@@ -86,5 +86,5 @@ func (e *PromptTooLarge) Error() string {
 // newline as a file once, at startup, and takes one it cannot open as the prompt's text itself,
 // saying nothing.
 func WriteSystemPrompt(stateDir, owner, text string) (string, error) {
-	return WriteSecretFile(stateDir, owner+"-"+SystemPromptFile, "system prompt", text)
+	return WriteSecretFile(stateDir, ClaimFile(claim.Token(owner), SystemPromptFile), "system prompt", text)
 }

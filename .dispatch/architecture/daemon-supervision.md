@@ -16,6 +16,22 @@ In an issue pod, the kill of a process of no role gets the line of the watch and
 
 `internal/prompts` composes the prompt parts of each role from the role prompts that the daemon embeds. `prompts.Composer.Compose` gives the role-prompt files of each of the six roles of `claim.Roles`, and `prompts.Composer.ControllerPromptPaths` gives those of the controller. `runtime.ComposePrompt` builds the system prompt of a launch from the role-prompt files, then the addressing sentence, the deployment instructions, and the instructions of each experiment arm of the launch that names them.
 
-Every launch's system prompt is composed by `runtime.ComposePrompt` from the role prompts that the `legion` binary embeds (`prompts.New`), except where the daemon keeps an operator's role prompt for the claim. The daemon keeps one when the operator's `legion claims spawn --prompt-file` creates the claim and names a file that is not empty (`supervisor.Create`). That kept prompt then takes the place of the claim's role-prompt files (`specs.rolePromptPaths`), and a Claude Code launch still adds the embedded `claude-mechanics.md` after it (`specs.backendPart`). The daemon composes the system prompt for a tmux launch and for a pod launch, from its copy below its state directory. `legion controller start` composes it for the controller that the operator starts, from its own copy below the controller's `state_dir`. It reaches the agent as a file whose path is its one `--append-system-prompt` (Claude Code's `--append-system-prompt-file`), so no argument grows with the prompt past Linux's 131,072-byte `MAX_ARG_STRLEN`. A tmux launch writes the file to `<state_dir>/secrets/<claim>-system-prompt.md` (`runtime.WriteSystemPrompt`). `legion controller start` writes it to `<state_dir>/secrets/<controller token>-<random text>-system-prompt.md` and removes it when the command ends. A pod's launcher writes it from the start command's files into the generation's directory of the role's own private volume. The daemon sets no bound on a model's context; the one bound left is the one frame a pod's launcher reads, and a prompt whose start command would pass it is `runtime.PromptTooLarge`, which the state machine charges no launch failure: it fails the claim at once with that sentence (`promptRefused`).
+By default, `runtime.ComposePrompt` uses the role prompts the binary embeds (`prompts.New`).
+`role_prompt_files` replaces a built-in step's job text while keeping the embedded mechanics and protocol (`Composer.ComposeStepWithPrompt`).
+A deployment role uses its configured `prompt_file` between the headless mechanics and `go/worker-common.md` (`Composer.ComposeStep`).
+A plan role uses its claim-owned copy of the plan's prompt between those same parts.
+An operator's `legion claims spawn --prompt-file` prompt takes precedence for that claim (`supervisor.Create`, `specs.rolePromptPaths`).
+The daemon saves it only when that spawn creates the claim and the prompt file is nonempty.
+Spawning an existing claim does not replace its saved prompt.
+A Claude Code launch adds `claude-mechanics.md` after it (`specs.backendPart`).
+The daemon composes tmux and pod prompts from its copy below the state directory.
+`legion controller start` composes the controller prompt from its own `state_dir`.
+The agent receives one file path as `--append-system-prompt` (`--append-system-prompt-file` for Claude Code), avoiding Linux's 131,072-byte `MAX_ARG_STRLEN`.
+A tmux launch writes `<state_dir>/secrets/<claim>-system-prompt.md` (`runtime.WriteSystemPrompt`).
+The controller command writes `<state_dir>/secrets/<controller token>-<random text>-system-prompt.md` and removes it when the command ends.
+A pod launcher writes the prompt from the start command's files into the generation directory of the role's private volume.
+The daemon sets no bound on model context.
+The remaining bound is the pod launcher's one start frame.
+A start exceeding it returns `runtime.PromptTooLarge`, which fails the claim at once without charging a launch failure (`promptRefused`).
 
 `prompts.Composer.Compose` takes each role of the one list `compositions`, and `prompts.ComposedRoles` lists those roles. `prompts.Composer.ComposeSubOwner` gives the role-prompt files of the sub-owner of a task whose `owner` names a role: the shared parts that `Compose` gives that role (the sub-architect's for `architect`), then `go/architect-common.md`, then `go/sub-owner.md`. It takes `architect`, `planner`, `implementer`, `tester` and `reviewer`, and refuses each other role with an error that names it. No launch calls `ComposeSubOwner` yet.

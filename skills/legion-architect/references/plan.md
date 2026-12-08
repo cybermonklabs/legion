@@ -30,13 +30,14 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
   The implementer, tester and reviewer read what those fields name.
 
-- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
-  It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
+- Legion keeps each key's name across versions of the plan, and an agent with no key belongs to its task and step.
+  An agent that needs a name another agent holds gets a numbered name, such as `implementer-2`.
+  A keyed step of another role runs on that role's own claim, so a key shares no session across roles.
 
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
-A step names one of Legion's roles in the table below, or a role your plan defines (its rules and refusals: `skill://legion-architect/references/plan-roles.md`).
+A step names one of Legion's roles below, a role the deployment defines, or a role your plan defines (`skill://legion-architect/references/plan-roles.md`).
 A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step, since each of them reads the pull request the implementer opens: a plan that names one of them with no `implementer` step before it is refused with a reason that ends `This release of Legion does not carry it out yet.`
 A role your plan defines runs at the phase `step` and reports pass or fail with the commit it read, as a role of the deployment does.
 It reads no pull request, so it may stand anywhere too, but a role of the type implementation stands before every `implementer` step.

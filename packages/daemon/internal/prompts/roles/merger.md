@@ -170,7 +170,12 @@ You resolve no review thread: the reviewer's approval, where the task has a revi
 
 ## A head that conflicts with its base
 
-A conflict with the base, and a check the base's newer code breaks, are yours: the change passed every step of its task, and what is left is its merge. Three signs show a conflict with the base: `gh pr view` reads `mergeStateStatus` `DIRTY`; the daemon's merge-forward message on your role topic says that two reads found the head conflicting; or the pull request's queue entry is `UNMERGEABLE` and its head conflicts with the tip of its base branch (step 5, *An entry that stays `UNMERGEABLE`*). When a merge-forward message says instead that the implementer is asked to merge the base forward, that merge was asked before `merging` and is still the implementer's: merge nothing, and wait for the message that names the new head.
+A conflict with the base, and a check the base's newer code breaks, are yours after every task step passed.
+Three signs show a conflict: `gh pr view` reports `mergeStateStatus` `DIRTY`, the daemon reports two conflicting-head reads, or the queue entry is `UNMERGEABLE` and conflicts with the base tip.
+For the queue case, follow step 5, *An entry that stays `UNMERGEABLE`*.
+If a merge-forward message instead asks the task's implementation-step agent to merge, that earlier request still belongs to that agent.
+In the default steps, that agent is the implementer.
+Merge nothing while that request stands. Wait for the message naming the new head.
 
 1. Merge the base forward in the issue workspace as `skill://legion-worker/references/conflicts-and-rewrites.md` says (*Reintegrating the base*). Merge; do not rebase. A merge keeps its resolution readable with `git show --remerge-diff <merge>`, which a rebase leaves nowhere to read; and a rebase rewrites commits that reviews and CI runs name.
 2. Resolve each conflict so that both sides keep their intent: the change does what it did, on top of what the base does now. Where the base changed code the change uses, adapt the change in the same merge commit, so `git show --remerge-diff` shows that too. Before you adapt the change, ask the `codegraph` tool what calls the symbol the base changed and what a change to it reaches, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"callers","symbol":"<name>"}`, and the same with `"action":"impact"`. The paragraph after these steps says how to read its answers. Send the issue back with `request_backward_move` (`to: "implementing"`) only for a conflict that you cannot resolve so, and say in its reason which conflict and why.

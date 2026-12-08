@@ -44,8 +44,9 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 		{name: "a model named twice", key: "models: [m, m]\n", refusal: "models names m twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, tc.key+minimalFile)
 			for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-				cfg, err := load(writeConfigFile(t, tc.key+minimalFile), noEnv)
+				cfg, err := load(path, noEnv)
 				if tc.refusal != "" {
 					if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 						t.Fatalf("%s with %q = %v (warnings %q), want a refusal naming %q", name, tc.key, err, cfg.Warnings, tc.refusal)
@@ -60,6 +61,40 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A token in invalid models input is refused by its place, not printed in the refusal.
+func TestAModelsValueThatHoldsATokenIsRefusedByItsPlace(t *testing.T) {
+	tried := 0
+	for _, token := range fakeTokens() {
+		if !holdsFakeRun(strings.ToLower(token.text)) {
+			continue
+		}
+		tried++
+		for name, form := range map[string]struct{ key, place string }{
+			"a scalar":                        {"models: \"" + token.text + "\"\n", "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got a scalar that holds a token's run"},
+			"a scalar beside a model":         {"models: \"m-one," + token.text + "\"\n", "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got a scalar that holds a token's run"},
+			"an entry that holds white space": {"models: [m-one, \"m-two " + token.text + "\"]\n", "models[1] is a name that holds a token's run, which holds white space: a model's name is one word"},
+			"an entry that reads as an option": {"models: [\"--model=" + token.text + "\"]\n",
+				"models[0] is a name that holds a token's run, which a launch cannot pass as the one argument after --model: a model's name does not begin with \"-\" and holds no control or format character"},
+			"a model named twice":         {"models: [\"" + token.text + "\", m-one, \"" + token.text + "\"]\n", "models[2] names the model models[0] names"},
+			"a model inside a name twice": {"models: [\"anthropic/" + token.text + "\", \"anthropic/" + token.text + "\"]\n", "models[1] names the model models[0] names"},
+		} {
+			t.Run(name+"/"+token.shape, func(t *testing.T) {
+				path := writeConfigFile(t, form.key+minimalFile)
+				for loader, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
+					_, err := load(path, noEnv)
+					if err == nil || !strings.Contains(err.Error(), form.place) {
+						t.Fatalf("%s = %v, want a refusal naming %q", loader, err, form.place)
+					}
+					holdsNoPiece(t, err, token.text)
+				}
+			})
+		}
+	}
+	if tried == 0 {
+		t.Fatal("no fake token holds a token's run, so no row tries one")
 	}
 }
 

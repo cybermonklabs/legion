@@ -45,6 +45,12 @@ const MostReasons = 20
 // to a task of another document (`dispatch://KEY/artifact/<slug>#b-<id>@v2`).
 const MostQuotedBytes = 128
 
+// MostKeyBytes is the most bytes of a step's key: the most an agent's name holds (claim's role
+// grammar, `[a-z][a-z0-9-]{0,31}`), since a key names the agent of its steps. Validate refuses a
+// longer key; its reason quotes the key as every reason quotes a word of the plan (quoted), to
+// at most MostQuotedBytes, the other bound.
+const MostKeyBytes = 32
+
 // quoted is word as a reason quotes it, with the credentials of every URL it writes removed
 // (redact.URLCredentials): what the rule leaves, whole within MostQuotedBytes, else its first
 // bytes up to that bound, cut at the start of a character, and a mark that it was cut, with the
@@ -61,6 +67,11 @@ func quoted(word string) string {
 	}
 	return fmt.Sprintf("%s… (cut from %d bytes)", kept, len(redact.URLCredentials(word)))
 }
+
+// Quoted is word as a reason of a plan's refusal quotes it (quoted), for a reason written outside
+// this package, as every reason of a plan quotes the plan's words, within MostQuotedBytes and with
+// a URL's credentials removed, so the one rule holds every word a refusal of a plan quotes.
+func Quoted(word string) string { return quoted(word) }
 
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a
 // count of the rest.
@@ -117,6 +128,7 @@ const (
 	unresolvedNeed
 	outsideIssueNeed
 	undefinedRole
+	longKey
 	needsItself
 	causes // how many kinds there are
 )
@@ -130,7 +142,7 @@ var causeWords = [causes]string{
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	acceptanceNoKey:        "steps that name acceptance with no key",
-	stepKey:                "steps that name a key",
+	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer",
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
@@ -150,6 +162,7 @@ var causeWords = [causes]string{
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
+	longKey:                "keys longer than an agent's name",
 	needsItself:            "sets of tasks that need each other",
 }
 
@@ -158,10 +171,11 @@ var causeWords = [causes]string{
 // counts the rest of that kind, right after the kind's last reason named. The reasons named keep
 // the order the checks find them in. Every cause of either check is added here with its kind, so
 // each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
-// their items (each `needs` word that names no task, each role nobody defines, each step's key,
-// each step that reads a pull request with no implementer before it) gets a refusal of at most
-// MostReasons + 1 reasons of each kind, however many items it holds: one reason for each item
-// answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or 66 MB (keyed steps).
+// their items (each `needs` word that names no task, each role nobody defines, each step's key this
+// release does not take, each step that reads a pull request with no implementer before it) gets
+// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
+// reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
+// tens of MB (keyed steps).
 type reasons struct {
 	named []namedReason
 	found [causes]int // the causes of each kind found, named or not
@@ -221,8 +235,9 @@ func (r *reasons) refusals() []Refusal {
 // element (Task.ElementNeeds), then each `needs` word that names no task of the plan
 // (Task.Unresolved), then each `needs` word that is a reference into another issue
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
-// each step that names a role neither d nor the plan defines, refused once for each role at the
-// first step of each task that names it; then one cycle of each set of tasks that need each other
+// each step whose key is longer than MostKeyBytes and each step that names a role neither d nor the
+// plan defines, refused once for each role at the first step of each task that names it; then one
+// cycle of each set of tasks that need each other
 // (cycles), named by its first task in id order with the chain from that task. A type no list
 // holds, and a role with no type or no model, are taken. It refuses no plan for a step the plan
 // lacks, and it holds a role's prompt to no bound of its own. The other refusals of a plan no
@@ -238,8 +253,11 @@ func Validate(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	roleReasons(p, d, &found)
 	numberedRoleRefusals(p, d, &found)
-	slotReasons(p, d, &found)
-	ghReasons(p, d, &found)
+	if len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
+		agents := planAgents(p)
+		slotReasons(agents, d, &found)
+		ghReasons(p, d, agents, &found)
+	}
 	modelReasons(p, d, roles, &found)
 	agentReasons(p, roles, &found)
 	for _, task := range p.Tasks {
@@ -286,6 +304,12 @@ func Validate(p Plan, d Deployment) []Refusal {
 		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {
+			if len(step.Key) > MostKeyBytes {
+				found.add(longKey, task.ID, func() string {
+					return fmt.Sprintf("step %d of task %s names the key %s, which is longer than %d bytes, the most a key holds, since a key names the agent of its steps.",
+						i+1, task.ID, quoted(step.Key), MostKeyBytes)
+				})
+			}
 			if _, ok := roles[step.Role]; ok || refused[step.Role] {
 				continue
 			}
@@ -352,10 +376,9 @@ type planAgent struct {
 	name claim.Agent
 }
 
-// planAgents is each agent p gives that the deployment's settings do not: the agent of each role p
-// defines, named for the role, in the order of its role blocks. Legion never gives a step's agent a
-// numbered name (record.NameAgents), and Supported refuses a key but the owner's and a role at two
-// steps of a task, so p gives no second agent of a role.
+// planAgents is the first, role-named slot of each role p defines, in role-block order.
+// Pure validation cannot see the lasting names NameAgents reserves. The workflow checks the
+// actual effective slots after assigning names with AssignedSlotRefusals.
 func planAgents(p Plan) []planAgent {
 	agents := make([]planAgent, 0, len(p.Roles))
 	for _, role := range p.Roles {
@@ -364,15 +387,15 @@ func planAgents(p Plan) []planAgent {
 	return agents
 }
 
-// slotReasons adds to found a refusal for each volume of the slot of an agent p gives (planAgents,
-// claim.SlotVolumePrefixes) whose name is the name of one of d's pod volumes: an issue pod would
-// carry both, and Kubernetes refuses a pod with two volumes of one name. A deployment whose runtime
-// builds no pods names no pod volume, and gives none.
-func slotReasons(p Plan, d Deployment, found *reasons) {
+// slotReasons checks each supplied agent's slot volumes (claim.SlotVolumePrefixes) against the
+// operator's pod volumes. Pure Validate supplies the plan roles' first slots; the workflow
+// supplies actual effective slots after naming. Kubernetes refuses duplicate volume names.
+// A runtime that builds no pods supplies no pod volumes.
+func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 	if len(d.PodVolumes) == 0 {
 		return
 	}
-	for _, agent := range planAgents(p) {
+	for _, agent := range agents {
 		for _, prefix := range claim.SlotVolumePrefixes {
 			volume := claim.SlotVolume(prefix, agent.name)
 			if !slices.Contains(d.PodVolumes, volume) {
@@ -391,21 +414,22 @@ func slotReasons(p Plan, d Deployment, found *reasons) {
 // files as `<claim>-gh` (Deployment.GHDirBesideFiles; claim.GHDirSuffix), a refusal for each
 // name of the issue that would take the path of another agent's directory, since the claim of the
 // role named so writes its own file there and the later of the two to launch fails: each role p
-// defines named `<n>-gh` where `<n>` is another agent of the issue (a role of Legion's, of d's or
-// the agent of a role of p's, planAgents), in the order of its role blocks; then each agent p
-// gives `<n>` where d defines a role `<n>-gh`.
-func ghReasons(p Plan, d Deployment, found *reasons) {
+// defines named `<n>-gh` where `<n>` is a built-in claim role, a deployment-defined role or one of
+// the supplied agents, in role-block order; then each supplied agent `<n>` where d defines a role
+// `<n>-gh`. Built-in step roles that hold no claim, such as acceptance, reserve no directory.
+func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
 	}
 	const fails = ": the claim of that role would write its file where the directory is, and the later of the two to launch fails."
-	agents := planAgents(p)
 	others := map[string]bool{}
 	for _, role := range claim.Roles {
 		others[string(role)] = true
 	}
 	for name := range d.Roles {
-		others[name] = true
+		if !IsLegionName(name) {
+			others[name] = true
+		}
 	}
 	for _, agent := range agents {
 		others[string(agent.name)] = true
@@ -427,6 +451,21 @@ func ghReasons(p Plan, d Deployment, found *reasons) {
 			})
 		}
 	}
+}
+
+// AssignedSlotRefusals checks the effective non-owner claim slots after the workflow has named
+// steps and preserved kept tasks' names. It uses the same collision rules as pure Validate,
+// including numbered agents of Legion roles that only the issue's history can reveal.
+func AssignedSlotRefusals(p Plan, d Deployment, slots map[claim.Agent]claim.Role) []Refusal {
+	agents := make([]planAgent, 0, len(slots))
+	for name, role := range slots {
+		agents = append(agents, planAgent{role: string(role), name: name})
+	}
+	slices.SortFunc(agents, func(a, b planAgent) int { return strings.Compare(string(a.name), string(b.name)) })
+	var found reasons
+	slotReasons(agents, d, &found)
+	ghReasons(p, d, agents, &found)
+	return found.refusals()
 }
 
 // roleReasons adds to found Validate's causes in the roles p defines, in the document's order and,
@@ -522,89 +561,52 @@ type keyMismatch struct {
 // place and its task, and each word of the plan quoted (quoted).
 func (m keyMismatch) reason() string {
 	at := func(s keyStep) string { return fmt.Sprintf("step %d of task %s", s.Place, s.Task) }
-	runOn := fmt.Sprintf("two models (%s, %s); one agent runs on one model.", quoted(modelName(m.First.Def.Model)), quoted(modelName(m.Step.Def.Model)))
+	var runOn string
 	if m.Step.Def.Model == m.First.Def.Model {
 		runOn = fmt.Sprintf("two harnesses (%s, %s); one agent runs on one harness.", m.First.Def.Backend, m.Step.Def.Backend)
+	} else {
+		runOn = fmt.Sprintf("two models (%s, %s); one agent runs on one model.", quoted(modelName(m.First.Def.Model)), quoted(modelName(m.Step.Def.Model)))
 	}
 	return fmt.Sprintf("the key %s names one agent for %s at %s and %s at %s, whose roles run on %s",
 		quoted(m.Key), quoted(m.First.Role), at(m.First), quoted(m.Step.Role), at(m.Step), runOn)
 }
 
-// keyMismatches is each step of p whose key, but the key owner, names one agent with the key's
-// first step, and whose role, as roles answers it, runs on another model or another harness than
-// that step's role, in task and step order. Two roles of no model run on one model, the
-// deployment's default. A step whose role roles does not hold is passed over: Validate refuses it
-// on its own. Validate refuses the first mismatch of each agent (agentReasons).
-func keyMismatches(p Plan, roles map[string]RoleDef) []keyMismatch {
-	first := map[string]keyStep{}
-	var mismatches []keyMismatch
-	for _, task := range p.Tasks {
-		for i, step := range task.Steps {
-			role, ok := roles[step.Role]
-			if !ok || step.Key == "" || AgentOf(task.ID, i+1, step).Owner() {
-				continue
-			}
-			at := keyStep{Task: task.ID, Place: i + 1, Role: step.Role, Def: role}
-			was, seen := first[step.Key]
-			if !seen {
-				first[step.Key] = at
-				continue
-			}
-			if role.Model == was.Def.Model && role.Backend == was.Def.Backend {
-				continue
-			}
-			mismatches = append(mismatches, keyMismatch{Key: step.Key, First: was, Step: at})
-		}
-	}
-	return mismatches
-}
-
-// agentReasons adds to found Validate's causes in the agents of p's steps (AgentOf), each step's
-// role as roles answers it, in task and step order: for each agent of a key but owner, its first
-// mismatch (keyMismatches), once for each agent; and for the key owner, in each task, the first
-// step of each role whose model is not the owner's, the default model (""), since the owner runs on
-// the model every role of Legion's runs on. The owner does its step in its own session, so its
-// harness is not compared. A step whose role nobody defines is passed over: Validate refuses it on
-// its own.
+// agentReasons adds Validate's causes in the agents of p's steps in task and step order. It
+// refuses each key's first model or harness mismatch once, and each task owner's first step of
+// each role on a model other than the owner's default. Undefined roles are refused separately.
 func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
-	type placed struct {
-		task, place int
-		id          string
-		reason      func() string
-	}
-	index := make(map[string]int, len(p.Tasks))
-	var steps []placed
-	for t, task := range p.Tasks {
-		index[task.ID] = t
+	first := map[string]keyStep{}
+	refused := map[string]bool{}
+	for _, task := range p.Tasks {
 		ownersRefused := map[string]bool{}
 		for i, step := range task.Steps {
 			role, ok := roles[step.Role]
-			if !ok || !AgentOf(task.ID, i+1, step).Owner() || role.Model == "" || ownersRefused[step.Role] {
-				continue
+			switch {
+			case !ok:
+			case AgentOf(task.ID, i+1, step).Owner():
+				if role.Model == "" || ownersRefused[step.Role] {
+					continue
+				}
+				ownersRefused[step.Role] = true
+				found.add(agentModel, task.ID, func() string {
+					return fmt.Sprintf("step %d of task %s names %s, whose model %s is not the owner's (%s); the owner runs on its own model.",
+						i+1, task.ID, quoted(step.String()), quoted(role.Model), modelName(""))
+				})
+			case step.Key != "":
+				at := keyStep{Task: task.ID, Place: i + 1, Role: step.Role, Def: role}
+				was, seen := first[step.Key]
+				if !seen {
+					first[step.Key] = at
+					continue
+				}
+				if refused[step.Key] || role.Model == was.Def.Model && role.Backend == was.Def.Backend {
+					continue
+				}
+				refused[step.Key] = true
+				mismatch := keyMismatch{Key: step.Key, First: was, Step: at}
+				found.add(agentModel, task.ID, mismatch.reason)
 			}
-			ownersRefused[step.Role] = true
-			steps = append(steps, placed{task: t, place: i + 1, id: task.ID, reason: func() string {
-				return fmt.Sprintf("step %d of task %s names %s, whose model %s is not the owner's (%s); the owner runs on its own model.",
-					i+1, task.ID, quoted(step.String()), quoted(role.Model), modelName(""))
-			}})
 		}
-	}
-	refused := map[string]bool{}
-	for _, mismatch := range keyMismatches(p, roles) {
-		if refused[mismatch.Key] {
-			continue
-		}
-		refused[mismatch.Key] = true
-		steps = append(steps, placed{task: index[mismatch.Step.Task], place: mismatch.Step.Place, id: mismatch.Step.Task, reason: mismatch.reason})
-	}
-	slices.SortStableFunc(steps, func(a, b placed) int {
-		if a.task != b.task {
-			return a.task - b.task
-		}
-		return a.place - b.place
-	})
-	for _, step := range steps {
-		found.add(agentModel, step.id, step.reason)
 	}
 }
 
@@ -804,8 +806,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 // Supported is what this release does not carry out yet: more than one task, more than one
 // task that no task needs (Sinks), more than one task that merges (Merging), and, for each task,
-// `needs`, `owner`, a task that is a part of another (Places), each key but the owner's on
-// acceptance, acceptance with no key, a role named at two steps, no implementer, each step of a
+// `needs`, `owner`, a task that is a part of another (Places), the key owner on a role but
+// acceptance, acceptance with a key but owner or with none, a role named at two steps, no implementer, each step of a
 // role that reads the implementer's pull request with no implementer step before it, and each step
 // after the implementer's whose role is of the type implementation as the steps of p name it
 // (RolesOf: the deployment's or p's own), since Legion's retro is done by the implementer. A role
@@ -872,11 +874,13 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 // implementer before it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step's key,
-// in step order; each role named at two steps, at its first two; no implementer; each step of a
-// role that reads a pull request with no implementer step before it, in step order, named by its
-// word as the plan writes it; and each step after the implementer's whose role defs (RolesOf)
-// gives the type implementation, a role of the deployment's or of the plan's alike, in step order.
+// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
+// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
+// step order; each role named at two steps, at its first two; no implementer; each step of a role
+// that reads a pull request with no implementer step before it, in step order, named by its word
+// as the plan writes it; and each step after the implementer's whose role defs (RolesOf) gives the
+// type implementation, a role of the deployment's or of the plan's alike, in step order. The owner
+// does the accepting step in this release, so a key on it but owner would name another agent.
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -889,7 +893,8 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			found.yet(acceptanceNoKey, t.ID, func() string {
 				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
 			})
-		case step.Key != "" && (step.Role != "acceptance" || step.Key != "owner"):
+		// The key owner and the role acceptance go together: either one without the other is refused.
+		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
 		if _, seen := firstAt[step.Role]; !seen {

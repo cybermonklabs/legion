@@ -234,17 +234,7 @@ func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 	if !w.Stored {
 		return record.PlanStep{}, false
 	}
-	switch place.Kind {
-	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			return w.Steps[place.Position-1], true
-		}
-	case record.PlaceRetro:
-		if step, ok := w.implementationPlace(place); ok {
-			return w.Steps[step.Position-1], true
-		}
-	}
-	return record.PlanStep{}, false
+	return record.StepOfPlace(w.Steps, place)
 }
 
 // implementationPlace is the place of the step whose agent does the implementation work of w's
@@ -467,9 +457,8 @@ func implementationReached(ctx context.Context, store record.Store, tx pgx.Tx, i
 		row := record.PhaseRowOf(rows, role)
 		return row.Entry > 0 && row.EntryTask != "", nil
 	}
-	return slices.ContainsFunc(rows, func(row record.PhaseRow) bool {
-		return row.Role == role && row.StepTask == w.Task && row.StepPlace == start.Position && row.Entry > 0
-	}), nil
+	row, found := record.StepRowOf(rows, role, w.Task, start.Position)
+	return found == record.RowOfTheStep && row.Entry > 0, nil
 }
 
 // moveTask is the one writer of where a task stands: it moves s's task to place in state
@@ -847,10 +836,11 @@ func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role str
 	if !w.Stored || !ok {
 		return "", "", false
 	}
-	if lostRole(claim.Role(step.Role), w.deployment(d)) {
+	planned := w.planRole(step.Role)
+	if planned == nil && lostRole(claim.Role(step.Role), d) {
 		return fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", place.Position, step.Role), step.Role, true
 	}
-	if def, source := plan.RoleOf(step.Role, w.planRole(step.Role), d); source == plan.SourcePlan && !d.Lists(def.Model) {
+	if def, source := plan.RoleOf(step.Role, planned, d); source == plan.SourcePlan && !d.Lists(def.Model) {
 		return fmt.Sprintf("step %d names the role %s, whose model %s the deployment no longer lists; %s",
 			place.Position, step.Role, def.Model, d.Listed()), step.Role, true
 	}
