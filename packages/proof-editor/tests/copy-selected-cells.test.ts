@@ -1,15 +1,7 @@
 /**
  * A copy of a cell selection in a table that the editor holds with a short row carries the cells
  * it selects alone, as the same copy from the same table repaired does, and each paste of it
- * writes what the repaired table's paste writes (dispatch://LINUX-2763, R10, check
- * `c-copy-selected`, step 1).
- *
- * prosemirror-tables' `TableMap` holds a slot of the grid that no cell fills as `0`, the offset of
- * the table's first row, and `CellSelection.content()` read that `0` as the cell at offset 0: the
- * whole header row, copied in the missing cell's place. A paste then wrote `h1` and `h2` into
- * cells nobody selected. The repository's patch of prosemirror-tables reads such a slot as an
- * empty cell of its row's type, as `fixTables` fills it (`patches/prosemirror-tables@1.8.5.patch`
- * at the root, docs/upstream.md).
+ * writes what the repaired table's paste writes.
  *
  * Each row runs the real editor stack twice, each time with the document loaded by `setMarkdown`,
  * which keeps a short row as written, as a priority's description editor loads its text: once

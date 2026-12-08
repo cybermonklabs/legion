@@ -125,7 +125,6 @@ export const LIST_KEYS: readonly ListKeyCase[] = [
     to: ["", 0],
   },
   {
-    // Enter's input rule turns the item into a task and removes the box from its words.
     name: "Enter after a task box",
     key: "Enter",
     lists: {

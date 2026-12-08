@@ -5,16 +5,6 @@ import { engineTables } from "./read-back";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// A copy of a cell selection in a table that the editor holds with a short row carries the cells
-// it selects alone, as the same copy from the same table repaired does, so a paste writes no cell
-// that the reader did not select (dispatch://LINUX-2763, R10, check `c-copy-selected`, steps 2
-// and 3). prosemirror-tables' `TableMap` holds the slot after a short row's last cell as `0`, the
-// offset of the table's first row, and its copy read that `0` as the whole header row; the
-// repository's patch reads it as an empty cell of its row's type, as `fixTables` fills it
-// (`patches/prosemirror-tables@1.8.5.patch`, `CellSelection.content`).
-// `packages/proof-editor/tests/copy-selected-cells.test.ts` makes the same copy and its pastes in
-// the real editor without a browser.
-
 // Go's parse pads a short row, so no stored document and no corpus file can hold the table below;
 // a priority's description editor loads its text with `setMarkdown`, which keeps the row as
 // written, unrepaired until a first edit of the table.
