@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
 // Level is the budget the person chose for a run (R10): the most model calls it makes, the most
@@ -39,10 +40,10 @@ var Levels = map[string]Level{
 }
 
 // estimate is the tokens the pacer reserves for one model call of the level whose request sends
-// prompt characters (going.PromptChars): a token for each charsPerToken of them, the level's
+// prompt characters (going.PromptChars): a token for each modelpace.CharsPerToken of them, the level's
 // output tokens and its reasoning tokens.
 func (l Level) estimate(prompt int) int {
-	return prompt/charsPerToken + l.OutputTokens + l.ReasoningTokens
+	return prompt/modelpace.CharsPerToken + l.OutputTokens + l.ReasoningTokens
 }
 
 // ModelCallTime is the most one model call of a run may take, its tool calls included, within

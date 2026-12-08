@@ -8,6 +8,7 @@ import {
 } from "./dispatch-api-constants";
 import { AGENT_ARTIFACTS_LIST_MAX } from "./dispatch-api-limits";
 import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
+import { goTrimSpace } from "./go-blank";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
 
 /**
@@ -244,6 +245,25 @@ function dismissInboxProblem(input: Record<string, unknown>): string | undefined
     return "dismiss_through is required when threads names no row.";
   }
   return names(input, "issue") && names(input, "artifact") ? INBOX_OWNER_RULE : undefined;
+}
+
+const DEFINE_RULE =
+  "Name exactly one of ask_id and document. words must contain 1 to 20 nonblank selections, each at most 500 characters after trimming. Blank selections are ignored.";
+
+function defineProblem(input: Record<string, unknown>): string | undefined {
+  const ask = typeof input["ask_id"] === "string" ? goTrimSpace(input["ask_id"]) : "";
+  const document = typeof input["document"] === "string" ? goTrimSpace(input["document"]) : "";
+  if ((ask !== "") === (document !== "")) {
+    return "Name exactly one of ask_id and document.";
+  }
+  let count = 0;
+  for (const word of input["words"] as string[]) {
+    const text = goTrimSpace(word);
+    if (text === "") continue;
+    count += 1;
+    if (count > 20 || (text.length > 500 && [...text].length > 500)) return DEFINE_RULE;
+  }
+  return count < 1 ? DEFINE_RULE : undefined;
 }
 
 export const dispatchRouteToolSpecs = [
@@ -1602,6 +1622,68 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/me/answers", { query: ["limit", "offset"] }),
   },
   {
+    name: "dispatch_read_definition",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading your definition {definition}",
+      past: "Read your definition {definition}",
+    },
+    example: { definition: "0190c7d2-1111-7222-8333-444444444444" },
+    description: `Read one private definition of the person you act for, including its source inputs, model failure and session answer state. Another person's definition returns 404 DEFINITION_NOT_FOUND. ${AS_DATA}`,
+    arguments: (z) => ({
+      definition: z.string().describe("The definition's full UUID. Prefixes are not accepted."),
+    }),
+    strict: true,
+    routes: get("/api/v1/definitions/{id}", { params: { id: "definition" } }),
+  },
+  {
+    name: "dispatch_list_my_definitions",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing your private definitions",
+      past: "Listed your private definitions",
+      count: "definition",
+    },
+    example: {},
+    description: `List only the private definitions of the person you act for, newest first. Each includes its source inputs and session answer state. ${AS_DATA}`,
+    arguments: (z) => ({
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Definitions per page, 1 to 200. The default is 50.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("How many definitions to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v1/me/definitions", { query: ["limit", "offset"] }),
+  },
+  {
+    name: "dispatch_list_reader_words",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the words {reader} asked about",
+      past: "Listed the words {reader} asked about",
+      count: "word",
+    },
+    example: { reader: "alice" },
+    description:
+      "List a reader's recorded word questions, most recent first, with each word's count and last use. Name the reader by login. The command bar reads only its person's words. Outside the command bar, an agent token can read any reader's words.",
+    arguments: (z) => ({
+      reader: z.string().describe("The login of the person whose words to read."),
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Words per page, 1 to 200. The default is 50.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("How many words to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v1/words", { query: ["reader", "limit", "offset"] }),
+  },
+  {
     name: "dispatch_mark_thread_read",
     label: {
       kind: "write",
@@ -2686,6 +2768,64 @@ export const dispatchRouteToolSpecs = [
  * and sends the list with the call's items added, and its row is `goingWriteTools`' own.
  */
 export const personToolSpecs = [
+  {
+    name: "dispatch_rewrite_ask",
+    label: {
+      kind: "write",
+      verb: "request",
+      present: "Requesting a rewrite of the ask {ask}",
+      past: "Requested a rewrite of the ask {ask}",
+    },
+    example: { ask: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "Request a Rewrite of an open question as the person you act for. This write requires explicit approval in both modes. It may question the asking session. HTTP 202 accepts the request, not a wording change. Read the ask for rewriting, rewritten or failed state and its reason. A request during a rewrite starts no second run. Approval requests cannot be rewritten. Undo does not cancel or reverse the rewrite.",
+    arguments: (z) => ({ ask: z.string().describe(ASK_ID) }),
+    strict: true,
+    routes: send("POST", "/api/v1/asks/{id}/rewrites", { params: { id: "ask" }, body: [] }),
+  },
+  {
+    name: "dispatch_define_words",
+    label: {
+      kind: "write",
+      verb: "request",
+      present: "Requesting definitions of your selected words",
+      past: "Requested definitions of your selected words",
+    },
+    example: { ask_id: "0190c7d2-1111-7222-8333-444444444444", words: ["store"] },
+    description:
+      "Create a private definition for the person you act for. This write requires explicit approval in both modes. Name an ask or an issue or project document by full UUID. It may question the asking session. The response includes the definition, source inputs, model failure and session state: none, waiting, answered or unanswered. Read the definition again for a later session answer. It emits no issue or document event. Undo does not remove the private record or recall a side question.",
+    arguments: (z) => ({
+      ask_id: z
+        .string()
+        .describe(
+          "The ask's full UUID, including a decision block's ask. Name this or document, not both."
+        )
+        .optional(),
+      document: z
+        .string()
+        .describe(
+          "The full UUID of an issue or project document. Files, images and agent uploads are not accepted."
+        )
+        .optional(),
+      version: z
+        .number({ int: true, min: 1, max: 2147483647 })
+        .nullable()
+        .describe(
+          "The document version to read, otherwise its latest. With ask_id, only a decision block's document version is accepted."
+        )
+        .optional(),
+      words: z
+        .array(z.string())
+        .describe(
+          "The selected words. Blank selections are ignored. After trimming, 1 to 20 selections of at most 500 characters each."
+        ),
+    }),
+    validation: crossFieldRules(DEFINE_RULE, defineProblem),
+    strict: true,
+    routes: send("POST", "/api/v1/definitions", {
+      body: ["ask_id", "document", "version", "words"],
+    }),
+  },
   {
     name: "dispatch_hand_ask",
     label: {

@@ -98,6 +98,7 @@ var goingRuleBreaks = map[string]struct {
 	"dispatch_reply_comment_delivery": {map[string]any{"comment": "0190c7d2-1111-7222-8333-444444444444", "attempt": 1, "body": "On it.", "error": "Busy."},
 		"name exactly one of body and error."},
 	"dispatch_review_document": {map[string]any{"document": "0190c7d2-1111-7222-8333-444444444444", "state": "changes_requested", "reason": "  "}, ""},
+	"dispatch_define_words":    {map[string]any{"words": []any{"store"}}, "Name exactly one of ask_id and document."},
 	"dispatch_set_agent_state": {map[string]any{"session": "0190c7d2-1111-7222-8333-444444444444", "read_replies": []any{}}, ""},
 	"dispatch_pointer":         {map[string]any{"issue": "DSP-1", "node": "dispatch://lens/01234567-0000-4000-8000-000000000001", "kind": "has_kind", "action": "retarget", "to": "botec"}, ""},
 }

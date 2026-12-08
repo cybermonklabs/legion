@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The generic route commands include `dispatch read-definition`, `dispatch list-my-definitions`
+  and `dispatch list-reader-words`. A definition uses its full UUID and remains private to its
+  caller. The list commands preserve limit and offset, and the words route keeps its reader
+  restriction. Rewrite and Define writes remain command-bar-only operations requiring person
+  approval, not direct reads or new command-line writes.

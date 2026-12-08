@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Command-bar plans can request Rewrite and Define as their person. Both wait for explicit
+  approval in Ask and Auto-review, remain outside the decision model's proposed actions, and
+  cannot run through direct `call_tool`. Rewrite's 202 is acceptance, not a wording change:
+  the ask retains its in-progress, completed or failed state. Define keeps the caller's private
+  definition, model failure and asynchronous session answer state, with no issue or document
+  event. Undo reports both requests as recorded, not undone. Private definition reads participate
+  in the post-provenance inventory when they quote a comment or issue message.
+  Landed Rewrite and Define calls record their 202 acceptance or 201 private create before
+  commit. A retry keeps that snapshot, including the definition's id, rather than reading a later
+  asynchronous result. Define's normal response still reads the state after the side-question
+  send. A request for an already-running Rewrite commits and records nothing.

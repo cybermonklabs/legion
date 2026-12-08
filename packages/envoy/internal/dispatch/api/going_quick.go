@@ -36,8 +36,8 @@ import (
 //     time, or the window is spent before the run's next model call;
 //   - the server's shutdown, which ends each one in flight with SERVER_RESTARTED rather than
 //     wait out its window (endGoingRunsAtShutdown);
-//   - 25% of the chat model's quota, which the answerer paces its calls to (going's
-//     answerQuotaShare), the agent pacing its runs to the other 75%; a call the pacer cannot fit
+//   - the server's shared modelpace limiter for the chat deployment: 25% of its quota while
+//     the configured agent paces its runs to the other 75%. A call the pacer cannot fit
 //     into what is left of the window is never sent, and the run ends SERVER_BUSY, as it does
 //     where the model service answered a 429 that agentloop did not or could not wait out.
 

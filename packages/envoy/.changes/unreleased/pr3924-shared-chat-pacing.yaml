@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch uses one chat deployment quota: `DISPATCH_CHAT_TOKENS_PER_MINUTE` for endpoint
+  models or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for Azure. An entry for that deployment
+  in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` must match it; otherwise startup refuses both
+  settings and values. The agent keeps 75% in its own process. The short answer and every
+  server model group with the exact same kind, endpoint host and deployment name share the
+  other 25% through modelpace. Other deployment keys keep their full quota. Short-answer
+  retries reserve tokens per HTTP attempt, and actual usage past those draws becomes shared
+  debt. Startup validates the effective server share against each caller's minimum call cost.

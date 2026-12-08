@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strconv"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
@@ -19,7 +21,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_AZURE_CHAT_SCOPE", Default: "`" + embed.DefaultEntraScope + "`, the scope the embedder asks for", Required: "no",
 			Description: "The token scope the federated sign-in asks for. It is configuration because one Azure AI Foundry resource serves two inference families: the models inference endpoint (`https://<resource>.services.ai.azure.com/models`, an `api-version`, scope `https://cognitiveservices.azure.com/.default`) and the Azure OpenAI endpoint (`https://<resource>.services.ai.azure.com/openai/v1`, no `api-version`, scope `https://ai.azure.com/.default`), and which of the two a deployment serves is named by that deployment rather than here."},
 		{Name: "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", Required: "when `DISPATCH_ANSWERER` is `azure`",
-			Description: "The deployment's tokens-per-minute quota, a positive integer, which paces its calls: the agent process's runs take 75% of it and the server's short answers 25%."},
+			Description: "The chat deployment's single quota Q, a positive integer of tokens a minute. `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, if it names this deployment, must state the same number or boot refuses both settings and values. The agent receives Q and paces itself to 75%; every server caller of the exact chat key (kind, endpoint host and deployment) shares the remaining 25% through modelpace, including the answerer and model groups. Other keys are unchanged. Each answerer HTTP attempt reserves its prompt's estimate at four characters a token, including the rules and tool schemas; actual usage past those draws becomes shared debt. Boot refuses a server share not more than the answerer's least charge, " + strconv.Itoa(answererLeastCharge) + " tokens, or the least charge of a same-key model group. See the README's One pacer per deployment section for agent configuration and quota precedence."},
 		{Name: "DISPATCH_CHAT_ENDPOINT", Required: "when `DISPATCH_ANSWERER` is `endpoint`",
 			Description: "The base URL `/chat/completions` is appended to: an absolute https URL with a host and no query or fragment, or an http one whose host is cluster-local (localhost, a loopback address, or a name ending `.svc` or `.cluster.local`), such as a model gateway's Service in the cluster; an http URL on any other host is refused, naming the setting. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_CHAT_TOKEN_FILE", Required: "when `DISPATCH_ANSWERER` is `endpoint`",
@@ -27,7 +29,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_CHAT_MODEL", Required: "when `DISPATCH_ANSWERER` is `endpoint`",
 			Description: "The model each request names."},
 		{Name: "DISPATCH_CHAT_TOKENS_PER_MINUTE", Required: "when `DISPATCH_ANSWERER` is `endpoint`",
-			Description: "The chat model's tokens-per-minute quota, a positive integer, which paces its calls as `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` paces an Azure deployment's: the agent process's runs take 75% of it and the server's short answers 25%."},
+			Description: "The endpoint chat model's single quota Q, required and positive, with the same mismatch refusal, 75% agent reservation, exact-key shared server share, per-attempt charging, usage debt and boot floor as `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`. The answerer states Q as its deployment quota, not only as a caller ceiling."},
 		{Name: "DISPATCH_GOING_RUN_WINDOW", Default: "`" + contracts.GoingRunWindow.String() + "`, the time four model calls of a background run may take", Required: "no",
 			Description: "How long one short answer of the command bar may take from the POST that asked it: the window each run's record keeps as `going_requests.ends_at`, whose end ends a run with `ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and with `SERVER_BUSY` where none does (the run waits for a model-call slot or on the pacer, a read the model asked for runs out of time, or the window is spent before the run's next model call), and by which a reader or the maintenance sweep ends a run whose server died, with `SERVER_RESTARTED`. A run whose call the model's capacity cannot fit into the time left - the pacer cannot, or the model service answered a 429 that agentloop did not or could not wait out - ends `SERVER_BUSY` as well, before the window's end. A positive Go duration of at most the default, such as `3s`; one that does not parse, is at or below zero, or is above the default refuses startup, naming the setting, since the answer's model calls stop at the default whatever the record's window says. The default is a window no card a person waits on meets; a test sets it short, so that a run whose model never replies ends within seconds."},
 		{Name: "DISPATCH_AGENT_SOCKET", Required: "no",

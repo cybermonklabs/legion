@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
-// ErrQuotaPastDeadline is a model call a Pacer cannot pace inside the time its context has left.
-// It wraps context.DeadlineExceeded because the wait would run past the context's deadline: the
-// call is never sent, so a short answer ends SERVER_BUSY, no model call waiting on a reply
-// (Answerer.faultCode), and the agent's step waits and is made again (going/agent).
+// ErrQuotaPastDeadline is an agent model call a Pacer cannot pace inside its context's time.
+// It wraps context.DeadlineExceeded; the agent waits and makes its step again (going/agent).
 var ErrQuotaPastDeadline = fmt.Errorf("going: the quota cannot pace this call inside the time left: %w", context.DeadlineExceeded)
 
 // Pacer paces one process's model calls to its share of the chat model's tokens a minute
@@ -21,27 +19,45 @@ var ErrQuotaPastDeadline = fmt.Errorf("going: the quota cannot pace this call in
 // runs): one rate.Limiter of the share's tokens a second with a burst of a minute's share. Each
 // HTTP attempt draws the estimate of what it sends before it is made (Paced), and each model call
 // that ended is charged the tokens it spent past what its attempts drew (Owe), so the calls stay
-// within the share where they spend more than their estimates. The agent's runs (going/agent) and
-// the server's short answers (Answerer) each pace their own share with one. A nil Pacer paces
-// nothing.
+// within the share where they spend more than their estimates. The agent process uses this pacer;
+// server callers share modelpace instead. A nil Pacer paces nothing.
 type Pacer struct {
 	limiter *rate.Limiter
 	now     func() time.Time
 }
 
-// NewPacer is the pacer of share, a fraction, of a deployment whose quota is tokensPerMinute,
-// which reads the time from now, time.Now where now is nil; nil for a quota of none, which paces
-// nothing. The share is at least one token a minute: a quota of a few tokens a minute paces each
-// call to one a minute rather than refusing every call.
-func NewPacer(tokensPerMinute int, share float64, now func() time.Time) *Pacer {
+// AgentTokensPerMinute is the agent process's floor(3Q/4) of the chat deployment's quota Q.
+// The server takes floor(Q/4), leaving any indivisible remainder unused.
+// A positive share is at least one token; zero means no quota.
+func AgentTokensPerMinute(quota int) int {
+	return chatQuotaShare(quota, 3)
+}
+
+// ServerTokensPerMinute is the server callers' shared floor(Q/4) of the chat deployment's quota.
+// A positive share is at least one token; zero means no quota.
+func ServerTokensPerMinute(quota int) int {
+	return chatQuotaShare(quota, 1)
+}
+
+// chatQuotaShare rounds quarters of quota down without overflowing a multiple of the whole quota.
+func chatQuotaShare(quota, quarters int) int {
+	if quota <= 0 {
+		return 0
+	}
+	return max(quota/4*quarters+quota%4*quarters/4, 1)
+}
+
+// NewPacer paces calls to the already-computed allowance tokensPerMinute, with a burst of one
+// minute's allowance. It reads the time from now, or time.Now where now is nil. An allowance of
+// zero or fewer tokens returns nil, which paces nothing.
+func NewPacer(tokensPerMinute int, now func() time.Time) *Pacer {
 	if tokensPerMinute <= 0 {
 		return nil
 	}
 	if now == nil {
 		now = time.Now
 	}
-	tokens := max(int(float64(tokensPerMinute)*share), 1)
-	return &Pacer{limiter: rate.NewLimiter(rate.Limit(float64(tokens)/60), tokens), now: now}
+	return &Pacer{limiter: rate.NewLimiter(rate.Limit(float64(tokensPerMinute)/60), tokensPerMinute), now: now}
 }
 
 // Charge is what a Pacer did with one HTTP attempt of a model call (Paced): the estimate it

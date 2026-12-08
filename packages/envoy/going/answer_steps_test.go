@@ -68,7 +68,7 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 			model := goingtest.NewModel(t, replies...)
-			answerer, err := going.NewAnswerer(going.AnswererConfig{Model: testModel(model), TokensPerMinute: c.tokensPerMinute})
+			answerer, err := going.NewAnswerer(going.AnswererConfig{Model: testModel(model), Pace: testPace(c.tokensPerMinute/4, nil)})
 			if err != nil {
 				t.Fatalf("NewAnswerer: %v", err)
 			}
@@ -144,7 +144,7 @@ func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
-	answerer := testAnswerer(t, model, going.AnswererConfig{TokensPerMinute: testTokensPerMinute})
+	answerer := testAnswerer(t, model, going.AnswererConfig{Pace: testPace(testTokensPerMinute/4, nil)})
 	stream := &answerStream{}
 	ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
 	ran := make(chan error, 1)

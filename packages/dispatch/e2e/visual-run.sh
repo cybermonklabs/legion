@@ -179,12 +179,12 @@ for name in $(env | sed -n 's/^\(DISPATCH_E2E_[A-Za-z0-9_]*\)=.*/\1/p'); do
     forward="$forward -e $name"
   fi
 done
-# The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts) - the two fake
-# models among them, which the bar's rows script - the base URL a deployed run targets, and CI,
-# which the config reads for its retry count.
+# The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts) - the command bar's
+# chat and decision fakes and the ask-card stand-in among them - the base URL a deployed run
+# targets, and CI, which the config reads for its retry count.
 for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_CHAT_MODEL_PORT FAKE_DECISION_MODEL_PORT \
-  FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT \
-  PLAYWRIGHT_BASE_URL CI; do
+  FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT FAKE_GITHUB_PORT FAKE_MODEL_PORT PLAIN_HTTP_PORT \
+  REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
   forward="$forward -e $name"
 done
 

@@ -267,7 +267,7 @@ func newGoingSchemaRig(t *testing.T) goingWritesRig {
 	github := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
 	app := &auth.AppConfig{ClientID: "Iv1.test", PEM: goingFixtureAppPEM(t)}
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: people, envoyURL: listener.URL,
-		app: app, githubAPIBase: github, files: filestest.NewMemory()})
+		app: app, githubAPIBase: github, files: filestest.NewMemory(), rewriteDefine: newGoingRewriteDefine(t)})
 	return goingWritesRig{
 		mux: mux, network: EnforceCookieOrigin(served.deps.RequestOrigin, mux), served: served,
 		database: database, sessions: sessions, sent: &sent,
@@ -579,6 +579,7 @@ var goingSchemaFresh = map[string][]string{
 	"dispatch_issue_update":               {"issue"},
 	"dispatch_claim":                      {"issue"},
 	"dispatch_edit_ask":                   {"ask"},
+	"dispatch_rewrite_ask":                {"ask"},
 	"dispatch_resolve_ask":                {"ask"},
 	"dispatch_resolve_comment":            {"comment"},
 	"dispatch_unfollow":                   {"followedAsk"},
@@ -1059,6 +1060,15 @@ func (items goingSchemaItemsOf) repair(tool string, arguments map[string]any) {
 		}
 	}
 	switch tool {
+	case "dispatch_define_words":
+		// A version names a document here, so each varied version reaches the route's real
+		// version lookup rather than the refusal of a version on a standalone ask.
+		if has("document") || has("version") {
+			delete(arguments, "ask_id")
+			arguments["document"] = items.notesID
+		} else {
+			arguments["ask_id"] = items.ask
+		}
 	case "dispatch_issue_update":
 		// An option goes with a status and no other field (the tool's rule), and writes no field
 		// of its own, so a call that names one gets a status. One set to true is never sent, by

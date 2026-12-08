@@ -1216,8 +1216,8 @@ func TestARunsRecordSaysWhereItsTimeWent(t *testing.T) {
 	}
 	shown(t, run, used)
 
-	// The agent's runs take 75% of the quota (going/agent's quotaShare), a minute's share of which
-	// is the pacer's burst and the most it holds.
+	// The agent's runs take 75% of the quota (going.AgentTokensPerMinute), a minute's share of
+	// which is the pacer's burst and the most it holds.
 	loop.stop()
 	share := float64(reserved) * 60 / (60 + paceWait.Seconds())
 	loop.tokensPerMinute = int(math.Ceil(share / 0.75))

@@ -66,18 +66,18 @@ const goingSentNotUndone = "sent, not undone"
 // nothing restores (goingNotUndoneWords).
 const goingDeletedNotUndone = "deleted, not undone"
 
-// goingRecordedNotUndone is what an undo says of a record of a deploy, which no route removes
-// (goingNotUndoneWords).
+// goingRecordedNotUndone is what an undo says of a deploy record, a Rewrite request or a private
+// definition: none has a safe generic reverse (goingNotUndoneWords).
 const goingRecordedNotUndone = "recorded, not undone"
 
 // goingNotUndoneWords is what an undo says of a call of tool, whose undo is not_undone: a delete
-// of a post is deleted, not undone, a record of a deploy recorded, not undone, and every other
-// write sent, not undone.
+// of a post is deleted, not undone; a deploy, Rewrite or Define is recorded, not undone; and
+// every other write is sent, not undone.
 func goingNotUndoneWords(tool string) string {
 	switch tool {
 	case "dispatch_delete_comment", "dispatch_delete_message":
 		return goingDeletedNotUndone
-	case "dispatch_deploy":
+	case "dispatch_deploy", "dispatch_define_words", "dispatch_rewrite_ask":
 		return goingRecordedNotUndone
 	}
 	return goingSentNotUndone

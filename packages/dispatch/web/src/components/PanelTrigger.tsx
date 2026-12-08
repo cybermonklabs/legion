@@ -73,8 +73,12 @@ export interface PanelTriggerProps {
    *  page's, as on every other trigger. A held trigger refuses them as it refuses a press, and an
    *  input method's arrow is the method's (`inputMethodKey`). */
   readonly openOnArrow?: boolean;
-  /** The panel's accessible name where the label is no string - an icon beside words - and no
-   *  `title` names it. */
+  /** For a panel with a look of its own, in place of `PANEL_FRAME` and its padding: the ask
+   *  card's asker popover, a wider card in the page's colours inside `NoTooltips`. */
+  readonly panelClassName?: string;
+  /** The panel's accessible name where the label is no string - an icon beside words, or the ask
+   *  card's asker, whose label is the asker's name as the card draws it - and no `title` names
+   *  it. */
   readonly panelLabel?: string;
   /** The row around the trigger that its panel stands clear of too, for a trigger in a taller
    *  row (`AnchoredPanel`'s `clearOf`). */
@@ -138,6 +142,7 @@ export function PanelTrigger({
   onOpenChange,
   open,
   openOnArrow = false,
+  panelClassName,
   panelLabel,
   placeClearOf,
   pressClosesToTrigger = false,
@@ -242,7 +247,10 @@ export function PanelTrigger({
         <AnchoredPanel
           align={align}
           anchorRef={trigger}
-          className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          className={
+            panelClassName ??
+            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+          }
           clearOf={placeClearOf}
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

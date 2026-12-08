@@ -88,7 +88,7 @@ type agent struct {
 // goroutines stuck; the process supervisor answers either by starting the agent again.
 func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	a := &agent{
-		client: client, config: config, pacer: going.NewPacer(config.TokensPerMinute, quotaShare, nil), instance: uuid.NewString(),
+		client: client, config: config, pacer: going.NewPacer(going.AgentTokensPerMinute(config.TokensPerMinute), nil), instance: uuid.NewString(),
 		held: map[string]*worker{}, claimed: make(chan struct{}, 1), exit: make(chan struct{}),
 	}
 	if a.config.Slots <= 0 {

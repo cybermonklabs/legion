@@ -638,7 +638,8 @@ job and in no other, so that read is this gate's (ci_job_reads.py's dispatch_ui)
 
 The browser suite (dispatch-browser), which .github/workflows/dispatch-browser.yaml
 holds: the shards, the three `-alone` projects, the two-process job, the
-fake-embedder job, the visual review and the merge job. Every entry is something a
+fake-embedder job, the ask-card job, the visual review and the merge job.
+Every entry is something a
 browser row reads: the dashboard and its contracts, the Dispatch server its harness
 builds, and the two workflow files that hold the steps. The retired `dispatch` job's
 filter also held three fixture sets whose only readers are the dashboard's and the
@@ -3593,7 +3594,8 @@ Every browser row of the Dispatch suite, which .github/workflows/dispatch-browse
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
 `-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
+pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
+containerised visual review, and the merge job that joins the
 shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
 call it.
 
@@ -3662,6 +3664,7 @@ a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run, and on the references lane those three and the embedder job.
+The ask-card job's `if:` skips it on the full lane, whose shard job runs its rows, and on the references lane.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job
 that held a slow suite beside steps a pull request runs is two jobs now
 (.github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push).
@@ -4342,6 +4345,10 @@ constant (`memoryGroupImage`, a digest of .github/ci-images.yaml), which
 .github/actions/pull-test-images pulls in a step of its own, so a failed pull is told apart from a
 failed test. Its steps are the dispatch-memory-group job of ci-job-dispatch-memory.yaml, beside
 dispatch-memory's (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+
+The `dispatch_memory_group` output has no lane-label term.
+The two callers pass their own names through the `job` input so the shared file selects the
+matching job for each caller.
 
 ## The Dispatch server's two-process tests
 

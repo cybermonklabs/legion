@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -238,7 +239,7 @@ func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 				},
 				// A share far past what one call is estimated at, so the pacer lets it go out at
 				// once.
-				TokensPerMinute: 300_000,
+				Pace: modelpace.New(modelpace.Config{}).Join(modelpace.Share{TokensPerMinute: 75_000, StatesQuota: true}),
 			})
 			if err != nil {
 				t.Fatalf("build the paced answerer: %v", err)

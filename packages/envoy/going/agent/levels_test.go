@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
 // TestEachLevelSetsItsBudgetsAndEffort: Fast, Standard and Deep each bound a run's model calls,
@@ -19,9 +20,9 @@ import (
 // pacer, and ask each call for their effort (R10, the spec's Design): a run that has made its
 // level's calls, or worked its level's time, is spent, and one a call or a millisecond short is
 // not; the last call it may make is offered no tool, so it must answer; the pacer reserves for a
-// call a token for each charsPerToken characters of its prompt, the level's output tokens and its
-// reasoning tokens; and the request a step sends the chat model carries the level's output tokens
-// and effort, as the fake model reads them off the wire.
+// call a token for each modelpace.CharsPerToken characters of its prompt, the level's output tokens
+// and its reasoning tokens; and the request a step sends the chat model carries the level's output
+// tokens and effort, as the fake model reads them off the wire.
 func TestEachLevelSetsItsBudgetsAndEffort(t *testing.T) {
 	want := map[string]struct {
 		calls     int
@@ -80,7 +81,7 @@ func TestEachLevelSetsItsBudgetsAndEffort(t *testing.T) {
 			}
 		})
 		t.Run(fmt.Sprintf("%s reserves %d reasoning tokens a call", name, w.reasoning), func(t *testing.T) {
-			const prompt = 40 * charsPerToken
+			const prompt = 40 * modelpace.CharsPerToken
 			if got := level.estimate(prompt); got != 40+w.tokens+w.reasoning {
 				t.Errorf("the pacer reserves %d tokens for a %s call of %d prompt characters, want 40 for the prompt, %d output and %d reasoning",
 					got, name, prompt, w.tokens, w.reasoning)
@@ -101,7 +102,7 @@ func TestEachLevelSetsItsBudgetsAndEffort(t *testing.T) {
 // stands still, so the share earns nothing back between them.
 func TestTheAgentPacesItsShareOfTheQuota(t *testing.T) {
 	now := time.Now()
-	pacer := going.NewPacer(60_000, quotaShare, func() time.Time { return now })
+	pacer := going.NewPacer(going.AgentTokensPerMinute(60_000), func() time.Time { return now })
 	var charges []going.Charge
 	draw := func(ctx context.Context, tokens int) error {
 		model := pacer.Paced(agentloop.Model{Endpoint: agentloop.Endpoint{Token: func(context.Context) (string, error) { return "a token", nil }}},

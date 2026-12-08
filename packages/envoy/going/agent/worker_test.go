@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -1100,7 +1101,7 @@ func TestARunsFramesSayWhereItsTimeWent(t *testing.T) {
 // it waits for nothing.
 func spentPacer(wait time.Duration) *going.Pacer {
 	const share = 60_000_000
-	p := going.NewPacer(share, 1, nil)
+	p := going.NewPacer(share, nil)
 	p.Owe(share + int(wait.Seconds()*share/60))
 	return p
 }
@@ -1130,7 +1131,7 @@ func TestACallThatSpendsPastItsDrawIsChargedTheRest(t *testing.T) {
 	// The pacer's clock stands an hour ahead: its share earns nothing back during the run, and a
 	// draw it cannot serve at once would wait past any call's deadline, so it is refused.
 	ahead := time.Now().Add(time.Hour)
-	p := going.NewPacer(share, 1, func() time.Time { return ahead })
+	p := going.NewPacer(share, func() time.Time { return ahead })
 	workPacedRun(t, fake.Model(), p, client, "what is DEMO-15")
 	if end, _ := server.end(t); end.State != agentwire.StateDone {
 		t.Fatalf("the run ended %s with %q, want done", end.State, end.Reason)
@@ -1229,11 +1230,11 @@ func TestTheReservationCountsTheToolsACallSends(t *testing.T) {
 	for _, tool := range body.Tools {
 		tools += len(tool.Function.Name) + len(tool.Function.Description) + len(tool.Function.Parameters)
 	}
-	if len(body.Tools) != 6 || tools/charsPerToken < 1000 {
+	if len(body.Tools) != 6 || tools/modelpace.CharsPerToken < 1000 {
 		t.Fatalf("the call sent %d tools of %d characters, want the run's 6, more than a thousand tokens of them", len(body.Tools), tools)
 	}
 	fast := Levels["fast"]
-	want := (messages+tools)/charsPerToken + fast.OutputTokens + fast.ReasoningTokens
+	want := (messages+tools)/modelpace.CharsPerToken + fast.OutputTokens + fast.ReasoningTokens
 	if reserved := server.lastReply(t).ReservedTokens; reserved != want {
 		t.Errorf("the pacer reserved %d tokens for the call, want %d: a quarter of the %d characters of its messages and the %d of its tools, and the level's %d output and %d reasoning tokens",
 			reserved, want, messages, tools, fast.OutputTokens, fast.ReasoningTokens)

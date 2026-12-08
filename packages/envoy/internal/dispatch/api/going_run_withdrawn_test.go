@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -697,6 +699,7 @@ const (
 type withdrawnRouteFixture struct {
 	rig                                                          withdrawnRunRig
 	document, documentIssue, block, projectDoc, projectSlug, ask string
+	definition                                                   string
 	accepted, projectAccepted                                    int
 	ids, words                                                   map[string]string
 }
@@ -764,6 +767,14 @@ func newWithdrawnRouteFixture(t *testing.T) withdrawnRouteFixture {
 	fixture.ids["session message"] = createIssueMessage(t, rig.mux, rig.issue, map[string]any{
 		"body": "Tell the " + withdrawnSessionWord + " keeper.", "target": "session:" + goingPlanner, "delivery": "btw",
 	}, "alice").ID
+	// Definitions can quote a post and link its source, so these reads belong to the
+	// post-carrying inventory, not the inventory of private records with no post text.
+	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: fmt.Sprintf(`{"definitions":[{"words":%q,"meaning":%q,"links":[%q]}]}`,
+		withdrawnCommentWord, "The "+withdrawnCommentWord+" reached the harbour at dusk.",
+		"dispatch://"+rig.issue+"/comment/"+rig.comment)}})
+	rig.served.deps.RewriteDefine = NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules})
+	fixture.definition = decodeBody[definitionRead](t, rig.fixture(t, "alice", http.MethodPost, "/api/v1/definitions",
+		map[string]any{"ask_id": fixture.ask, "words": []string{withdrawnCommentWord}})).ID
 	return fixture
 }
 
@@ -778,6 +789,10 @@ type goingPostCarryingRead struct {
 // goingPostReads is, by "<METHOD> <pattern>", every read row of goingReadTools whose answer can
 // carry a comment's or an issue message's words.
 var goingPostReads = map[string]goingPostCarryingRead{
+	"GET /api/v1/definitions/{id}": {tool: "dispatch_read_definition", carries: []string{"comment"},
+		arguments: func(f withdrawnRouteFixture) map[string]any { return map[string]any{"definition": f.definition} }},
+	"GET /api/v1/me/definitions": {tool: "dispatch_list_my_definitions", carries: []string{"comment"},
+		arguments: func(withdrawnRouteFixture) map[string]any { return map[string]any{} }},
 	"GET /api/v1/comments/{id}": {tool: "dispatch_read_comment", carries: []string{"comment"},
 		arguments: func(f withdrawnRouteFixture) map[string]any { return map[string]any{"comment": f.ids["comment"]} }},
 	"GET /api/v1/comments/{id}/history": {tool: "dispatch_read", carries: []string{"comment"},
@@ -888,12 +903,13 @@ const (
 // goingPostlessReads is, by "<METHOD> <pattern>", every other read row of goingReadTools, with why
 // its answer carries no post's words.
 var goingPostlessReads = map[string]goingPostlessRead{
-	"GET /api/v1":                                                        {reason: "the route table: methods, paths and descriptions"},
-	"GET /api/v1/agents":                                                 {reason: "the roster of agent sessions: ids, titles, states and roles"},
-	"GET /api/v1/agents/known":                                           {reason: "which agent sessions Dispatch holds a record of: their ids and titles"},
-	"GET /api/v1/agents/{session_id}/answers":                            {reason: "the calling session's asks' answers, which an ask holds and which are no comment or message"},
-	"GET /api/v1/agents/{session_id}/artifacts":                          {reason: goingSessionFiles},
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   {reason: goingSessionFiles},
+	"GET /api/v1/words":                                {reason: "the reader's selected words and counts, not definitions, source text or session answers"},
+	"GET /api/v1":                                      {reason: "the route table: methods, paths and descriptions"},
+	"GET /api/v1/agents":                               {reason: "the roster of agent sessions: ids, titles, states and roles"},
+	"GET /api/v1/agents/known":                         {reason: "which agent sessions Dispatch holds a record of: their ids and titles"},
+	"GET /api/v1/agents/{session_id}/answers":          {reason: "the calling session's asks' answers, which an ask holds and which are no comment or message"},
+	"GET /api/v1/agents/{session_id}/artifacts":        {reason: goingSessionFiles},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {reason: goingSessionFiles},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {reason: goingSessionFiles},
 	"GET /api/v1/agents/{session_id}/stream/history":                     {reason: "a running session's own earlier conversation, which the session answers and Dispatch passes on and keeps none of, as a session's files are its own"},
 	"GET /api/v1/artifacts/{id}/asks":                                    {reason: goingNoCallPicks},

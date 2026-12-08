@@ -414,6 +414,10 @@ type bootConfig struct {
 	// asked it (DISPATCH_GOING_RUN_WINDOW): contracts.GoingRunWindow unless the setting names
 	// another, which the router hands the API (api.Deps.GoingRunWindow).
 	GoingRunWindow time.Duration
+	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
+	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	Writing writingSettings
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),

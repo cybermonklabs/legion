@@ -14,7 +14,7 @@ import (
 // and the next 750 wait the second 750 tokens of 45,000 a minute take. A share of a quota of a
 // few tokens a minute is one token, and a deployment that names no quota is not paced.
 func TestAPacerPacesItsShareOfTheQuota(t *testing.T) {
-	pacer := NewPacer(60_000, 0.75, nil)
+	pacer := NewPacer(AgentTokensPerMinute(60_000), nil)
 	now := time.Unix(1_700_000_000, 0)
 	if _, wait, ok := pacer.delay(now, 45_000); !ok || wait != 0 {
 		t.Fatalf("45,000 tokens of a 60,000 quota wait %v (ok %t), want none", wait, ok)
@@ -22,10 +22,10 @@ func TestAPacerPacesItsShareOfTheQuota(t *testing.T) {
 	if _, wait, ok := pacer.delay(now, 750); !ok || wait < 990*time.Millisecond || wait > 1010*time.Millisecond {
 		t.Fatalf("750 tokens past the share wait %v (ok %t), want 1 s", wait, ok)
 	}
-	if burst := NewPacer(1, 0.25, nil).limiter.Burst(); burst != 1 {
+	if burst := NewPacer(ServerTokensPerMinute(1), nil).limiter.Burst(); burst != 1 {
 		t.Errorf("a quarter of a quota of 1 token a minute is a share of %d tokens, want 1", burst)
 	}
-	if NewPacer(0, 0.75, nil) != nil {
+	if NewPacer(0, nil) != nil {
 		t.Error("a deployment that names no quota is paced")
 	}
 }
@@ -43,7 +43,7 @@ func TestEachAttemptIsToldWhatThePacerChargedAndHeldIt(t *testing.T) {
 		pacer *Pacer
 	}{
 		{name: "a deployment that names no quota"},
-		{name: "a quota of 60,000 a minute", pacer: NewPacer(60_000, 0.75, nil)},
+		{name: "a quota of 60,000 a minute", pacer: NewPacer(AgentTokensPerMinute(60_000), nil)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var charges []Charge
@@ -120,7 +120,7 @@ func TestAPacerChargesWhatACallSpentPastItsDraw(t *testing.T) {
 	// charges each what it spent past its draw where owing is set.
 	paced := func(owing bool) ([]sent, int) {
 		clock := time.Unix(1_700_000_000, 0)
-		p := NewPacer(60_000, 0.75, func() time.Time { return clock })
+		p := NewPacer(AgentTokensPerMinute(60_000), func() time.Time { return clock })
 		var sends []sent
 		for i := range 90 {
 			c := calls[i%len(calls)]
@@ -170,7 +170,7 @@ func TestAPacerChargesWhatACallSpentPastItsDraw(t *testing.T) {
 	}
 
 	now := time.Unix(1_700_000_000, 0)
-	p := NewPacer(60_000, 0.75, func() time.Time { return now })
+	p := NewPacer(AgentTokensPerMinute(60_000), func() time.Time { return now })
 	p.Owe(100_000)
 	if _, wait, ok := p.delay(now, 750); !ok || wait < 74*time.Second || wait > 75*time.Second {
 		t.Errorf("750 tokens after a debt of 100,000 on a full share of 45,000 wait %v (ok %t), want the 55,750 tokens past the share at 750 a second, 74.3 s", wait, ok)

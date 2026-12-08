@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -186,7 +187,15 @@ type AppContextOptions struct {
 	AnswerModel string
 	// Decider is the measured decision model, nil for none; cmd/dispatch builds it
 	// (newDecider). See api.DepsInput.
-	Decider       *api.Decider
+	Decider *api.Decider
+	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
+	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
+	// api.Deps.RewriteDefine.
+	RewriteDefine *api.RewriteDefine
+	// TestModels are the models a test request may name in its Dispatch-Test-Model header
+	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
+	// api.Deps.TestModels.
+	TestModels    map[string]reviewer.Model
 	Events        *events.Broker
 	App           *auth.AppConfig
 	GitHubAPIBase string
@@ -357,6 +366,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswerModel:            opts.AnswerModel,
 		Decider:                opts.Decider,
 		GoingRunWindow:         opts.GoingRunWindow,
+		RewriteDefine:          opts.RewriteDefine,
+		TestModels:             opts.TestModels,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,

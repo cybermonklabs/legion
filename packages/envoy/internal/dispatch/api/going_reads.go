@@ -883,7 +883,7 @@ func goingIssuePage(ctx context.Context, q queryer, project, parent string, open
 	if scope != "" {
 		return scanIssuePage(ctx, q, goingCoveredIssuePageQuery, append(arguments, scope))
 	}
-	return scanIssuePage(ctx, q, listIssuesPageQuery, arguments)
+	return scanIssuePage(ctx, q, listingTextsV1.selectText(false, true, listingWalk), arguments)
 }
 
 // goingStatusCountsQuery counts issues by status under the project and parent filters ($1 and

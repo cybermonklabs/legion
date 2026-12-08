@@ -23,14 +23,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
-
-// charsPerToken is how many characters of a request are counted as one token. It is
-// embed.EstimateTokens' own rule, cited rather than imported: that package links the AWS SDK and
-// this one stays thin enough for the daemon to speak the same stream. Four characters a token is
-// a rough estimate for English prose, which is what pacing a shared quota needs and all it needs;
-// it is never exact, and dense text costs more.
-const charsPerToken = 4
 
 // answerOutputTokens is the most tokens one model call of a run may write. The answer itself is
 // at most contracts.GoingAnswerWordMax words, about 200 tokens, and the block's spec a few hundred
@@ -48,12 +42,6 @@ const answerStreamLimit = 4 << 20
 // (agentloop.Request.AskAgain): once, which is one of the run's contracts.GoingModelCallMax model
 // calls.
 const answerAskAgain = 1
-
-// answerQuotaShare is the server's share of the chat model's tokens a minute
-// (DISPATCH_CHAT_TOKENS_PER_MINUTE or DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE, whichever answerer
-// runs), which its short answers are paced to: the agent's runs take the other 75% with a pacer of
-// their own (going/agent), so a deployment with a smaller quota keeps the same split.
-const answerQuotaShare = 0.25
 
 // answerRules is the system message every run sends: the rules an answer keeps, stated once
 // because they never change between runs. It names the bounds and the tool from contracts, so the
@@ -350,11 +338,11 @@ type Outcome struct {
 }
 
 // Answerer answers one question from what Dispatch holds. It is built once at boot from the
-// settings and used by every request, so its quota pacer is the process's one pacer and its
-// account of the structured output is the process's one account.
+// settings and used by every request, with one share of the process's modelpace limiter and
+// one account of structured output.
 type Answerer struct {
 	model agentloop.Model
-	pacer *Pacer
+	pacer *modelpace.Caller
 	// loop makes each answer call: agentloop.Run, or AnswererConfig.Loop.
 	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 	// askAgain is the most times a run asks the model again for a reply its check refused:
@@ -376,11 +364,10 @@ type AnswererConfig struct {
 	// Model is the model that answers, at its endpoint; required. Its endpoint's Token is
 	// read for every HTTP attempt, after the quota paced it.
 	Model agentloop.Model
-	// TokensPerMinute is the chat model's quota, of which this process's calls are paced to
-	// answerQuotaShare. Zero or less is no pacing.
-	TokensPerMinute int
-	// Now replaces time.Now; a test drives the pacer with it.
-	Now func() time.Time
+	// Pace is the answerer's share of the process's shared deployment limiter. Each HTTP
+	// attempt is charged before it is sent, and actual usage past its draw becomes debt.
+	// Nil paces no call.
+	Pace *modelpace.Caller
 	// Loop replaces agentloop.Run, which makes each answer call; a test wraps the callbacks a
 	// call is given with it, to order them as no stream decides.
 	Loop func(context.Context, agentloop.Request) (agentloop.Result, error)
@@ -397,15 +384,11 @@ func NewAnswerer(cfg AnswererConfig) (*Answerer, error) {
 	case cfg.Model.Endpoint.Token == nil:
 		return nil, errors.New("going: an answerer needs its endpoint's credential")
 	}
-	now := cfg.Now
-	if now == nil {
-		now = time.Now
-	}
 	loop := cfg.Loop
 	if loop == nil {
 		loop = agentloop.Run
 	}
-	return &Answerer{model: cfg.Model, pacer: NewPacer(cfg.TokensPerMinute, answerQuotaShare, now), loop: loop, askAgain: answerAskAgain}, nil
+	return &Answerer{model: cfg.Model, pacer: cfg.Pace, loop: loop, askAgain: answerAskAgain}, nil
 }
 
 // Blocks reports whether this process's model answers with blocks: blocks once a structured reply
@@ -756,7 +739,7 @@ func (a *Answerer) formatRefusedBy(detail string) bool {
 // (callOut), because the model did not reply, and SERVER_BUSY where none did, because Dispatch was
 // too busy to finish the answer: the run waited on the pacer or on a tool, or its window was
 // spent before its next model call. A pacer that cannot fit a model call into the time left
-// (ErrQuotaPastDeadline) ends that call as a provider error, which ends the run SERVER_BUSY too,
+// (modelpace.ErrPastDeadline) ends that call as a provider error, which ends the run SERVER_BUSY too,
 // and so does a 429 the model service answered that agentloop did not or could not wait out: its
 // Retry-After lay past the window, or it answered agentloop's one retry. Either way the model's
 // capacity could not fit the call into the time left, and no model call waits on a reply.
@@ -789,7 +772,7 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 		switch {
 		case run.paceFailed.Load():
 			// The pacer could not fit the call into what was left of the window
-			// (ErrQuotaPastDeadline), so the call was never sent and no model call waits on
+			// (modelpace.ErrPastDeadline), so the call was never sent and no model call waits on
 			// a reply.
 			slog.Warn("going: the quota could not pace a call inside what was left of the window", "detail", result.Detail)
 			return contracts.GoingErrorServerBusy
@@ -812,12 +795,13 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 
 // paced is the answerer's model with the quota's pacing taken in its endpoint's Token, which
 // agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
-// attempt the service is sent (Pacer.Paced). Each attempt is charged the estimate of what it
+// attempt the service is sent. Each attempt is charged the estimate of what it
 // sends: the system prompt, the question and its items, the tool definitions, and the tool
-// output so far. A deployment that names no quota is not paced; either way the wrapper sets
-// callOut once an HTTP attempt has cleared the pacer and read its credential, as the attempt is
-// sent, so faultCode tells a window that ended while a model call waited on its reply from one
-// that ended while the run waited on anything else.
+// output so far. With nil AnswererConfig.Pace, no estimate is charged. An unlimited limiter holds
+// no attempt but still records its charge. Either way the wrapper sets callOut once an HTTP
+// attempt has cleared the pacer and read its credential, as the attempt is sent, so faultCode
+// tells a window that ended while a model call waited on its reply from one that ended while
+// the run waited on anything else.
 func (a *Answerer) paced(run *answerRun) agentloop.Model {
 	model := a.model
 	token := model.Endpoint.Token
@@ -825,16 +809,22 @@ func (a *Answerer) paced(run *answerRun) agentloop.Model {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		if a.pacer != nil {
+			tokens := run.estimate()
+			held, err := a.pacer.WaitHeld(ctx, tokens)
+			if err != nil {
+				run.charge(Charge{Held: held, Err: err})
+				return "", err
+			}
+			run.charge(Charge{Tokens: tokens, Drawn: tokens, Held: held})
+		}
 		key, err := token(ctx)
 		if err == nil {
 			run.callOut.Store(true)
 		}
 		return key, err
 	}
-	if a.pacer == nil {
-		return model
-	}
-	return a.pacer.Paced(model, run.estimate, run.charge)
+	return model
 }
 
 // answerRun is one run's own state: what the model has been given, what is left of the run's
@@ -920,7 +910,7 @@ type answerRun struct {
 	// pacer is the answerer's pacer, nil where the deployment names no quota, and drawn the
 	// tokens it drew for the HTTP attempts of the model call in flight, which that call is
 	// charged against as it ends (settle).
-	pacer *Pacer
+	pacer *modelpace.Caller
 	drawn atomic.Int64
 
 	// readErr is the first store read that failed, which ends the run: Run sends its code as
@@ -1052,7 +1042,7 @@ func (r *answerRun) waiting(ctx context.Context, until time.Time) {
 }
 
 // charge keeps what the pacer did with one HTTP attempt of the model call in flight
-// (Pacer.Paced): the tokens it drew for it, or, where it refused it, that the quota failed to
+// (Answerer.paced): the tokens it drew for it, or, where it refused it, that the quota failed to
 // pace the call. Where the pacer held the attempt, its wait joins the run's steps, ending now,
 // so the model call starts after it.
 func (r *answerRun) charge(charge Charge) {
@@ -1068,7 +1058,7 @@ func (r *answerRun) charge(charge Charge) {
 }
 
 // settle charges the pacer, as a model call ends, the tokens the call spent past those drawn for
-// its HTTP attempts (Pacer.Owe), keeps both for the run's log line (answerSteps.settled), and
+// its HTTP attempts (modelpace.Caller.Owe), keeps both for the run's log line (answerSteps.settled), and
 // starts the count of the next call's draws.
 func (r *answerRun) settle(usage agentloop.Usage) {
 	charged := callCharge{drawn: int(r.drawn.Swap(0)), spent: SpentTokens(usage)}
@@ -1956,10 +1946,10 @@ func saysNoAnswer(text string) bool {
 }
 
 // estimate is what the next HTTP attempt is charged against the quota before it is made: the
-// characters it sends, at charsPerToken. It counts the request alone, which is what a call can
+// characters it sends, at modelpace.CharsPerToken. It counts the request alone, which is what a call can
 // be charged for before its reply exists.
 func (r *answerRun) estimate() int {
-	return (r.prompt + int(r.toolChars.Load())) / charsPerToken
+	return modelpace.Charge(r.prompt+int(r.toolChars.Load()), 0)
 }
 
 // send hands one event to the stream's writer and keeps its failure, which is the only error a
@@ -2159,7 +2149,7 @@ func readFaultCode(ctx context.Context, err error) (string, bool) {
 }
 
 // isDeadline reports whether err is this run running out of time: its context passed its
-// deadline, or a call could not be made inside the time the run had left (ErrQuotaPastDeadline,
+// deadline, or a call could not be made inside the time the run had left (modelpace.ErrPastDeadline,
 // which wraps context.DeadlineExceeded). faultCode ends a run whose window ended with
 // ANSWER_DID_NOT_ARRIVE where a model call waited on its reply, and with SERVER_BUSY where none
 // did; readFaultCode ends a run whose read ran out of time with SERVER_BUSY. A context its caller
@@ -2191,4 +2181,12 @@ func stoppedCode(ctx context.Context) (string, bool) {
 		return stop.Code, true
 	}
 	return contracts.GoingErrorAnswerStopped, true
+}
+
+// LeastCallChars is the least byte-count prompt estimate the answerer's pacer uses: the actual system
+// prompt and mandatory search tool, including its argument schema. Optional reads, the question,
+// search results and structured-output instructions add to it. Boot rejects a quota no greater
+// than modelpace.Charge of this size because no complete call would fit.
+func LeastCallChars() int {
+	return PromptChars(answerRules, nil, []agentloop.Tool{(&answerRun{}).searchTool()})
 }

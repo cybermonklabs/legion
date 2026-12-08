@@ -2326,6 +2326,14 @@ and example. `dispatch-command.ts` derives one command and its flags from each s
 adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
 which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
 holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+`dispatch read-definition --definition <UUID>` reads one private definition of the caller.
+`dispatch list-my-definitions [--limit <N>] [--offset <N>]` pages only the caller's definitions.
+`dispatch list-reader-words --reader <login> [--limit <N>] [--offset <N>]` pages that reader's recorded word questions.
+The definitions include source inputs, model failures and the state of any question sent to the asking session.
+The server keeps private ownership and reader restrictions.
+Rewrite and Define themselves are command-bar plan writes, not commands of this client.
+Both require explicit person approval in Ask and Auto-review.
+
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside

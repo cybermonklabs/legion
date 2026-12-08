@@ -341,6 +341,39 @@ func (o goingObserver) made(_ context.Context, prepared goingPrepared, answer []
 	return goingObservation{target: made, fields: fields, issue: issue, value: map[string]any{"id": made}}, nil
 }
 
+// rewriteRequested keeps the route's acceptance and progress state, never a claim that wording
+// changed. The read before approval names the ask's owner and current state.
+func (o goingObserver) rewriteRequested(ctx context.Context, prepared goingPrepared, answer []byte, _ int, before goingObservation) (goingObservation, error) {
+	observed := goingObservation{target: prepared.call.path["id"], fields: goingFields("rewrite"), issue: before.issue}
+	if answer == nil {
+		read, err := o.readAsk(ctx, observed.target)
+		observed.target, observed.issue = cmp.Or(read.Ask.ID, observed.target), deref(read.Ask.IssueKey)
+		observed.value = map[string]any{"state": read.Ask.State, "rewrite": read.Ask.Rewrite}
+		return observed, err
+	}
+	var accepted askRewriteAnswer
+	if err := json.Unmarshal(answer, &accepted); err != nil {
+		return observed, fmt.Errorf("read the rewrite's acceptance: %w", err)
+	}
+	observed.target, observed.value = accepted.AskID, accepted
+	return observed, nil
+}
+
+// definitionCreated preserves the private definition's model failure and asynchronous session
+// state. A successful create need not contain a definition or an answer from the session.
+func (o goingObserver) definitionCreated(_ context.Context, _ goingPrepared, answer []byte, _ int, _ goingObservation) (goingObservation, error) {
+	observed := goingObservation{fields: goingFields("definition")}
+	if answer == nil {
+		return observed, nil
+	}
+	var definition definitionRead
+	if err := json.Unmarshal(answer, &definition); err != nil {
+		return observed, fmt.Errorf("read the private definition's answer: %w", err)
+	}
+	observed.target, observed.value = definition.ID, definition
+	return observed, nil
+}
+
 // goingDeployFields are the fields a record of a deploy writes, as its row shows them: the
 // commit and the URL of the program's current deploy. Its label names the repository and the
 // program, which pick that deploy and which the record does not change.
@@ -1114,14 +1147,15 @@ func (o goingObserver) claimHolder(ctx context.Context, key string) (*goingHolde
 // an approval request, and the document version it asks to approve.
 type goingAskRead struct {
 	Ask struct {
-		ID       string            `json:"id"`
-		IssueKey *string           `json:"issue_key"`
-		Question string            `json:"question"`
-		Options  []model.AskOption `json:"options"`
-		Multiple bool              `json:"multiple"`
-		Urgency  string            `json:"urgency"`
-		State    string            `json:"state"`
-		Kind     string            `json:"kind"`
+		ID       string             `json:"id"`
+		IssueKey *string            `json:"issue_key"`
+		Question string             `json:"question"`
+		Options  []model.AskOption  `json:"options"`
+		Multiple bool               `json:"multiple"`
+		Urgency  string             `json:"urgency"`
+		State    string             `json:"state"`
+		Kind     string             `json:"kind"`
+		Rewrite  *model.TextRewrite `json:"rewrite"`
 		Approval *struct {
 			Name    string `json:"name"`
 			Version int    `json:"version"`

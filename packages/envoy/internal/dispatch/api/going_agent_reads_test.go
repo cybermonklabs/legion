@@ -387,6 +387,9 @@ func TestTheAgentReadsWhatItsArgumentsName(t *testing.T) {
 	comment := created(dispatchRequest(t, rig.mux, http.MethodPost, comments, map[string]any{"body": "Which millstone turns?"}, "alice"), "comment")
 	created(dispatchRequest(t, rig.mux, http.MethodPost, comments, map[string]any{"body": "The bedstone stays.", "reply_to": comment}, "alice"), "reply")
 	ask := rig.ask(t, mill, "Who dresses the quernstone?")
+	rig.served.deps.RewriteDefine = newGoingRewriteDefine(t)
+	definition := decodeBody[definitionRead](t, rig.fixture(t, "alice", http.MethodPost, "/api/v1/definitions",
+		map[string]any{"ask_id": ask, "words": []string{"quernstone"}}))
 	message := created(dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/issues/"+mill+"/messages",
 		map[string]any{"body": "The miller is on his way."}, "alice"), "message")
 	runbook := decodeBody[struct {
@@ -429,6 +432,15 @@ func TestTheAgentReadsWhatItsArgumentsName(t *testing.T) {
 		{name: "dispatch_search finds it in its project", tool: "call_tool",
 			arguments: map[string]any{"tool": "dispatch_search", "arguments": map[string]any{"query": "quernstone", "project": "DEMO"}},
 			route:     "GET /api/v1/search", query: url.Values{"q": {"quernstone"}, "project": {"DEMO"}}, holds: []string{mill}},
+		{name: "a private definition is read by its full id", tool: "call_tool",
+			arguments: map[string]any{"tool": "dispatch_read_definition", "arguments": map[string]any{"definition": definition.ID}},
+			route:     "GET /api/v1/definitions/{id}", holds: []string{definition.ID, "quernstone"}},
+		{name: "the person's private definitions are paged", tool: "call_tool",
+			arguments: map[string]any{"tool": "dispatch_list_my_definitions", "arguments": map[string]any{"limit": 1, "offset": 0}},
+			route:     "GET /api/v1/me/definitions", query: url.Values{"limit": {"1"}, "offset": {"0"}}, holds: []string{definition.ID}},
+		{name: "the person's words are read for the named reader", tool: "call_tool",
+			arguments: map[string]any{"tool": "dispatch_list_reader_words", "arguments": map[string]any{"reader": "alice", "limit": 1, "offset": 0}},
+			route:     "GET /api/v1/words", query: url.Values{"reader": {"alice"}, "limit": {"1"}, "offset": {"0"}}, holds: []string{"quernstone"}},
 		{name: "an issue's reference reads the issue", tool: "read", arguments: map[string]any{"ref": issueRef},
 			route: "GET /api/v1/issues/{key}", holds: []string{"The quernstone mill"}},
 		{name: "a comment's reference reads the comment with its thread", tool: "read",

@@ -754,7 +754,10 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	routes := served.routes()
 	declared := map[string]bool{}
 	successors := map[string]string{}
-	for _, row := range v1Declarations() {
+	for _, row := range routes {
+		if row.Version != apiV1 {
+			continue
+		}
 		name := row.Method + " " + row.Pattern
 		declared[name] = true
 		if row.Successor.Method != "" {
@@ -762,6 +765,10 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)
+	specs := make(map[string]contracts.DispatchTool, len(contracts.DispatchTools))
+	for _, spec := range contracts.DispatchTools {
+		specs[spec.Name] = spec
+	}
 	for tool := range goingToolRoutesV2 {
 		written, writes := goingWriteTools[tool]
 		if !writes {
@@ -769,7 +776,8 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			continue
 		}
 		var want, got []string
-		for _, row := range written.Routes {
+		rows, _ := goingToolRows(specs[tool], written.Routes, written.UndoRoutes)
+		for _, row := range rows {
 			name := row.Method + " " + row.Pattern
 			if !declared[name] {
 				t.Fatalf("%s: %s is no v1 row", tool, name)

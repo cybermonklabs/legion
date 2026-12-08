@@ -353,9 +353,7 @@ describe("dispatchToolSpecs", () => {
   });
 
   test("every spec that binds its routes binds them to its own arguments, and its example fills one", () => {
-    const bound = dispatchToolSpecs.filter((spec) => "routes" in spec);
-    expect(bound.length).toBe(dispatchRouteToolSpecs.length);
-    for (const spec of dispatchToolSpecs) {
+    for (const spec of [...dispatchToolSpecs, ...personToolSpecs]) {
       if (!("routes" in spec)) continue;
       const shape = dispatchToolSchema(spec, schemaApi) as z.ZodObject;
       const takes = new Set(Object.keys(shape.shape));
@@ -392,6 +390,42 @@ describe("dispatchToolSpecs", () => {
     const commands = new Set<string>(dispatchToolSpecs.map((spec) => spec.name));
     expect(personToolSpecs.length).toBeGreaterThan(0);
     for (const spec of personToolSpecs) expect(commands.has(spec.name), spec.name).toBe(false);
+  });
+
+  test("Define preserves selection trimming, Unicode bounds and document version types", () => {
+    const spec = personToolSpecs.find((each) => each.name === "dispatch_define_words");
+    if (spec === undefined) throw new Error("dispatch_define_words has no person tool spec");
+    const schema = dispatchToolSchema(spec, schemaApi);
+    const ask_id = "0190c7d2-1111-7222-8333-444444444444";
+    for (const input of [
+      { ask_id, words: ["store"] },
+      { document: ask_id, version: 2147483647, words: ["store"] },
+      { document: ask_id, version: null, words: ["store"] },
+      { ask_id: "\u0085", document: ask_id, words: ["store"] },
+      { ask_id, words: ["\uFEFF"] },
+      { ask_id, words: [...Array(25).fill(" "), "  store  "] },
+      { ask_id, words: ["  " + "𐀀".repeat(500) + "  "] },
+      { ask_id, words: Array(20).fill("store") },
+    ])
+      expect(schema.safeParse(input).success).toBe(true);
+    for (const input of [
+      { words: ["store"] },
+      { ask_id, document: ask_id, words: ["store"] },
+      { ask_id, words: [] },
+      { ask_id, words: [" "] },
+      { ask_id, words: ["\u0085"] },
+      { ask_id: "\uFEFF", document: ask_id, words: ["store"] },
+      { ask_id, words: Array(21).fill("store") },
+      { ask_id, words: ["𐀀".repeat(501)] },
+      { ask_id, words: "store" },
+      { ask_id, words: [1] },
+      { document: ask_id, words: ["store"], version: "1" },
+      { document: ask_id, words: ["store"], version: 1.5 },
+      { document: ask_id, words: ["store"], version: 0 },
+      { document: ask_id, words: ["store"], version: 2147483648 },
+      { document: ask_id, words: ["store"], actor: {} },
+    ])
+      expect(schema.safeParse(input).success).toBe(false);
   });
 
   // dispatch-route-tools.ts cannot read a value of this module at run time, so it spells these

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
 // The names of a run's steps that are no tool call: a tool call's step is named by its tool
@@ -222,7 +223,7 @@ func (s *answerSteps) attemptEnded(result agentloop.Result, err error, ended tim
 // answer's words, and no tool's arguments, which may quote the question. The model calls that
 // left a step are settled in the order they ended (answerRun.settle), so the n-th of them is
 // given the n-th charge.
-func (s *answerSteps) log(ending runEnding, reads int, pacer *Pacer) {
+func (s *answerSteps) log(ending runEnding, reads int, pacer *modelpace.Caller) {
 	total := time.Since(s.started).Milliseconds()
 	s.mu.Lock()
 	defer s.mu.Unlock()

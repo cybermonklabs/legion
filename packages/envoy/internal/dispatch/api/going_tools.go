@@ -990,6 +990,11 @@ var goingWriteTools = map[string]goingWriteTool{
 	"dispatch_hand_ask": {Undo: goingUndoNotUndone, Class: goingClassField, Event: "ask.asked_of"},
 	// A decline reaches whoever asked when it is written.
 	"dispatch_decline_ask": {Undo: goingUndoNotUndone, Class: goingClassAskAnswer, Event: "ask.resolved"},
+	// Both may question the asking session, so neither runs without the person's approval.
+	// Rewrite records acceptance, not a completed wording change. Neither has a safe reverse.
+	"dispatch_rewrite_ask": {Observe: goingObserver.rewriteRequested, Undo: goingUndoNotUndone, Class: goingClassMessage, Event: "ask.rewriting"},
+	// Define keeps a caller-private record and appends no issue or document event.
+	"dispatch_define_words": {Observe: goingObserver.definitionCreated, Undo: goingUndoNotUndone, Class: goingClassMessage, Event: goingNoEvent},
 	// A thread the run reopened is resolved again by its undo, while it is still open.
 	"dispatch_reopen_comment": {
 		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse, UndoRoutes: []string{goingCommentResolve},
@@ -1214,6 +1219,9 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_read_handoff":                      {},
 	"dispatch_read_message_blocks":               {},
 	"dispatch_list_my_answers":                   {},
+	"dispatch_read_definition":                   {},
+	"dispatch_list_my_definitions":               {},
+	"dispatch_list_reader_words":                 {},
 	"dispatch_read_search_coverage":              {},
 	"dispatch_count_related_checks":              {},
 	"dispatch_list_near_copy_checks":             {},

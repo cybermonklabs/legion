@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -48,11 +49,13 @@ type answererConfig struct {
 // resolveAnswerer reads DISPATCH_ANSWERER and the settings of the place it names, and refuses,
 // naming the setting, every shape the answerer could not be built from or would silently ignore:
 // a place other than azure or endpoint; a setting of the group the chosen place does not read;
-// the shared Azure sign-in with neither model service on Azure; and, under each place, a setting
-// that is missing or malformed. embedderPlace is where meaning search embeds, since the embedder
-// and the answerer share that sign-in: a deployment may embed on Bedrock and answer on Azure, and
-// then the answerer is what reads the three. It calls nothing and reads no file, so a model
-// service that is down, or a token file that is not written yet, never refuses boot.
+// the shared Azure sign-in with no reader of it; and, under each place, a setting that is missing
+// or malformed. The shared sign-in has three kinds of reader: the embedder when embedderPlace is
+// azure, the answerer when it is azure, and each model group whose kind is azure
+// (modelGroupsReadSignIn). A deployment may embed on Bedrock and answer on Azure, or run only a
+// model group on Azure, and the three are then read by whichever reads them. It calls nothing and
+// reads no file, so a model service that is down, or a token file that is not written yet, never
+// refuses boot.
 func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, error) {
 	place := strings.TrimSpace(env.get("DISPATCH_ANSWERER"))
 	switch place {
@@ -68,9 +71,9 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 		if set := settingsSet(env, azureChatSettingPrefix); len(set) > 0 {
 			return answererConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen)
 		}
-		if embedderPlace != embed.PlaceAzure {
+		if embedderPlace != embed.PlaceAzure && !modelGroupsReadSignIn(env) {
 			if set := readAzureSignIn(env).set; len(set) > 0 {
-				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure", strings.Join(set, ", "))
+				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group", strings.Join(set, ", "))
 			}
 		}
 	}
@@ -143,10 +146,8 @@ func clusterHTTPBaseURL(name, endpoint, route string) error {
 	return nil
 }
 
-// chatQuota is the chat model's tokens-per-minute quota the setting name holds, required when
-// DISPATCH_ANSWERER is place and a positive integer: the agent process paces its runs' calls to
-// 75% of it (going/agent's quotaShare) and the server its short answers' calls to the other 25%
-// (going's answerQuotaShare). what is the quota as the refusals name it.
+// chatQuota is the chat deployment's quota, required and positive for either answerer form.
+// what is the quota as the refusals name it.
 func chatQuota(env settingValues, name, place, what string) (int, error) {
 	quota := strings.TrimSpace(env.get(name))
 	if quota == "" {
@@ -220,9 +221,12 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 // question asked of it is recorded and its stream carries that. It is built from settings
 // resolveAnswerer has already checked, so an error here is a shape that check missed; it calls
 // nothing and reads no token file, so a model service or a sign-in being down fails an answer
-// later, never the boot. The one line it logs names the place and the model that answers, never
-// a credential, as the embedder's does.
-func newAnswerer(cfg answererConfig) (*going.Answerer, error) {
+// later, never the boot. The answerer's calls are charged to its share of its deployment on
+// pacer, the process's one pacer (modelpace). Either form states Q; the exact-key shared
+// limiter leaves the configured agent its reservation (modelPacingConfig). The one
+// line it logs names the place and the model that answers, never a credential, as the embedder's
+// does.
+func newAnswerer(cfg answererConfig, pacer *modelpace.Pacer) (*going.Answerer, error) {
 	if cfg.Place == "" {
 		slog.Warn("dispatch: no text model configured, so this server cannot answer questions", "setting", "DISPATCH_ANSWERER")
 		return nil, nil
@@ -235,7 +239,11 @@ func newAnswerer(cfg answererConfig) (*going.Answerer, error) {
 	if err != nil {
 		return nil, err
 	}
-	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, TokensPerMinute: cfg.TokensPerMinute})
+	share, err := cfg.share()
+	if err != nil {
+		return nil, err
+	}
+	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, Pace: pacer.Join(share)})
 	if err != nil {
 		return nil, err
 	}
@@ -286,4 +294,89 @@ func chatModel(cfg answererConfig) (agentloop.Model, error) {
 		model.Endpoint.Token = going.FileTokenSource{Path: cfg.TokenFile}.Token
 	}
 	return model, nil
+}
+
+// share is what the answerer asks of its deployment on the pacer, which newAnswerer joins the
+// pacer with: its full deployment key and the whole chat quota Q, for either answerer form.
+// The pacer's external reservation, not this ceiling, leaves the agent its share. Boot weighs
+// the effective server share against each caller's least charge (refuseQuotaNoCallFits).
+func (cfg answererConfig) share() (modelpace.Share, error) {
+	deployment, err := pacedDeployment(cfg.Place, cfg.Endpoint, cfg.Model)
+	if err != nil {
+		return modelpace.Share{}, fmt.Errorf("the answerer's endpoint %q is not a URL", cfg.Endpoint)
+	}
+	return modelpace.Share{Deployment: deployment, TokensPerMinute: cfg.TokensPerMinute, StatesQuota: true}, nil
+}
+
+// deploymentSetting is the setting that names the answerer's deployment, which a quota of
+// DISPATCH_MODEL_DEPLOYMENT_QUOTAS names it by: the azure form's deployment, the endpoint form's
+// model.
+func (cfg answererConfig) deploymentSetting() string {
+	if cfg.Place == placeAnswererEndpoint {
+		return "DISPATCH_CHAT_MODEL"
+	}
+	return "DISPATCH_AZURE_CHAT_DEPLOYMENT"
+}
+
+// pacedDeployment is a caller's deployment as the pacer keys it: the caller's kind, the host of
+// its endpoint and the deployment's name or the model's id. The answerer and every model group
+// build their key here (answererConfig.share, modelGroup.share), so two callers share one
+// limiter, and the quota one of them states, exactly where their keys are equal.
+func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return modelpace.Deployment{}, err
+	}
+	return modelpace.Deployment{Kind: kind, Host: parsed.Host, Name: name}, nil
+}
+
+// quotaSetting is the single setting that states this chat deployment's quota.
+func (cfg answererConfig) quotaSetting() string {
+	if cfg.Place == placeAnswererEndpoint {
+		return chatSettingPrefix + "TOKENS_PER_MINUTE"
+	}
+	return azureChatSettingPrefix + "TOKENS_PER_MINUTE"
+}
+
+// agentConfigured follows startup_http's agentEnvironment(boot.Answerer): the agent process
+// has a model exactly when the answerer does. There is no independent agent-off setting.
+func (cfg answererConfig) agentConfigured() bool {
+	return cfg.Place != ""
+}
+
+// serverTokensPerMinute is the server's quarter-share of a configured chat quota, or the
+// unchanged quota when no agent is configured or the quota is nonpositive.
+func (cfg answererConfig) serverTokensPerMinute() int {
+	if !cfg.agentConfigured() || cfg.TokensPerMinute <= 0 {
+		return cfg.TokensPerMinute
+	}
+	return going.ServerTokensPerMinute(cfg.TokensPerMinute)
+}
+
+// modelPacingConfig is the server's one shared limiter configuration, also used by the pacing
+// behavioral tests. A reservation belongs to the exact key, never just the deployment's name.
+// It excludes Q minus the server allowance, including the unused indivisible remainder.
+func (boot bootConfig) modelPacingConfig() (modelpace.Config, error) {
+	cfg := modelpace.Config{Quotas: boot.Writing.DeploymentQuotas}
+	if boot.Answerer.agentConfigured() {
+		share, err := boot.Answerer.share()
+		if err != nil {
+			return modelpace.Config{}, err
+		}
+		cfg.ExternalReservations = map[modelpace.Deployment]int{
+			share.Deployment: share.TokensPerMinute - boot.Answerer.serverTokensPerMinute(),
+		}
+	}
+	return cfg, nil
+}
+
+func (cfg answererConfig) refuseQuotaMismatch(quotas map[string]int) error {
+	if cfg.Place == "" {
+		return nil
+	}
+	if quota, named := quotas[cfg.Model]; named && quota != cfg.TokensPerMinute {
+		return fmt.Errorf("%s names %s=%d, but %s=%d: both settings must state the same chat deployment quota",
+			deploymentQuotasSetting, cfg.Model, quota, cfg.quotaSetting(), cfg.TokensPerMinute)
+	}
+	return nil
 }

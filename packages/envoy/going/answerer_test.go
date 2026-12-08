@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,6 +33,14 @@ const testTokensPerMinute = 300_000
 // testBearer is the bearer the test model's endpoint reads; a static one is the whole credential
 // these tests need.
 const testBearer = "going-test-bearer"
+
+// testPace is a caller of a test deployment at tokensPerMinute, with a clock of its own.
+func testPace(tokensPerMinute int, now func() time.Time) *modelpace.Caller {
+	if tokensPerMinute <= 0 {
+		return nil
+	}
+	return modelpace.New(modelpace.Config{Now: now}).Join(modelpace.Share{TokensPerMinute: tokensPerMinute, StatesQuota: true})
+}
 
 // The two items a test's seeding search finds, and one target no citation set holds: the filter
 // admits a link by its href alone, so the href is what a reply links.
@@ -310,8 +319,8 @@ func testAnswerer(t *testing.T, model *goingtest.Model, cfg going.AnswererConfig
 	if cfg.Model.ID == "" {
 		cfg.Model = testModel(model)
 	}
-	if cfg.TokensPerMinute == 0 {
-		cfg.TokensPerMinute = testTokensPerMinute
+	if cfg.Pace == nil {
+		cfg.Pace = testPace(testTokensPerMinute/4, nil)
 	}
 	answerer, err := going.NewAnswerer(cfg)
 	if err != nil {
@@ -354,7 +363,7 @@ func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 	tokenless := model
 	tokenless.Endpoint.Token = nil
 	for name, cfg := range map[string]going.AnswererConfig{
-		"no model":      {TokensPerMinute: testTokensPerMinute},
+		"no model":      {Pace: testPace(testTokensPerMinute/4, nil)},
 		"no credential": {Model: tokenless},
 	} {
 		if _, err := going.NewAnswerer(cfg); err == nil {
@@ -3462,17 +3471,17 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			{"status": "done", "count": 2},
 		}}}, nil
 	}}
-	// A quota of 1 token a minute on a clock that stands still: a call estimated past the share is
-	// made at once while the share is unspent, and the next waits a minute, which a window of 20 s
-	// cannot hold.
+	// A share larger than the least prompt lets one call through. The first run spends
+	// the rest explicitly below, so the next waits past its 20 s window.
 	frozen := time.Now()
-	paced := going.AnswererConfig{TokensPerMinute: 1, Now: func() time.Time { return frozen }}
+	share := 10 * modelpace.Charge(going.LeastCallChars(), 0)
 	spendShare := func(t *testing.T, r *windowRun) {
 		prior := &answerStream{}
 		if err := r.answerer.Run(t.Context(), testReads().request(words, prior), prior.emit); err != nil {
 			t.Fatalf("prior Run: %v", err)
 		}
 		prior.ended(t)
+		r.pace.Owe(2 * share)
 	}
 	for _, c := range []struct {
 		name    string
@@ -3490,14 +3499,14 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		{
 			name:    "the pacer cannot fit the call into the time left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  paced,
+			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
 			ready:   spendShare,
 			want:    contracts.GoingErrorServerBusy,
 		},
 		{
 			name:    "control: the pacer has share left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  paced,
+			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
 			calls:   1,
 		},
 		{
@@ -3617,6 +3626,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			stream := &answerStream{}
 			r := &windowRun{
 				model:    model,
+				pace:     c.config.Pace,
 				answerer: testAnswerer(t, model, c.config),
 				request:  testReads().request(cmp.Or(c.words, words), stream),
 				window:   newEndableDeadline(t, time.Now().Add(20*time.Second)),
@@ -3649,6 +3659,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 // windowRun is one run of TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn, which its row readies.
 type windowRun struct {
 	model    *goingtest.Model
+	pace     *modelpace.Caller
 	answerer *going.Answerer
 	request  going.Request
 	window   *endableDeadline
@@ -3929,7 +3940,7 @@ func TestARunsEstimateCountsTheToolsItSends(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			model := goingtest.NewModel(t, answer("An answer."))
-			answerer := testAnswerer(t, model, going.AnswererConfig{TokensPerMinute: 4 * c.share, Now: func() time.Time { return ahead }})
+			answerer := testAnswerer(t, model, going.AnswererConfig{Pace: testPace(c.share, func() time.Time { return ahead })})
 			for range 2 {
 				stream := &answerStream{}
 				if err := answerer.Run(t.Context(), testReads().request(words, stream), stream.emit); err != nil {
@@ -3973,7 +3984,7 @@ func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 			reply := answer("An answer.")
 			reply.Usage = json.RawMessage(c.usage)
 			model := goingtest.NewModel(t, reply)
-			answerer := testAnswerer(t, model, going.AnswererConfig{TokensPerMinute: 400_000, Now: func() time.Time { return frozen }})
+			answerer := testAnswerer(t, model, going.AnswererConfig{Pace: testPace(100_000, func() time.Time { return frozen })})
 			first := &answerStream{}
 			if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", first), first.emit); err != nil {
 				t.Fatalf("Run: %v", err)
@@ -4193,5 +4204,88 @@ func TestRunHandsBackTheStreamWritersFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The mandatory rules and search argument schema set the actual lower bound. A shortest real
+// run is still larger, and a quota of just that least serves no call.
+func TestNoCallFitsAQuotaOfTheLeastACallIsCharged(t *testing.T) {
+	run := func(quota int) (*goingtest.Model, *answerStream) {
+		t.Helper()
+		model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
+		a := testAnswerer(t, model, going.AnswererConfig{Pace: testPace(quota, nil)})
+		stream := &answerStream{}
+		if err := a.Run(t.Context(), (&reads{}).request("port", stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return model, stream
+	}
+	served, stream := run(testTokensPerMinute)
+	stream.ended(t)
+	if served.Calls() != 1 {
+		t.Fatalf("the shortest run made %d calls, want one", served.Calls())
+	}
+	request := served.Requests()[0]
+	var messages []agentloop.Message
+	for _, message := range request.Messages {
+		messages = append(messages, agentloop.Message{Role: agentloop.Role(message.Role), Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: message.Content}}})
+	}
+	var tools []agentloop.Tool
+	for _, tool := range request.Tools {
+		schema, err := json.Marshal(tool.Parameters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools = append(tools, agentloop.Tool{Name: tool.Name, Description: tool.Description, Schema: schema})
+	}
+	shortest := modelpace.Charge(going.PromptChars("", messages, tools), 0)
+	least := modelpace.Charge(going.LeastCallChars(), 0)
+	if shortest <= least {
+		t.Fatalf("the shortest call costs %d, want more than its mandatory %d", shortest, least)
+	}
+	if refused, stream := run(least); refused.Calls() != 0 || stream.code(t) != contracts.GoingErrorServerBusy {
+		t.Errorf("a quota of the least charge: %d calls, code %s, want none and SERVER_BUSY", refused.Calls(), stream.code(t))
+	}
+	if served, stream := run(shortest); served.Calls() != 1 {
+		t.Errorf("a quota of the shortest real call: %d calls, want one", served.Calls())
+	} else {
+		stream.ended(t)
+	}
+}
+
+// An agentloop resend is another HTTP attempt, so it must reserve another prompt before
+// reading its credential. Another server caller can spend only what both attempts left.
+func TestEachHTTPAttemptOfTheAnswererChargesTheSharedQuota(t *testing.T) {
+	t.Parallel()
+	const quota = testTokensPerMinute
+	ahead := time.Now().Add(time.Hour)
+	pacer := modelpace.New(modelpace.Config{Now: func() time.Time { return ahead }})
+	key := modelpace.Deployment{Name: "chat"}
+	answerPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota, StatesQuota: true})
+	groupPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota})
+	model := goingtest.NewModel(t, goingtest.Reply{Status: http.StatusUnauthorized}, answer("An answer after the credential was read again."))
+	estimate := 0
+	a := testAnswerer(t, model, going.AnswererConfig{
+		Pace: answerPace,
+		Loop: func(ctx context.Context, call agentloop.Request) (agentloop.Result, error) {
+			estimate = modelpace.Charge(going.PromptChars(call.System, call.Input, call.Tools), 0)
+			return agentloop.Run(ctx, call)
+		},
+	})
+	stream := &answerStream{}
+	if err := a.Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
+		t.Fatal(err)
+	}
+	stream.ended(t)
+	if model.Calls() != 2 || estimate <= 0 || 2*estimate >= quota {
+		t.Fatalf("%d calls, prompt estimate %d, quota %d: want two attempts that fit together", model.Calls(), estimate, quota)
+	}
+	short, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := groupPace.Wait(short, quota-2*estimate); err != nil {
+		t.Fatalf("the attempts charged more than two estimates: %v", err)
+	}
+	if err := groupPace.Wait(short, 1); !errors.Is(err, modelpace.ErrPastDeadline) {
+		t.Errorf("another caller spent past both attempts' remainder: %v, want the shared quota's refusal", err)
 	}
 }

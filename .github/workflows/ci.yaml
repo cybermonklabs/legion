@@ -150,7 +150,6 @@ jobs:
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_claim_model')) && steps.filter.outputs.envoy_go_claim_model || 'false' }}
       envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_docs')) && steps.filter.outputs.envoy_go_race_docs || 'false' }}
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.filter.outputs.dispatch_memory || 'false' }}
-      # why: .github/ci-notes/ci.md#the-memory-group-test
       dispatch_memory_group: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_memory_group }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.filter.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
@@ -818,7 +817,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: dispatch-memory
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -832,7 +830,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: dispatch-memory-group
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 

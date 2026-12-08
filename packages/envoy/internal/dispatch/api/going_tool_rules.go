@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -252,6 +253,25 @@ var goingToolRules = map[string]goingToolRule{
 		return goingIfBroken(!(call.names("issue") && call.names("artifact")), rule)
 	},
 	"dispatch_dismiss_inbox": goingDismissInboxProblem,
+	"dispatch_define_words": func(call goingRuleCall, rule string) string {
+		if call.names("ask_id") == call.names("document") {
+			return "Name exactly one of ask_id and document."
+		}
+		raw, _ := call["words"].([]any)
+		count := 0
+		for _, word := range raw {
+			text, _ := word.(string)
+			text = strings.TrimSpace(text)
+			if text == "" {
+				continue
+			}
+			count++
+			if count > defineSelectionsMax || (len(text) > defineSelectionMax && utf8.RuneCountInString(text) > defineSelectionMax) {
+				return rule
+			}
+		}
+		return goingIfBroken(count > 0, rule)
+	},
 	"dispatch_reply_comment_delivery": func(call goingRuleCall, _ string) string {
 		switch {
 		case call.has("body") == call.has("error"):

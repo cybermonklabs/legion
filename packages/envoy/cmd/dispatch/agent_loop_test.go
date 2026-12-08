@@ -938,11 +938,14 @@ func requireOneModelCallsBounds(t *testing.T) {
 		}
 	})
 	t.Run("the agent and the API each pace to their share of the quota", func(t *testing.T) {
+		t.Run("the answerer and a same-key model group compete for the server share", func(t *testing.T) {
+			requireChatDeploymentQuotaSplit(t, 240_000)
+		})
 		// Each form names a quota. Each form's credential file does not exist - the Azure
 		// sign-in's token file, the endpoint's bearer file - so each model call fails as it reads
 		// the file, before any request leaves the test (embed.EntraTokenSource.exchange,
 		// going.FileTokenSource), and each pacer's budget is logged all the same.
-		const quota = 100_000
+		const quota = 240_000
 		for _, form := range []struct {
 			name, words string
 			env         map[string]string

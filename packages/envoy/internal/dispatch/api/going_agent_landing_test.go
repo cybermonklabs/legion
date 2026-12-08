@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -258,6 +259,66 @@ func TestASecondTryOfALandedCallAnswersItsLanding(t *testing.T) {
 	}
 	if done := rig.count(t, `select count(*) from going_plan_rows where run_id = $1::uuid and state = 'done'`, run); done != 1 {
 		t.Fatalf("after the second try %d rows of the plan are done, want its one row", done)
+	}
+}
+
+// TestRewriteAndDefinePlanCallsReplayTheirCommittedResponses holds the initial acceptance or
+// private create fixed even after the asynchronous work changes what a fresh GET answers.
+// The handlers must snapshot these responses before their transaction commits.
+func TestRewriteAndDefinePlanCallsReplayTheirCommittedResponses(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"dispatch_rewrite_ask", "dispatch_define_words"} {
+		t.Run(tool, func(t *testing.T) {
+			rw := newRewriteRig(t, []string{"btw"})
+			rig := goingPlanOverRewrite(t, rw)
+			ask := rw.ask(rewriteQuestion)
+			arguments := map[string]any{"ask": ask}
+			status := http.StatusAccepted
+			if tool == "dispatch_define_words" {
+				arguments = map[string]any{"ask_id": ask, "words": []any{"node"}}
+				status = http.StatusCreated
+			}
+			run, token := rig.working(t, "alice", "Request "+tool)
+			rig.approve(t, run, tool, arguments)
+			request := goingRouteCall(run, token, 1, 1, tool, arguments)
+			first, err := rig.call(request)
+			if err != nil || first.Status != status {
+				t.Fatalf("the approved request: %d %s (%v)", first.Status, first.Body, err)
+			}
+			if tool == "dispatch_rewrite_ask" {
+				var accepted askRewriteAnswer
+				if err := json.Unmarshal(first.Body, &accepted); err != nil || !accepted.Started || accepted.Rewrite.State != model.RewriteRewriting {
+					t.Fatalf("the initial Rewrite was not an acceptance: %s (%v)", first.Body, err)
+				}
+				// A second approved request while this run waits accepts the existing run.
+				otherRun, otherToken := rig.working(t, "alice", "Request the same Rewrite again")
+				rig.approve(t, otherRun, tool, arguments)
+				again, err := rig.call(goingRouteCall(otherRun, otherToken, 1, 1, tool, arguments))
+				var running askRewriteAnswer
+				if err != nil || again.Status != http.StatusAccepted || json.Unmarshal(again.Body, &running) != nil ||
+					running.Started || running.Rewrite.State != model.RewriteRewriting || running.AskID != ask {
+					t.Fatalf("a request while rewriting started another run or lost its state: %d %s (%v)", again.Status, again.Body, err)
+				}
+				if rig.count(t, `select count(*) from going_landings where run_id = $1::uuid and phase = 'do'`, otherRun) != 0 {
+					t.Fatal("a request for an already-running rewrite committed a landing")
+				}
+				rw.answerSideQuestion(rw.sideQuestionOf(ask), agentAnswer)
+				rw.waitRewrite(ask, model.RewriteRewritten)
+			} else {
+				var created definitionRead
+				if err := json.Unmarshal(first.Body, &created); err != nil || created.Person != "alice" || created.Agent.State != definitionAgentWaiting {
+					t.Fatalf("the initial Define lost its private create: %s (%v)", first.Body, err)
+				}
+				goingAnswerDefinitionSideQuestion(t, rw, created.ID, agentAnswer)
+			}
+			replayed, err := rig.call(request)
+			if err != nil || !replayed.Replayed || replayed.Status != status || !goingJSONEqual(first.Body, replayed.Body) {
+				t.Fatalf("the committed response changed on replay: first %d %s, replay %d %s (%v)", first.Status, first.Body, replayed.Status, replayed.Body, err)
+			}
+			if got := rig.count(t, `select count(*) from going_landings where run_id = $1::uuid and phase = 'do'`, run); got != 1 {
+				t.Fatalf("one approved request made %d landings", got)
+			}
+		})
 	}
 }
 

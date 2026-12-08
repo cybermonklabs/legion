@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
 // noPlanSaid starts a reply in prose that the guard flagged and could not hold back, in its saved
@@ -343,7 +344,7 @@ func (w *worker) checkCall(system string, schema json.RawMessage, flagged, passe
 		NoCache:     true,
 		OnWait:      w.waiting,
 	}
-	estimate := going.PromptChars(request.System, request.Input, nil)/charsPerToken + checkOutputTokens + checkReasoningTokens
+	estimate := going.PromptChars(request.System, request.Input, nil)/modelpace.CharsPerToken + checkOutputTokens + checkReasoningTokens
 	call := &modelCall{asked: time.Now()}
 	request.Model = w.agent.pacer.Paced(request.Model, func() int { return estimate }, func(charge going.Charge) {
 		call.charge(charge.Tokens, charge.Drawn, charge.Held)

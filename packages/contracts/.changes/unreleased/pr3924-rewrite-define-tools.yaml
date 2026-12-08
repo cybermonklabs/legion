@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Route-bound tools cover Rewrite, Define, one private definition, the caller's private
+  definitions and a reader's recorded words. `dispatch_rewrite_ask` and `dispatch_define_words`
+  belong to `personToolSpecs`, for approved command-bar plans rather than command-line writes.
+  Define preserves the ask-or-document selection, numeric version, trimmed selection bounds
+  and string-array input. The three GET tools retain private ownership and reader restrictions.

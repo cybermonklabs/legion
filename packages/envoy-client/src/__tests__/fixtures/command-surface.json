@@ -1,5 +1,5 @@
 {
-  "commands": 170,
+  "commands": 173,
   "refusals": 38,
   "runs": [
     {
@@ -2551,6 +2551,27 @@
       ]
     },
     {
+      "tool": "dispatch_list_my_definitions",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/me/definitions",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/me/definitions\"}"
+      ]
+    },
+    {
       "tool": "dispatch_list_near_copy_checks",
       "call": "valid",
       "args": {
@@ -2640,6 +2661,29 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/projects/{key}/spec-sources\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_list_reader_words",
+      "call": "valid",
+      "args": {
+        "reader": "alice"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/words?reader=alice",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/words\"}"
       ]
     },
     {
@@ -3820,6 +3864,29 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/dashboard/builds\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_definition",
+      "call": "valid",
+      "args": {
+        "definition": "<id>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/definitions/0190c7d2-1111-7222-8333-444444444444",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/definitions/{id}\"}"
       ]
     },
     {
