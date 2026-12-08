@@ -1192,11 +1192,9 @@ const (
 // from the metadata group, and the other start's read of the stream after it takes the first
 // answer of any member: while the new stream's group has no leader, the group's preferred member
 // answers, and answers "stream not found" until it has created its own copy (nats-server v2.15.1
-// server/jetstream_api.go, jsStreamInfoRequest). So that read is taken again
-// every bucketAppliedInterval while a member answers so, until one answers with the stream or the
-// start's hang guard passes (awaitApplied); no bound of its own ends it. A second listener started
-// 25 ms after the first exited at that answer, `connect to NATS and reconcile the
-// ENVOY_NOTIFICATIONS stream: nats: stream not found`
+// server/jetstream_api.go, jsStreamInfoRequest). So that read is taken again every
+// bucketAppliedInterval while a member answers so, until one answers anything else, ctx ends or
+// the start's hang guard passes (awaitApplied); no bound of its own ends it
 // (TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated). Two that both find no id write
 // the same one, derived from what both read. A third race is settled here: a server that
 // leaves one of two starts' stream reads or creates unanswered, which each request below is sent
@@ -1221,10 +1219,10 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
+	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	readStream := func() (*nats.StreamInfo, error) {
-		return readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
-	}
+	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
@@ -1234,9 +1232,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// id, drawn once above. A server that applied the lost create reads the second send as an
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
-		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse, which
-		// this branch reads as such and follows with a read of that start's stream, taken again
-		// while the member answering has not applied that create yet (below).
+		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
 		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
@@ -1253,12 +1249,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		// The refusal came from the metadata group, and while the other start's stream's group has
-		// no leader, the read is answered by that group's preferred member, which answers "stream
-		// not found" until it has created its copy: that answer is read again for as long as ctx
-		// lasts (awaitApplied). Any other answer goes on as the first read's does.
-		info, err = awaitApplied(ctx, "the stream", streamNotFound, logger,
-			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), readStream)
+		info, err = awaitApplied(ctx, logger, "the stream",
+			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
 		return nil, namedRequest(read, err)
