@@ -595,7 +595,8 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // which AppendAudit, whose rows take the clock's time, cannot date (insertAuditAt in the shared
 // test-only store/auditpartitiontest/partition.go, which the store's partition tests call), the
 // rows a restore copies from another history with that history's transaction ids
-// (auditexport/export_test.go's copyRows), the
+// (auditexport/export_test.go's copyRows, and store/audit_export_test.go's copyAuditRows, whose
+// transaction ids cross decimal widths for the xid phase's order), the
 // rows the projection source reads of shapes no writer produces, a root string detail, JSON null
 // facts and deep and huge values (store/audit_projection_test.go), the 32-MiB scalar the resumed
 // native-FETCH cancellation proof needs to prove cleanup before the Store closes
@@ -610,6 +611,7 @@ var auditTestFixtures = []string{
 	"store/audit_append_only_test.go",
 	"store/audit_backfill_partition_test.go",
 	"store/audit_backfill_test.go",
+	"store/audit_export_test.go",
 	"store/audit_facts_test.go",
 	"store/audit_projection_resources_test.go",
 	"store/audit_projection_test.go",
