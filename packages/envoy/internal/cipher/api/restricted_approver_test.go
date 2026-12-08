@@ -66,7 +66,11 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	judgedGrant := func(t *testing.T, box string) string {
 		t.Helper()
 		held := ts.askPrivate(t, box, "SHARED_KEY")
-		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+		_, digest, err := ts.machine.RecordScope(t.Context(), *held.RecordID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"}, digest)
 		if err != nil || judged.GrantID == "" {
 			t.Fatalf("the judge's approval of SHARED_KEY on %s while PRIV is public = %+v, %v; want a grant", box, judged, err)
 		}

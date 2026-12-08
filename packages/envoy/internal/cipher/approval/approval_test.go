@@ -381,7 +381,7 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 		at := func(expires time.Time) url.Values {
 			form := decision(formA, "approve")
 			form.Set("expires", strconv.FormatInt(expires.Unix(), 10))
-			form.Set("token", approval.PageToken(secret, expires.Unix(), form["printed"]))
+			form.Set("token", approval.PageToken(secret, expires.Unix(), form["printed"], form["scope_digest"]))
 			return form
 		}
 		if res := b.FromPage(t, "/approve", at(time.Now().Add(-time.Second))); res.Status != http.StatusForbidden {
