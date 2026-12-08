@@ -781,8 +781,10 @@ func answeredRequests(t testing.TB) bus.ConnectOption {
 // connection (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's
 // own clock, which the client keeps, so a start whose server never answers ends at the give-up with
 // the guard's error naming the request that drew no answer, and every other timer of the client
-// runs as the row set it. The span is read once, as the client connects, so a step armed later can
-// run past the give-up by that much, where the test binary's -timeout still ends it.
+// runs as the row set it. The span is read once, as the client connects, so a step armed later on
+// a clock that runs by itself can run past the give-up by that much, where the test binary's
+// -timeout still ends it; on a clock held to the give-up (heldToTheGiveUp, heldClient's), the
+// give-up's move ends it there.
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
 	return bus.WithStartHangGuard(untilGiveUp(t))
 }

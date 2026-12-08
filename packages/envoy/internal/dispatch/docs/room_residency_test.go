@@ -648,11 +648,8 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change. The read walks the replica
-// the room's update observer keeps (readLive), which every later read walks too, so a tree that held the
-// replica's own mark attributes or attribute values would carry its reader's edit into the next
-// read: a link reading back with the target the reader wrote, an answered ask with the choice it
-// wrote.
+// Reads of a resident room own their attribute values and mark slices. In particular,
+// converting []any to []string would hide a missing copy of an already typed list.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -663,10 +660,10 @@ Which transport should we expose?
 * REST: Matches the existing platform
 :::
 
-see [link](https://a.example/) here
+See [link](https://example.com/) for details.
 `)
 	ctx := context.Background()
-	// The ask is answered as settlement answers it.
+	// Start the replica with a real room update. Wire updates decode arrays as []any.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		ask := doc.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -676,42 +673,64 @@ see [link](https://a.example/) here
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The answer's update made the room's replica, which the reads walk.
-	before, err := service.Text(ctx, artifactID)
+	_, listed := listedReplica(t, service, artifactID)
+	replica := listed.Value()
+	if replica == nil {
+		t.Fatal("resident replica was collected")
+	}
+	doc := heldReplica(t, replica)
+	children := doc.GetXmlFragment(fragmentName).Children()
+	ask := children[0].(*crdt.YXmlElement)
+	paragraph := children[1].(*crdt.YXmlElement)
+	doc.Transact(func(txn *crdt.Transaction) {
+		ask.SetAttributeValue(txn, "selected", []string{"REST"})
+		paragraph.SetAttributeValue(txn, "futureList", []any{"carried before"})
+	})
+	_, heldAsStringSlice := ask.GetAttributeValues()["selected"].([]string)
+	replica.mu.Unlock()
+	if !heldAsStringSlice {
+		t.Fatal("replica did not retain selected as []string")
+	}
+
+	live := service.srv.GetDoc(artifactID)
+	tree, err := service.liveTree(artifactID, live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	selected, ok := pmdoc.AskOf(tree.Children[0]).Selected()
+	if !ok || !slices.Equal(selected, []string{"REST"}) {
+		t.Fatalf("first read selected = %v, want [REST]", selected)
+	}
+	selected[0] = "GraphQL"
+	link := tree.Children[1].Children[1]
+	if len(link.Marks) != 1 || link.Marks[0].Type != "link" {
+		t.Fatalf("first read's link marks = %v, want one link", link.Marks)
+	}
+	link.Marks[0].Attrs.Core = pmdoc.LinkAttrs{Href: pmdoc.Some("https://edited.example/")}
+	after, err := service.liveTree(artifactID, live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := 0
-	var edit func(*pmdoc.Node)
-	edit = func(node *pmdoc.Node) {
-		if selected, ok := node.Attrs["selected"].([]any); ok && len(selected) > 0 {
-			selected[0] = "GraphQL"
-			edited++
-		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				mark.Attrs["href"] = "https://mutated.example/"
-				edited++
-			}
-		}
-		for _, child := range node.Children {
-			edit(child)
-		}
+	got, _ := pmdoc.AskOf(after.Children[0]).Selected()
+	if !slices.Equal(got, []string{"REST"}) {
+		t.Errorf("later read selected = %v after editing the first read, want [REST]", got)
 	}
-	edit(tree)
-	if edited != 2 {
-		t.Fatalf("edited %d values of the read's tree, want the ask's choice and the link's target", edited)
+	if got := after.Children[1].Children[1].Marks[0].Attrs.Core.(pmdoc.LinkAttrs).Href.Value(); got != "https://example.com/" {
+		t.Errorf("later read link = %q after editing the first read, want the original", got)
 	}
-	after, err := service.Text(ctx, artifactID)
+
+	// The undeclared list is private to pmdoc. Change the replica's value in the other
+	// direction and check that the tree already returned does not see the change.
+	doc = heldReplica(t, replica)
+	paragraph = doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+	paragraph.GetAttributeValues()["futureList"].([]any)[0] = "carried after"
+	replica.mu.Unlock()
+	token, err := after.TokenJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after != before {
-		t.Fatalf("once a read's tree was edited the room reads\n%s\nwant\n%s", after, before)
+	if !strings.Contains(string(token), `"futureList":["carried before"]`) {
+		t.Errorf("earlier read lost the list it read before the replica changed: %s", token)
 	}
 }
 
