@@ -53,7 +53,10 @@ case $caller in
       [ -z "$object" ] || [ "$row" = "$object" ] || continue
       spec=$("$proof" mise-spec "$row")
       binary=${row%-aarch64}
-      file=$(mise x "$spec" -- sh -c 'command -v "$1"' tool "$binary")
+      # Installed-only, offline lookup handles native and linked layouts without resolving releases.
+      MISE_OFFLINE=1 mise where "$spec" > /dev/null
+      file=$(MISE_OFFLINE=1 mise which --tool "$spec" "$binary")
+      [ -f "$file" ] && [ -x "$file" ] || { echo "no installed executable for $row at $file" >&2; exit 1; }
       case $binary in
         golangci-lint) answer=$("$file" version) ;;
         shellcheck) answer=$("$file" --version | sed -n 's/^version: //p') ;;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare only filesystem bytes, inventories, directory presence and a successful own-URL
+# Prepare only filesystem bytes, inventories, directory/file identity and a successful own-URL
 # answer. jv and Conftest read the manifest natively; this script creates no manifest view.
 # Run as an independent process: a caller's conditional must not disable this errexit boundary.
 # Paths and bodies are base64-encoded before jq reads them: one standard-library python3 process
@@ -17,7 +17,8 @@ conftest parse --parser yaml "$manifest" > "$work/manifest.json" || fail "$manif
 jq -e 'type == "object" and (.tools | type == "array") and ((.no_second_source // []) | type == "array")' \
   "$work/manifest.json" > /dev/null || fail "$manifest: expected one native object with tools and no_second_source arrays"
 find .github -xtype f -print0 > "$work/scan.expected" || fail 'find failed listing .github'
-find .github -xtype f -print0 > "$work/scan.read" || fail 'find failed listing .github for reading'
+# Keep the original discovery independent of loaded records, with a separate load-stream file.
+cp -- "$work/scan.expected" "$work/scan.read" || fail '.github: copying original inventory to scan.read failed'
 
 # Declaring pointers stay beside required paths until reads have succeeded. Strip the same
 # Unicode blanks that the schema and policy refuse in names; do not rewrite an original path.
@@ -39,8 +40,9 @@ jq -j '.[] | .path, "\u0000", .declaration, "\u0000"' "$work/required.json" > "$
 # Every scan record comes first as find wrote it. No sort -u: a repeated scan filename remains a
 # duplicate record and is refused below. Then each required path the scan did not list follows.
 # A declaration only names the input that a failed read implicates.
-declare -A loaded=()
+declare -A loaded=() pin_seen=()
 : > "$work/encode.list" || fail "$work/encode.list: cannot create the encoder listing"
+: > "$work/pin-identity.records" || fail "$work/pin-identity.records: cannot create pin identity records"
 path=
 while IFS= read -r -d '' path; do
   printf '%s\0.github scan\0' "$path" || fail "$path: cannot write the encoder listing"
@@ -49,6 +51,14 @@ done < "$work/scan.read" >> "$work/encode.list"
 [[ -z $path ]] || fail "$path: .github read listing is not NUL-terminated"
 while IFS= read -r -d '' path; do
   IFS= read -r -d '' declaration || fail "$path: incomplete required filename pair"
+  # Report filesystem identity once per distinct consumed pin spelling. Required reads below
+  # still run even when -ef is false for a missing file; only Rego decides whether a pin is valid.
+  if [[ $declaration == "$manifest /no_second_source/"* && ! ${pin_seen["$path"]+present} ]]; then
+    if [[ "$path" -ef "$manifest" ]]; then same=true; else same=false; fi
+    printf '%s\0%s\0' "$path" "$same" >> "$work/pin-identity.records" ||
+      fail "$path ($declaration): cannot write pin identity records"
+    pin_seen["$path"]=1
+  fi
   if [[ ! ${loaded["$path"]+present} ]]; then
     printf '%s\0%s\0' "$path" "$declaration" || fail "$path ($declaration): cannot write the encoder listing"
     loaded["$path"]=1
@@ -125,6 +135,7 @@ if [[ -d .github/actions/install-model-tools ]]; then model=true; else model=fal
 # reducing file records to ci_file_bytes. Rego independently checks the facts it consumes.
 jq -n --rawfile records "$work/encoded.records" --rawfile expected "$work/scan.expected.base64" \
   --rawfile read_listing "$work/scan.read.base64" --rawfile own "$work/own.base64" \
+  --rawfile pin_identity "$work/pin-identity.records" \
   --slurpfile required "$work/required.json" --argjson model "$model" '
   def decoded($value; $source):
     if ($value | test("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")) | not
@@ -143,10 +154,11 @@ jq -n --rawfile records "$work/encoded.records" --rawfile expected "$work/scan.e
   if ($parts | length) % 2 != 0 then error("encoded.records: incomplete filename/body pair") else . end |
   [range(0; $parts|length; 2) as $i | {path:decoded($parts[$i]; "encoded.records filename"),body:$parts[$i+1]}] as $pairs |
   unique_names([$pairs[].path]; "encoded.records") as $loaded_paths |
+  fields($pin_identity; "pin identity records") as $pins |
   if ($expected_paths | sort) != ($scan_paths | sort) then error(".github: expected/read listing mismatch")
   elif any($scan_paths[]; startswith(".github/") | not) then error(".github: wrong-directory scan filename")
   elif (($expected_paths - $loaded_paths) | length) > 0 then error(".github: listed filename was not loaded")
   elif (($loaded_paths - $expected_paths - [$required[0][].path]) | length) > 0 then error("encoded.records: unexpected filename")
   elif (([$required[0][].path] - $loaded_paths) | length) > 0 then error("required filename was not loaded")
-  else {ci_tools_context:{ci_file_bytes:($pairs | map({key:.path,value:.body}) | from_entries),ci_scan_paths:$scan_paths,ci_scan_listing:$expected,ci_own_url:$own,ci_model_tools_present:$model}} end
+  else {ci_tools_context:{ci_file_bytes:($pairs | map({key:.path,value:.body}) | from_entries),ci_scan_paths:$scan_paths,ci_scan_listing:$expected,ci_own_url:$own,ci_model_tools_present:$model,ci_pin_is_manifest:([range(0; $pins|length; 2) as $i | {key:$pins[$i],value:($pins[$i+1]|fromjson)}] | from_entries)}} end
 ' > "$work/facts.json" || fail "$work/facts.json: jq input framing, filename identity or facts write failed"

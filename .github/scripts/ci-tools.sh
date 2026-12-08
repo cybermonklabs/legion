@@ -469,10 +469,10 @@ PY
 }
 
 # ci_tools__hold <row> <file> <source> <digest> <what that digest is of>: holds <file> to that
-# digest, saying nothing where it holds and refusing where it does not. It is the one digest
-# comparison this file makes: ci_tools__verify_as below answers a row's own `digest` with it and
-# ci_tools__primary_open answers a row's `primary_digest` with it, so no two checks of this
-# repository can disagree about what a match is or about what a mismatch says.
+# digest, saying nothing where it holds and refusing where it does not. ci_tools__verify_as
+# answers a row's own `digest` with it and ci_tools__primary_open its `primary_digest`.
+# ci_tools__place separately rechecks this run's staging copy, with a local-failure diagnostic
+# rather than a refusal of the source's bytes.
 # The fifth argument is the prose saying what the digest is of, which the refusal names. It is
 # empty where the digest is of the bytes themselves, which is every row's own `digest`, and the
 # sentence then carries no clause.
@@ -761,8 +761,9 @@ ci_tools_ghcr_token() {
     ci_tools__error "ci_tools_ghcr_token takes an optional per-attempt bound, and this call gave $#"
     return 1
   fi
-  local max_time=${1:-60} base path url token_file token answer status=0
-  ci_tools__ghcr base path || return 1
+  local max_time=${1:-60} base path registry url token_file token answer status=0
+  ci_tools__registry registry || return 1
+  ci_tools__ghcr "$registry" base path
   token_file=$(ci_tools__tempfile ghcr-token) || {
     printf 'this run could not make a temporary file for the pull token, which says nothing about any source\n'
     return "$ci_tools__write_error"
@@ -817,10 +818,15 @@ ci_tools_registry() {
 }
 
 ci_tools__ghcr() {
-  local __base=$1 __path=$2 registry
-  ci_tools__registry registry || return 1
+  local registry=$1 __base=$2 __path=$3
   printf -v "$__base" '%s' "${CI_TOOLS_GHCR_BASE:-https://ghcr.io}"
   printf -v "$__path" '%s' "${registry#*/}"
+}
+
+ci_tools__registry_url() {
+  local base path
+  ci_tools__ghcr "$1" base path
+  printf '%s/v2/%s\n' "$base" "$path"
 }
 
 # shellcheck disable=SC2120 # Sourced API: mirror-ci-tools.sh calls with no arguments; this guard rejects extras.
@@ -829,9 +835,9 @@ ci_tools_registry_url() {
     ci_tools__error "ci_tools_registry_url takes no argument, and this call gave $#"
     return 1
   fi
-  local base path
-  ci_tools__ghcr base path || return 1
-  printf '%s/v2/%s\n' "$base" "$path"
+  local registry
+  ci_tools__registry registry || return 1
+  ci_tools__registry_url "$registry"
 }
 
 ci_tools_blob_url() {
@@ -839,11 +845,12 @@ ci_tools_blob_url() {
     ci_tools__error "ci_tools_blob_url takes a row, and this call gave $#"
     return 1
   fi
-  local row=$1 digest registry_url
+  local row=$1 digest registry registry_url
   # The row first, so a call that names no row of the manifest is refused by its own name
   # rather than by the package it has no row in.
   ci_tools__read digest "$row" digest || return 1
-  registry_url=$(ci_tools_registry_url) || return 1
+  ci_tools__read registry "$row" registry || return 1
+  registry_url=$(ci_tools__registry_url "$registry") || return 1
   printf '%s/blobs/sha256:%s\n' "$registry_url" "$digest"
 }
 

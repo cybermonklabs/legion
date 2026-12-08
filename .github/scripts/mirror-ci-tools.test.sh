@@ -123,9 +123,25 @@ curl_arguments="$work/curl-arguments"
 oras_arguments="$work/oras-arguments"
 path_oras_ran="$work/path-oras-ran"
 forwarding_curl="$work/forwarding-curl"
+write_fault="$work/write-fault"
 cat > "$work/bin/curl" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" >> "$curl_arguments"
+fail_write=false
+if [ -e "$write_fault" ]; then
+  for argument in "\$@"; do
+    case \$argument in
+      */github/example/whole/releases/download/*) fail_write=true ;;
+    esac
+  done
+fi
+if [ "\$fail_write" = true ]; then
+  output_next=false
+  for argument in "\$@"; do
+    if [ "\$output_next" = true ]; then ln -s /dev/full "\$argument"; break; fi
+    [ "\$argument" != -o ] || output_next=true
+  done
+fi
 forward=()
 if [ -e "$forwarding_curl" ]; then
   for argument in "\$@"; do
@@ -136,6 +152,12 @@ if [ -e "$forwarding_curl" ]; then
         ;;
     esac
   done
+fi
+if [ "\$fail_write" = true ]; then
+  status=0
+  "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"} || status=\$?
+  printf '%s\n' "\$status" > "$write_fault"
+  exit "\$status"
 fi
 exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"}
 SH
@@ -622,15 +644,17 @@ PY
 # or an ORAS of the run was handed, in the run's output, in anything the origin stored or logged,
 # or in the run's HOME.
 no_canary() {
-  local value
-  for value in "$CANARY_SECRET" "$CANARY_PULL" "$CANARY_PUSH" "$BASIC"; do
-    if grep -rqF -- "$value" "$curl_arguments" "$oras_arguments" "$state" "$home" ||
-      grep -qF -- "$value" <<<"$out"; then
-      echo false
-      return 0
-    fi
-  done
-  echo true
+  local scan_status=0
+  grep -rF -e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "$BASIC" \
+    -- "$curl_arguments" "$oras_arguments" "$state" "$home" > /dev/null || scan_status=$?
+  if [ "$scan_status" -ne 1 ]; then
+    echo false
+    return 0
+  fi
+  scan_status=0
+  grep -F -e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "$BASIC" \
+    <<<"$out" > /dev/null || scan_status=$?
+  [ "$scan_status" -eq 1 ] && echo true || echo false
 }
 
 no_oras_from_path() { [ -s "$path_oras_ran" ] && echo false || echo true; }
@@ -800,6 +824,33 @@ check "counts it" "$(contains "$out" '^0 ghcr-mirror row(s) held, 0 filled, 1 co
 check "pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a real curl cannot write the asset on this runner"
+fixture asset-write-failure whole
+: > "$write_fault"
+run_mirror
+real_write_status=$(< "$write_fault")
+printf 'real asset curl exit=%s\n' "$real_write_status"
+rm -- "$write_fault"
+check "local write failure refuses" "$(is "$status" 1)"
+check "the real curl reports its write failure" "$(is "$real_write_status" 23)"
+check "the source really answered" "$(contains "$(requests 'GET asset')" "GET asset /$WHOLE_ASSET none")"
+check "the refusal identifies this run's file" "$(contains "$out" 'this run could not write .*whole.asset (curl exit 23)')"
+check "local write failure is not called cold or unanswered" "$(is "$(contains "$out" 'cold whole\|did not answer')" false)"
+check "local write failure pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
+check "local write failure prepares no ORAS" "$(is "$(oras_calls)" 0)"
+check "local write failure leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: canary scans require readable evidence and still detect actual canaries"
+check "clean captured evidence passes the canary scan" "$(no_canary)"
+mv -- "$curl_arguments" "$curl_arguments.saved"
+check "an actual missing scan input refuses" "$(is "$(no_canary 2> "$work/scan-error")" false)"
+check "a scan read error was observed" "$(is "$([ -s "$work/scan-error" ] && echo yes || echo no)" yes)"
+mv -- "$curl_arguments.saved" "$curl_arguments"
+printf '%s\n' "$CANARY_SECRET" > "$home/leaked"
+check "an actual stored canary refuses" "$(is "$(no_canary)" false)"
+rm -- "$home/leaked"
+check "clean evidence passes after removing the canary" "$(no_canary)"
 
 echo "case: a run whose rows are all held or cold, with ORAS's primary and copy both down"
 # The cold bootstrap: the release host serves nothing, ORAS's own copy is not in the package yet,
@@ -1016,5 +1067,22 @@ check "stops at that row, after the row before it was read" \
   "$(contains "$out" "^held whole sha256:$WHOLE ($WHOLE_TAG)\$")"
 check "says of no row that it needs no copy" "$(is "$(contains "$out" 'needs no copy')" false)"
 check "and prints no summary line" "$(is "$(contains "$out" 'row(s) held')" false)"
+
+echo "case: an unsupported primary cannot become a pushed row"
+fixture primary-source-unknown whole oras
+python3 - "$root/.github/ci-tools.yaml" <<'PY'
+import sys, yaml
+path = sys.argv[1]
+doc = yaml.safe_load(open(path))
+doc["tools"][0]["primary_source"] = "s3"
+with open(path, "w") as handle:
+    yaml.safe_dump(doc, handle)
+PY
+run_mirror
+check "an unsupported primary refuses" "$(is "$status" 1)"
+check "the primary source refusal names its side and word" "$(contains "$out" "whole: the manifest's primary_source is 's3'")"
+check "the unsupported primary pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
+check "the unsupported primary prepares no ORAS" "$(is "$(oras_calls)" 0)"
+check "the unsupported primary prints no filled row or summary" "$(is "$(contains "$out" 'filled whole\|row(s) held')" false)"
 
 summary "mirror-ci-tools.sh"

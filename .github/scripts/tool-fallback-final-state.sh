@@ -25,39 +25,45 @@ wrong=""
 "$proof" version-answers jj "$(jj --version)" || wrong="$wrong jj"
 ci_tools_verify jj "$HOME/.local/bin/jj" "the tool this job leaves on the runner" || wrong="$wrong jj"
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
-# The six tools mise installed run through their row-derived explicit specs,
-# as .github/scripts/tool-fallback-installed-versions.sh runs them, and for its reason.
-golangci_lint=$("$proof" mise-spec golangci-lint)
-"$proof" version-answers golangci-lint "$(mise x "$golangci_lint" -- golangci-lint version)" ||
+# Standard offline, installed-only lookup handles native and mise-linked layouts.
+# Unlike mise exec, where refuses an unprepared spec without installing it.
+installed_path() {
+  local spec
+  spec=$("$proof" mise-spec "$1") || return 1
+  MISE_OFFLINE=1 mise where "$spec" > /dev/null || return 1
+  MISE_OFFLINE=1 mise which --tool "$spec" "$1"
+}
+golangci_lint=$(installed_path golangci-lint)
+"$proof" version-answers golangci-lint "$("$golangci_lint" version)" ||
   wrong="$wrong golangci-lint"
-shellcheck=$("$proof" mise-spec shellcheck)
-"$proof" version-answers shellcheck "$(mise x "$shellcheck" -- shellcheck --version | sed -n 's/^version: //p')" ||
+shellcheck=$(installed_path shellcheck)
+"$proof" version-answers shellcheck "$("$shellcheck" --version | sed -n 's/^version: //p')" ||
   wrong="$wrong shellcheck"
-actionlint=$("$proof" mise-spec actionlint)
-"$proof" version-answers actionlint "$(mise x "$actionlint" -- actionlint -version | sed -n 1p)" ||
+actionlint=$(installed_path actionlint)
+"$proof" version-answers actionlint "$("$actionlint" -version | sed -n 1p)" ||
   wrong="$wrong actionlint"
-conftest=$("$proof" mise-spec conftest)
-"$proof" version-answers conftest "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" ||
+conftest=$(installed_path conftest)
+"$proof" version-answers conftest "$("$conftest" --version | sed -n 's/^Conftest: //p')" ||
   wrong="$wrong conftest"
-oras=$("$proof" mise-spec oras)
-"$proof" version-answers oras "$(mise x "$oras" -- oras version | sed -n 's/^Version: *//p')" ||
+oras=$(installed_path oras)
+"$proof" version-answers oras "$("$oras" version | sed -n 's/^Version: *//p')" ||
   wrong="$wrong oras"
 # jv prints no release version, so it is read by what it does, as
 # .github/scripts/tool-fallback-installed-versions.sh reads it: it passes an instance a schema
 # allows and refuses one that schema does not.
-jv=$("$proof" mise-spec jv)
+jv=$(installed_path jv)
 smoke=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jv-smoke.XXXXXX")
 printf '{"required":["name"]}\n' > "$smoke/schema.json"
 printf '{"name":"jv"}\n' > "$smoke/allowed.json"
 printf '{}\n' > "$smoke/refused.json"
-if ! mise x "$jv" -- jv "$smoke/schema.json" "$smoke/allowed.json" ||
-  mise x "$jv" -- jv "$smoke/schema.json" "$smoke/refused.json"; then
-  echo "::error::jv, run through mise with its row's spec, did not both pass an instance its schema allows and refuse one it does not; jv's own lines above say what it answered" >&2
+if ! "$jv" "$smoke/schema.json" "$smoke/allowed.json" ||
+  "$jv" "$smoke/schema.json" "$smoke/refused.json"; then
+  echo "::error::jv, found through mise's installed lookup, did not both pass an instance its schema allows and refuse one it does not; jv's own lines above say what it answered" >&2
   wrong="$wrong jv"
 fi
 rm -rf -- "$smoke"
 for taken in "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"; do
-  if [ -e "$taken" ]; then
+  if [ -e "$taken" ] || [ -L "$taken" ]; then
     echo "::error::$taken is still here, and no case of this job may leave one: the bun-primary case's refusal takes the binary it refused away, and the bun-second-source case's refusal writes none in its place, so a bun here is a refused binary on the PATH of every later step" >&2
     wrong="$wrong $taken"
   else

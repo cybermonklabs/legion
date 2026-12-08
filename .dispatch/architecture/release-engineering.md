@@ -40,8 +40,12 @@ The pin policy compares twelve manifest rows with native combined TOML input fro
 `mise run check:ci-tools` runs the manifest policy's self-tests and `.github/scripts/check-ci-tools.sh`.
 `jv` validates the native manifest against `.github/ci-tools.schema.json`.
 Conftest combines that manifest with the native worker Dockerfile and evaluates `rules/conftest/ci-tools` with `rules/conftest/quint-pairing`.
-The separate checked `ci-tools-inputs.sh` process supplies original base64 file bytes, independent NUL-framed scan inventories, successful repository-identity output and model-installer directory presence.
+The separate checked `ci-tools-inputs.sh` process supplies original base64 file bytes, an original NUL-framed scan inventory and separate byte-copied load stream, successful repository-identity output and model-installer directory presence.
+The checked discovery runs once; completeness compares that original snapshot, the load stream and encoded records in both directions before reducing them to a file map.
 Bash lists the files it reads in source order, and one standard-library `python3` process encodes their bytes; a failed open, read, write or close stops the check and names the original path.
+For each distinct consumed `pinned_in` spelling, after Unicode whitespace trimming, Bash's standard `-ef` test records whether it is the manifest's file.
+The mandatory `ci_pin_is_manifest` object has exactly those paths as keys and boolean values, including an empty object when no pins are declared.
+Rego refuses self-pins by file identity, including symlink, hardlink and parent-component aliases; independent pin paths retain their spelling and required reads.
 Rego checks relationships, external pins, source declarations, scan reach and required input identities.
 Required read/process failures, malformed reports, wrong namespaces and zero evaluated rules refuse the check.
 Conftest's status must agree with its report: failures under status 0, or status 1 without failures, is an evaluation failure, not a policy denial.
@@ -69,7 +73,8 @@ A different filesystem for RUNNER_TEMP cannot make publication non-atomic.
 Callers retain responsibility for removing previously refused executables.
 Registry pulls use the qualified curl path: token requests do not redirect, only the initial registry request receives the bearer, and store redirects require HTTPS without that bearer.
 For local fetch evidence, set `CI_TOOLS_TEST_EVIDENCE_DIR` to an empty directory when running `bash .github/scripts/ci-tools.test.sh`.
-The harness retains sanitized request paths and destination types, sizes and digests after each invocation, without fixture credentials or TLS keys.
+The harness retains sanitized request paths and destination types, sizes and digests after each fixture fetch call, without fixture credentials or TLS keys.
+Its separate real-manifest read-only helper calls retain no evidence.
 
 ## Copying and registry proofs
 

@@ -123,9 +123,9 @@
 # row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
 # none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
 # at all — so a row of one source is refused whichever way it is written.
-# So a decline is an entry of its own key, invisible to .github/scripts/ci-tools.sh,
-# .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and `tool-fallback`, and
-# read by the gate alone.
+# A decline has its own key, outside the shared fetcher and copier.
+# The gate validates its declaration; ci-tools-proof.sh and tool-fallback inventory its real
+# single-source installations and checksum refusals without adding a second source.
 # The gate holds an entry to rules of its own: its `url` is written by some file under .github/,
 # its `digest` occurs in the file its `pinned_in` names, that file is neither this manifest nor a
 # test's fixture, an entry a Dockerfile pins names the ARG that holds its digest in `pinned_as`

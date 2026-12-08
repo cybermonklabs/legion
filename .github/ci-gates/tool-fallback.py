@@ -46,12 +46,8 @@ GATE = gate("tool_fallback", "tool-fallback", exact=[
     (".github/actions/install-docker-plugin/**",
      at("tool-fallback", "./.github/actions/install-docker-plugin")),
     (".github/actions/install-helm/**", at("tool-fallback", "./.github/actions/install-helm")),
-    (".github/actions/install-model-tools/**", at("tool-fallback", "./.github/actions/install-model-tools")),
-    ("rules/conftest/quint-pairing/**", "`.github/actions/install-model-tools/install.sh#ci_tools.pairing` checks the native manifest for the action, direct installer and models consumers"),
     ("tools/models/**", f"{at('tool-fallback', 'Read the real installer and models consumer with separate output streams')} "
                         "runs the models tools consumer and its installer"),
-    (".github/actions/install-omp/**", at("tool-fallback", "./.github/actions/install-omp")),
-    (".omp-pin", "`.github/actions/install-omp/action.yml#pin` and the installed-version reader read the pin"),
     (".github/scripts/release-push.sh", at("tool-fallback", "Install and probe the release guard engine without credentials")),
     (".github/private-names.toml", "`.github/scripts/release-push.sh#leak_guard` loads the guard's rule file"),
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback', TOOL_JJ_SEED_STEP)}: the rig reads ARG JJ_TOOL "
@@ -63,9 +59,11 @@ GATE = gate("tool_fallback", "tool-fallback", exact=[
                      ".github/actions/setup-bun installs the Bun it pins"),
     ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint, "
                   "ShellCheck, actionlint, Conftest, ORAS and jv inside the checkout, where mise reads the root file, and "
-                  f"{at('tool-fallback', TOOL_VERSIONS_STEP)} runs each through mise there"),
+                  f"{at('tool-fallback', TOOL_VERSIONS_STEP)} resolves each installed executable through mise's offline lookups"),
     ("mise.lock", "`.github/actions/install-mise/action.yml#mise install --locked` fetches the url the lock "
                   "holds for each tool and holds it to the lock's checksum"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback', TOOL_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback', TOOL_REPORT_STEP)} runs it again"),
-) + setup_go("tool-fallback", "tools/go.mod"))
+) + setup_go("tool-fallback", "tools/go.mod")
+  + install_model_tools("tool-fallback", step="./.github/actions/install-model-tools")
+  + install_omp("tool-fallback"))

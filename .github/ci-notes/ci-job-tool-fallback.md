@@ -111,9 +111,10 @@ a row whose second source does not exist yet is a pass for nothing.
 
 `ci-tools-proof.sh inventory` reads the manifest and mise.lock, then emits each required
 row/architecture/caller tuple in manifest order.
-The merged inventory has 45 tuples: 26 on x86_64 and 19 on aarch64, from 38 two-source rows and two declines.
+The inventory has 49 tuples: 28 on x86_64 and 21 on aarch64, from 38 two-source rows and two declines.
 Apalache's one archive is installed on both machines, and Quint and its evaluator have separate
 tuples for the model action's Java and non-Java forms.
+Conftest has both model-action prerequisite callers beside its mise caller.
 The two single-source entries remain separate from the two-source rows.
 
 After each successful install, `tool-fallback-installed-versions.sh` reads that caller's
@@ -207,22 +208,21 @@ the same binary and bytes remain with no new package installation.
 
 ## Measured preparation and unchanged limits
 
-Run 47949075350 at bd3579e9 measured 753 seconds wall time for x86_64 job
-147090628770 (742 seconds in its steps), and 184 seconds for arm job 147090628752
+A historical run before the model-action, single-source and models-consumer cases measured
+753 seconds wall time for x86_64 (742 seconds in its steps), and 184 seconds for arm64
 (180 seconds in its steps).
-The same run's formal-models setup-go and models build steps took 6 seconds each on arm64
-(job 147088444297).
-The tool-fallback jobs in that run contain no model-action, single-source or models-consumer cases described here.
-Their timings establish neither integration-base comparisons nor results for those cases.
+Its formal-models setup-go and models build steps took 6 seconds each on arm64.
+Those measurements establish neither a comparison with the final tree nor results for the added cases.
 
 The x86_64 model payloads total 380,479,030 bytes: Quint 135,268,632, evaluator 981,428,
 Apalache 192,038,403 and JRE 52,190,567.
 The arm64 set totals 380,411,368 bytes.
-Fresh healthy Java/non-Java actions make six loopback transfers from the verified staging set,
-and the remaining model installs also use loopback copies.
+Fresh healthy Java/non-Java actions make eight loopback transfers from the verified staging set:
+Quint, evaluator and Conftest in each action, plus JRE and Apalache in the Java action.
+The remaining model installs also use loopback copies.
 The cold ORAS reading reuses its staged verified archive rather than fetching it again.
 
-The integration base's job limits remain 29 and 65 minutes, each install step remains 11 minutes,
+The job limits remain 29 and 65 minutes, each install step remains 11 minutes,
 and the independent refusal bound remains 600 seconds.
 The arm sizing scenario charges a 124-second ladder per potentially slow payload transfer.
 Its final external inventory, excluding the separately budgeted Bun pair, is:
@@ -250,11 +250,11 @@ The x86 derivation uses a different assumption: its staging/read allowance assum
 network rather than charging a ladder to every payload.
 Final x86 staging has 22 payload transfers.
 Applying a whole 124-second ladder to each costs 45 minutes 28 seconds for staging alone.
-The integration base's 15 already cost 31 minutes in that scenario, above 29 minutes.
+The earlier 15-transfer inventory already cost 31 minutes in that scenario, above 29 minutes.
 The matrix therefore does not newly break an x86 all-fetches-slow guarantee.
 
 A job cut off before its last cases fails; it is not successful coverage or an expected control.
-Timing evidence must identify the tested commit and integration base, and distinguish
+Timing evidence must identify the tested commit and comparison base, and distinguish
 complete CI jobs from local or partial runs.
 A required-case failure or measured regression needs an implementation fix, not a larger bound
 or an omitted case.
@@ -544,8 +544,8 @@ the whole reason that row's second source is PyPI.
 ## Why the faulted docker provider plugin install reads get.pulumi.com
 
 The docker provider plugin's release asset is behind the fault, so this install must
-read get.pulumi.com, which serves that tarball byte for byte. The step carries an id
-because the reading of the `Check every tool is the version its row pins` step is of the tarball it hands back.
+read get.pulumi.com, which serves that tarball byte for byte.
+`Record the verified plugin archive` reads the install step's tarball output.
 
 ## The Pulumi CLI's own fallback, and why the origin serves its second source
 
@@ -563,10 +563,9 @@ staged and verified.
 
 helm's one primary is get.helm.sh, which FAULT_HOSTS in .github/scripts/ci-tools-proof.sh
 holds as it holds GitHub's release hosts, so this install must read the copy of the tarball
-in the package, with no seam of any kind. It runs after the head's other installs, but for
-the install-mise after it, and before the `Check every tool is the version its row pins` step,
-which holds the helm it put
-on PATH to the row's version and reads the fault proxy's 504s for get.helm.sh. The runner
+in the package, with no seam of any kind.
+`Record the Helm install from its copy` holds the helm it put on PATH to the row's version
+and records the observed source; the fault readings include get.helm.sh's 504s. The runner
 image carries a helm of its own (Helm 3.22.1 on ubuntu-24.04 image 20261116.376.1, read
 2026-11-23), so the version is also what tells the helm this install wrote from the image's.
 .github/actions/install-helm finds no helm already installed and fetches every time, so this
@@ -584,9 +583,10 @@ The step calls ci_tools_fetch of the row, whose primary also meets the fault.
 Each verified archive copy is unpacked and registered with MISE_LOCKED=1 mise link.
 None of the six tools is installed yet, since mise's data and download-cache directories
 were taken away before the head's install-jj.
-The `Check every tool is the version its row pins` step runs each through mise with the row's
-own spec (the rig's `mise-spec` verb), and never as a bare `mise x -- <tool>`: inside this
-checkout a bare invocation would install missing root pins outside the fallback being tested.
+The `Check every tool is the version its row pins` step resolves each row's own spec
+(the rig's `mise-spec` verb) with `MISE_OFFLINE=1 mise where` and `MISE_OFFLINE=1 mise which --tool`.
+These offline, installed-only lookups handle native and linked layouts and refuse a missing prepared tool;
+they never repair an omitted install with `mise x`.
 jv prints build information rather than a release version.
 Its reading passes an allowed schema instance, refuses an invalid one and compares its executable
 with the jv member of the staged archive held to the manifest digest.
@@ -674,7 +674,7 @@ member out never looks at, so a wheel changed there would hand the pinned binary
 whole and this case would install it. The member is what this row's digest answers for.
 A corrupted wheel is then refused when its member is read and not by the digest:
 `unzip -p` hands the member over and then exits nonzero where the member's CRC-32 no
-longer matches the archive's own header (exit 2 in the planner's probe, after it had
+longer matches the archive's own header (observed exit 2 after it had
 written bytes). .github/scripts/ci-tools.sh removes what unzip wrote and refuses with
 unzip's exit and its own words, and says no more about the cause: only unzip's exit 11,
 its documented answer for a member the archive does not hold, is named as that.

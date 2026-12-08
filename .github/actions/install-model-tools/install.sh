@@ -93,9 +93,9 @@ if ! jq -e '
   type == "array" and length > 0 and
   all(.[]; type == "object" and .namespace == "ci_tools.pairing" and
     (.successes | type == "number" and . >= 0 and floor == .) and
-    ((.failures // []) | type == "array" and all(.[]; type == "object" and (.msg | type == "string"))) and
-    ((.warnings // []) | type == "array" and all(.[]; type == "object" and (.msg | type == "string"))) and
-    ((.exceptions // []) | type == "array" and length == 0)) and
+    (.failures == null or (.failures | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
+    (.warnings == null or (.warnings | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
+    (.exceptions == null or (.exceptions | type == "array" and length == 0))) and
   ([.[] | .successes + ((.failures // [])|length) + ((.warnings // [])|length)] | add) > 0
 ' "$pairing_work/verdict.json" > /dev/null 2>&1; then
   printf 'install-model-tools: pairing evaluation failed (status %s): unreadable input/policy, malformed report, wrong ci_tools.pairing namespace, builtin error or zero evaluated rules\n' "$pairing_status" >&2

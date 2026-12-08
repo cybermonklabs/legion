@@ -333,6 +333,12 @@ for name in $rows; do
       ;;
   esac
 
+  if [ "$blob_status" = 200 ] && [ "$tag_status" = 200 ]; then
+    echo "held $name sha256:$digest ($tag)"
+    held=$((held + 1))
+    continue
+  fi
+
   if [ -n "$member" ]; then
     media=$MEMBER_LAYER
     title=$(basename -- "$member")
@@ -355,7 +361,6 @@ for name in $rows; do
       fi
       push "$name" "$directory" "$title" "$media" "$tag"
     fi
-    rm -rf -- "$directory"
     echo "held $name sha256:$digest ($tag)"
     held=$((held + 1))
     continue
@@ -370,6 +375,10 @@ for name in $rows; do
   status=0
   ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
   if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq "$ci_tools__write_error" ]; then
+      error "$name: this run could not write $asset (curl exit $status), so nothing is pushed. This is a local write failure, not an unavailable source."
+      exit 1
+    fi
     printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
     printf '::warning::%s\n' \
       "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
@@ -392,7 +401,8 @@ for name in $rows; do
   # The one digest check this repository has, the same call every install of this copy makes on
   # what it fetched. It names the row and both digests; the URL that served the bytes is this
   # script's to add, and so is what a mismatch means here: nothing is pushed.
-  if ! ci_tools_verify "$name" "$bytes" "$(ci_tools_source_name "$name" primary)"; then
+  primary=$(ci_tools_source_name "$name" primary)
+  if ! ci_tools_verify "$name" "$bytes" "$primary"; then
     error "$name: $from served those bytes, and they are not the ones this row pins, so nothing is pushed."
     exit 1
   fi

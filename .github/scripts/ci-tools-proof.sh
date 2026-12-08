@@ -359,10 +359,10 @@
 #       `--expect-source` names a source this case's reading does not, when `--expect-once`
 #       names a source the origin served this case's row on other than once, and when
 #       `--expect-untried` names a source the origin served for this case's row after all.
-#       `--expect-once` is the reading of a case whose install fetches the primary twice where
-#       it refuses for the wrong reason: .github/actions/install-mise refuses mise's own
-#       `Checksum mismatch` after mise's one fetch, and any other failure of mise's install sends
-#       it to ci_tools_fetch, which fetches the same primary again and refuses the same bytes.
+#       `--expect-once` also distinguishes a native refusal from a repeated primary fetch:
+#       .github/actions/install-mise stops on mise's checksum, extraction and recognised
+#       local-write failures after the native attempt. Only other failures reach ci_tools_fetch,
+#       which tries the primary again before the declared copy.
 #
 #   ladder-report
 #       Every fetch the stand-in above measured, printed as the host, the decision, curl's
@@ -2740,7 +2740,11 @@ model_tools() {
   prerequisite="$prerequisite_cache/$crow-$(ci_tools_digest "$crow")"
   [ -x "$prerequisite" ] && [ "$(stat -Lc '%a' "$prerequisite")" = 755 ] ||
     die "model-tools: prepared Conftest is missing or not mode 755"
-  held_member "$crow" "$(payload_path "$crow")" conftest "$prerequisite"
+  # A successful record validates this same archive/member before appending any tuple.
+  # Every other mode still needs this independent readback, even when record will skip it.
+  if [ "$outcome" != success ]; then
+    held_member "$crow" "$(payload_path "$crow")" conftest "$prerequisite"
+  fi
   for ((i=0; i<${#rows[@]}; i++)); do
     marker="${paths[i]}/.ci-tools-${rows[i]}"
     [ -f "$marker" ] && [ "$(<"$marker")" = "$(ci_tools_digest "${rows[i]}")" ] ||
@@ -3080,7 +3084,7 @@ scripts = root / ".github/scripts"
 evidence = Path(tempfile.mkdtemp(prefix=mode + ".", dir=os.environ.get("RUNNER_TEMP") or
                                os.environ.get("TMPDIR") or "/tmp"))
 print(f"{mode}: evidence={evidence}", flush=True)
-manifest_path = Path(os.environ.get("CI_TOOLS_MANIFEST", root / ".github/ci-tools.yaml"))
+manifest_path = Path(os.environ.get("CI_TOOLS_MANIFEST") or root / ".github/ci-tools.yaml")
 document = yaml.safe_load(manifest_path.read_text())
 oras_row = "oras-aarch64" if os.uname().machine in ("aarch64", "arm64") else "oras"
 bootstrap = next(row.copy() for row in document["tools"] if row["name"] == oras_row)
@@ -3489,7 +3493,7 @@ try:
         print("serving: pinned Distribution v3.0.0 process, filesystem store, loopback fault/token front", flush=True)
         archive = evidence / "oras.tar.gz"
         with tarfile.open(archive, "w:gz") as handle:
-            handle.add(real_oras, arcname="oras")
+            handle.add(os.path.realpath(real_oras), arcname="oras")
         bootstrap.update(digest=sha(archive.read_bytes()), primary_digest="", primary_digest_of="",
                          primary_member="", digest_of="disposable archive of prepared ORAS 1.4.0")
         assets[urllib.parse.urlsplit(bootstrap["primary"]).path] = archive.read_bytes()

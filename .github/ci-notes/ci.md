@@ -1533,9 +1533,9 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck, actionlint and Conftest
-    (lint, through install-mise and the golangci-lint-aarch64, shellcheck-aarch64,
-    actionlint-aarch64 and conftest-aarch64 rows) and elan (formal-models) are;
+    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck, actionlint, Conftest,
+    ORAS and jv (lint, through install-mise and the golangci-lint-aarch64, shellcheck-aarch64,
+    actionlint-aarch64, conftest-aarch64, oras-aarch64 and jv-aarch64 rows) and elan (formal-models) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);

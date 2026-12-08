@@ -7,7 +7,7 @@ import rego.v1
 fixture := data.ci_tools_fixture
 fixture_input := [{"path": ci_tools, "contents": fixture.manifest}, {"path": worker_dockerfile, "contents": fixture.worker}]
 fixture_bytes := object.union({p: base64.encode(t) | some p, t in fixture.text}, {".github/actions/install-tool/binary.dat": "/w=="})
-fixture_context := {"ci_file_bytes": fixture_bytes, "ci_scan_paths": fixture.scan_paths, "ci_scan_listing": base64.encode(concat("", [concat("", [p, "\u0000"]) | some p in fixture.scan_paths])), "ci_own_url": base64.encode(fixture.own_url), "ci_model_tools_present": false}
+fixture_context := {"ci_file_bytes": fixture_bytes, "ci_scan_paths": fixture.scan_paths, "ci_scan_listing": base64.encode(concat("", [concat("", [p, "\u0000"]) | some p in fixture.scan_paths])), "ci_own_url": base64.encode(fixture.own_url), "ci_model_tools_present": false, "ci_pin_is_manifest": {".github/workflows/solo.yaml": false}}
 
 refusals(given, context) := {p.msg | some p in result} if {
 	result := deny with input as given with data.ci_tools_context as context
@@ -69,6 +69,17 @@ test_missing_listing if required_fact_refused("ci_scan_listing")
 test_missing_own_url if required_fact_refused("ci_own_url")
 test_missing_model_directory_fact if required_fact_refused("ci_model_tools_present")
 test_model_directory_fact_not_boolean if has_refusal(fixture_input, object.union(fixture_context, {"ci_model_tools_present":"false"}), "ci_model_tools_present")
+test_missing_pin_identity_fact if required_fact_refused("ci_pin_is_manifest")
+test_pin_identity_fact_not_object if has_refusal(fixture_input, object.union(fixture_context, {"ci_pin_is_manifest":false}), "ci_pin_is_manifest")
+test_missing_false_pin_identity if has_refusal(fixture_input, context_patch([{"op":"replace","path":"/ci_pin_is_manifest","value":{}}]), "ci_pin_is_manifest: keys")
+test_extra_pin_identity if has_refusal(fixture_input, object.union(fixture_context, {"ci_pin_is_manifest":{".github/workflows/solo.yaml":false,"extra":false}}), "ci_pin_is_manifest: keys")
+test_pin_identity_not_boolean if has_refusal(fixture_input, object.union(fixture_context, {"ci_pin_is_manifest":{".github/workflows/solo.yaml":null}}), "ci_pin_is_manifest: expected boolean")
+test_true_pin_identity_denies_self_pin if has_refusal(fixture_input, object.union(fixture_context, {"ci_pin_is_manifest":{".github/workflows/solo.yaml":true}}), "fetches nothing and checks nothing")
+test_empty_pin_identity_without_declarations if {
+	given := patched([{"op":"remove","path":"/0/contents/no_second_source"}])
+	context := context_patch([{"op":"replace","path":"/ci_pin_is_manifest","value":{}}])
+	not has_refusal(given, context, "ci_pin_is_manifest")
+}
 test_file_bytes_not_string if has_refusal(fixture_input, context_patch([{"op":"replace","path":"/ci_file_bytes/.bun-version","value":7}]), ".bun-version")
 test_scan_path_not_string if has_refusal(fixture_input, context_patch([{"op":"add","path":"/ci_scan_paths/-","value":7}]), "ci_scan_paths")
 

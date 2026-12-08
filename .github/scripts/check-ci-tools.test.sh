@@ -23,6 +23,14 @@ SOLO=2222222222222222222222222222222222222222222222222222222222222222
 SOLO_URL=https://github.com/example/solo/releases/download/v2.2.2/solo.tar.gz
 UNNAMED=https://github.com/other/thing/releases/download/v3.0.0/thing.tar.gz
 
+# Extract immutable native seeds once; each fixture receives independent copies to mutate.
+baseline="$work/baseline"
+mkdir -p "$baseline/.github" "$baseline/packages/daemon/docker" \
+  "$baseline/packages/envoy/infra/internal/pulumitest"
+jq '.ci_tools_fixture.manifest | del(.no_second_source)' "$native_fixture" > "$baseline/.github/ci-tools.yaml"
+jq -r '.ci_tools_fixture.text["packages/daemon/docker/worker.Dockerfile"]' "$native_fixture" > "$baseline/packages/daemon/docker/worker.Dockerfile"
+jq -r '.ci_tools_fixture.text["packages/envoy/infra/internal/pulumitest/pulumitest.go"]' "$native_fixture" > "$baseline/packages/envoy/infra/internal/pulumitest/pulumitest.go"
+
 fixture() {
   local root="$work/$1"
   [[ ! -e $root ]] || { echo "duplicate fixture $1" >&2; return 1; }
@@ -34,9 +42,7 @@ fixture() {
   ln -s "$repo_root/.github/ci-tools.schema.json" "$root/.github/ci-tools.schema.json"
   ln -s "$repo_root/rules/conftest/ci-tools" "$root/rules/conftest/ci-tools"
   ln -s "$repo_root/rules/conftest/quint-pairing" "$root/rules/conftest/quint-pairing"
-  jq '.ci_tools_fixture.manifest | del(.no_second_source)' "$native_fixture" > "$root/.github/ci-tools.yaml"
-  jq -r '.ci_tools_fixture.text["packages/daemon/docker/worker.Dockerfile"]' "$native_fixture" > "$root/packages/daemon/docker/worker.Dockerfile"
-  jq -r '.ci_tools_fixture.text["packages/envoy/infra/internal/pulumitest/pulumitest.go"]' "$native_fixture" > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go"
+  cp -R -- "$baseline/." "$root"
   printf '9.9.9\n' > "$root/.bun-version"
   printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
   printf 'name: Install tool\n' > "$root/.github/actions/install-tool/action.yml"
@@ -156,24 +162,39 @@ change "$root" '.tools += [(.tools[0] + {name:"github-second",second_source:"git
 passes "$root" 'every source word is accepted on its declared side'
 
 echo 'case: N-types — native YAML scalar readers'
-for value in yes no on off y n null 0755 0o755 0x1F 1_000 .inf 1.10 2026-01-01; do
+for value in yes no on off y n null 0755 0o755 0x1F 1_000 .inf 1.10 2026-01-01 literal-text; do
   root=$(fixture "yaml-$value")
   # Keep all other manifest values canonical JSON strings while one YAML value is plain.
-  jq -r '.tools[0].version="__SCALAR__"' "$root/.github/ci-tools.yaml" > "$root/base.json"
+  jq -r '.tools[0].digest_of="__SCALAR__"' "$root/.github/ci-tools.yaml" > "$root/base.json"
   # JSON is YAML; remove only this one value's JSON quotes to select the YAML scalar.
   VALUE="$value" python3 - "$root/base.json" "$root/.github/ci-tools.yaml" <<'PY'
 import os, sys
 text = open(sys.argv[1]).read()
 open(sys.argv[2], "w").write(text.replace('"__SCALAR__"', os.environ['VALUE'], 1))
 PY
-  refuses "$root" "native scalar $value in version" 'version'
+  case $value in
+    literal-text) passes "$root" "native string scalar $value in digest_of" ;;
+    *) refuses "$root" "native nonstring scalar $value in digest_of" 'digest_of' ;;
+  esac
 done
 for kind in duplicate nonstring multi list empty; do
   root=$(fixture "yaml-$kind")
+  if [[ $kind == duplicate || $kind == nonstring || $kind == multi ]]; then
+    python3 - "$root/.github/ci-tools.yaml" <<'PY'
+import json, sys, yaml
+path = sys.argv[1]
+with open(path) as handle:
+    doc = json.load(handle)
+with open(path, "w") as handle:
+    yaml.safe_dump(doc, handle, sort_keys=False)
+PY
+    passes "$root" "$kind matching clean YAML control"
+    cp "$root/.github/ci-tools.yaml" "$root/clean.yaml"
+  fi
   case $kind in
-    duplicate) printf 'registry: one\nregistry: two\ntools: []\n' > "$root/.github/ci-tools.yaml" ;;
-    nonstring) printf '7: value\nregistry: x\ntools: []\n' > "$root/.github/ci-tools.yaml" ;;
-    multi) printf -- '---\nregistry: x\ntools: []\n---\nregistry: y\ntools: []\n' > "$root/.github/ci-tools.yaml" ;;
+    duplicate) printf 'registry: duplicate\n' >> "$root/.github/ci-tools.yaml" ;;
+    nonstring) printf '7: value\n' >> "$root/.github/ci-tools.yaml" ;;
+    multi) { printf -- '---\n'; cat "$root/clean.yaml"; } >> "$root/.github/ci-tools.yaml" ;;
     list) printf -- '- registry\n- tools\n' > "$root/.github/ci-tools.yaml" ;;
     empty) : > "$root/.github/ci-tools.yaml" ;;
   esac
@@ -307,6 +328,47 @@ for spec in \
   change "$root" "$filter"
   semantic_refuses "$root" "$label decline" "$expected"
 done
+
+echo 'case: N-identity — manifest aliases and independent pin identities'
+# The existing manifest-pin case covers ./; these owned files cover the other identities.
+for kind in direct parent symlink hardlink; do
+  root=$(decline_fixture "pin-identity-$kind")
+  case $kind in
+    direct) pin=.github/ci-tools.yaml ;;
+    parent) pin=.github/../.github/ci-tools.yaml ;;
+    symlink) pin=.github/manifest-link.yaml ;;
+    hardlink) pin=.github/manifest-hardlink.yaml ;;
+  esac
+  change "$root" ".no_second_source[0].pinned_in=\"$pin\""
+  case $kind in
+    symlink) ln -s ci-tools.yaml "$root/$pin" ;;
+    hardlink) ln "$root/.github/ci-tools.yaml" "$root/$pin" ;;
+  esac
+  semantic_refuses "$root" "$kind manifest alias" 'fetches nothing and checks nothing'
+done
+root=$(decline_fixture pin-identity-independent-parent)
+change "$root" '.no_second_source[0].pinned_in=" \u3000.github/workflows/../workflows/solo.yaml\u0085 "'
+passes "$root" 'independent parent-component pin keeps its spelling after Unicode trimming'
+root=$(decline_fixture pin-identity-shared)
+change "$root" ".no_second_source += [(.no_second_source[0] + {url:\"$UNNAMED\"})]"
+printf 'curl %s\n' "$UNNAMED" >> "$root/.github/workflows/solo.yaml"
+passes "$root" 'two declarations may share one legitimate pin path'
+for spec in \
+  'missing|del(.ci_tools_context.ci_pin_is_manifest)' \
+  'false-object|.ci_tools_context.ci_pin_is_manifest=false' \
+  'array-object|.ci_tools_context.ci_pin_is_manifest=[]' \
+  'missing-false|.ci_tools_context.ci_pin_is_manifest={}' \
+  'extra|.ci_tools_context.ci_pin_is_manifest.extra=false' \
+  'null-value|.ci_tools_context.ci_pin_is_manifest[".github/workflows/solo.yaml"]=null' \
+  'string-value|.ci_tools_context.ci_pin_is_manifest[".github/workflows/solo.yaml"]="false"'; do
+  IFS='|' read -r label filter <<< "$spec"
+  root=$(decline_fixture "pin-fact-$label")
+  mutate_facts "$root" "$filter"
+  semantic_refuses "$root" "$label pin identity fact" 'ci_pin_is_manifest'
+done
+root=$(fixture pin-fact-required-without-declarations)
+mutate_facts "$root" 'del(.ci_tools_context.ci_pin_is_manifest)'
+refuses "$root" 'pin identity object is mandatory without declarations' 'ci_pin_is_manifest'
 root=$(decline_fixture decline-unwritten)
 printf 'echo %s\n' "$SOLO" > "$root/.github/workflows/solo.yaml"
 semantic_refuses "$root" 'unwritten decline' 'no file under .github writes'
@@ -351,6 +413,7 @@ semantic_refuses "$root" 'Dockerfile missing pinned_as' 'pinned_as: ARG <NAME>'
 echo 'case: N-framing and exact filename bytes'
 for spec in \
   'unterminated|printf .github/ci-tools.yaml > "$1/scan.expected"|NUL-terminated' \
+  'load-stream|printf ".github/not-in-original\\0" >> "$1/scan.read"|expected/read listing mismatch' \
   'incomplete-pair|printf "orphan\\0" >> "$1/encoded.records"|incomplete' \
   'duplicate-record|cat "$1/encoded.records" > "$1/duplicate"; cat "$1/duplicate" >> "$1/encoded.records"|duplicate' \
   'duplicate-list|cat "$1/scan.expected" > "$1/duplicate"; cat "$1/duplicate" >> "$1/scan.expected"|duplicate'; do
@@ -415,21 +478,34 @@ for spec in \
 done
 
 # Actual failed standard commands, not invented child-status records.
-echo 'case: N-process — find, base64, jq, write, repo-paths'
+echo 'case: N-process — find, copy, base64, jq, write, repo-paths'
 for tool in find base64 jq; do
   root=$(fixture "process-$tool")
   printf '#!/usr/bin/env bash\nprintf partial-output\necho "deliberate %s failure after partial output" >&2\nexit 19\n' "$tool" > "$root/bin/$tool"
   chmod +x "$root/bin/$tool"
   refuses "$root" "failed $tool" "$tool"
 done
-# Both listings name this file, then it is a directory when the real encoder opens it. The
-# encoder's own read failure names the original path and declaration; no policy evaluation runs.
+root=$(fixture process-copy)
+# The real copy writes a complete, valid stream before its wrapper fails. Ignoring that status
+# would otherwise let the check pass; neither the encoder nor policy may consume its output.
+printf '#!/usr/bin/env bash\n%q "$@" || exit\necho "deliberate copy failure after valid output" >&2\nexit 19\n' \
+  "$(command -v cp)" > "$root/bin/cp"
+printf '#!/usr/bin/env bash\ntouch %q\nexec %q "$@"\n' "$root/encoded" "$(command -v python3)" > "$root/bin/python3"
+printf '#!/usr/bin/env bash\nif [[ $1 == test ]]; then touch %q; fi\nexec %q "$@"\n' "$root/evaluated" "$(command -v conftest)" > "$root/bin/conftest"
+chmod +x "$root/bin/cp" "$root/bin/python3" "$root/bin/conftest"
+refuses "$root" 'failed inventory copy' 'copying original inventory'
+check 'failed copy runs no encoder' "$(is "$([[ -e $root/encoded ]] && echo yes || echo no)" no)"
+check 'failed copy runs no policy evaluation' "$(is "$([[ -e $root/evaluated ]] && echo yes || echo no)" no)"
+check 'failed copy claims no policy evaluation' "$(holds "$out" 'no successful policy evaluation is claimed')"
+
+# The sole discovery names this file, then it becomes a directory before the encoder opens it.
+# The encoder's own read failure names the original path and declaration; no policy evaluation runs.
 root=$(fixture process-read)
 listed="$root/.github/listed then directory"
 printf 'ordinary text\n' > "$listed"
 {
   printf '#!/usr/bin/env bash\n%q "$@" || exit\n' "$(command -v find)"
-  printf 'if [[ -e %q ]]; then rm %q; mkdir %q; fi\ntouch %q\n' "$root/listed-once" "$listed" "$listed" "$root/listed-once"
+  printf 'rm %q\nmkdir %q\n' "$listed" "$listed"
 } > "$root/bin/find"
 printf '#!/usr/bin/env bash\nif [[ $1 == test ]]; then touch %q; fi\nexec %q "$@"\n' "$root/evaluated" "$(command -v conftest)" > "$root/bin/conftest"
 chmod +x "$root/bin/find" "$root/bin/conftest"
@@ -472,7 +548,7 @@ pairing_faults=(
   'version|.tools[6].version="999.0.0"|pairing_read_from pins 0.35.0'
   'evaluator|.tools[8].version="999.0.0"|evaluator_version pins 0.8.0'
   'apalache|.tools[10].version="999.0.0"|apalache_version pins 0.62.4'
-  'arm|.tools[9].version="999.0.0"|quint-evaluator-aarch64'
+  "arm|.tools[9].version=\"999.0.0\"|quint-aarch64 row's evaluator_version pins 0.8.0"
   'missing|del(.tools[9])|row is missing'
   'bad-release|.tools[6].pairing_read_from="bad"|must be a release version'
   'duplicate|.tools += [.tools[6]]|also the name'
@@ -519,7 +595,9 @@ real_conftest=$(command -v conftest)
 # The two forged denials differ only in process status: status 1 with failures is a domain
 # denial, and status 0 with the same failures is an evaluation failure.
 denial_report='[{"namespace":"main","successes":4,"failures":[{"msg":"forged denial"}]}]'
-for kind in malformed zero namespace failed status-zero-denial denial stderr; do
+for kind in malformed zero namespace failed status-one-empty status-zero-denial denial stderr null-arrays \
+  false-failures false-warnings false-exceptions type-failures type-warnings type-exceptions \
+  bad-message counter-string counter-negative counter-fraction; do
   root=$(fixture "report-$kind")
   {
     printf '#!/usr/bin/env bash\nif [[ $1 != test ]]; then exec %q "$@"; fi\n' "$real_conftest"
@@ -528,6 +606,14 @@ for kind in malformed zero namespace failed status-zero-denial denial stderr; do
       zero) printf 'echo '\''[{"namespace":"main","successes":0}]'\''\n' ;;
       namespace) printf 'echo '\''[{"namespace":"wrong","successes":4}]'\''\n' ;;
       failed) printf 'echo '\''[{"namespace":"main","successes":4}]'\''\nexit 7\n' ;;
+      status-one-empty) printf 'echo '\''[{"namespace":"main","successes":4}]'\''\nexit 1\n' ;;
+      null-arrays) printf 'echo '\''[{"namespace":"main","successes":1,"failures":null,"warnings":null,"exceptions":null}]'\''\n' ;;
+      false-*) printf 'echo %q\n' "[{\"namespace\":\"main\",\"successes\":1,\"${kind#false-}\":false}]" ;;
+      type-*) printf 'echo %q\n' "[{\"namespace\":\"main\",\"successes\":1,\"${kind#type-}\":{}}]" ;;
+      bad-message) printf 'echo '\''[{"namespace":"main","successes":1,"failures":[{"msg":false}]}]'\''\n' ;;
+      counter-string) printf 'echo '\''[{"namespace":"main","successes":"1"}]'\''\n' ;;
+      counter-negative) printf 'echo '\''[{"namespace":"main","successes":-1}]'\''\n' ;;
+      counter-fraction) printf 'echo '\''[{"namespace":"main","successes":0.5}]'\''\n' ;;
       status-zero-denial) printf 'echo %q\n' "$denial_report" ;;
       denial) printf 'echo %q\nexit 1\n' "$denial_report" ;;
       stderr) printf 'echo "successful engine diagnostic" >&2\nexec %q "$@"\n' "$real_conftest" ;;
@@ -536,7 +622,7 @@ for kind in malformed zero namespace failed status-zero-denial denial stderr; do
   chmod +x "$root/bin/conftest"
   run_gate "$root"
   case $kind in
-    stderr) check 'successful Conftest stderr is no denial' "$(is "$status" 0)" ;;
+    stderr | null-arrays) check "$kind valid report passes" "$(is "$status" 0)" ;;
     denial)
       check 'status 1 with failures refuses' "$(is "$status" 1)"
       check 'status 1 with failures is a domain denial' "$(holds "$out" 'problem(s) between')"
@@ -655,7 +741,10 @@ for kind in missing empty wrong builtin; do
   fi
   installer_refuses "$root" "$real_conftest" "$kind installer policy" 'evaluation failed'
 done
-for kind in malformed zero namespace failed stderr; do
+denial_report=${denial_report/\"main\"/\"ci_tools.pairing\"}
+for kind in malformed zero namespace failed status-one-empty status-zero-denial denial stderr null-arrays \
+  false-failures false-warnings false-exceptions type-failures type-warnings type-exceptions \
+  bad-message counter-string counter-negative counter-fraction; do
   root=$(installer_fixture "installer-report-$kind")
   {
     printf '#!/usr/bin/env bash\n'
@@ -664,16 +753,29 @@ for kind in malformed zero namespace failed stderr; do
       zero) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":0}]'\''\n' ;;
       namespace) printf 'echo '\''[{"namespace":"wrong","successes":4}]'\''\n' ;;
       failed) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":4}]'\''\nexit 7\n' ;;
+      status-one-empty) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":4}]'\''\nexit 1\n' ;;
+      status-zero-denial) printf 'echo %q\n' "$denial_report" ;;
+      denial) printf 'echo %q\nexit 1\n' "$denial_report" ;;
+      null-arrays) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":1,"failures":null,"warnings":null,"exceptions":null}]'\''\n' ;;
+      false-*) printf 'echo %q\n' "[{\"namespace\":\"ci_tools.pairing\",\"successes\":1,\"${kind#false-}\":false}]" ;;
+      type-*) printf 'echo %q\n' "[{\"namespace\":\"ci_tools.pairing\",\"successes\":1,\"${kind#type-}\":{}}]" ;;
+      bad-message) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":1,"failures":[{"msg":false}]}]'\''\n' ;;
+      counter-string) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":"1"}]'\''\n' ;;
+      counter-negative) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":-1}]'\''\n' ;;
+      counter-fraction) printf 'echo '\''[{"namespace":"ci_tools.pairing","successes":0.5}]'\''\n' ;;
       stderr) printf 'echo "successful engine diagnostic" >&2\nexec %q "$@"\n' "$real_conftest" ;;
     esac
   } > "$root/bin/conftest"
   chmod 755 "$root/bin/conftest"
-  if [[ $kind == stderr ]]; then
+  if [[ $kind == stderr || $kind == null-arrays ]]; then
     warm_installer "$root"
     run_installer "$root" "$root/bin/conftest" "$root/tools"
     check 'successful policy stderr does not deny installation' "$(is "$status" 0)"
-    check 'successful policy diagnostics stay on stderr' "$(holds "$err" 'successful engine diagnostic')"
+    [[ $kind != stderr ]] || check 'successful policy diagnostics stay on stderr' "$(holds "$err" 'successful engine diagnostic')"
     check 'successful policy diagnostics leave assignments unchanged' "$(is "$out" "$(< "$root/expected")")"
+  elif [[ $kind == denial ]]; then
+    installer_refuses "$root" "$root/bin/conftest" 'status 1 installer denial' 'release pairing denied'
+    check 'status 1 installer denial is no evaluation failure' "$(is "$(holds "$err" 'evaluation failed')" false)"
   else
     installer_refuses "$root" "$root/bin/conftest" "$kind installer report" 'evaluation failed'
   fi

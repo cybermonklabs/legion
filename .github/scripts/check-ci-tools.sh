@@ -21,9 +21,10 @@
 # tool-blob registry references in every scanned file except .github/ci-images.yaml.
 #
 # ci-tools-inputs.sh is a separate checked Bash process. It supplies only original bytes,
-# independent NUL filename inventories, successful repo-paths output and directory presence
-# under data.ci_tools_context. Required read/encoding/process failures refuse; arbitrary scanned
-# invalid UTF-8 alone is a named skip. Diagnostics use original source paths and actual raw-text
+# an original NUL filename inventory and separate load stream, successful repo-paths output, directory presence and
+# standard -ef pin/manifest identities under data.ci_tools_context. Required read/encoding/process
+# failures refuse; identity facts require exactly the distinct consumed pin paths and booleans.
+# Arbitrary scanned invalid UTF-8 alone is a named skip. Diagnostics use original source paths and actual raw-text
 # lines, or manifest row/index/field JSON pointers. No YAML physical line is invented.
 #
 # The actual Conftest status and standard JSON report must agree: status 0 with no failures
@@ -63,9 +64,9 @@ if ! jq -e '
   type == "array" and length > 0 and
   all(.[]; type == "object" and .namespace == "main" and
     (.successes | type == "number" and . >= 0 and floor == .) and
-    ((.failures // []) | type == "array" and all(.[]; type == "object" and (.msg | type == "string"))) and
-    ((.warnings // []) | type == "array" and all(.[]; type == "object" and (.msg | type == "string"))) and
-    ((.exceptions // []) | type == "array" and length == 0)) and
+    (.failures == null or (.failures | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
+    (.warnings == null or (.warnings | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
+    (.exceptions == null or (.exceptions | type == "array" and length == 0))) and
   ([.[] | .successes + ((.failures // [])|length) + ((.warnings // [])|length)] | add) > 0
 ' "$work/verdict.json" > /dev/null 2>&1; then
   printf '::error file=%s::conftest evaluation failed (status %s): malformed report, wrong main namespace, builtin error or zero evaluated rules\n' "$POLICY" "$policy_status" >&2

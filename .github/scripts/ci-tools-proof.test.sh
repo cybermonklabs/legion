@@ -1497,6 +1497,217 @@ for name in cases:
                     if path.is_file():
                         (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
 
+# Model footprint fixtures exercise the actual readback/record boundary, not release installs.
+# Successful record must validate Conftest before append; all other modes keep direct readback.
+case = fixtures / "model-prerequisite-readback"
+case.mkdir()
+(case / ".github").mkdir()
+(case / "runner/ci-tools-proof").mkdir(parents=True)
+model_document = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())
+model_rows = {item["name"]: item.copy() for item in model_document["tools"]}
+model_suffix = "-aarch64" if arm else ""
+qname, ename, cname, jname = [tool + model_suffix for tool in
+                             ("quint", "quint-evaluator", "conftest", "temurin-jre")]
+tools = case / "tools"
+qversion, eversion = model_rows[qname]["version"], model_rows[ename]["version"]
+quint = tools / ("quint-" + qversion) / "quint"
+evaluator = tools / "quint-home" / ("rust-evaluator-v" + eversion) / "quint_evaluator"
+quint.parent.mkdir(parents=True)
+evaluator.parent.mkdir(parents=True)
+quint.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(qversion) + "\n")
+evaluator.write_text("#!/bin/sh\nexit 0\n")
+for executable in (quint, evaluator):
+    executable.chmod(0o755)
+prerequisite_bytes = b"#!/bin/sh\nexit 0\n"
+model_payloads = {}
+for name, member, body in ((ename, "quint_evaluator", evaluator.read_bytes()),
+                           (cname, "conftest", prerequisite_bytes)):
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+        info = tarfile.TarInfo(member)
+        info.mode, info.size = 0o755, len(body)
+        archive.addfile(info, io.BytesIO(body))
+    model_payloads[name] = packed.getvalue()
+    model_rows[name]["digest"] = hashlib.sha256(packed.getvalue()).hexdigest()
+model_rows[qname]["digest"] = hashlib.sha256(quint.read_bytes()).hexdigest()
+for name, executable in ((qname, quint), (ename, evaluator)):
+    (executable.parent / (".ci-tools-" + name)).write_text(model_rows[name]["digest"] + "\n")
+model_manifest = case / ".github/ci-tools.yaml"
+model_manifest.write_text(yaml.safe_dump(dict(registry=model_document["registry"],
+    tools=[model_rows[name] for name in (qname, ename, cname, jname, "apalache")])))
+shutil.copyfile(root / "mise.lock", case / "mise.lock")
+env = dict(os.environ, CI_TOOLS_MANIFEST=str(model_manifest), RUNNER_TEMP=str(case / "runner"),
+           QUINT=str(quint), QUINT_VERSION=qversion, QUINT_HOME=str(tools / "quint-home"),
+           QUINT_EVALUATOR_VERSION=eversion, PATH=str(quint.parent) + ":" + os.environ["PATH"])
+proof = root / ".github/scripts/ci-tools-proof.sh"
+prerequisite = case / "runner/model-tools-prerequisites" / (cname + "-" + model_rows[cname]["digest"])
+prerequisite.parent.mkdir()
+try:
+    for name, body in model_payloads.items():
+        result = run_command(case, "payload-" + name, ["bash", str(proof), "payload-path", name], env, 5)
+        assert result.returncode == 0, result.stdout
+        archive_path = Path(result.stdout.strip())
+        archive_path.parent.mkdir(parents=True, exist_ok=True)
+        archive_path.write_bytes(body)
+    for mode, corrupt in (("", False), ("success", False), ("", True), ("success", True),
+                          ("failure", True), ("skipped", True), ("cancelled", True), ("invalid", True)):
+        record_dir = case / "runner/ci-tools-proof"
+        for filename in ("record.mark", "installs.log"):
+            (record_dir / filename).unlink(missing_ok=True)
+        (record_dir / "origin.log").write_text("".join(
+            f"GET /ghcr/v2/fixture/blobs/sha256:{model_rows[name]['digest']} row={name} corrupt=no status=200 bytes=1\n"
+            for name in (qname, ename, cname)))
+        prerequisite.write_bytes(prerequisite_bytes + (b"corrupt\n" if corrupt else b""))
+        prerequisite.chmod(0o755)
+        command = ["bash", str(proof), "model-tools", str(tools)]
+        if mode:
+            command.extend(("--outcome", mode, "--expect-source", "ghcr-mirror"))
+        label = "model-" + (mode or "ordinary") + ("-corrupt" if corrupt else "-healthy")
+        result = run_command(case, label, command, env, 15)
+        records = record_dir / "installs.log"
+        if corrupt:
+            assert result.returncode != 0 and "is not the conftest of the archive" in result.stdout, result.stdout
+            assert not records.exists(), "corrupt prerequisite wrote a successful record"
+        else:
+            assert result.returncode == 0, result.stdout
+            assert records.exists() == (mode == "success"), result.stdout
+        print(f"  PASS: {label}: exit={result.returncode}; success records={records.exists()}", flush=True)
+except Exception as error:
+    failures.append(f"model-prerequisite-readback: {error}")
+    print(f"  FAIL: model-prerequisite-readback: {error}", flush=True)
+finally:
+    if evidence:
+        target = Path(evidence) / "model-prerequisite-readback"
+        target.mkdir(parents=True)
+        for path in case.iterdir():
+            if path.is_file():
+                shutil.copyfile(path, target / path.name)
+
+# Observe owned installed fixtures through the real pinned mise interface. Default auto-install
+# is deliberately enabled, so offline mode or a prepared PATH cannot hide an accidental repair.
+case = fixtures / "installed-observer"
+case.mkdir()
+(case / ".github/scripts").mkdir(parents=True)
+(case / ".github/actions").symlink_to(root / ".github/actions", target_is_directory=True)
+for filename in ("ci-tools-proof.sh", "ci-tools.sh", "tool-fallback-installed-versions.sh",
+                 "tool-fallback-final-state.sh", "release-push.sh"):
+    (case / ".github/scripts" / filename).symlink_to(root / ".github/scripts" / filename)
+document = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())
+rows = {item["name"]: item for item in document["tools"]}
+suffix = "-aarch64" if arm else ""
+home = case / "home"
+commands = home / ".local/bin"
+commands.mkdir(parents=True)
+(home / ".bun/bin").mkdir(parents=True)
+(case / "runner/ci-tools-proof").mkdir(parents=True)
+linked = {}
+for tool in ("crane", "changie", "gotestsum", "jj", "helm", "golangci-lint", "shellcheck",
+             "actionlint", "conftest", "oras", "jv"):
+    name = tool + suffix if tool not in ("helm", "jv") else tool
+    if tool == "jv":
+        name += suffix
+    version_text = rows[name]["version"]
+    directory = case / "prepared" / tool
+    directory.mkdir(parents=True)
+    executable = directory / tool
+    if tool == "jv":
+        shutil.copyfile(shutil.which("jv"), executable)
+    else:
+        prefix = {"shellcheck": "version: ", "conftest": "Conftest: ", "oras": "Version: "}.get(tool, "")
+        executable.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(prefix + version_text) + "\n")
+    executable.chmod(0o755)
+    (commands / tool).symlink_to(executable)
+    linked[tool] = executable
+rows["jj" + suffix]["digest"] = hashlib.sha256(linked["jj"].read_bytes()).hexdigest()
+rows["jj"]["digest"] = hashlib.sha256(linked["jj"].read_bytes()).hexdigest()
+(case / ".github/ci-tools.yaml").write_text(yaml.safe_dump(document))
+shutil.copyfile(root / "mise.lock", case / "mise.lock")
+(case / "mise.toml").write_text((root / "mise.toml").read_text() +
+    "\n[settings.aqua]\nbaked_registry = true\nregistries = []\n")
+observer_requests = []
+class ObserverOrigin(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def do_GET(self):
+        observer_requests.append(self.path)
+        self.send_response(404)
+        self.end_headers()
+    do_CONNECT = do_GET
+observer_origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ObserverOrigin)
+observer_thread = threading.Thread(target=observer_origin.serve_forever, daemon=True)
+observer_thread.start()
+observer_base = f"http://127.0.0.1:{observer_origin.server_port}"
+env = {key: value for key, value in os.environ.items() if not key.startswith("MISE_")}
+env.update(HOME=str(home), PATH=str(commands) + ":" + os.environ["PATH"],
+           RUNNER_TEMP=str(case / "runner"), TMPDIR=str(case / "runner"),
+           CI_TOOLS_MANIFEST=str(case / ".github/ci-tools.yaml"),
+           MISE_DATA_DIR=str(case / "data"), MISE_CACHE_DIR=str(case / "cache"),
+           MISE_CONFIG_DIR=str(case / "config"), MISE_STATE_DIR=str(case / "state"),
+           MISE_TRUSTED_CONFIG_PATHS=str(case), MISE_YES="1", MISE_COLOR="0", MISE_LOCKED="1",
+           MISE_AUTO_INSTALL="1", MISE_EXEC_AUTO_INSTALL="1",
+           MISE_URL_REPLACEMENTS=json.dumps({r"regex:^https://": observer_base + "/"}),
+           HTTP_PROXY=observer_base, HTTPS_PROXY=observer_base, ALL_PROXY=observer_base,
+           http_proxy=observer_base, https_proxy=observer_base, all_proxy=observer_base,
+           NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+try:
+    for tool in ("golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "jv"):
+        item = rows[tool + suffix]
+        repository = item["primary"].split("https://github.com/", 1)[1].split("/releases/", 1)[0]
+        tool_spec = f'aqua:{repository}@{item["version"]}'
+        result = run_command(case, "link-" + tool, [mise, "link", "--force", tool_spec,
+                             str(linked[tool].parent)], env, 10)
+        assert result.returncode == 0, result.stdout
+    (case / "setup-requests.json").write_text(json.dumps(observer_requests, indent=2) + "\n")
+    observer_requests.clear()
+    observer = case / ".github/scripts/tool-fallback-installed-versions.sh"
+    final_state = case / ".github/scripts/tool-fallback-final-state.sh"
+    actionlint_row = rows["actionlint" + suffix]
+    origin_log = case / "runner/ci-tools-proof/origin.log"
+    origin_log.write_text("GET /github/" + actionlint_row["primary"].split("https://github.com/", 1)[1] +
+                         f' row=actionlint{suffix} corrupt=no status=200 bytes=1\n')
+    healthy = run_command(case, "observe-healthy",
+        ["bash", str(observer), ".github/actions/install-mise:rows", "success",
+         "github-release", "actionlint" + suffix], env, 15)
+    assert healthy.returncode == 0, healthy.stdout
+    assert "source=github-release exit=0" in healthy.stdout, healthy.stdout
+    final = run_command(case, "final-healthy", ["bash", str(final_state)], env, 20)
+    assert final.returncode == 0, final.stdout
+    dangling = home / ".bun/bin/bunx"
+    dangling.symlink_to("missing-bun")
+    refused = run_command(case, "final-dangling", ["bash", str(final_state)], env, 20)
+    assert refused.returncode != 0 and str(dangling) + " is still here" in refused.stdout, refused.stdout
+    dangling.unlink()
+    # Remove only this fixture's prepared directory; mise's registration now has no executable.
+    linked["actionlint"].unlink()
+    linked["actionlint"].parent.rmdir()
+    records = case / "runner/ci-tools-proof/installs.log"
+    before = records.read_bytes()
+    missing = run_command(case, "observe-missing",
+        ["bash", str(observer), ".github/actions/install-mise:rows", "success",
+         "github-release", "actionlint" + suffix], env, 15)
+    assert missing.returncode != 0, missing.stdout
+    assert records.read_bytes() == before, "a missing tool wrote a successful record"
+    missing_final = run_command(case, "final-missing", ["bash", str(final_state)], env, 20)
+    assert missing_final.returncode != 0, missing_final.stdout
+    assert not linked["actionlint"].exists(), "the observer repaired the missing tool"
+    assert not observer_requests, observer_requests
+    print("  PASS: real mise installed-only observers: healthy linked tools, dangling bunx refusal, "
+          "missing-tool refusal, no download and no new success record", flush=True)
+except Exception as error:
+    failures.append(f"installed-observer: {error}")
+    print(f"  FAIL: installed-observer: {error}", flush=True)
+finally:
+    observer_origin.shutdown()
+    observer_thread.join()
+    observer_origin.server_close()
+    (case / "requests.json").write_text(json.dumps(observer_requests, indent=2) + "\n")
+    if evidence:
+        target = Path(evidence) / "installed-observer"
+        target.mkdir(parents=True)
+        for path in case.iterdir():
+            if path.is_file():
+                shutil.copyfile(path, target / path.name)
+
 if failures:
     raise SystemExit("FAIL: native mise action cases:\n" + "\n".join(failures))
 PY

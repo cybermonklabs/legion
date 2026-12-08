@@ -20,8 +20,6 @@ pulumitest := "packages/envoy/infra/internal/pulumitest/pulumitest.go"
 
 render_nats := "packages/envoy/loadtest/cluster/render-nats.sh"
 
-model_tools := ".github/actions/install-model-tools"
-
 helper := ".github/scripts/ci-tools.sh"
 
 repo_paths := ".github/scripts/repo-paths.sh"
@@ -303,10 +301,18 @@ of_kind(value,"object") if is_object(value)
 of_kind(value,"array") if is_array(value)
 of_kind(value,"string") if is_string(value)
 of_kind(value,"boolean") if is_boolean(value)
-fact_classes := {"ci_file_bytes":"object","ci_scan_paths":"array","ci_scan_listing":"string","ci_own_url":"string","ci_model_tools_present":"boolean"}
+fact_classes := {"ci_file_bytes":"object","ci_scan_paths":"array","ci_scan_listing":"string","ci_own_url":"string","ci_model_tools_present":"boolean","ci_pin_is_manifest":"object"}
 problems contains preparation(key,sprintf("%s: missing fact or invalid %s value",[key,kind])) if {
 	some key, kind in fact_classes
 	not of_kind(object.get(context,key,null),kind)
+}
+pin_is_manifest := context.ci_pin_is_manifest if is_object(context.ci_pin_is_manifest) else := {}
+problems contains preparation("ci_pin_is_manifest","ci_pin_is_manifest: keys must equal the distinct consumed pinned_in paths") if {
+	object.keys(pin_is_manifest) != pin_names
+}
+problems contains preparation(["ci_pin_is_manifest",path],sprintf("ci_pin_is_manifest: expected boolean for %s",[path])) if {
+	some path, value in pin_is_manifest
+	not is_boolean(value)
 }
 file_bytes := context.ci_file_bytes if is_object(context.ci_file_bytes) else := {}
 file_paths := object.keys(file_bytes)
@@ -345,8 +351,6 @@ read_file(path) := {"path":path,"name":after_last(path,"/"),"state":"text","text
 	is_string(object.get(decoded_text,path,null))
 } else := {"path":path,"name":after_last(path,"/"),"state":"missing"} if not path in file_paths
 else := {"path":path,"name":after_last(path,"/"),"state":"undecodable"}
-input_read(path) := read_file(path)
-pin_of(path) := read_file(path)
 # These are policy-local decoded views, not supplemental typed-node/read-state payloads.
 doc := {"files":[read_file(path) | some path in sort({p | some p in scan_paths; is_string(p)})]}
 path_parts(path) := [part | some part in split(path,"/"); not part in {"","."}]
@@ -355,10 +359,8 @@ else := concat("",["/",concat("/",path_parts(path))])
 
 listing_encoded := object.get(context,"ci_scan_listing",null)
 listing_text := base64.decode(listing_encoded) if valid_utf8(listing_encoded)
-nul_fields(value) := array.slice(parts,0,count(parts)-1) if {
-	endswith(value,"\u0000")
-	parts := split(value,"\u0000")
-} else := [] if value == ""
+nul_fields(value) := trim_last_empty(split(value,"\u0000")) if endswith(value,"\u0000")
+else := [] if value == ""
 listed_paths := nul_fields(listing_text)
 listed := {p | some p in listed_paths}
 supplied := {p | some p in scan_paths; is_string(p)}
@@ -443,9 +445,9 @@ problems contains preparation(path,sprintf("%s: loaded filename is absent from s
 # puts `/download` where `download` must stand; and a `/.` segment takes the owner's place, so
 # `/releases/download/` then falls in the wrong element. `%64ownload` for `download`,
 # `https:/` or `https:///` for `https://`, and a `user@` before a host written with no scheme
-# are out for the same reason, and each fetches the asset. The suite drives the four.
+# are out for the same reason, and each fetches the asset.
 # An extra slash after `download` is NOT one of them: the trailing stop class swallows it, so
-# the rule reads that URL and refuses it, and the suite drives it.
+# the rule reads that URL and refuses it.
 # github.com answered 302 with the asset to each of the four, read between two readings of the
 # canonical address and counted only where both answered 302 — a release asset answering 504 in
 # an outage and one answering 504 because GitHub does not serve that shape look alike, and that
@@ -606,27 +608,27 @@ problems contains {"at": [3, i, 4, field], "msg": msg} if {
 
 # ------------------------------------------------------------- rule 2: the pins
 problems contains {"at": [4, bun_pin_path], "msg": msg} if {
-	input_read(bun_pin_path).state == "missing"
+	read_file(bun_pin_path).state == "missing"
 	msg := sprintf("%s: this file is missing, and every bun row of %s carries the version it pins", [bun_pin_path, ci_tools])
 }
 
 problems contains {"at": [4, bun_pin_path], "msg": msg} if {
-	r := input_read(bun_pin_path)
-	r.state in {"unreadable", "undecodable"}
+	r := read_file(bun_pin_path)
+	r.state == "undecodable"
 	msg := sprintf(
 		"%s: this file cannot be read as text (%s), and every bun row of %s carries the version it pins",
-		[bun_pin_path, one_line(sprintf("%v", [object.get(r, "error", r.state)])), ci_tools],
+		[bun_pin_path, r.state, ci_tools],
 	)
 }
 
-bun_pin := py_strip(input_read(bun_pin_path).text) if input_read(bun_pin_path).state == "text"
+bun_pin := py_strip(read_file(bun_pin_path).text) if read_file(bun_pin_path).state == "text"
 
 # A text input's lines, undefined where that input is missing or not readable as text.
 lines_of(path) := splitlines(decoded_text[path]) if is_string(object.get(decoded_text,path,null))
 
 problems contains {"at": [4, worker_dockerfile], "msg": msg} if {
 	not lines_of(worker_dockerfile)
-	input_read(worker_dockerfile)
+	read_file(worker_dockerfile)
 	msg := sprintf(
 		"%s: this file is missing or is not readable as text, and the mise, jj and uv rows of %s carry the versions its ARG MISE_VERSION, ARG JJ_TOOL and ARG UV_VERSION pin",
 		[worker_dockerfile, ci_tools],
@@ -635,7 +637,7 @@ problems contains {"at": [4, worker_dockerfile], "msg": msg} if {
 
 problems contains {"at": [4, pulumitest], "msg": msg} if {
 	not lines_of(pulumitest)
-	input_read(pulumitest)
+	read_file(pulumitest)
 	msg := sprintf(
 		"%s: this file is missing or is not readable as text, and the pulumi-docker row of %s carries the version its const DockerPluginVersion pins",
 		[pulumitest, ci_tools],
@@ -744,7 +746,7 @@ problems contains problem if {
 problems contains {"at": [6, render_nats], "msg": msg} if {
 	"helm" in readable_names
 	not lines_of(render_nats)
-	input_read(render_nats)
+	read_file(render_nats)
 	msg := sprintf(
 		"%s: this file is missing or is not readable as text, and the helm row of %s carries the version its HELM= line pins",
 		[render_nats, ci_tools],
@@ -1248,14 +1250,14 @@ problems contains decline_problem(j, 0, msg) if {
 	)
 }
 
-pinned(j) := pin_of(text(entries[j], "pinned_in"))
+pinned(j) := read_file(text(entries[j], "pinned_in"))
 
 pin_text(j) := pinned(j).text if pinned(j).state == "text"
 
 # Its pinned_in is neither this manifest nor a fixture: the entry's own digest: line is in the
 # manifest and a fixture's digests are fed to a gate, so either would satisfy the rules below
 # while nothing a job runs checked the bytes.
-pinned_where_nothing_checks(j) if canonical_path(pinned(j).path) == ci_tools
+pinned_where_nothing_checks(j) if pin_is_manifest[pinned(j).path] == true
 
 pinned_where_nothing_checks(j) if contains(pinned(j).name, fixture_mark)
 

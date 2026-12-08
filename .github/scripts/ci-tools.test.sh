@@ -78,8 +78,9 @@
 # was made from, and the mv writes down, for each move, the filesystem of the file it moves, the
 # filesystem of the directory it moves it into, and the name it moves it to.
 #
-# Set CI_TOOLS_TEST_EVIDENCE_DIR to retain each invocation's sanitized route logs and
-# destination state before a later case changes them. Each numbered directory holds the
+# Set CI_TOOLS_TEST_EVIDENCE_DIR to retain fixture fetch calls' sanitized route logs and
+# destination state before a later case changes them. The real-manifest read-only helper calls
+# retain no evidence. Each numbered fixture directory holds the
 # function name, exit status, paths without queries/fragments, authorization classifications
 # and the destination's type, size and SHA-256 where it is a regular file.
 # No response bodies, credential values, HOME contents or TLS keys are retained.
