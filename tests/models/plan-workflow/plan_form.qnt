@@ -86,6 +86,12 @@ module plan_form {
     val inputs = lineage(p, t).map(j => needsOf(p, j)).flatten().intersect(taskIds(p))
     reach(taskIds(p), j => needsOf(p, j).intersect(taskIds(p)).union(partsOf(p, j)), inputs)
   }
+  // R10: the tasks that the plan holds at its start: each task that is no added part and in no added part.
+  pure def initialTasks(p: Plan): Set[int] =
+    taskIds(p).filter(t => not(lineage(p, t).exists(j => p.tasks.get(j).added)))
+  // The plan of the tasks `ts` alone, with their steps: the plan that holds those tasks at one time.
+  pure def restrict(p: Plan, ts: Set[int]): Plan = p.with("tasks", ts.mapBy(t => p.tasks.get(t)))
+    .with("steps", stepIds(p).filter(s => ts.contains(p.steps.get(s).task)).mapBy(s => p.steps.get(s)))
 
   // F-D: the early-start arm of first/fixes.go:waitCycle. Its L(t) is the
   // last-group report barrier, and its M(t) is finalization (including merge).
@@ -136,6 +142,9 @@ module plan_form {
 
   // R14. Version 40 refuses an attester keyed to an implementation step of its target and a cycle of waits; version
   // 37 refuses a keyed attester only where every attester of the task is keyed, and two joined steps with one key.
+  // Version 40 reads the waits at each version of the plan and at each part that a sub-owner adds: here, among the
+  // tasks that the plan holds at its start (`initialTasks`), and workflow.qnt's rule add-wait-cycle at each added part.
+  // A later version of the model adds no task (workflow.qnt, `restart`), so it brings no wait to read.
   pure def refusals(p: Plan, text: str): Set[str] = {
     val ts = taskIds(p)
     val ss = stepIds(p)
@@ -161,13 +170,13 @@ module plan_form {
         val d = p.steps.get(s)
         group(p, d.task, d.pos).exists(u => u != s and p.steps.get(u).agent == d.agent)
       })),
-      ("wait-cycle", isV40(text) and waitCycle(p))
+      ("wait-cycle", isV40(text) and waitCycle(restrict(p, initialTasks(p))))
     )
     checks.filter(c => c._2).map(c => c._1)
   }
 
   pure def shape(p: Plan): Shape = {
-    val ts = taskIds(p).filter(t => not(lineage(p, t).exists(j => p.tasks.get(j).added)))
+    val ts = initialTasks(p)
     val ss = stepIds(p).filter(s => ts.contains(p.steps.get(s).task))
     val agents = ss.map(s => p.steps.get(s).agent)
     pure def needs(t) = needsOf(p, t).intersect(ts).filter(j => p.tasks.get(j).parent == p.tasks.get(t).parent)

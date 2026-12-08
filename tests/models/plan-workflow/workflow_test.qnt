@@ -27,6 +27,7 @@ module workflow_test {
   import plan_form.Other from "./plan_form"
   import plan_form.REDUCE_ALL from "./plan_form"
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
+  import plan_form.Setup from "./plan_form"
   import examples.* from "./examples"
   // The approved text, which states dispatch://INFRA-3570/spec at version 40: unreduced, and reduced with the scope
   // `all`, where every move of Legion runs to quiescence first.
@@ -45,6 +46,24 @@ module workflow_test {
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wt from "./workflow"
+  // The same plan with one CI failure for each task and every other count 0: case 2 of the comparison of root spec
+  // version 40 with the model's variant4 (the rule return-shares-rework), and the rule return-waits-fix.
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0,
+    VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as c2 from "./workflow"
+  // Fixtures of examples.qnt that the tests of version 40's rules start from (`initSetup`), each with its own plan,
+  // text and bounds. stale-twice and add-cycle run with every interleaving here, so that no CI pass comes by
+  // reduction R1 at a choice of the simulator's.
+  pure def fixtureNamed(name: str): Setup = FIXTURES.select(r => r.name == name)[0]
+  pure val STALE_TWICE: Setup = fixtureNamed("stale-twice").with("reduce", false)
+  pure val SHARED_PART: Setup = fixtureNamed("shared-part")
+  pure val INDEPENDENT: Setup = fixtureNamed("independent")
+  pure val STOPPED_CI_FAIL: Setup = fixtureNamed("stopped-ci-fail")
+  pure val ADD_CYCLE: Setup = fixtureNamed("add-cycle").with("reduce", false)
+  import workflow(PLANS = [], TEXTS = Set("approved"),
+    SETUPS = [STALE_TWICE, SHARED_PART, INDEPENDENT, STOPPED_CI_FAIL, ADD_CYCLE], DROP = "", FOCUS = "", REDUCE = true,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,
+    DEFECTS = 0, WITNESS_FLAGS = true) as wx from "./workflow"
   // v37, the text of root spec version 37, which only the tests of findings 1 to 7 run (README.md, "Findings"),
   // unreduced and reduced with the scope `all`.
   import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
@@ -53,6 +72,25 @@ module workflow_test {
   import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as v37r from "./workflow"
+  // Regression of the 24-state owner-return trace on INFRA-57 normal: its planner has not run when CI fails.
+  import corpus_INFRA_57_normal as INFRA_57_normal from "./corpus/INFRA-57-normal"
+  import workflow(PLANS = [INFRA_57_normal::PLAN], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as ir from "./workflow"
+  // Semantic controls for rules whose absence need not break one of R2's properties. Each checks the former
+  // behavior with exactly one rule dropped, and fails when that DROP is restored to "".
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [STALE_TWICE], DROP = "rerun-failure-goes-on",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rfg from "./workflow"
+  import workflow(PLANS = [independent], TEXTS = Set("approved"), SETUPS = [], DROP = "merger-at-attested",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as mat from "./workflow"
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = [], DROP = "replay-ended-notice",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as ren from "./workflow"
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = [], DROP = "return-waits-fix",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rwf from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
   // Every cycle of needs is a cycle of waits too.
@@ -378,28 +416,31 @@ module workflow_test {
   // The rules of the approved text, each by the acts of its finding, which no longer break the finding's property.
 
   // v-late-defect (F-C), by finding 7's acts with the notices of the new attested heads that Legion sends after the
-  // first pass: the failure of the Done target is a late defect and keeps its pass.
+  // first pass: the failure of the Done target is a late defect and keeps its pass. Task 2's last step starts its
+  // merger at once (merger-at-attested): no step attests task 2.
   run doneTargetRestartTest = w::initPlan(multitarget).then(w::startTask(0)).then(w::startTask(1))
     .then(w::acquire(0)).then(w::acquire(1)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true))
     .then(w::settle(1)).then(w::startTask(2)).then(w::acquire(2)).then(w::pass(2, false)).then(w::settle(2))
-    .then(w::tellAttested(0)).then(w::tellAttested(1)).then(w::ciReport(0, "pass")).then(w::lastDone(0))
-    .then(w::stop(2)).then(w::restart(2)).then(w::startTask(2)).expect(w::state.passes.map(p => p.target) == Set(0))
+    .then(w::tellAttested(0)).then(w::tellAttested(1)).then(w::lastDone(2)).then(w::ciReport(0, "pass"))
+    .then(w::lastDone(0)).then(w::stop(2)).then(w::restart(2)).then(w::startTask(2))
+    .expect(w::state.passes.map(p => p.target) == Set(0))
     .then(w::acquire(2)).then(w::reportFailure(2, Set(0, 1), -1)).then(w::settle(2))
     .expect(w::state.passes.map(p => p.target) == Set(0) and w::didLateDefect and w::viol == Set())
     .then(w::acquire(1)).then(w::pass(1, true)).then(w::settle(1)).then(w::rejoin(2)).then(w::acquire(2))
-    .then(w::pass(2, false)).then(w::settle(2)).then(w::tellAttested(1)).then(w::ciReport(1, "pass"))
-    .then(w::lastDone(1)).then(w::ciReport(2, "pass")).then(w::lastDone(2)).then(w::merge(2))
+    .then(w::pass(2, false)).then(w::settle(2)).then(w::tellAttested(1)).then(w::lastDone(2))
+    .then(w::ciReport(1, "pass")).then(w::lastDone(1)).then(w::ciReport(2, "pass")).then(w::merge(2))
     .expect(w::didMerge and w::attestedMerge and w::viol == Set())
   run doneTargetRestartReducedTest = wr::initPlan(multitarget).then(wr::startTask(0)).then(wr::startTask(1))
     .then(wr::acquire(0)).then(wr::acquire(1)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::pass(1, true))
     .then(wr::settle(1)).then(wr::startTask(2)).then(wr::acquire(2)).then(wr::pass(2, false)).then(wr::settle(2))
-    .then(wr::tellAttested(0)).then(wr::tellAttested(1)).then(wr::ciReport(0, "pass")).then(wr::lastDone(0))
-    .then(wr::stop(2)).then(wr::restart(2)).then(wr::startTask(2)).expect(wr::state.passes.map(p => p.target) == Set(0))
+    .then(wr::tellAttested(0)).then(wr::tellAttested(1)).then(wr::lastDone(2)).then(wr::ciReport(0, "pass"))
+    .then(wr::lastDone(0)).then(wr::stop(2)).then(wr::restart(2)).then(wr::startTask(2))
+    .expect(wr::state.passes.map(p => p.target) == Set(0))
     .then(wr::acquire(2)).then(wr::reportFailure(2, Set(0, 1), -1)).then(wr::settle(2))
     .expect(wr::state.passes.map(p => p.target) == Set(0) and wr::didLateDefect and wr::viol == Set())
     .then(wr::acquire(1)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::rejoin(2)).then(wr::acquire(2))
-    .then(wr::pass(2, false)).then(wr::settle(2)).then(wr::tellAttested(1)).then(wr::ciReport(1, "pass"))
-    .then(wr::lastDone(1)).then(wr::ciReport(2, "pass")).then(wr::lastDone(2)).then(wr::merge(2))
+    .then(wr::pass(2, false)).then(wr::settle(2)).then(wr::tellAttested(1)).then(wr::lastDone(2))
+    .then(wr::ciReport(1, "pass")).then(wr::lastDone(1)).then(wr::ciReport(2, "pass")).then(wr::merge(2))
     .expect(wr::didMerge and wr::attestedMerge and wr::viol == Set())
 
   run didSubstituteTest = w::initPlan(oldinput).then(w::startTask(0))
@@ -422,18 +463,19 @@ module workflow_test {
       not(w::didStopNoReturn) and w::viol == Set())
 
   // v-notify-head: the attested head Legion offers is A's own head, so T's cleanup stays on T's branch:
-  // R needs only A, and its merge holds no commit of T.
+  // R needs only A, and its merge holds no commit of T. The last steps of T and R start their mergers at once
+  // (merger-at-attested), and R's merger takes A's head.
   run siblingCleanupTest = w::initPlan(twowatch).then(w::startTask(0)).then(w::acquire(0))
     .then(w::pass(0, true)).then(w::settle(0)).then(w::startTask(1)).then(w::startTask(2)).then(w::acquire(1))
-    .then(w::acquire(2)).then(w::pass(1, true)).then(w::settle(1)).then(w::pass(2, false)).then(w::settle(2))
-    .then(w::tellAttested(0)).then(w::takeHead(2)).then(w::ciReport(0, "pass")).then(w::lastDone(0))
-    .then(w::ciReport(2, "pass")).then(w::lastDone(2)).then(w::merge(2))
+    .then(w::acquire(2)).then(w::pass(1, true)).then(w::settle(1)).then(w::lastDone(1)).then(w::pass(2, false))
+    .then(w::settle(2)).then(w::tellAttested(0)).then(w::lastDone(2)).then(w::takeHead(2))
+    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::ciReport(2, "pass")).then(w::merge(2))
     .expect(w::state.head.get(1).contains(11) and not(w::state.mainSet.contains(11)) and w::viol == Set())
   run siblingCleanupReducedTest = wr::initPlan(twowatch).then(wr::startTask(0)).then(wr::acquire(0))
     .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::startTask(1)).then(wr::startTask(2)).then(wr::acquire(1))
-    .then(wr::acquire(2)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::pass(2, false)).then(wr::settle(2))
-    .then(wr::tellAttested(0)).then(wr::takeHead(2)).then(wr::ciReport(0, "pass")).then(wr::lastDone(0))
-    .then(wr::ciReport(2, "pass")).then(wr::lastDone(2)).then(wr::merge(2))
+    .then(wr::acquire(2)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::lastDone(1)).then(wr::pass(2, false))
+    .then(wr::settle(2)).then(wr::tellAttested(0)).then(wr::lastDone(2)).then(wr::takeHead(2))
+    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::ciReport(2, "pass")).then(wr::merge(2))
     .expect(wr::state.head.get(1).contains(11) and not(wr::state.mainSet.contains(11)) and wr::viol == Set())
 
   // v2-retro-once (finding 2): after GitHub refused the merge, the second pass of the last step starts the merger
@@ -490,7 +532,7 @@ module workflow_test {
       wt::state.sst.get(2) == wt::Reported and wt::state.rep.get(2).ok and
       wt::state.rep.get(2).rd == Set(11, 12, 31) and
       wt::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31), agent: 3 }) and
-      wt::state.waitOn.get(0) == Set(1) and wt::viol == Set())
+      wt::state.waitOn.get(0) == Set(1) and wt::state.notices.contains((1, "replay-ended")) and wt::viol == Set())
     .then(wt::acquire(3)).then(wt::pass(3, true)).then(wt::settle(1))
     .expect(wt::state.phase.get(1) == wt::Last and wt::staleSteps(wt::state, 1) == Set(2) and
       wt::canConfirm(wt::state, 1, 1))
@@ -504,4 +546,246 @@ module workflow_test {
     .then(wt::lastDone(0)).then(wt::merge(0)).then(wt::close)
     .expect(wt::completion and wt::state.closed and wt::state.phase.get(0) == wt::Done and
       wt::state.phase.get(1) == wt::Done and wt::viol == Set())
+
+  // The rules of root spec version 40 where the model's variant4 departed from it (INFRA-6542, plan v47), each by acts
+  // at which version 40's words hold.
+
+  // fail-records-verdicts (R7, R24): case 1 of the comparison of version 40 with variant4, by its acts. The restarted
+  // tester fails only task 0, which is done: the report counts as a pass of its step, and it records a pass on task 1,
+  // which is not done. So task 1 is done, task 2 merges, and the issue closes.
+  action case1 = w::initPlan(multitarget).then(w::startTask(0)).then(w::startTask(1))
+    .then(w::acquire(0)).then(w::acquire(1)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true))
+    .then(w::settle(1)).then(w::startTask(2)).then(w::acquire(2)).then(w::pass(2, false)).then(w::settle(2))
+    .then(w::tellAttested(0)).then(w::tellAttested(1)).then(w::ciReport(0, "pass")).then(w::lastDone(0))
+    .then(w::stop(2)).then(w::restart(2)).then(w::startTask(2))
+    .then(w::acquire(2)).then(w::reportFailure(2, Set(0), -1)).then(w::settle(2))
+    .then(w::reportDefect(0)).then(w::ciReport(1, "pass")).then(w::ciReport(2, "pass"))
+  run failRecordsVerdictsTest = case1
+    .expect(w::completion and w::state.passes.contains({ step: 2, target: 1, rd: Set(1, 11), agent: 3 }) and
+      w::viol == Set())
+    .then(w::lastDone(1)).then(w::lastDone(2)).then(w::merge(2)).then(w::nextChange).then(w::nextChange)
+    .then(w::close).expect(w::state.closed and w::viol == Set())
+  // A report that fails task 0 and leaves task 1 unfailed, both not done, records a pass on task 1.
+  run failRecordsUnfailedPassTest = w::initPlan(multitarget).then(w::startTask(0)).then(w::startTask(1))
+    .then(w::acquire(0)).then(w::acquire(1)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true))
+    .then(w::settle(1)).then(w::startTask(2)).then(w::acquire(2)).then(w::reportFailure(2, Set(0), -1))
+    .expect(w::state.passes == Set({ step: 2, target: 1, rd: Set(1, 11), agent: 3 }) and w::viol == Set())
+
+  // return-shares-rework (R7a, R24): case 2 of the comparison, by its acts. Task 1's fix pushes, and its second way
+  // returns task 1 to its tester (`afterFix`): one return, so task 1 is under rework. Task 0's tester then fails task 1,
+  // and that return shares the rework: task 1's second implementation step starts only once its tester passed again,
+  // and task 0's tester reads task 1 again only once that step passed.
+  action case2 = c2::initPlan(returnsTogether).then(c2::startTask(1)).then(c2::startTask(2))
+    .then(c2::acquire(1)).then(c2::acquire(4)).then(c2::pass(1, true)).then(c2::settle(1)).then(c2::pass(4, false))
+    .then(c2::settle(2)).then(c2::acquire(2)).then(c2::pass(2, false)).then(c2::settle(1)).then(c2::acquire(3))
+    .then(c2::pass(3, true)).then(c2::settle(1)).then(c2::startTask(0)).then(c2::acquire(0))
+    .then(c2::ciReport(1, "fail")).then(c2::startFix(1)).then(c2::runFix(1)).then(c2::endFix(1, true))
+    .then(c2::afterFix(1)).then(c2::reportFailure(0, Set(1), -1)).then(c2::settle(0))
+  run returnSharesReworkTest = case2
+    .expect(c2::onlyAllowedStarts and c2::state.repairing.contains(1) and c2::state.pos.get(1) == 1 and
+      c2::state.sst.get(2) == c2::Ready and c2::state.sst.get(3) == c2::Idle and c2::state.waitOn.get(0) == Set(1) and
+      c2::viol == Set())
+    .then(c2::acquire(2)).then(c2::pass(2, false)).then(c2::settle(1))
+    .expect(c2::state.sst.get(3) == c2::Ready and not(c2::canRejoin(c2::state, 0)) and c2::viol == Set())
+    .then(c2::acquire(3)).then(c2::pass(3, true)).then(c2::settle(1))
+    .expect(not(c2::state.repairing.contains(1)) and c2::canRejoin(c2::state, 0) and c2::viol == Set())
+
+  // rerun-failure-goes-on (R7, R24): on the fixture stale-twice, the test, which comes before the implementation,
+  // fails, the task goes on, and the test runs again once the implementation passed. Its second failure counts as one
+  // return of the task: the task goes on to its next step, the implementation, with the report, under rework. The
+  // test runs again once that step passed again, passes, and the issue closes.
+  run rerunFailureGoesOnTest = wx::initSetup(STALE_TWICE).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::reportFailure(0, Set(0), -1)).then(wx::settle(0)).then(wx::acquire(1)).then(wx::pass(1, true))
+    .then(wx::settle(0)).then(wx::confirm(0, 0)).then(wx::acquire(0)).then(wx::reportFailure(0, Set(0), -1))
+    .then(wx::settle(0))
+    .expect(wx::state.phase.get(0) == wx::Run and wx::state.pos.get(0) == 1 and wx::state.sst.get(1) == wx::Ready and
+      wx::state.probe.get(0) == Set() and wx::state.nfail.get(0) == 2 and wx::state.repairing.contains(0) and
+      wx::viol == Set())
+    .then(wx::acquire(1)).then(wx::pass(1, true)).then(wx::settle(0))
+    .expect(not(wx::state.repairing.contains(0)) and wx::canConfirm(wx::state, 0, 0))
+    .then(wx::confirm(0, 0)).then(wx::acquire(0)).then(wx::pass(0, false)).then(wx::settle(0))
+    .then(wx::ciReport(0, "pass")).then(wx::lastDone(0)).then(wx::merge(0)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+
+  // v2-ci-stop before the retro and the merge only (R7a): on the fixture stopped-ci-fail, the task with no
+  // implementation step starts its merger once its last step passed (merger-at-attested), and a failed CI result at
+  // its merge does not stop it: Legion tells its owner, the owner runs the job again (action-owner-ci), and the task
+  // merges.
+  run ciStopBeforeMergeTest = wx::initSetup(STOPPED_CI_FAIL).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::pass(0, false)).then(wx::settle(0)).then(wx::lastDone(0)).then(wx::ciReport(0, "fail"))
+    .then(wx::ciNotice(0))
+    .expect(wx::state.phase.get(0) == wx::Merging and wx::state.ci.get(0) == "fail-noticed" and
+      wx::state.notices == Set((0, "told")) and wx::completion and wx::viol == Set())
+    .then(wx::rerunCi(0, "pass")).then(wx::merge(0)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+
+  // merger-at-attested (R13): task 0's last step passed and its review has a current pass at its head, so its merger
+  // and its retro start before CI passed there; the merge waits for the finish.
+  run mergerAtAttestedTest = independentLast.then(w::lastDone(0))
+    .expect(w::state.phase.get(0) == w::Merging and w::state.retros.get(0) == 1 and w::state.ci.get(0) == "none" and
+      not(w::canMerge(w::state, 0)) and w::viol == Set())
+    .then(w::ciReport(0, "pass")).then(w::merge(0)).expect(w::didMerge and w::viol == Set())
+
+  // R24, with no condition that version 40 does not state on a head (v-notify-head): task 0's tester passes it while
+  // its fix waits, and Legion tells that attested head to the tasks that need task 0's work.
+  run notifyWhileFixWaitsTest = w::initPlan(earlyPlan).then(w::startTask(0)).then(passedGroup(0, 0, true))
+    .then(w::startTask(1)).then(w::startTask(2)).then(w::ciReport(0, "fail")).then(w::startFix(0))
+    .then(w::acquire(1)).then(w::pass(1, false))
+    .expect(w::state.fix.get(0).st == "wait" and w::state.toTell.get(0) == { known: true, head: Set(1) } and
+      w::canTellAttested(w::state, 0))
+    .then(w::tellAttested(0)).expect(w::state.offers.get(2) == Set(1) and w::viol == Set())
+
+  // return-waits-fix (R7, R7a): on plan p6031, task 1 waits at its last step for a fix of its first implementation step
+  // when task 0's tester fails task 1. The return to task 1's second implementation step waits until the fix ended:
+  // the fix holds it, task 1 stays where it was, and it is under rework.
+  action returnLandsOnFix = c2::initPlan(returnsTogether).then(c2::startTask(1)).then(c2::startTask(2))
+    .then(c2::acquire(1)).then(c2::acquire(4)).then(c2::pass(1, true)).then(c2::settle(1)).then(c2::pass(4, false))
+    .then(c2::settle(2)).then(c2::acquire(2)).then(c2::pass(2, false)).then(c2::settle(1)).then(c2::acquire(3))
+    .then(c2::pass(3, true)).then(c2::settle(1)).then(c2::startTask(0)).then(c2::acquire(0))
+    .then(c2::ciReport(1, "fail")).then(c2::startFix(1)).then(c2::reportFailure(0, Set(1), -1)).then(c2::settle(0))
+    .expect(c2::state.fix.get(1).st == "wait" and c2::state.fix.get(1).held == 2 and
+      c2::state.phase.get(1) == c2::Last and c2::state.repairing.contains(1) and c2::viol == Set())
+    .then(c2::runFix(1))
+  // With no commit, the fix's third way leaves each step's result, and the return that waited applies: task 1 goes
+  // back to its second implementation step.
+  run returnWaitsFixTest = returnLandsOnFix.then(c2::endFix(1, false)).then(c2::afterFix(1))
+    .expect(c2::state.fix.get(1) == c2::noFix and c2::state.pos.get(1) == 2 and c2::state.sst.get(3) == c2::Ready and
+      c2::state.sst.get(2) == c2::Reported and c2::onlyAllowedStarts and c2::viol == Set())
+  // With a commit, the fix's second way returns task 1 to the step after the fix, and the return that waited shares
+  // that rework.
+  run returnSharesFixReworkTest = returnLandsOnFix.then(c2::endFix(1, true)).then(c2::afterFix(1))
+    .expect(c2::state.pos.get(1) == 1 and c2::state.sst.get(2) == c2::Ready and c2::state.sst.get(3) == c2::Idle and
+      c2::state.repairing.contains(1) and c2::onlyAllowedStarts and c2::viol == Set())
+
+  // add-wait-cycle (R10, R14): plan add-cycle is accepted at its start, where its tasks' waits form no cycle, and it
+  // runs until GitHub refuses task 0's merge and its sub-owner adds part 2, whose waits form a cycle. Legion refuses
+  // that part: the plan keeps its tasks, the sub-owner is told, and task 0 stops with its owner told.
+  pure val addCycleTest = assert(and {
+    refusals(addCycle, "approved") == Set(),
+    wx::facts(ADD_CYCLE).refusedAdds == Set((Set(0, 1), 0))
+  })
+  run addWaitCycleTest = wx::initSetup(ADD_CYCLE).then(wx::startTask(0)).then(wx::startTask(1)).then(wx::acquire(0))
+    .then(wx::pass(0, true)).then(wx::settle(1)).then(wx::acquire(1)).then(wx::pass(1, false)).then(wx::settle(1))
+    .then(wx::ciReport(1, "pass")).then(wx::lastDone(1)).then(wx::subReport(0)).then(wx::ciReport(0, "pass"))
+    .then(wx::lastDone(0)).then(wx::refuseMerge(0))
+    .expect(wx::state.phase.get(0) == wx::Stopped and wx::state.present == Set(0, 1) and
+      Set((0, "part-refused"), (0, "no-return")).subseteq(wx::state.notices) and wx::completion and wx::viol == Set())
+
+  // action-owner-ci (R7a, R2): the acts of the trace of completion on the fixture shared-part. Part 1's implementer
+  // pushes, CI fails, a fix starts and ends with no commit, CI fails again at the same head, no second fix starts, and
+  // Legion tells the owner, while part 1 waits at its last step. The told owner runs the job again and it passes, or
+  // returns part 1 to its implementation step; either way the issue closes.
+  action sharedPartTold = wx::initSetup(SHARED_PART).then(wx::startTask(0)).then(wx::startTask(2))
+    .then(wx::acquire(2)).then(wx::ciReport(0, "pass")).then(wx::ciReport(2, "pass")).then(wx::startTask(1))
+    .then(wx::pass(2, false)).then(wx::settle(2)).then(wx::lastDone(2)).then(wx::acquire(0))
+    .then(wx::ciReport(1, "pass")).then(wx::pass(0, true)).then(wx::ciReport(1, "fail")).then(wx::settle(1))
+    .then(wx::acquire(1)).then(wx::startFix(1)).then(wx::pass(1, false)).then(wx::settle(1)).then(wx::runFix(1))
+    .then(wx::endFix(1, false)).then(wx::ciReport(1, "fail")).then(wx::afterFix(1)).then(wx::tellAttested(1))
+    .then(wx::ciNotice(1))
+    .expect(wx::state.phase.get(1) == wx::Last and wx::state.ci.get(1) == "fail-noticed" and
+      wx::state.fix.get(1) == wx::noFix and wx::state.notices.contains((1, "told")) and wx::completion and
+      wx::viol == Set())
+  run sharedPartRerunTest = sharedPartTold.then(wx::rerunCi(1, "pass")).then(wx::lastDone(1)).then(wx::subReport(0))
+    .then(wx::ciReport(0, "pass")).then(wx::lastDone(0)).then(wx::merge(0)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+  run sharedPartReturnTest = sharedPartTold.then(wx::returnByOwner(1))
+    .expect(wx::state.pos.get(1) == 0 and wx::state.sst.get(0) == wx::Ready and
+      wx::state.ci.get(1) == "fail-returned" and wx::state.repairing.contains(1) and wx::viol == Set())
+    .then(wx::acquire(0)).then(wx::pass(0, true)).then(wx::settle(1)).then(wx::acquire(1)).then(wx::pass(1, false))
+    .then(wx::settle(1)).then(wx::tellAttested(1)).then(wx::ciReport(1, "pass")).then(wx::lastDone(1))
+    .then(wx::subReport(0)).then(wx::ciReport(0, "pass")).then(wx::lastDone(0)).then(wx::merge(0)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+  // The same break on the fixture independent: task 0's last step passed and its review has a current pass, so its
+  // merger starts at once (merger-at-attested); CI fails at its merge, where no fix starts, and Legion tells the owner.
+  // The owner runs the job again, or returns task 0 to its implementation step.
+  action independentTold = wx::initSetup(INDEPENDENT).then(wx::startTask(0)).then(wx::acquire(0))
+    .then(wx::pass(0, true)).then(wx::settle(0)).then(wx::acquire(1)).then(wx::pass(1, false)).then(wx::settle(0))
+    .then(wx::lastDone(0)).then(wx::tellAttested(0)).then(wx::ciReport(0, "fail")).then(wx::ciNotice(0))
+    .expect(wx::state.phase.get(0) == wx::Merging and wx::state.ci.get(0) == "fail-noticed" and
+      wx::state.fix.get(0) == wx::noFix and wx::completion and wx::viol == Set())
+  run independentRerunTest = independentTold.then(wx::rerunCi(0, "pass")).then(wx::merge(0)).then(wx::close)
+    .expect(wx::state.closed and wx::viol == Set())
+  run independentReturnTest = independentTold.then(wx::returnByOwner(0)).then(wx::acquire(0)).then(wx::pass(0, true))
+    .then(wx::settle(0)).then(wx::acquire(1)).then(wx::pass(1, false)).then(wx::settle(0)).then(wx::lastDone(0))
+    .then(wx::tellAttested(0)).then(wx::ciReport(0, "pass")).then(wx::merge(0)).then(wx::close)
+    .expect(wx::state.closed and wx::state.retros.get(0) == 1 and wx::viol == Set())
+
+  // approved-INFRA-57-owner-return-onlyAllowedStarts.itf.json, through its CI notice. Task 21 has reached only its
+  // planner (step 40), not its implementation (step 41): a return must not make that implementation ready before
+  // the planner passed. The owner's new run of the failed job is still offered, including after an unrelated CI
+  // report from the trace.
+  action ownerBeforeImplementation = ir::initPlan(INFRA_57_normal::PLAN).then(ir::stop(10)).then(ir::restart(10))
+    .then(ir::startTask(0)).then(ir::ciReport(0, "fail")).then(ir::acquire(0)).then(ir::pass(0, true))
+    .then(ir::ciReport(0, "pass")).then(ir::startTask(19)).then(ir::ciReport(19, "fail"))
+    .then(ir::startTask(20)).then(ir::ciReport(20, "pass")).then(ir::startTask(21)).then(ir::startTask(1))
+    .then(ir::startTask(2)).then(ir::startTask(3)).then(ir::ciReport(1, "pass")).then(ir::settle(0))
+    .then(ir::startTask(14)).then(ir::acquire(26)).then(ir::ciReport(21, "fail")).then(ir::ciNotice(21))
+  run ownerReturnBeforeImplementationTest = ownerBeforeImplementation
+    .expect(ir::state.pos.get(21) == 0 and ir::state.sst.get(40) == ir::Ready and
+      ir::state.sst.get(41) == ir::Idle and not(ir::canReturnByOwner(ir::state, 21)) and
+      not(ir::otherMoves(ir::state).contains(("returnByOwner", ir::arg(21)))) and
+      ir::otherMoves(ir::state).contains(("rerunCi", ir::arg(21).with("res", "pass"))) and ir::viol == Set())
+    .then(ir::ciReport(3, "fail"))
+    .expect(not(ir::canReturnByOwner(ir::state, 21)) and ir::canRerunCi(ir::state, 21, "pass") and
+      not(ir::canRerunCi(ir::state, 21, "fail")) and ir::onlyAllowedStarts and ir::completion)
+    .then(ir::rerunCi(21, "pass")).expect(ir::state.ci.get(21) == "pass" and ir::viol == Set())
+
+  run rerunFailureGoesOnDroppedTest = rfg::initSetup(STALE_TWICE).then(rfg::startTask(0)).then(rfg::acquire(0))
+    .then(rfg::reportFailure(0, Set(0), -1)).then(rfg::settle(0)).then(rfg::acquire(1)).then(rfg::pass(1, true))
+    .then(rfg::settle(0)).then(rfg::confirm(0, 0)).then(rfg::acquire(0)).then(rfg::reportFailure(0, Set(0), -1))
+    .then(rfg::settle(0)).expect(rfg::state.phase.get(0) == rfg::Last and rfg::state.pos.get(0) == 2 and
+      rfg::canConfirm(rfg::state, 0, 0) and rfg::state.nfail.get(0) == 2 and rfg::viol == Set())
+
+  run mergerAtAttestedDroppedTest = mat::initPlan(independent).then(mat::startTask(0)).then(mat::acquire(0))
+    .then(mat::pass(0, true)).then(mat::settle(0)).then(mat::acquire(1)).then(mat::pass(1, false)).then(mat::settle(0))
+    .expect(mat::state.ci.get(0) == "none" and not(mat::canLastDone(mat::state, 0)) and
+      mat::state.retros.get(0) == 0 and mat::viol == Set())
+
+  run replayEndedNoticeDroppedTest = ren::initPlan(returnsTogether).then(ren::startTask(1)).then(ren::startTask(2))
+    .then(ren::acquire(1)).then(ren::acquire(4)).then(ren::pass(1, true)).then(ren::settle(1)).then(ren::pass(4, false))
+    .then(ren::settle(2)).then(ren::ciReport(2, "pass")).then(ren::acquire(2)).then(ren::lastDone(2))
+    .then(ren::pass(2, false)).then(ren::settle(1)).then(ren::acquire(3)).then(ren::pass(3, true)).then(ren::settle(1))
+    .then(ren::startTask(0)).then(ren::confirm(1, 1)).then(ren::acquire(2)).then(ren::reportFailure(2, Set(1), -1))
+    .then(ren::settle(1)).then(ren::acquire(1)).then(ren::pass(1, true)).then(ren::settle(1)).then(ren::acquire(2))
+    .then(ren::pass(2, false)).then(ren::settle(1)).then(ren::acquire(3)).then(ren::acquire(0)).then(ren::pass(3, true))
+    .then(ren::settle(1)).then(ren::confirm(1, 1)).then(ren::reportFailure(0, Set(1), -1)).then(ren::settle(0))
+    .expect(ren::state.probe.get(1) == Set() and ren::state.sst.get(2) == ren::Reported and
+      not(ren::state.notices.contains((1, "replay-ended"))) and ren::viol == Set())
+
+  // The fault clears the waiting fix instead of holding the return. These acts inspect that loss and the existing
+  // transition properties; the bounded fault search in the report checks the wider property set separately.
+  run returnWaitsFixDroppedTest = rwf::initPlan(returnsTogether).then(rwf::startTask(1)).then(rwf::startTask(2))
+    .then(rwf::acquire(1)).then(rwf::acquire(4)).then(rwf::pass(1, true)).then(rwf::settle(1)).then(rwf::pass(4, false))
+    .then(rwf::settle(2)).then(rwf::acquire(2)).then(rwf::pass(2, false)).then(rwf::settle(1)).then(rwf::acquire(3))
+    .then(rwf::pass(3, true)).then(rwf::settle(1)).then(rwf::startTask(0)).then(rwf::acquire(0))
+    .then(rwf::ciReport(1, "fail")).then(rwf::startFix(1)).then(rwf::reportFailure(0, Set(1), -1))
+    .then(rwf::settle(0)).expect(rwf::state.fix.get(1) == rwf::noFix and rwf::state.pos.get(1) == 2 and
+      rwf::state.sst.get(3) == rwf::Ready and rwf::viol == Set())
+
+  // The regression of `doPass`'s end of a rework (R24): the acts of the 39-state trace of completion on plan oldinput
+  // that the search with return-waits-fix dropped found (no fix opens in it), up to the owner's return. GitHub refuses
+  // task 1's merge, which returns task 1 to its implementation step (step 2); that step passes again, so task 1 is no
+  // longer under rework when CI fails there, Legion tells the owner and the owner returns task 1. The return resets
+  // task 1 to its implementation step: the trace's next act, the settle of task 1's first group, waits until that step
+  // has reported again. Task 1 then finishes, merges with one retro, and the issue closes. Before the fix, task 1 stayed
+  // under rework, the return shared that rework and reset nothing, and task 1 waited at its merge for a CI pass that
+  // no act could bring.
+  run ownerReturnAfterReworkTest = w::initPlan(oldinput).then(w::startTask(0)).then(w::stop(0)).then(w::restart(0))
+    .then(w::startTask(0)).then(w::ciReport(0, "fail")).then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0))
+    .then(w::ciReport(0, "pass")).then(w::acquire(1)).then(w::pass(1, true)).then(w::ciReport(0, "pass"))
+    .then(w::tellAttested(0)).then(w::settle(0)).then(w::lastDone(0)).then(w::startTask(1)).then(w::reportDefect(0))
+    .then(w::acquire(2)).then(w::pass(2, true)).then(w::ciReport(1, "pass")).then(w::settle(1)).then(w::acquire(3))
+    .then(w::pass(3, false)).then(w::tellAttested(1)).then(w::settle(1)).then(w::lastDone(1)).then(w::refuseMerge(1))
+    .expect(w::state.repairing.contains(1) and w::viol == Set())
+    .then(w::acquire(2)).then(w::pass(2, true))
+    .expect(not(w::state.repairing.contains(1)) and w::viol == Set())
+    .then(w::ciReport(1, "fail")).then(w::ciNotice(1)).then(w::returnByOwner(1))
+    .expect(w::state.phase.get(1) == w::Run and w::state.pos.get(1) == 0 and w::state.sst.get(2) == w::Ready and
+      w::state.sst.get(3) == w::Idle and w::state.repairing.contains(1) and w::state.ci.get(1) == "fail-returned" and
+      not(w::canSettle(w::state, 1)) and w::completion and w::viol == Set())
+    .then(w::acquire(2)).then(w::pass(2, true)).then(w::settle(1)).then(w::acquire(3)).then(w::pass(3, false))
+    .then(w::settle(1)).then(w::tellAttested(1)).then(w::lastDone(1)).then(w::ciReport(1, "pass")).then(w::merge(1))
+    .then(w::nextChange).then(w::close)
+    .expect(w::completion and w::state.closed and w::state.retros.get(1) == 1 and w::state.merges.get(1) == 1 and
+      w::viol == Set())
 }

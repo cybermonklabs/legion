@@ -311,9 +311,8 @@ export const FAULTS: Fault[] = [
   {
     name: "v2-ci-stop",
     cites: "R7a, finding 6, INFRA-6542 R5",
-    rule: "where no fix can start because the task has no implementation step, Legion stops the task and tells its owner",
-    breaks: "completionOnFixtures",
-    fixture: "stopped-ci-fail",
+    rule: "before the retro and the merge, where no fix can start because the task has no implementation step, Legion stops the task and tells its owner",
+    why: "the told owner's new run of the failed job (action-owner-ci) ends the wait that the stop ends: with the rule dropped the task waits at its head with its owner told, and a new run that passes lets it go on",
   },
   {
     name: "v3-return-together",
@@ -328,6 +327,51 @@ export const FAULTS: Fault[] = [
     rule: "a return that lands on a task while a replay of its stale passes is open ends that replay: each replayed step that has not reported goes back to the report it had before, and runs again at the head that holds the rework once the task has passed its last step again",
     breaks: "completionOnFixtures",
     fixture: "returns-together",
+  },
+  {
+    name: "fail-records-verdicts",
+    cites: "R7, R24, INFRA-6542 plan v47",
+    rule: "a report records its verdict for each target that it attests and that is not done: a failure on each that it fails, and a pass on each other one, so that a report that fails only targets that are done passes its other targets",
+    breaks: "completion",
+    fixture: "multitarget",
+  },
+  {
+    name: "return-shares-rework",
+    cites: "R7a, R24, INFRA-6542 plan v47",
+    rule: "every return marks its task as under rework until it passes its last implementation step again: a settle's return by its own step, a return by another task's step, and a fix's first or second way, so that a later return shares that rework",
+    breaks: "onlyAllowedStarts",
+    fixture: "returns-together",
+  },
+  {
+    name: "rerun-failure-goes-on",
+    cites: "R7, R24, INFRA-6542 plan v47",
+    rule: "a failure of a step that has no earlier implementation step, in its run again after the task's last step passed, counts as one return of the task, and the task goes on to its next step with the report",
+    why: "a property is missing: R2 states nothing of where a task goes after that failure. With the fault, the step runs again at the same head until it passes or its failed reports are spent, and the task still completes (workflow_test.qnt, rerunFailureGoesOnTest, runs the rule on its fixture stale-twice)",
+  },
+  {
+    name: "merger-at-attested",
+    cites: "R7, R13, INFRA-6542 plan v47",
+    rule: "the last step of a task that merges by itself starts the merger and the retro once each step that attests the task has a current pass at its head, and the merge waits for the finish",
+    why: "no property reads when the merger and the retro start: with the fault they start at the finish, as root spec version 37 says, the merge waits for the finish either way, and the task has one retro (v2-retro-once)",
+  },
+  {
+    name: "replay-ended-notice",
+    cites: "R24, INFRA-6542 plan v47",
+    rule: "where a return ends a replayed step's run (v4-return-ends-replay), Legion tells that step's agent that the run ended and why",
+    why: "no property reads which notices Legion gives: noSilentStuck reads only that it gave one, and the notice changes no other state",
+  },
+  {
+    name: "return-waits-fix",
+    cites: "R7, R7a, INFRA-6542 plan v47",
+    rule: "a return that lands on a task while its fix is open, or ended and not acted on, waits until Legion acts on the end of the fix, as one of the returns of the fix's first way; where the fix pushed, the return shares the fix's own return",
+    why: "a property is missing: R2 states nothing of a fix's work that a return drops. With the fault, the return clears the fix and runs the task again from its last implementation step, whose earlier steps passed, and every property holds",
+  },
+  {
+    name: "add-wait-cycle",
+    cites: "R10, R14, INFRA-6542 plan v47",
+    rule: "Legion reads the waits at each part that a sub-owner adds, and refuses a part whose waits form a cycle with the tasks present: the plan keeps its tasks, the sub-owner is told, and the task of the return stops with its owner told",
+    breaks: "completionOnFixtures",
+    fixture: "add-cycle",
   },
   {
     name: "refuse-cycle",
@@ -371,7 +415,7 @@ export const FAULTS: Fault[] = [
   {
     name: "refuse-wait-cycle",
     cites: "R14, F-D",
-    rule: "a plan with a cycle of waits among starts, reports, finishes and merges is refused",
+    rule: "a plan with a cycle of waits among starts, reports, finishes and merges of the tasks that it holds at its start is refused",
     breaks: "completionOnFixtures",
     fixture: "merge-cycle",
   },
@@ -388,5 +432,12 @@ export const FAULTS: Fault[] = [
     rule: "a later version restarts a stopped task (the control of the property restartable)",
     breaks: "restartable",
     fixture: "done-target-restart",
+  },
+  {
+    name: "action-owner-ci",
+    cites: "R7a, R2, dispatch://INFRA-6542/comment/6c23f196-ba13-4712-8dfa-e57b02328147",
+    rule: "after R7a's notice of a failed check that no fix takes, the told owner runs the job again at the same head, or returns the task to its last implementation step at or before its current position; no return is offered before any implementation step was reached",
+    breaks: "completionOnFixtures",
+    fixture: "shared-part",
   },
 ];

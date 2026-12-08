@@ -51,6 +51,8 @@ module deep_fault {
     else if (name == "stop") wf::doStop(a.id)
     else if (name == "restart") wf::doRestart(a.id)
     else if (name == "reportDefect") wf::doReportDefect(a.id)
+    else if (name == "rerunCi") wf::doRerunCi(a.id, a.res)
+    else if (name == "returnByOwner") wf::doReturnByOwner(a.id)
     else if (name == "nextChange") wf::nextChange
     else wf::close
   }
@@ -77,6 +79,8 @@ module deep_fault {
   action stop(t) = act("stop", wf::arg(t))
   action restart(t) = act("restart", wf::arg(t))
   action reportDefect(t) = act("reportDefect", wf::arg(t))
+  action rerunCi(t, res) = act("rerunCi", wf::arg(t).with("res", res))
+  action returnByOwner(t) = act("returnByOwner", wf::arg(t))
   action close = act("close", wf::arg(-1))
   // Under reduction R1 (`ciPassOnly`), settling a task to `Last` may set its CI pass at once or leave it `"none"`.
   action ciPassed(t) = if (wf::state.ci.get(t) == "pass") all { wf::state' = wf::state, wf::viol' = wf::viol }
@@ -136,11 +140,13 @@ module faults_deep_test {
   import deep_fault(FAULT = "v-adopt-head", FIXTURE = "early-chain-fail") as va
   import deep_fault(FAULT = "v-targets-done", FIXTURE = "after-attester-ci-fail") as vt
 
-  // Rules of the approved text for findings 2, 6, 8 and 9.
+  // Rules of the approved text for findings 2, 8 and 9.
   import deep_fault(FAULT = "v2-retro-once", FIXTURE = "retro-refused") as vo
-  import deep_fault(FAULT = "v2-ci-stop", FIXTURE = "stopped-ci-fail") as vcs
   import deep_fault(FAULT = "v3-return-together", FIXTURE = "returns-together") as vrt
   import deep_fault(FAULT = "v4-return-ends-replay", FIXTURE = "returns-together") as vre
+
+  // Rules of root spec version 40 where the model's variant4 departed from it.
+  import deep_fault(FAULT = "add-wait-cycle", FIXTURE = "add-cycle") as awc
 
   // Refusals and action faults.
   import deep_fault(FAULT = "refuse-needs-part", FIXTURE = "needs-added-part") as rp
@@ -149,6 +155,7 @@ module faults_deep_test {
   import deep_fault(FAULT = "refuse-wait-cycle", FIXTURE = "merge-cycle") as rw
   import deep_fault(FAULT = "action-subReport", FIXTURE = "nested") as asr
   import deep_fault(FAULT = "action-restart", FIXTURE = "done-target-restart") as ar
+  import deep_fault(FAULT = "action-owner-ci", FIXTURE = "shared-part") as aoc
 
   // Rules of the approved text that v37 states too.
   run startNeedsDeepTest = sn::init.then(sn::startTask(1)).expect(not(sn::startOrder))
@@ -273,6 +280,8 @@ module faults_deep_test {
   run vSerializeJoinedDeepTest = vj::init.then(vj::startTask(0)).then(vj::acquire(0))
     .then(vj::acquire(1)).expect(not(vj::oneStepPerAgent))
 
+  // Task 2's last step starts its merger (merger-at-attested), and with no notice of task 0's new head its merger
+  // never takes it.
   run vNotifyHeadDeepTest = vn::init.then(vn::startTask(0)).then(vn::acquire(0))
     .then(vn::pass(0, true)).then(vn::settle(0)).then(vn::startTask(1)).then(vn::startTask(2))
     .then(vn::acquire(1)).then(vn::acquire(2)).then(vn::ciReport(0, "fail")).then(vn::startFix(0))
@@ -280,7 +289,7 @@ module faults_deep_test {
     .then(vn::settle(1)).then(vn::confirm(1, 0)).then(vn::acquire(1)).then(vn::pass(1, false))
     .then(vn::settle(1)).then(vn::pass(2, false)).then(vn::settle(2)).then(vn::ciReport(0, "pass"))
     .then(vn::lastDone(0)).then(vn::ciPassed(1)).then(vn::lastDone(1)).then(vn::merge(1))
-    .then(vn::ciPassed(2)).expect(not(vn::completionOnFixtures))
+    .then(vn::ciPassed(2)).then(vn::lastDone(2)).expect(not(vn::completionOnFixtures))
 
   run vAdoptHeadDeepTest = va::init.then(va::startTask(0)).then(va::acquire(0))
     .then(va::pass(0, true)).then(va::settle(0)).then(va::startTask(1)).then(va::startTask(2))
@@ -289,16 +298,19 @@ module faults_deep_test {
     .then(va::settle(3)).then(va::ciPassed(3)).then(va::lastDone(3)).then(va::merge(3))
     .expect(not(va::attestedMergeOnFixtures))
 
+  // Task 2's last step starts its merger (merger-at-attested), and it waits there for task 0's attestation, which
+  // the done tester never gives.
   run vTargetsDoneDeepTest = vt::init.then(vt::startTask(0)).then(vt::acquire(0))
     .then(vt::pass(0, true)).then(vt::settle(0)).then(vt::startTask(1)).then(vt::acquire(1))
     .then(vt::pass(1, false)).then(vt::settle(1)).then(vt::tellAttested(0)).then(vt::startTask(2))
     .then(vt::acquire(2)).then(vt::takeHead(1)).then(vt::ciPassed(1)).then(vt::lastDone(1))
     .then(vt::ciReport(0, "fail")).then(vt::startFix(0)).then(vt::runFix(0))
     .then(vt::endFix(0, true)).then(vt::afterFix(0)).then(vt::ciReport(0, "pass"))
-    .then(vt::pass(2, false)).then(vt::settle(2)).then(vt::ciPassed(2))
+    .then(vt::pass(2, false)).then(vt::settle(2)).then(vt::ciPassed(2)).then(vt::lastDone(2))
     .expect(not(vt::completionOnFixtures))
 
-  // Rules of the approved text for findings 2, 6, 8 and 9.
+  // Rules of the approved text for findings 2, 8 and 9. Finding 6's rule v2-ci-stop breaks no property since the
+  // told owner can run the job again (action-owner-ci, gen/faults.ts).
   run v2RetroOnceDeepTest = vo::init.then(vo::startTask(0)).then(vo::acquire(0))
     .then(vo::pass(0, true)).then(vo::settle(0)).then(vo::acquire(1)).then(vo::pass(1, false))
     .then(vo::settle(0)).then(vo::tellAttested(0)).then(vo::ciPassed(0)).then(vo::lastDone(0))
@@ -306,10 +318,6 @@ module faults_deep_test {
     .then(vo::acquire(1)).then(vo::pass(1, false)).then(vo::settle(0)).then(vo::tellAttested(0))
     .then(vo::ciPassed(0)).then(vo::lastDone(0)).then(vo::merge(0))
     .expect(not(vo::oneRetroPerMergeOnFixtures))
-
-  run v2CiStopDeepTest = vcs::init.then(vcs::startTask(0)).then(vcs::acquire(0))
-    .then(vcs::pass(0, false)).then(vcs::settle(0)).then(vcs::ciReport(0, "fail"))
-    .then(vcs::ciNotice(0)).expect(not(vcs::completionOnFixtures))
 
   // v3-return-together: the acts of finding 8's counterexample on plan p6031, under the reduction it was found in
   // (README.md, "Findings").
@@ -327,7 +335,8 @@ module faults_deep_test {
   // under the reduction it was found in (finding 9, README.md, "Findings"), with the CI passes that reduction R1
   // gave. Task 1's tester runs again on the second implementer's commit (`confirm`), and task 0's tester, which read
   // the old head, fails task 1 while that replay is open: with the rule dropped, the return leaves the replayed tester
-  // Ready in task 1's second group, and once task 1's last step passes again nothing can happen.
+  // Ready in task 1's second group, and once task 1's last step passes again nothing can happen but the start of
+  // task 0's merger (merger-at-attested).
   run v4ReturnEndsReplayDeepTest = vre::init.then(vre::startTask(1)).then(vre::startTask(2))
     .then(vre::acquire(1)).then(vre::acquire(4)).then(vre::pass(1, true)).then(vre::settle(1))
     .then(vre::pass(4, false)).then(vre::settle(2)).then(vre::ciPassed(2)).then(vre::acquire(2))
@@ -338,8 +347,20 @@ module faults_deep_test {
     .then(vre::settle(1)).then(vre::acquire(3)).then(vre::acquire(0)).then(vre::pass(3, true)).then(vre::settle(1))
     .then(vre::confirm(1, 1)).then(vre::reportFailure(0, Set(1), -1)).then(vre::settle(0)).then(vre::acquire(3))
     .then(vre::pass(3, true)).then(vre::settle(1)).then(vre::rejoin(0)).then(vre::ciPassed(1)).then(vre::acquire(0))
-    .then(vre::pass(0, false)).then(vre::settle(0)).then(vre::ciPassed(0))
+    .then(vre::pass(0, false)).then(vre::settle(0)).then(vre::ciPassed(0)).then(vre::lastDone(0))
     .expect(not(vre::completionOnFixtures))
+
+  // Rules of root spec version 40 where the model's variant4 departed from it.
+  // add-wait-cycle: GitHub refuses task 0's merge, and with the rule dropped its sub-owner adds part 2, whose parts'
+  // waits form a cycle: tasks 3 and 4 pass their last steps, and neither 5 nor 6 can start.
+  run addWaitCycleDeepTest = awc::init.then(awc::startTask(0)).then(awc::startTask(1)).then(awc::acquire(0))
+    .then(awc::pass(0, true)).then(awc::settle(1)).then(awc::acquire(1)).then(awc::pass(1, false)).then(awc::settle(1))
+    .then(awc::tellAttested(1)).then(awc::ciPassed(1)).then(awc::lastDone(1)).then(awc::subReport(0))
+    .then(awc::ciPassed(0)).then(awc::lastDone(0)).then(awc::refuseMerge(0)).then(awc::startTask(2))
+    .then(awc::startTask(3)).then(awc::startTask(4)).then(awc::acquire(2)).then(awc::acquire(3))
+    .then(awc::pass(2, true)).then(awc::settle(3)).then(awc::pass(3, true)).then(awc::settle(4))
+    .then(awc::ciPassed(3)).then(awc::ciPassed(4)).then(awc::ciPassed(2))
+    .expect(not(awc::completionOnFixtures))
 
   // Refusals and action faults.
   // Task 3 needs the added part 2, which no return adds: part 1 runs, task 0 merges, and task 3 never starts.
@@ -370,4 +391,16 @@ module faults_deep_test {
 
   run actionRestartDeepTest = ar::init.then(ar::startTask(0)).then(ar::startTask(1)).then(ar::stop(0))
     .expect(not(ar::restartable))
+
+  // action-owner-ci: the acts of the trace of completion on the fixture shared-part (workflow_test.qnt,
+  // sharedPartTold). Part 1's implementer pushes, CI fails, a fix starts and ends with no commit, CI fails again at
+  // the same head, no second fix starts and Legion tells the owner; with the owner's acts taken out, part 1 waits at
+  // its last step and nothing can happen.
+  run actionOwnerCiDeepTest = aoc::init.then(aoc::startTask(0)).then(aoc::startTask(2)).then(aoc::acquire(2))
+    .then(aoc::ciReport(0, "pass")).then(aoc::ciReport(2, "pass")).then(aoc::startTask(1)).then(aoc::pass(2, false))
+    .then(aoc::settle(2)).then(aoc::lastDone(2)).then(aoc::acquire(0)).then(aoc::ciReport(1, "pass"))
+    .then(aoc::pass(0, true)).then(aoc::ciReport(1, "fail")).then(aoc::settle(1)).then(aoc::acquire(1))
+    .then(aoc::startFix(1)).then(aoc::pass(1, false)).then(aoc::settle(1)).then(aoc::runFix(1))
+    .then(aoc::endFix(1, false)).then(aoc::ciReport(1, "fail")).then(aoc::afterFix(1)).then(aoc::tellAttested(1))
+    .then(aoc::ciNotice(1)).expect(not(aoc::completionOnFixtures))
 }

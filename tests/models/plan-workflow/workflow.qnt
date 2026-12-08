@@ -78,7 +78,15 @@ module workflow {
     "v2-retro-once",     // R13; finding 2 (INFRA-6542 R5)
     "v2-ci-stop",        // R7a; finding 6 (INFRA-6542 R5)
     "v3-return-together",// R7, R24; finding 8 (INFRA-6542 R5)
-    "v4-return-ends-replay" // R7, R24; finding 9 (INFRA-6542 R5)
+    "v4-return-ends-replay", // R7, R24; finding 9 (INFRA-6542 R5)
+    // Root spec version 40's rules where the model's variant4 departed from it (INFRA-6542, plan v47)
+    "fail-records-verdicts", // R7, R24
+    "return-shares-rework",  // R7a, R24
+    "rerun-failure-goes-on", // R7, R24
+    "merger-at-attested",    // R7, R13
+    "replay-ended-notice",   // R24
+    "return-waits-fix",      // R7, R7a
+    "add-wait-cycle"         // R10, R14
   )
   // A guard of rule `name` of RULES: `condition`, or true in a run that drops the rule.
   pure def rule(w: WorkflowState, name: str, condition: bool): bool = condition or name == w.info.drop
@@ -92,7 +100,10 @@ module workflow {
   type Pass = { step: int, target: int, rd: Head, agent: int }
   type Notice = (int, str)
   type Offer = { known: bool, head: Head }
-  type Fix = { st: str, from: Head, gotRep: bool, pushed: bool }
+  // A fix: its state, the head it reads, whether it got a failed report or pushed, and `held`, the step that a
+  // return which landed on the task while the fix was open sends the task to once the fix ended (-1 for none;
+  // the rule return-waits-fix).
+  type Fix = { st: str, from: Head, gotRep: bool, pushed: bool, held: int }
   type ProbeBack = { phase: Phase, pos: int, base: Head, readOnly: Set[int] }
   type Budget = {
     ciFails: int -> int, cleanups: int -> int, mergeRefusals: int -> int,
@@ -110,7 +121,10 @@ module workflow {
     subtree: int -> Set[int], upstream: int -> Set[int], downstream: int -> Set[int],
     tracked: int -> Set[int], sub: Set[int], added: Set[int], addBranch: int -> Set[int],
     initial: Set[int], mergesBy: Set[int], implTasks: Set[int], firstImpl: int -> int,
-    lastImpl: int -> int, defaultShape: Set[int], freshAgent: int
+    lastImpl: int -> int, defaultShape: Set[int], freshAgent: int,
+    // The rule add-wait-cycle: each pair of the tasks present before a sub-owner adds its next part and that
+    // sub-owner's task, where that part makes a cycle of waits with the tasks present (plan_form.qnt, `waitCycle`).
+    refusedAdds: Set[(Set[int], int)]
   }
   type WorkflowState = {
     info: Info, phase: int -> Phase, pos: int -> int, head: int -> Head,
@@ -135,7 +149,7 @@ module workflow {
 
   pure val noRep: Rep = { ok: false, failed: Set(), ret: -1, rd: Set(), toFix: false }
   pure val noOffer: Offer = { known: false, head: Set() }
-  pure val noFix: Fix = { st: "none", from: Set(), gotRep: false, pushed: false }
+  pure val noFix: Fix = { st: "none", from: Set(), gotRep: false, pushed: false, held: -1 }
   pure val noProbe: ProbeBack = { phase: Wait, pos: -1, base: Set(), readOnly: Set() }
   pure def arg(id: int): Args = { id: id, push: false, targets: Set(), ret: -1, res: "" }
   // The run's text, from the state's constant part: `approved` states root spec version 40 and applies every rule of
@@ -166,6 +180,19 @@ module workflow {
     val lastPos = ts.mapBy(t => positions(p, t).fold(-1, (n, g) => maxInt(n, g)))
     val tg = ss.mapBy(s => targets(p, s))
     val att = ts.mapBy(j => ss.filter(s => tg.get(s).contains(j)))
+    val subs = ts.filter(t => p.tasks.get(t).sub)
+    val addedParts = ts.filter(t => p.tasks.get(t).added)
+    // The tasks that an added part brings in: itself and its parts not added in turn.
+    val branches = ts.mapBy(u => {
+      val branch = subtree(p, u)
+      branch.filter(v => lineage(p, v).intersect(branch).exclude(Set(u)).forall(x => not(p.tasks.get(x).added)))
+    })
+    val initial = initialTasks(p)
+    // The part that sub-owner j adds next where the tasks `present` are present (`resetTarget`), -1 for none.
+    pure def toAdd(present, j) = nextPart(partsOf(p, j), addedParts, present)
+    // Every set of tasks that a run can hold: the tasks at the start, and each part that a sub-owner adds.
+    val presents = ts.fold(Set(initial), (seen, _) => seen.union(seen.map(s => subs.intersect(s)
+      .filter(j => toAdd(s, j) != -1).map(j => s.union(branches.get(toAdd(s, j))))).flatten()))
     {
       name: p.name, text: r.text, bounds: r.bounds, reduce: r.reduce, twins: r.twins, drop: DROP,
       tasks: ts, steps: ss,
@@ -184,18 +211,15 @@ module workflow {
       parts: ts.mapBy(t => partsOf(p, t)), subtree: ts.mapBy(t => subtree(p, t)),
       upstream: ups, downstream: ts.mapBy(j => ts.filter(t => t != j and ups.get(t).contains(j))),
       tracked: ts.mapBy(t => ups.get(t).filter(j => holdsWork(p, j) and att.get(j) != Set())),
-      sub: ts.filter(t => p.tasks.get(t).sub), added: ts.filter(t => p.tasks.get(t).added),
-      // The tasks that an added part brings in: itself and its parts not added in turn.
-      addBranch: ts.mapBy(u => {
-        val branch = subtree(p, u)
-        branch.filter(v => lineage(p, v).intersect(branch).exclude(Set(u)).forall(x => not(p.tasks.get(x).added)))
-      }),
-      initial: ts.filter(t => not(lineage(p, t).exists(j => p.tasks.get(j).added))),
+      sub: subs, added: addedParts, addBranch: branches, initial: initial,
       mergesBy: ts.filter(t => mergesBy(p, t)), implTasks: ts.filter(t => implTask(p, t)),
       firstImpl: ts.mapBy(t => firstImpl(p, t)), lastImpl: ts.mapBy(t => lastImpl(p, t)),
       defaultShape: ts.filter(t => defaultShaped(p, t)),
       freshAgent: ss.fold(ts.fold(0, (n, j) => maxInt(n, p.tasks.get(j).subAgent)),
-        (n, u) => maxInt(n, p.steps.get(u).agent)) + 1
+        (n, u) => maxInt(n, p.steps.get(u).agent)) + 1,
+      refusedAdds: if (not(isV40(r.text))) Set() else presents.map(s => subs.intersect(s)
+        .filter(j => toAdd(s, j) != -1 and waitCycle(restrict(p, s.union(branches.get(toAdd(s, j))))))
+        .map(j => (s, j))).flatten()
     }
   }
 
@@ -286,6 +310,8 @@ module workflow {
   pure def lastOf(w: WorkflowState, t: int): int = w.info.lastImpl.get(t)
   pure def isSub(w: WorkflowState, t: int): bool = w.info.sub.contains(t)
   pure def current(w, t) = if (w.probe.get(t) == Set()) grp(w, t, w.pos.get(t)) else w.probe.get(t)
+  // A task's CI result at its head: "none", "pass", "fail", "fail-noticed" (a failure that R7a told the owner of) or
+  // "fail-returned" (a told failure for which the owner returned the task, `returnByOwner`); a write resets it.
   pure def currentCi(w, t, res) = w.ci.get(t) == res or (res == "fail" and w.ci.get(t) == "fail-noticed")
   pure def started(w, t) = Set(Run, Last, Merging).contains(w.phase.get(t))
   pure def openFix(w, t) = Set("wait", "run").contains(w.fix.get(t).st)
@@ -365,7 +391,9 @@ module workflow {
       val parent = w.info.parent.get(t)
       val inherited = if (parent == -1) Set() else w.startHead.get(parent)
       val inputs = w.info.tracked.get(t)
-      val certified = inputs.filter(j => attestedAt(w, j, w.head.get(j)) and not(w.repairing.contains(j)))
+      // R24: the approved text starts from the head of each input at which each step that attests it has a current
+      // pass; v37 skips an input under rework too.
+      val certified = inputs.filter(j => attestedAt(w, j, w.head.get(j)) and (v40(w) or not(w.repairing.contains(j))))
       val extra = if (v40Rule(w, "v-adopt-head")) certified.map(j => w.head.get(j)).flatten() else Set()
       val h = w.info.needs.get(t).map(j => inputHead(w, j)).flatten()
         .union(w.mainSet).union(inherited).union(w.head.get(t)).union(extra)
@@ -441,6 +469,8 @@ module workflow {
         .with("writes", if (pushes) w.writes.setBy(s, n => n + 1) else w.writes)
         .with("passes", w.passes.filter(v => v.step != s or not(live.contains(v.target))).union(verdicts))
         .with("left", if (cleanup) w.left.with("cleanups", w.left.cleanups.setBy(s, n => n - 1)) else w.left)
+        // R24: a task stays under rework until it passes its last implementation step again.
+        .with("repairing", if (v40(w) and s == lastOf(w, t)) w.repairing.exclude(Set(t)) else w.repairing)
       recordStep(updated, "pass", arg(s).with("push", pushes))
     }
   }
@@ -479,11 +509,20 @@ module workflow {
       // the failure stays in `failed`, so that the step runs again after the task's implementation (`staleStep`): a
       // later attestation must pass.
       val goesOn = failed.contains(t) and ownReturn(w, s) == -1
+      // R7, R24, the approved text's rule fail-records-verdicts: a report records its verdict for each target that it
+      // attests and that is not done, at the head that it read, as a pass does (`doPass`): a failure on each target
+      // that it fails, which loses the step's pass, and a pass on each other one. So a report that fails only targets
+      // that are done, which counts as a pass of its step, passes its other targets too.
+      val records = v40Rule(w, "fail-records-verdicts")
+      val live = liveTargets(w, s)
+      val verdicts: Set[Pass] = if (not(records)) Set() else
+        live.exclude(failed).map(j => { step: s, target: j, rd: w.base.get(t), agent: agent(w, s) })
+      val judged = failed.union(if (records) live else Set())
       val updated = w.with("sst", w.sst.set(s, Reported))
         .with("rep", w.rep.set(s, { ok: goesOn or (late != Set() and failed == Set()), failed: failed, ret: ret,
           rd: w.base.get(t), toFix: false }))
         .with("nfail", w.nfail.setBy(s, n => n + 1))
-        .with("passes", w.passes.filter(v => v.step != s or not(failed.contains(v.target))))
+        .with("passes", w.passes.filter(v => v.step != s or not(judged.contains(v.target))).union(verdicts))
         .with("defects", w.defects + late.size())
         .with("notices", w.notices.union(late.map(j => (j, "late-defect"))))
       recordStep(updated, "fail", arg(s).with("targets", failedTargets).with("ret", ret))
@@ -517,28 +556,57 @@ module workflow {
         w.base.get(u) == w.base.get(t) and current(w, u).exists(s => tgt(w, s).intersect(bad) != Set())))
     })
   }
+  // R10: the part that a sub-owner adds next to its parts `parts`, of the added parts `added`, where the tasks
+  // `present` are present: the first that is not present yet, -1 for none.
+  pure def nextPart(parts: Set[int], added: Set[int], present: Set[int]): int =
+    earliest(parts.exclude(present).intersect(added))
   pure def resetTarget(w: WorkflowState, j: int, dest: int): WorkflowState = {
-    // R7, R24, the approved text's rule v4-return-ends-replay (finding 9): a return that lands on task j while a
-    // replay of its stale passes (`confirm`, j's `probe`) is open ends that replay. Each replayed step that has not
-    // reported goes back to the report it had before the replay: `confirm` clears neither its `rep` nor its pass, so
-    // once j has passed its last step again, `staleStep` takes the stale pass again and a replay runs the step at the
-    // head that holds the rework. Without the rule, `enter` resets only the steps from `dest` on, so a replayed step
-    // of an earlier group stays Ready outside j's group, and once j leaves Run no act starts it (finding 9, README.md,
-    // "Findings"). The rule is here and not in `enter`, which `rejoin` and `afterFix` call too: here its callers are
-    // a settle that returns j, whose failed report pays in `measure` for the replay it ends, and GitHub's refusal of a
-    // merge, which finds no replay open (a replay puts its task in Run).
-    val replayed = w.probe.get(j).filter(s => w.sst.get(s) != Reported)
-    val ended = if (v40Rule(w, "v4-return-ends-replay"))
-      w.with("sst", replayed.fold(w.sst, (m, s) => m.set(s, Reported))) else w
-    val clean = ended.with("waitOn", w.waitOn.set(j, Set())).with("paused", w.paused.exclude(Set(j)))
-      .with("fix", w.fix.set(j, noFix)).with("repairing", w.repairing.union(Set(j)))
-    if (isSub(w, j)) {
-      val nextPart = earliest(w.info.parts.get(j).exclude(w.present).filter(u => w.info.added.contains(u)))
-      if (nextPart == -1) stopOne(clean, j, "no-return")
-      else clean.with("phase", clean.phase.set(j, Run))
-        .with("present", clean.present.union(w.info.addBranch.get(nextPart)))
-    } else if (dest == -1) stopOne(clean, j, "no-return")
-    else enter(clean, j, dest)
+    // R7, R7a, the approved text's rule return-waits-fix: a return that lands on task j while a fix of j is open or
+    // not acted on yet goes to the fix. Where the fix runs or waits at the step that the return names, the fix gets
+    // the report (R7). A return to another step waits until the fix ended, and Legion acts on it with the fix
+    // (`afterFix`, the first way, and a settle of a drained fix, `groupReturn`): the fix holds the earliest step that
+    // the returns that wait send j to. The fix's own return, where it pushed or got a report, sends j to the step
+    // after the fix, which comes first, so the returns share that rework (R24). j is under rework from now on (the
+    // rule return-shares-rework), so that a later return shares it too. Without the rule, the return clears the fix.
+    if (v40Rule(w, "return-waits-fix") and w.fix.get(j).st != "none")
+      w.with("fix", w.fix.setBy(j, f => if (openFix(w, j) and dest == implPos(w, firstOf(w, j))) f.with("gotRep", true)
+        else f.with("held", earliest(Set(f.held, dest)))))
+        .with("repairing", w.repairing.union(Set(j)))
+    else {
+      // R7, R24, the approved text's rule v4-return-ends-replay (finding 9): a return that lands on task j while a
+      // replay of its stale passes (`confirm`, j's `probe`) is open ends that replay. Each replayed step that has not
+      // reported goes back to the report it had before the replay: `confirm` clears neither its `rep` nor its pass,
+      // so once j has passed its last step again, `staleStep` takes the stale pass again and a replay runs the step
+      // at the head that holds the rework. Without the rule, `enter` resets only the steps from `dest` on, so a
+      // replayed step of an earlier group stays Ready outside j's group, and once j leaves Run no act starts it
+      // (finding 9, README.md, "Findings"). The rule is here and not in `enter`, which `rejoin` and `afterFix` call
+      // too: here its callers are a settle that returns j, whose failed report pays in `measure` for the replay it
+      // ends, GitHub's refusal of a merge, which finds no replay open (a replay puts its task in Run), and the
+      // owner's return (`returnByOwner`). The approved text's rule replay-ended-notice (R24): Legion tells the agent
+      // of each step whose run it ends that the run ended and why, a notice of j's (`replay-ended`).
+      val replayed = w.probe.get(j).filter(s => w.sst.get(s) != Reported)
+      val ended = if (v40Rule(w, "v4-return-ends-replay"))
+        w.with("sst", replayed.fold(w.sst, (m, s) => m.set(s, Reported)))
+          .with("notices", w.notices.union(addIf(replayed != Set() and v40Rule(w, "replay-ended-notice"),
+            (j, "replay-ended"))))
+        else w
+      val clean = ended.with("waitOn", w.waitOn.set(j, Set())).with("paused", w.paused.exclude(Set(j)))
+        .with("fix", w.fix.set(j, noFix)).with("repairing", w.repairing.union(Set(j)))
+      if (isSub(w, j)) {
+        val part = nextPart(w.info.parts.get(j), w.info.added, w.present)
+        // R10, R14, the approved text's rule add-wait-cycle: Legion reads the waits at each part that a sub-owner adds,
+        // and refuses a part that makes a cycle of waits with the tasks present (`refusedAdds`). The plan stays as it
+        // was: R10 names no report of a refused part, and R16 answers a refused version to the one who gave it, so
+        // Legion tells the sub-owner (`part-refused`), and the return finds no part to add: j stops, as where its
+        // sub-owner has no part left to add, and its owner is told.
+        val refused = part != -1 and v40Rule(w, "add-wait-cycle") and w.info.refusedAdds.contains((w.present, j))
+        if (part == -1) stopOne(clean, j, "no-return")
+        else if (refused) stopOne(clean.with("notices", clean.notices.union(Set((j, "part-refused")))), j, "no-return")
+        else clean.with("phase", clean.phase.set(j, Run))
+          .with("present", clean.present.union(w.info.addBranch.get(part)))
+      } else if (dest == -1) stopOne(clean, j, "no-return")
+      else enter(clean, j, dest)
+    }
   }
   pure def tellFailure(w: WorkflowState, j: int): WorkflowState = {
     val told = addIf(recipients(w, j) != Set(), (j, "attestation-failed"))
@@ -571,14 +639,25 @@ module workflow {
     not(w.paused.contains(t)) and (not(openFix(w, t)) or not(w.fix.get(t).gotRep)) and batchSettles(w, t)
   // The step that task t's own group returns t to when the group settles (`settleGroup`): the earliest step that its
   // failed reports name, and after a drained fix that pushed or got a report the step after the first implementation
-  // step; -1 where it returns t nowhere, or where a fix that waits or runs takes the group's failures.
+  // step, and the step that a return held by that fix names (the rule return-waits-fix); -1 where it returns t
+  // nowhere, or where a fix that waits or runs takes the group's failures.
   pure def groupReturn(before: WorkflowState, t: int): int = {
     val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
     val f = before.fix.get(t)
     val resume = implPos(before, firstOf(before, t)) + 1
+    val drained = f.st == "drain"
     if (failed != Set() and openFix(before, t)) -1
-    else earliest(failed.map(s => localReturn(before, s)).union(addIf(f.st == "drain" and (f.pushed or f.gotRep), resume)))
+    else earliest(failed.map(s => localReturn(before, s)).union(addIf(drained and (f.pushed or f.gotRep), resume))
+      .union(addIf(drained, f.held)))
   }
+  // R7a, R24, the approved text's rule return-shares-rework: each return of task t, to step `dest`, marks t as under
+  // rework until it passes its last implementation step again, so that a later return shares it: a return by a
+  // settle of its own group, by a step of another task (`resetTarget`), and a fix's first or second way, each of which
+  // counts as one return (`afterFix`). A return to a step after the last implementation step, or of a task with
+  // none, marks nothing: the task does not pass that step again.
+  pure def rework(w: WorkflowState, t: int, dest: int): WorkflowState =
+    if (v40Rule(w, "return-shares-rework") and dest >= 0 and dest <= implPos(w, lastOf(w, t)))
+      w.with("repairing", w.repairing.union(Set(t))) else w
   pure def settleGroup(before: WorkflowState, after: WorkflowState, t: int, returned: Set[int]): WorkflowState = {
     val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
     val f = before.fix.get(t)
@@ -594,7 +673,7 @@ module workflow {
       after.with("fix", after.fix.setBy(t, f => f.with("gotRep", true)))
         .with("rep", failed.fold(after.rep, (m, s) => m.setBy(s, r => r.with("toFix", true))))
     } else if (dest >= 0) {
-      val rewound = enter(cleared, t, dest)
+      val rewound = rework(enter(cleared, t, dest), t, dest)
       if (failed.exists(s => before.rep.get(s).failed.contains(t)))
         tellFailure(rewound.with("repairing", rewound.repairing.union(Set(t))), t)
       else rewound
@@ -602,9 +681,20 @@ module workflow {
     else if (waiting != Set()) cleared.with("paused", cleared.paused.union(Set(t)))
       .with("waitOn", cleared.waitOn.setBy(t, js => js.union(waiting))).with("probe", cleared.probe.set(t, Set()))
     else if (before.probe.get(t) != Set()) {
-      val back = before.probeBack.get(t)
-      cleared.with("phase", cleared.phase.set(t, back.phase)).with("pos", cleared.pos.set(t, back.pos))
-        .with("base", cleared.base.set(t, back.base)).with("probe", cleared.probe.set(t, Set()))
+      // R7, R24, the approved text's rule rerun-failure-goes-on: a failure of a replayed step that has no earlier
+      // implementation step (`ownReturn`, -1) counts as one return of its task, and the report goes with the task to
+      // its next step: the task goes on from the replay's group, under rework (`rework`), and the step runs again
+      // once the task's last step passed again (`staleStep`). Without the rule, the task goes back to where the replay
+      // found it, and the same step runs again at the same head.
+      val onward = before.pos.get(t) + 1
+      if (v40Rule(before, "rerun-failure-goes-on") and
+          current(before, t).exists(s => before.rep.get(s).failed.contains(t)))
+        rework(enter(cleared, t, onward), t, onward)
+      else {
+        val back = before.probeBack.get(t)
+        cleared.with("phase", cleared.phase.set(t, back.phase)).with("pos", cleared.pos.set(t, back.pos))
+          .with("base", cleared.base.set(t, back.base)).with("probe", cleared.probe.set(t, Set()))
+      }
     } else {
       val updated = enter(cleared, t, before.pos.get(t) + 1)
       if (current(before, t).contains(lastOf(before, t)))
@@ -753,9 +843,15 @@ module workflow {
     (not(v40(w)) or rule(w, "v-targets-done", targetsDone(w, t))) and
     rule(w, "no-open-fix", w.fix.get(t).st == "none") and rule(w, "current-ci", currentCi(w, t, "pass"))
 
-  // R7, R12, R13, R24: the finished branch either is Done or starts merge and retro.
+  // R7, R12, R13, R24: the finished branch either is Done or starts merge and retro. The approved text's rule
+  // merger-at-attested (R13): the last step of a task that merges by itself starts the merger and the retro once each
+  // step that attests the task has a current pass at its head, and the merge waits for the finish (`canMerge`). Without
+  // the rule, and for a task that merges with another, the move waits for the finish.
+  pure def mergerStarts(w, t) = rule(w, "last-at-head", lastAtHead(w, t)) and
+    rule(w, "all-attesters", attestedAt(w, t, w.head.get(t)))
   pure def canLastDone(w, t) = w.phase.get(t) == Last and w.waitOn.get(t) == Set() and
-    finishChecks(w, t)
+    (if (v40Rule(w, "merger-at-attested") and rule(w, "separate-merge", w.info.mergesBy.contains(t))) mergerStarts(w, t)
+    else finishChecks(w, t))
   action lastDone(t) = all {
     canLastDone(state, t),
     {
@@ -876,7 +972,9 @@ module workflow {
   }
   action endFix(t, pushes) = all { othersMayAct(state), doEndFix(t, pushes) }
 
-  // R7a: drain active steps, then apply the first applicable return rule.
+  // R7a: drain active steps, then apply the first applicable return rule. A return that waits for the fix (the rule
+  // return-waits-fix, `held`) is one of the first way's returns, and each act of the first or the second way is a
+  // return of the task (the rule return-shares-rework, `rework`).
   pure def canAfterFix(w, t) = w.fix.get(t).st == "ended" and
     rule(w, "fix-drained", not(activeSteps(w).exists(s => task(w, s) == t)))
   action afterFix(t) = all {
@@ -888,14 +986,14 @@ module workflow {
       val after = implPos(w, first) + 1
       val failures = failedIn(w, t).filter(s => not(w.rep.get(s).toFix))
       val locals = failures.map(s => localReturn(w, s))
-      val dest = earliest(locals.union(addIf(f.pushed or f.gotRep, after)))
+      val dest = earliest(locals.union(addIf(f.pushed or f.gotRep, after)).union(Set(f.held)))
       val cannotReturn = failures.exists(s => localReturn(w, s) < 0 and w.rep.get(s).failed == Set())
       val fixRead = f.from.union(addIf(f.pushed, commitOf(first, w.writes.get(first))))
       val resumed = w.with("fix", w.fix.set(t, noFix))
         .with("repairing", if (first == lastOf(w, t)) w.repairing.exclude(Set(t)) else w.repairing)
       val cleared = if (f.pushed or f.gotRep) resumed
         .with("rep", resumed.rep.set(first, noRep.with("ok", true).with("rd", fixRead))) else resumed
-      val fixReturn = if (dest >= 0) enter(cleared, t, dest) else cleared
+      val fixReturn = if (dest >= 0) rework(enter(cleared, t, dest), t, dest) else cleared
       val ownFailed = failures.exists(s => w.rep.get(s).failed.contains(t))
       val updated = if (cannotReturn and reportedGroup(w, t)) stopOne(cleared, t, "no-return")
         // External failures or incomplete groups still reach their report barrier.
@@ -916,13 +1014,54 @@ module workflow {
     {
       val w = state
       val told = w.with("notices", w.notices.union(Set((t, "told")))).with("ci", w.ci.set(t, "fail-noticed"))
-      // Finding 6 (README.md, "Findings") and the approved text's rule v2-ci-stop (R7a): where no fix can start because
-      // the task has no implementation step, no step can make the CI pass it waits for, so Legion stops the task and
-      // tells its owner.
-      val stops = v40Rule(w, "v2-ci-stop") and firstOf(w, t) == -1
+      // Finding 6 (README.md, "Findings") and the approved text's rule v2-ci-stop (R7a): before the retro and the merge
+      // (`atMerge`), where no fix can start because the task has no implementation step, no step can make the CI pass
+      // it waits for, so Legion stops the task and tells its owner. During the retro and the merge the merger decides
+      // (R13): GitHub's refusal and the merger's return (`refuseMerge`), and the owner's acts (`rerunCi`).
+      val stops = v40Rule(w, "v2-ci-stop") and firstOf(w, t) == -1 and not(atMerge(w, t))
       recordStep(if (stops) stopOne(told, t, "no-return") else told, "ciNotice", arg(t))
     }
   }
+  // Whether task t is at its merge: in Merging, or in a replay of a stale pass that the task's merge waits for.
+  pure def atMerge(w, t) = w.phase.get(t) == Merging or
+    (w.probe.get(t) != Set() and w.probeBack.get(t).phase == Merging)
+
+  // R7a, R2, the decision of the root's architect (dispatch://INFRA-6542/comment/6c23f196-ba13-4712-8dfa-e57b02328147):
+  // in the approved text, after R7a's notice of a failed check that no fix takes (`fail-noticed`), the told owner of
+  // the task acts, as a fair agent: it runs that job again at the same head, or it returns the task to the last
+  // implementation step it has reached. DROP = "action-owner-ci" takes both acts out. v37 keeps finding 6's wait.
+  pure def ownerMayAct(w, t) = v40(w) and actionOn(w, "action-owner-ci") and started(w, t) and
+    w.ci.get(t) == "fail-noticed" and w.fix.get(t).st == "none"
+  // A new run of the job at the same head: a new CI result there, which counts against the CI failures of the run's
+  // bounds as every CI result does.
+  pure def canRerunCi(w, t, res) = ownerMayAct(w, t) and (res == "pass" or (res == "fail" and w.left.ciFails.get(t) > 0))
+  action doRerunCi(t, res) = all {
+    canRerunCi(state, t, res),
+    {
+      val w = state
+      val updated = w.with("ci", w.ci.set(t, res))
+        .with("left", if (res == "fail") w.left.with("ciFails", w.left.ciFails.setBy(t, n => n - 1)) else w.left)
+      recordStep(updated, "rerunCi", arg(t).with("res", res))
+    }
+  }
+  action rerunCi(t, res) = all { othersMayAct(state), doRerunCi(t, res) }
+  // A return goes back, not forward: the last implementation step at or before the task's current position, as R24
+  // returns a task for a failure of its own step. Until the task has reached an implementation step, this act is not
+  // offered; the owner's new run of the job stays offered. The return counts once and shares any rework under way
+  // (R7, R24). The owner has acted on this failure (`fail-returned`), until the task's head changes.
+  pure def ownerReturn(w, t) = w.info.implOf.get(t).map(s => position(w, s))
+    .filter(g => g <= w.pos.get(t)).fold(-1, (a, g) => maxInt(a, g))
+  pure def canReturnByOwner(w, t) = ownerMayAct(w, t) and ownerReturn(w, t) != -1
+  action doReturnByOwner(t) = all {
+    canReturnByOwner(state, t),
+    {
+      val w = state
+      val acted = w.with("ci", w.ci.set(t, "fail-returned"))
+      val updated = if (w.repairing.contains(t)) acted else resetTarget(acted, t, ownerReturn(w, t))
+      recordStep(updated, "returnByOwner", arg(t))
+    }
+  }
+  action returnByOwner(t) = all { othersMayAct(state), doReturnByOwner(t) }
 
   // R16: stop a task and end its unfinished descendants' work without changing sessions.
   pure def canStop(w, t) = w.left.stops > 0 and w.present.contains(t) and
@@ -1006,8 +1145,8 @@ module workflow {
     tasks.union(acquires).union(offerAction("nextChange", -1, canNextChange(w)))
       .union(offerAction("close", -1, canClose(w)))
   }
-  // The agents', the environment's and the owner's actions: pass, fail, takeHead,
-  // endFix, subReport, ciReport, merge, refuseMerge, reportDefect, stop and restart.
+  // The agents', the environment's and the owner's actions: pass, fail, takeHead, endFix, subReport, ciReport, merge,
+  // refuseMerge, reportDefect, stop, restart, rerunCi and returnByOwner.
   pure def otherMoves(w: WorkflowState): Set[(str, Args)] = {
     val tasks = w.info.tasks.map(t => Set(
       offerAction("takeHead", t, canTakeHead(w, t)),
@@ -1018,7 +1157,9 @@ module workflow {
       offerAction("restart", t, canRestart(w, t)),
       offerAction("reportDefect", t, canReportDefect(w, t)),
       Set("pass", "fail").filter(res => canCiReport(w, t, res)).map(res => ("ciReport", arg(t).with("res", res))),
-      Set(false, true).filter(b => canEndFix(w, t, b)).map(b => ("endFix", arg(t).with("push", b)))
+      Set(false, true).filter(b => canEndFix(w, t, b)).map(b => ("endFix", arg(t).with("push", b))),
+      Set("pass", "fail").filter(res => canRerunCi(w, t, res)).map(res => ("rerunCi", arg(t).with("res", res))),
+      offerAction("returnByOwner", t, canReturnByOwner(w, t))
     ).flatten()).flatten()
     val steps = w.info.steps.map(s => {
       val reports = if (w.sst.get(s) != Active) Set() else
@@ -1087,6 +1228,8 @@ module workflow {
           all { move._1 == "ciNotice", ciNotice(a.id) },
           all { move._1 == "stop", doStop(a.id) },
           all { move._1 == "restart", doRestart(a.id) },
+          all { move._1 == "rerunCi", doRerunCi(a.id, a.res) },
+          all { move._1 == "returnByOwner", doReturnByOwner(a.id) },
           all { move._1 == "reportDefect", doReportDefect(a.id) },
           all { move._1 == "nextChange", nextChange },
           all { move._1 == "close", close }
@@ -1148,11 +1291,13 @@ module workflow {
     phaseRank + stepRank
   }
   // A failed report of the current group not acted on yet: 3 while it waits for its group's settle,
-  // 2 once handed to a fix, 1 while its task pauses for a returned target.
+  // 2 once handed to a fix, 1 while its task pauses for a returned target. A failure of its own task that lets the
+  // task go on (`doReportFailure`, `goesOn`) counts too: the settle of a replay's group returns the task with it (the
+  // rule rerun-failure-goes-on).
   pure def pendingFailure(w: WorkflowState, s: int): int = {
     val r = w.rep.get(s)
     val t = task(w, s)
-    if (w.sst.get(s) != Reported or r.ok or not(current(w, t).contains(s))) 0
+    if (w.sst.get(s) != Reported or (r.ok and not(r.failed.contains(t))) or not(current(w, t).contains(s))) 0
     else if (w.paused.contains(t)) 1
     else if (r.toFix) 2 else 3
   }
@@ -1197,6 +1342,10 @@ module workflow {
       sumTasks(w, t => w.left.mergeRefusals.get(t)),
       w.left.defects,
       sumTasks(w, t => w.left.ciFails.get(t)),
+      // A failed CI result at a task's head, or a fix of it, that Legion or the owner has still to act on: only a
+      // failed CI result raises it, and each return that a fix brings or the owner's acts (`rerunCi`,
+      // `returnByOwner`) lower it.
+      sumTasks(w, t => countIf(w.fix.get(t).st != "none" or currentCi(w, t, "fail"))),
       sumSteps(w, s => w.info.bounds.k - w.nfail.get(s)),
       sumSteps(w, s => pendingFailure(w, s)),
       w.repairing.size(),
@@ -1269,15 +1418,14 @@ module workflow {
   }
   // A certificate is captured when it becomes current, not when its notice is
   // delivered. A later write can otherwise hide a certificate before tell runs.
+  // R24: each time a task is attested at a new head, Legion tells that head, also while a fix of the task is open, it
+  // waits or it is under rework.
   pure def captureCertificates(before: WorkflowState, updated: WorkflowState): WorkflowState = {
-    if (not(v40Rule(updated, "v-notify-head")) or (
-      before.passes == updated.passes and before.head == updated.head and before.fix == updated.fix and
-      before.repairing == updated.repairing and before.waitOn == updated.waitOn
-    )) updated else {
+    if (not(v40Rule(updated, "v-notify-head")) or (before.passes == updated.passes and before.head == updated.head))
+      updated
+    else {
       val fresh = updated.info.tasks.filter(j =>
-        Set(Run, Last, Merging, Done).contains(updated.phase.get(j)) and
-        updated.fix.get(j).st == "none" and updated.waitOn.get(j) == Set() and
-        not(updated.repairing.contains(j)) and updated.info.attesters.get(j) != Set() and
+        Set(Run, Last, Merging, Done).contains(updated.phase.get(j)) and updated.info.attesters.get(j) != Set() and
         attestedAt(updated, j, updated.head.get(j)))
       updated.with("toTell", fresh.fold(updated.toTell, (m, j) => {
         val sent = updated.sent.get(j)

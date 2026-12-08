@@ -138,6 +138,18 @@ module examples {
     Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
     Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Test, 3), 3 -> sd(1, 2, Impl, 4),
         4 -> sd(2, 0, Other, 0)))
+  // R14, "Waits in a circle" of the root's Design, and the rule add-wait-cycle: a sub-owner (task 0) with one part at
+  // its start (task 1) and a part that it adds only after a return (task 2), itself a sub-owner whose parts (tasks 3
+  // to 6) are mergeCycle's tasks, whose waits form a cycle. The plan runs until its sub-owner adds task 2: Legion reads
+  // the waits there and refuses that part. It is kept out of examplePlans.
+  pure val addCycle = example("add-cycle",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7), 1 -> td(Set()).with("parent", 0),
+        2 -> td(Set()).with("parent", 0).with("sub", true).with("subAgent", 8).with("added", true),
+        3 -> td(Set()).with("parent", 2).with("merges", true), 4 -> td(Set()).with("parent", 2).with("merges", true),
+        5 -> td(Set(3, 4)).with("parent", 2).with("attests", Set(3)).with("hasAttests", true),
+        6 -> td(Set(3, 4)).with("parent", 2).with("attests", Set(4)).with("hasAttests", true)),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(3, 0, Impl, 3), 3 -> sd(4, 0, Impl, 4),
+        4 -> sd(5, 0, Test, 5), 5 -> sd(6, 0, Review, 6)))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
@@ -178,9 +190,10 @@ module examples {
     // fix-step-order
     fixture("later-implementation", laterImplementation, "approved",
       noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("onlyAllowedStarts")),
-    // fix-only-push, fix-eligible, fix-once, fix-drained
+    // fix-only-push, fix-eligible, fix-once, fix-drained; and action-owner-ci, which a test of workflow_test.qnt runs
+    // here too: a failed CI result at the merge that no fix takes, and the owner told.
     fixture("independent", independent, "approved",
-      noBounds.with("ciFails", 2).with("ciTasks", Set(0)).with("cleanups", 1), Set("onlyAllowedStarts")),
+      noBounds.with("ciFails", 2).with("ciTasks", Set(0)).with("cleanups", 1), Set("onlyAllowedStarts", "completion")),
     // own-pass, which breaks no property in the approved text (gen/faults.ts): the text refuses this plan.
     fixture("ineligible", ineligible, "approved", noBounds, Set()),
     // return-destination, group-reported, default-common-head
@@ -210,12 +223,16 @@ module examples {
     // separate-merge
     fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
     // no-open-fix: every interleaving, so the review's cleanup commit can run while the fix waits
-    // and part 1 finishes without merging while part 0 keeps the issue open.
+    // and part 1 finishes without merging while part 0 keeps the issue open. action-owner-ci: a fix of part 1 with no
+    // commit, a second failed CI result at the same head that no fix takes, and its owner told.
     fixture("shared-part", sharedPart, "approved",
-      noBounds.with("ciFails", 2).with("ciTasks", Set(1)).with("cleanups", 1), Set())
+      noBounds.with("ciFails", 2).with("ciTasks", Set(1)).with("cleanups", 1), Set("completion"))
       .with("reduce", false),
     // v-confirm-stale
     fixture("stale", stale, "approved", noBounds, Set("completion")),
+    // rerun-failure-goes-on, which breaks no property (gen/faults.ts): two failed reports of the test, which comes
+    // before the implementation, so that the test fails again when it runs again after the implementation.
+    fixture("stale-twice", stale, "approved", noBounds.with("k", 2), Set()),
     // v-substitute
     fixture("oldinput", oldinput, "approved", noBounds.with("k", 1), Set("completion")),
     // v-late-defect
@@ -259,6 +276,8 @@ module examples {
     fixture("refused-merge", refusedMerge, "approved", noBounds, Set("completion")),
     // refuse-wait-cycle
     fixture("merge-cycle", mergeCycle, "approved", noBounds, Set("completion")),
+    // add-wait-cycle: GitHub refuses task 0's merge once, and its sub-owner adds task 2, whose waits form a cycle.
+    fixture("add-cycle", addCycle, "approved", noBounds.with("mergeRefusals", 1), Set("completion")),
     // Finding 7 (README.md, "Findings"; workflow_test.qnt, doneTargetRestartFindingTest): the tester
     // passes both, task 0 becomes done, the owner stops task 2 and a later version starts it again,
     // the tester fails both, task 0 stays done, task 1 returns and its implementer pushes, the tester

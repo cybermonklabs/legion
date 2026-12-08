@@ -1,6 +1,9 @@
 // One dropped predicate, unchanged smoke bounds: the instance that each fault test of
 // faults_test.qnt runs. Tests select plans explicitly. REDUCED binds workflow.qnt's REDUCE, with
-// every move of Legion in its scope (`all`: REDUCE_ALL); faults_test.qnt runs each fault both ways.
+// every move of Legion in its scope (`all`: REDUCE_ALL); faults_test.qnt runs each fault both ways. No merge is
+// refused: the last step of a task that merges by itself starts its merger once each step that attests the task
+// has a current pass at its head (workflow.qnt, rule merger-at-attested), and GitHub's refusal of that merge would
+// stop a task that has no implementation step, with its owner told, where a fault leaves it waiting.
 module fault_basis {
   const POLICY: str
   const FAULT: str
@@ -10,7 +13,7 @@ module fault_basis {
   import examples.examplePlans from "./examples"
   import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = "",
     REDUCE = REDUCED, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1,
-    MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
+    MERGE_REFUSALS = 0, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
   invariant completion = wf::completion
   invariant restartable = wf::restartable
 
@@ -35,6 +38,9 @@ module fault_basis {
   action afterFix(t) = wf::afterFix(t)
   action lastDone(t) = wf::lastDone(t)
   action merge(t) = wf::merge(t)
+  action refuseMerge(t) = wf::refuseMerge(t)
+  action rerunCi(t, res) = wf::rerunCi(t, res)
+  action returnByOwner(t) = wf::returnByOwner(t)
   action subReport(t) = wf::subReport(t)
   action reportDefect(t) = wf::reportDefect(t)
   action tellAttested(t) = wf::tellAttested(t)
