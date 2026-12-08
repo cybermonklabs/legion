@@ -27,12 +27,11 @@ In an issue pod every role's tests share one budget, since every role's `$TMPDIR
 A binary whose slots are all held waits, and writes one line to stderr when its wait begins: `testdb: waiting for <k> of <n> test connection slots on <host:port> in <dir>; held by pid <p> (<binary>) x<j>, …`.
 It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>` once it holds them.
 A binary that asks for more slots than the count takes every slot and runs fewer tests at once, and that line then ends `; -test.parallel <old> -> <new>`.
-A binary whose process floor is below its ceiling also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), down to that floor.
-In `cmd/dispatch`, `testlimits.FewestProcesses` equals `testlimits.MaxProcessesAtOnce` (8), so `cmd/dispatch` keeps all 8 process slots while still lowering `-test.parallel` on a partial take.
-`TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`cmd/dispatch/connection_budget_test.go`, untagged, so in every build of `cmd/dispatch`) runs all 8 processes at once in a serial test.
-That peak is above `twobuild`'s 4 in `TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` (one process of the previous build and three of this tree's) and `multiprocess`'s 3 in the admission, key-set and `runAcknowledgedEdits` rows (`dispatchSlots.reserve`).
+A binary whose process floor is below its ceiling also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), down to that floor; `cmd/dispatch` and `infra/core`'s `natslive` tests have none.
+In `cmd/dispatch`, `testlimits.FewestProcesses` equals `testlimits.MaxProcessesAtOnce` (8), because `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`cmd/dispatch/connection_budget_test.go`, untagged, so in every build of `cmd/dispatch`) runs all 8 processes at once in a serial test.
+So `cmd/dispatch` keeps all 8 process slots and lowers only `-test.parallel` on a partial take.
 A parallel test calls `t.Parallel` before its first process starts, so no process slot is held across that pause.
-A binary uses more connections than its slots in two cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; and `cmd/dispatch` at that floor.
+A binary uses more connections than its slots in two cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; and `cmd/dispatch`, which keeps all 8 process slots however few slots it took.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
 At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take it writes the error alone.
@@ -46,7 +45,8 @@ A variable left over from a binary that ended, or a pid the system gave another 
 A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`.
 
 The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, `loadtest` and, in a pod, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`), or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
-`testlimits.PoolBudget` sizes the pools inside each Dispatch process a test starts, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
+
+`testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 From `testlimits.FullSizeServerConnections` plus the superuser reserve (under CI's 1030), `PoolBudget` keeps production pool sizes plus the test hooks' listener.
 On a pod's `legion-testpg` at `testlimits.ServerConnections` plus reserve (1015), it scales each process down by one connection.
-On smaller servers down to `testlimits.MinServerConnections` plus reserve, it scales each process down to `store.MinBudget` (20 connections, matching `SlotConnections`).
+On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `store.MinBudget` (20 connections, one slot's `SlotConnections`) at that smallest server.

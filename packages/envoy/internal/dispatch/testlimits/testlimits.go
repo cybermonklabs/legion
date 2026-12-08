@@ -13,38 +13,34 @@ import (
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
 // its slots. It is not the server's: a lane can run other package binaries on the same server at
 // once (envoy-go's unit step runs cmd/dispatch's untagged tests beside the module's other
-// packages), and their connections take none of these slots. A process counts from its start
-// until it exits, which is what it holds connections for. Every start takes one of at most this
-// many slots first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that
-// asks for more at once is refused by name. It is also what cmd/dispatch's binary asks of the
-// server's cross-binary test connection budget beside its tests (storetest.RunProcesses), one
-// budget slot per process (testdb.SlotConnections); where the binary takes fewer slots than it
-// asks, it runs fewer processes at once, and no fewer than FewestProcesses.
+// packages), and their connections take none of these process slots. A process counts from its
+// start until it exits, which is what it holds connections for. Every start takes one of this many
+// slots first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks
+// for more at once is refused by name. It is also what cmd/dispatch's binary asks of the server's
+// test connection budget beside its tests (storetest.RunProcesses), one budget slot per process
+// (testdb.SlotConnections). A binary that takes fewer slots than it asks lowers its -test.parallel
+// and no process count, since FewestProcesses is this number.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
 // reserved = 1023 (FullSizeServerConnections plus the reserve), under the 1030 every CI Postgres
 // service allows (.github/scripts/postgres-service-settings.sh).
 //
-// TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
-// (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) runs all
-// MaxProcessesAtOnce (8) processes at once on purpose. FewestProcesses covers this peak, which is
-// above twobuild's 4 in TestTwoBuildsKeepThePriorityMembersEqualToTheWalk (one process of the
-// previous build and three of this tree in a serial test) and multiprocess's 3 in the admission,
-// key-set, and runAcknowledgedEdits rows. A test that comes to need more than MaxProcessesAtOnce is
-// refused by name, and MaxProcessesAtOnce is raised to what it runs.
+// A test that comes to need more than MaxProcessesAtOnce is refused by name, and
+// MaxProcessesAtOnce is raised to what it runs.
 const MaxProcessesAtOnce = 8
 
 // FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
 // any of its builds, can run: the floor below which the binary's take of the test connection
 // budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest).
-// No test holds a process across t.Parallel, and
-// TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget (untagged) starts
-// MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce.
-// PoolBudget scales each process's pools down to store.MinBudget() (20 connections) on smaller
-// servers so all MaxProcessesAtOnce processes still fit. A reservation a lowered pool could not
-// give names this constant; one above MaxProcessesAtOnce names that ceiling instead
-// (processSlots.reserve). A serial test's start beside its own running processes, when no slot is
-// free, names both (processSlots.poolSlot).
+// TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
+// (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
+// MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
+// take lowers the processes: twobuild's priority-members row needs 4 and multiprocess's rows 3, and
+// no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
+// server, as little as store.MinBudget() (20 connections) on the smallest a suite runs on, so all
+// MaxProcessesAtOnce processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
+// (processSlots.reserve), and a serial test's start beside its own running processes, when no slot
+// is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
@@ -57,19 +53,16 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 // package's own pool and the harness's reads. Among those reads, each storetest test binary, a
 // copy of itself that a test starts included, holds one connection for its whole run: its
 // template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing counts these against ServerConnections at run time; the test connection
-// budget (testdb.TakeSlots) counts them only as each binary's one harness slot. A lane whose
-// Postgres log shows a 53300 refusal that no guard refused first needs more.
+// templateConn). Nothing measures these at run time: PoolBudget reserves them by this constant, and
+// the test connection budget (testdb.TakeSlots) counts them only as each binary's one harness slot.
+// A lane whose Postgres log shows a 53300 refusal that no guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
 // out: the size of a pod's test server beyond its superuser reserve
 // (packages/daemon/docker/legion-testpg, whose literal testlimits_test.go holds to it plus
 // Postgres's default reserve). It is FullSizeServerConnections less one connection per process,
-// so PoolBudget answers one connection under store.ConnectionsPerTestProcess there. PoolBudget
-// sizes the pools inside each test Dispatch process on smaller servers, while testdb.TakeSlots
-// holds the cross-binary slot budget shared by Dispatch test binaries using one Postgres server and
-// one slot directory.
+// so PoolBudget answers one connection under store.ConnectionsPerTestProcess there.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve

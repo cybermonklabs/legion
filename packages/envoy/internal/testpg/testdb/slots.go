@@ -32,7 +32,7 @@ import (
 // that cmd/dispatch starts is one slot too, as one api test is one Dispatch server on a test
 // database, not store.ConnectionsPerTestProcess; on smaller servers testlimits.PoolBudget scales
 // a test Dispatch process's pools down to as little as store.MinBudget() (20 connections,
-// matching SlotConnections). Each leg's sampler prints its peak against max_connections, which
+// matching this constant). Each leg's sampler prints its peak against max_connections, which
 // is what watches that count.
 const SlotConnections = 20
 
