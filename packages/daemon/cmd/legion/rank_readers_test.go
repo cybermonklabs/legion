@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnats"
 )
 
 func TestRankReaders(t *testing.T) {

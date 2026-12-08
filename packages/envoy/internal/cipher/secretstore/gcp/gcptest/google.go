@@ -17,9 +17,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // The stand-ins in this file are what Google's own loaders read, for a test that arms those

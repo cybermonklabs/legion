@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 // npmProject is the directory of the standalone Bun project that pins the report's npm tools.

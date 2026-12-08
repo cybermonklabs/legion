@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
 )
 
 // trailerCommit runs `git <args…>` in dir with env and stdin through `legion git --real <git>`,

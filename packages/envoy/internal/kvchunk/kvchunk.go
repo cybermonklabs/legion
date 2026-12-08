@@ -46,8 +46,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Prefix begins the key of every chunk, and no record's key: a write of a record under a key with

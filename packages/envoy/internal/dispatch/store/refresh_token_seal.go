@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 )
 
 // sealedRefreshTokenPrefix leads every refresh token people.refresh_token holds sealed: the

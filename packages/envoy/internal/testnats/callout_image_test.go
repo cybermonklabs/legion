@@ -5,7 +5,7 @@ package testnats_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // The image fixture is the in-process callout fixture on the nats-server image the hub deploys: a

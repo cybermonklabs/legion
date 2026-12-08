@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubappjwt"
 )
 
 // The types ParseValue reads, as policy.Types names them. This package cannot import policy, which

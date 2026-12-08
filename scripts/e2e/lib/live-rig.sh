@@ -316,7 +316,7 @@ live_rig_proof() {
     fail "could not read the status of the tree of $revision"
   [ -z "$changed" ] ||
     fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
-  ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
+  ldflags="-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=$revision"
   (cd "$work/listener-src/packages/envoy" &&
     env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
     >>"$evidence/listener-build.log" 2>&1 ||

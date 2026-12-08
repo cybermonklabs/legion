@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout"
 )
 
 // api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session

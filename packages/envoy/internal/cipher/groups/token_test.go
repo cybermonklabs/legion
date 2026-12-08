@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/groups"
 )
 
 // The identities: the reader account a deployment names, the pod's own token that calls IAM, and

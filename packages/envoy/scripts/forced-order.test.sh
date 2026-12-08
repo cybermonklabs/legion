@@ -60,7 +60,7 @@ refused() {
 }
 
 # A package whose forced-order tests all skip runs no forced-order test.
-refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
+refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/cybermonklabs/legion/packages/envoy/internal/testnats/hooktest/skiponly' \
   '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
 # -drop names a hold point; a name that is none is refused before any line of nats-server is cut
 # and before the build, so a control never "fails" on a compile error.
