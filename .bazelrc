@@ -88,4 +88,5 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
+build:testhooks --@rules_go//go/config:tags=testhooks
 build:twobuild --@rules_go//go/config:tags=twobuild
