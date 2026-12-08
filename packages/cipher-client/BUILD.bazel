@@ -1,0 +1,82 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job broker-client: the package's test script (`bun run test`).
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        # The workspace packages it imports: @legion/contracts (and bunfig.toml's preload of its
+        # held-secrets preload) and @legion/test-fixtures (the test script's --preload).
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+        # The Go corpora its tests hold the client to, read by relative path.
+        "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+        "//packages/envoy/internal/cipherclient:testdata/machine-identities.json",
+        "//packages/envoy/internal/cipherclient:testdata/renewal.json",
+        "//packages/envoy/internal/cipherclient:testdata/wire.json",
+        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
+        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
+    ],
+)
+
+# Job broker-client: the package's typecheck (`bun run
+# typecheck`: contracts' gen-api.ts, then tsc over src/, test/ and scripts/).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# The sources a package that imports @legion/cipher-client reads: the modules and test helpers
+# its manifest's exports map names, the manifest and tsconfig.json, @legion/contracts, which
+# they import, and the broker's refusal corpus, which the helper test/refusal-corpus.ts reads by
+# relative path.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "src/**",
+            "test/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
