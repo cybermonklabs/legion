@@ -18,4 +18,6 @@ body: |-
   ages and rate-counter resets use the clocks that their checks control.
   The reuse-lookup plan fixture uses smaller noise populations while preserving its live
   rows, index checks and every frozen-query control.
+  The list fan-out cap check holds calls at a test-owned gate instead of timed stalls.
+  It retains every row, question and peak-concurrency bound.
 time: 2026-12-08T07:50:01Z
