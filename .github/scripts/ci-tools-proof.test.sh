@@ -9,8 +9,10 @@
 # step, not a copy of its classification. CI's existing tool preparation supplies mise.
 # CI_TOOLS_TEST_EVIDENCE_DIR retains commands, raw output, request classes and lock/install
 # observations, including failures, with fixture credentials redacted. The action must refuse
-# local faults even with a colour-enabled parent. CI_TOOLS_TEST_REQUIRE_MOUNTS=1 requires the
-# hosted CI VM's owned small tmpfs and read-only mounts; without it those cases report NOT RUN.
+# local faults even with a colour-enabled parent. The permission fixture denies file creation
+# in mise's observed invocation-private directories, then restores their modes in finally.
+# CI_TOOLS_TEST_REQUIRE_MOUNTS=1 requires the hosted CI VM's owned small tmpfs and read-only
+# mounts; without it those cases report NOT RUN.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -989,8 +991,8 @@ else:
             dict(required=False, cases={name: "not-run" for name in mount_cases}), indent=2) + "\n")
 
 failures = []
-cases = ("healthy", "checksum", "archive", "local-write", "partial-write", "full-device",
-         "outage", "unknown") + (mount_cases if require_mounts == "1" else ())
+cases = ("healthy", "checksum", "archive", "local-write", "permission-denied", "partial-write",
+         "full-device", "outage", "unknown") + (mount_cases if require_mounts == "1" else ())
 
 for name in cases:
     print(f"case: native mise action {name}", flush=True)
@@ -1002,6 +1004,8 @@ for name in cases:
     digest = hashlib.sha256(payload).hexdigest()
     requests = []
     credentials = set()
+    permission_modes = {}
+    permission_observation = dict(directories=[])
     (case / "requests.json").write_text("[]\n")
 
     class Origin(http.server.BaseHTTPRequestHandler):
@@ -1030,6 +1034,31 @@ for name in cases:
                                for value in credentials))
             requests.append(request)
             (case / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")
+            if (name == "permission-denied" and path.startswith("/github/") and
+                    request["request_client"] == "native-mise"):
+                # The request arrives after mise makes its private download directories but
+                # before it opens the destination. Deny creation there, not at a guessed
+                # public download path that mise may bypass.
+                for directory in (case / "cache/invocation-downloads").rglob("*"):
+                    if not directory.is_dir():
+                        continue
+                    mode = directory.stat().st_mode & 0o7777
+                    permission_modes.setdefault(directory, mode)
+                    directory.chmod(mode & ~0o222)
+                    probe = directory / "write-probe"
+                    observation = dict(path=str(directory), mode_before=mode,
+                                       mode_faulted=directory.stat().st_mode & 0o7777,
+                                       write_errno=None)
+                    try:
+                        with probe.open("xb"):
+                            pass
+                    except OSError as error:
+                        observation["write_errno"] = error.errno
+                    else:
+                        probe.unlink()
+                    permission_observation["directories"].append(observation)
+                (case / "permission.json").write_text(
+                    json.dumps(permission_observation, indent=2) + "\n")
             self.send_response(code)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -1172,6 +1201,15 @@ for name in cases:
     finally:
         env.pop("BASH_XTRACEFD", None)
         try:
+            for directory, mode in permission_modes.items():
+                if directory.exists():
+                    directory.chmod(mode)
+            if name == "permission-denied":
+                permission_observation["restored"] = all(
+                    not directory.exists() or directory.stat().st_mode & 0o7777 == mode
+                    for directory, mode in permission_modes.items())
+                (case / "permission.json").write_text(
+                    json.dumps(permission_observation, indent=2) + "\n")
             # Restore the owned mount before observing installation, including on a failure.
             if mount is not None:
                 mounted = mounted or os.path.ismount(mount)
@@ -1210,7 +1248,8 @@ for name in cases:
             if name == "healthy":
                 assert len(primary) == 1, requests
                 native_agent = primary[0]["user_agent"]
-            refused = name in ("checksum", "archive", "local-write", "partial-write", *mount_cases)
+            refused = name in ("checksum", "archive", "local-write", "permission-denied",
+                               "partial-write", *mount_cases)
             if name == "full-device":
                 enospc_line = f"mise ERROR Failed to install {spec}: No space left on device (os error 28)"
                 refused = enospc_line in result.stdout.splitlines()
@@ -1239,6 +1278,26 @@ for name in cases:
                     assert primary and all(r["user_agent"] == native_agent for r in primary), requests
                     if name in ("checksum", "archive"):
                         assert len(primary) == 1, f"the action re-fetched refused bytes: {requests}"
+                    if name == "permission-denied":
+                        directories = permission_observation["directories"]
+                        assert directories and all(
+                            entry["write_errno"] == errno.EACCES for entry in directories
+                        ), permission_observation
+                        assert permission_observation["restored"], permission_observation
+                        assert f"mise ERROR Failed to install {spec}: Permission denied (os error 13)" in result.stdout.splitlines(), result.stdout
+                        helper_fetch_called = any(
+                            line.lstrip("+ ").startswith("ci_tools_fetch ")
+                            for line in (case / "trace.log").read_text().splitlines())
+                        installed_paths = [str(path) for path in
+                            (case / "data/installs").rglob("actionlint") if path.is_file()]
+                        permission_observation.update(
+                            helper_fetch_called=helper_fetch_called, installed_paths=installed_paths,
+                            lock_unchanged=lock_after == lock_before, copy_read=bool(copies))
+                        (case / "permission.json").write_text(
+                            json.dumps(permission_observation, indent=2) + "\n")
+                        assert not helper_fetch_called, "the local write failure called ci_tools_fetch"
+                        assert not installed_paths, installed_paths
+                        assert all(r["request_client"] == "native-mise" for r in requests), requests
                     if name == "partial-write":
                         assert any(r.get("partial_bytes") == file_limit for r in primary), requests
                         assert "\x1b[" in where.stderr, "the parent did not enable native mise colour"
