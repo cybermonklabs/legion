@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `bus.Client.requestConfirmedOn` and `bus.Client.RequestCore` return an already-queued responder reply instead of discarding it when a simultaneous connection-loss notification ends the wait.
+time: 2026-12-08T23:39:32Z
+custom:
+    Issue: pr8246
