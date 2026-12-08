@@ -7478,6 +7478,115 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/covered-repositories": {
+      "get": {
+        "description": "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull request head, open, merged or closed, and every project's default repository, each owner/name in lower case and under the new name of its rename pair, once each, sorted by name. limit 1 to 200 (default 50) and offset page them, and total counts them all. Two callers read them, since they hold the repositories of private projects: a verified service-account token, and the broker token of an account entry that names no person and no project. Every other caller with a credential, whatever its project scope (a person's sign-in, a personal token, a session's broker token acting for its person, the shared agent token, a job's broker token, the read entry's broker token, or the broker token of a machine nobody signed in on), is 403 SERVICE_CALLER_REQUIRED before anything is read, naming no project, and a request with no credential, or one whose credential does not verify, is answered as every route answers it (401 NO_IDENTITY for none).",
+        "operationId": "getApiV2CoveredRepositories",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfCoveredRepository"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 50,
+          "max_limit": 200,
+          "min_limit": 1
+        },
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SERVICE_CALLER_REQUIRED": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/credential-grants": {
       "get": {
         "description": "The live credential grants of the caller's Live grants page, from the secrets broker, newest first: those the caller approved, those whose approver is a group that lists the caller, those of the caller's own sessions, those the model judge approved in anyone's stead, and those a pod that acts for no person took without asking (a service's pod, or a person's pod the broker no longer maps), which nobody may revoke. A grant the caller approved, or whose session acts for the caller, is listed whatever project it touches; a person's pod the broker no longer maps to the caller acts for no one, so its other grants are listed to the caller naming no operator. Any other grant of a private project the caller may not see is left out, and one the broker cannot ask Dispatch about is left out while it cannot: a grant of a secret tagged with a project whatever the broker kept, and any other unless the broker kept an answer from within the hour that showed the caller each project the grant's session names or whose issue its reason names. Dispatch names the caller from its own session, so nobody lists another person's. A caller Dispatch calls a restricted member is listed the grants of the sessions that act for them alone; while the broker cannot ask Dispatch what kind of member the caller is, the list holds no other grant either, unless the broker kept the caller as a full member within the hour. Needs the person scope. limit 1 to 200 (default 50) and offset over what the broker answers, which Dispatch slices. 404 FEATURE_OFF without a configured secrets broker, 503 AGENT_SECRETS_UNAVAILABLE when it cannot be reached, 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE when Dispatch cannot read its own ServiceAccount token for it, and every other refusal the broker answers under its own code, each listed in x-refusal-codes, with its message and, for a 4xx refusal of the broker's, its answer_id: at the broker's status, but its refusals of Dispatch's own ServiceAccount token at 502 and its RATE_LIMITED at 503 with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, carries the broker's Retry-After too; a refusal under a code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, code and message.",
@@ -30691,6 +30800,19 @@
         ],
         "type": "object"
       },
+      "CoveredRepository": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "description": "The repository's owner/name in lower case, under the new name of its rename pair where one renames it away.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "type": "object"
+      },
       "CreateAgentMessageInput": {
         "properties": {
           "body": {
@@ -40659,6 +40781,36 @@
         ],
         "type": "object"
       },
+      "PageOfCoveredRepository": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CoveredRepository"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "PageOfDashboardBuildV2": {
         "additionalProperties": false,
         "properties": {
@@ -47130,6 +47282,7 @@
       "SEARCH_RECORD_NOT_FOUND": 404,
       "SEARCH_RECORD_NOT_YOURS": 403,
       "SEARCH_TIMEOUT": 503,
+      "SERVICE_CALLER_REQUIRED": 403,
       "SERVICE_LOGS_IN_WITH_TOKEN": 400,
       "SESSION_GROUP_ID_INPUT": 400,
       "SESSION_GROUP_INPUT": 400,
