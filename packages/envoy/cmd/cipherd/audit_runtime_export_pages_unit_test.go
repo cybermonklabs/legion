@@ -5,11 +5,14 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The page-bound judgments, apart from the brokers and the load that feed them.
@@ -194,6 +197,106 @@ func TestPagesPastTheBoundWaitAndMeetTheAccountRefusal(t *testing.T) {
 	}
 	if burstAnswered(append(burst[:2:2], refused(0, pageWait, "2"), burst[3], burst[4], burst[5]), 2, refs) || burstAnswered(burst[:5], 2, refs) {
 		t.Error("a burst with another refusal, or a missing answer, is accepted")
+	}
+}
+
+// Real relay FETCHes drive the burst hooks. Other active run FETCHes already meet the backend
+// count, but cannot make readiness or collection accept a broker whose burst never launched.
+func TestTheAuditBurstWaitsForEveryRelayLaunchBeforeCollecting(t *testing.T) {
+	t.Parallel()
+	for _, brokers := range []int{1, 2} {
+		t.Run(strconv.Itoa(brokers), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			dsn := storetest.URL(t)
+			db := connectToBroker(t, dsn)
+			address, err := url.Parse(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "select pg_advisory_lock(7704, 1)"); err != nil {
+				t.Fatal(err)
+			}
+			relays := make([]*pgrelay.Relay, brokers)
+			urls := make([]string, brokers)
+			for slot := range brokers {
+				relays[slot] = pgrelay.Start(t, address.Host)
+				urls[slot], err = relays[slot].URL(dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			fetch := func(slot int, cursor string) int32 {
+				t.Helper()
+				conn := connectToBroker(t, urls[slot])
+				if _, err := conn.Exec(ctx, "begin; declare "+cursor+" no scroll cursor for select pg_advisory_xact_lock(7704, 1)"); err != nil {
+					t.Fatal(err)
+				}
+				queryCtx, cancel := context.WithCancel(ctx)
+				done := make(chan error, 1)
+				go func() {
+					_, err := conn.Exec(queryCtx, "fetch forward 16 from "+cursor)
+					done <- err
+				}()
+				t.Cleanup(func() {
+					cancel()
+					testwait.Receive(t, "blocked protocol FETCH stopped", done)
+				})
+				return int32(conn.PgConn().PID())
+			}
+			var unrelated []int32
+			for slot := range brokers {
+				for range 2 {
+					unrelated = append(unrelated, fetch(slot, "audit_projection_run_v1"))
+				}
+			}
+			testwait.Eventually(t, "two unrelated active run FETCHes per relay", func() bool {
+				var active int
+				if err := db.QueryRow(ctx, "select count(*) from pg_stat_activity where pid=any($1) and state='active' and query like 'fetch %audit_projection_run_v1%'", unrelated).Scan(&active); err != nil {
+					t.Fatal(err)
+				}
+				return active == len(unrelated)
+			})
+			launches := make(chan int, brokers*burstPages)
+			burst := startAuditBurst(t, ctx, db, relays, 1, func(_ context.Context, slot int, _, _ time.Time) pageAnswer {
+				launches <- slot
+				return pageAnswer{Slot: slot, Status: http.StatusOK}
+			})
+			for slot := range brokers {
+				if ready, err := burst.activeNow(); err != nil || ready {
+					t.Fatalf("readiness before relay %d launches = %v, %v; active %v", slot, ready, err, burst.Active)
+				}
+				if _, err := burst.answersReceived(); err == nil {
+					t.Fatal("collection accepted an incomplete set of relay launches")
+				}
+				fetch(slot, "audit_projection_v1")
+				for range burstPages {
+					if got := testwait.Receive(t, "burst read launched by the relay FETCH", launches); got != slot {
+						t.Fatalf("relay %d launched a read for slot %d", slot, got)
+					}
+				}
+				testwait.Eventually(t, "the complete relay launch group", func() bool {
+					return int(burst.launched.Load()) == (slot+1)*burstPages
+				})
+			}
+			if !burst.AwaitActive() {
+				t.Fatalf("complete relay launches never became ready; active %v", burst.Active)
+			}
+			burst.Release()
+			answers := burst.Answers()
+			counts := make([]int, brokers)
+			for _, answer := range answers {
+				counts[answer.Slot]++
+			}
+			if !burstAnswered(answers, brokers, nil) {
+				t.Fatalf("complete launched burst answers = %+v", answers)
+			}
+			for slot, count := range counts {
+				if count != burstPages {
+					t.Errorf("relay %d answered %d reads, want %d", slot, count, burstPages)
+				}
+			}
+		})
 	}
 }
 
