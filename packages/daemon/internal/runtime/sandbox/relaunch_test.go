@@ -1342,15 +1342,30 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 
 // A launch that fails after setting its Sandbox Running sets it Suspended again before returning:
 // the claim is a launch failure now, and a pod the controller created later would run a valid
-// token for a claim nothing supervises.
+// token for a claim nothing supervises. The launch's waits run on the rig's fake clock, moved past
+// the boot timeout only once the wait for the new pod is armed, so the failure is that wait's: on
+// the real clock a loaded runner could run out an earlier wait of the launch first, the wait for
+// its previous pod or for the repository cache, within the same 300ms.
 func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	t.Parallel()
+	fc := clocktest.New(rigNow)
 	g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
+	g.r.clock = fc
 	g.setHold(true)
-	if _, err := g.r.Spawn(g.ctx, workerSpec(t)); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
+	name := SandboxName(workerToken)
+	// The launch arms the wait for its new pod once its Running patch is written, which the store
+	// shows first; every earlier wait of the launch has ended by then.
+	g.eventually("the store to hold the Running Sandbox", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeRunning
+	})
+	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	fc.Advance(g.r.bootTimeout)
+	if err := testwait.Receive(t, "the launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
 	}
-	name := SandboxName(workerToken)
 	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "suspend")
 	if mode := g.sandbox(name).mode(); mode != modeSuspended {
 		t.Fatalf("the failed launch left its sandbox %s", mode)
