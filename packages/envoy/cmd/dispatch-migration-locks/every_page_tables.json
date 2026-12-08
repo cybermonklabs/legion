@@ -33,6 +33,10 @@
       "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
     {
+      "relation": "ask_rewrites",
+      "source": "the Inbox ask-detail batch for the web shell's every-page request GET /api/v1/inbox reads ask_rewrites through askRewritesStatement (internal/dispatch/api/text_rewrites.go); packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed this read in the normal, cold and warm phases with no fallback reasons"
+    },
+    {
       "relation": "asks",
       "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
