@@ -266,7 +266,7 @@ go_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# The one test the race build cannot run (//go:build !race), for the envoy-go-race-impossible job.
 # keep
 go_test_part(
     name = "bus_norace_test",

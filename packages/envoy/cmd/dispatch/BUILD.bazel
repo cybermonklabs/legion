@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
@@ -300,8 +300,7 @@ go_test(
         "window_settings_test.go",
         "write_cost_test.go",
     ],
-    # The tag units (memory, multiprocess, twobuild) pass their tests as --test_filter; the skip
-    # takes only the alone rows, which are untagged.
+    # The skip takes only the alone rows, which are untagged.
     args = [
         "-test.skip",
         anchored(ALONE),

@@ -571,8 +571,7 @@ job_steps_test(
 )
 
 # dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory
-# (unit dispatch-memory) and dispatch-memory-cistore (unit cistore), whose steps read no file the
-# first job's do not. The target is in the first unit's patterns, and its reach runs both whole.
+# and dispatch-memory-cistore, whose steps read no file the first job's do not.
 job_steps_test(
     name = "dispatch-memory_steps",
     data = [
@@ -888,7 +887,7 @@ job_steps_test(
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
 #   all_files) and the whole package internal/fold (its all_files);
 # - the airlock's axioms script and the root workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
+# The Go comparison targets (fixturelock_test, proxyrules_airlock_test and
 # proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
 job_steps_test(
     name = "formal-models_steps",
@@ -971,10 +970,10 @@ job_steps_test(
 )
 
 # plugin-pack: .github/workflows/ci-job-plugin-pack.yaml. Its install step (bun install
-# --frozen-lockfile) reads //:bun_install_inputs, of which its unit's test target holds only some
+# --frozen-lockfile) reads //:bun_install_inputs, of which the job's test target holds only some
 # (the lock, the root manifest, the patches and the trees of the workspaces it packs): this one
-# holds all of them, so a change to the manifest of any workspace, the proof editor's tarball or
-# the Bun version runs the job.
+# holds all of them, the manifest of every workspace, the proof editor's tarball and the Bun
+# version among them.
 job_steps_test(
     name = "plugin-pack_steps",
     data = [
@@ -1000,8 +999,7 @@ job_steps_test(
 # proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
 # //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts over
 # the two OpenAPI documents, //packages/contracts:api_documents), and no test target of the job
-# holds them: this one does, so a change to the lock, a manifest, the proof editor's tarball or
-# the postinstall inputs runs the job.
+# holds them: this one does.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
@@ -1086,9 +1084,9 @@ job_steps_test(
 # tool-fallback: .github/workflows/ci-job-tool-fallback.yaml. Its step "Print every row beside the
 # two call sites that read its digest" runs tool-fallback-row-call-sites.sh, whose `grep -rn`
 # reads every file under .github/actions for each row's readers, so this target holds that
-# directory whole (//.github/actions:tree): a change to any action starts the job, one its steps do
-# not use among them (install-model-tools, the only reader of the quint, quint-evaluator,
-# temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
+# directory whole (//.github/actions:tree), actions its steps do not use among them
+# (install-model-tools, the only reader of the quint, quint-evaluator, temurin-jre and apalache
+# rows). It also holds the filegroup of each action its steps use, and of
 # each other action that names a file outside its own directory (architecture-check,
 # go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of the target to
 # the files it names.
@@ -1175,9 +1173,8 @@ job_steps_test(
     ],
 )
 
-# The two outputs of the changes job that gate a step and not a job: each gated step's targets are
-# a unit of their own in its job's env (lint/go-notices,
-# dispatch-two-builds/dispatch-two-builds-go), and the first job answers them as it answers a job.
+# The two outputs of the changes job that gate a step and not a job: go_notices, which gates three
+# of lint's steps, and dispatch_two_builds_go, which gates dispatch-two-builds' Go step.
 
 # lint's three steps go_notices gates: "Check every Go release archive's third-party notices can be
 # written and the cross-built commands compile" (go-release-notices.sh), "Check the legion
@@ -1186,8 +1183,8 @@ job_steps_test(
 # each with the files it reads. The first two read the release commands each loop builds, whose
 # go_srcs targets declare their Go closures without compiling binaries Bazel never runs, the
 # scripts the two steps run and the target lists they read; the boundary step's target is below.
-# lint itself runs in every run and runs no bazel test: these targets exist so that the first job
-# can answer go_notices.
+# lint itself runs in every run and runs no bazel test: these targets hold what the three steps
+# read.
 go_srcs(
     name = "lint_go_notices_go_srcs",
     deps = [
@@ -1265,8 +1262,7 @@ job_steps_test(
 # (under --config=twobuild), and this target holds the files the step reads beside it:
 # the tagged-test lister, the two builds' script, the service checks, the install the twobuild
 # CLI rows run bun from, and the contracts that install's postinstall generates the API types from
-# and this tree's dispatch command imports there, so a change to the contracts alone runs the
-# rows that pair the previous build's server with this tree's CLI.
+# and this tree's dispatch command imports there.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
@@ -1280,18 +1276,18 @@ job_steps_test(
     ],
 )
 
-# dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the step "Build this
-# tree as the previous build" runs //packages/envoy/scripts:dispatch_previous_build with
-# PREVIOUS_COMMIT=HEAD, and build-dispatch-build.sh builds this tree from its `git archive`:
+# dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml): the step "Build this tree as the
+# previous build" runs build-dispatch-build.sh --commit HEAD, the command of
+# //packages/envoy/scripts:dispatch_previous_build, which builds this tree from its `git archive`:
 # `bun install --frozen-lockfile` (the install's inputs, and the postinstall's
 # packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
 # `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
 # root Go workspace, the dispatch command's bundle by packages/envoy-client's build-dispatch-cli.sh,
-# and copies of pmdoc's corpus and block manifest and of text's testdata. The unit's Go suite reads
+# and copies of pmdoc's corpus and block manifest and of text's testdata. The job's Go suite reads
 # that build, and its test target holds the Go sources, envoy-client and pmdoc but not the install,
-# the contracts, the web app or go.work, so this target holds what the build reads, and a change to
-# one runs the unit whole. The previous release's and the first rollout's builds read their own
-# commits' trees, not this one (packages/envoy/scripts/BUILD.bazel).
+# the contracts, the web app or go.work, so this target holds what the build reads. The previous
+# release's and the first rollout's builds read their own commits' trees, not this one
+# (packages/envoy/scripts/BUILD.bazel).
 go_srcs(
     name = "dispatch_two_builds_same_go_srcs",
     deps = ["//packages/envoy/cmd/dispatch"],

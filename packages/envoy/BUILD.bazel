@@ -787,8 +787,8 @@ exports_files(
 # Job merge-window-image: its step "Build the merge window worker's image"
 # (.github/workflows/ci-job-merge-window-image.yaml), its image target, which runs that
 # step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
-# runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
-# so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
+# runner's Docker under the tag MERGE_WINDOW_IMAGE names (--test_env=MERGE_WINDOW_IMAGE). Like the
+# job, it publishes nothing. Its data are the Dockerfile, the .dockerignore and each COPY
 # source: the two notices scripts, go.mod and go.sum, and the directories the command's build
 # reads, which the command's go_srcs declares (the non-test Go files of each, the files the
 # .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
@@ -874,11 +874,11 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
-# agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
-# (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for
-# them, and no nogo, which would run in every Go compile of every job. The host go reads the
-# module, the workspace files and the module cache.
+# Job envoy-go (its envoy-go-skips job, .github/workflows/ci-job-envoy-go.yaml): the modellive vet
+# of agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in
+# cmd/cipher (no moto), each a go vet with its analyzers in the checkout: no compile-only build
+# stands in for them, and no nogo, which would run in every Go compile of every job. The host go
+# reads the module, the workspace files and the module cache.
 # keep
 step_test(
     name = "go_vet_modellive_agentloop",
@@ -921,8 +921,8 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips): a vet of the build with no <kind> identity provider, one for
-# each kind a build can leave out with -tags cipher_no_<kind>, which drops that kind's file of
+# Job envoy-go (its envoy-go-skips job): a vet of the build with no <kind> identity provider, one
+# for each kind a build can leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
 # keep
 step_test(
@@ -1001,15 +1001,15 @@ step_test(
 
 # Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# go_vet_darwin).
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
 # connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
-# sources in their data, so a change to the server's Go reaches them. The sources,
-# not the binaries: no leg runs a binary Bazel built, so a leg's Bazel run compiles nothing of
+# sources in their data, so a change to the server's Go reaches them. The sources, not the
+# binaries: no leg runs a binary Bazel built, so a Bazel run of a leg target compiles nothing of
 # them. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
 go_srcs(

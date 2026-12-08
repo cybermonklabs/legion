@@ -64,8 +64,8 @@ go_test(
 # ci config passes through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which
 # every runfiles entry is, so go list runs in the checkout the runfiles link to. The module check
 # also walks the whole repository from its runfiles and parses every Go file, so its data is the
-# whole tree (//:tree), which holds what that go list reads too: text-checks' unit runs it on every
-# change; the package's other tests read only textcheck_test's data.
+# whole tree (//:tree), which holds what that go list reads too. Job text-checks runs it with the
+# package's other tests, which read only textcheck_test's data.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -83,8 +83,8 @@ go_test_part(
 
 # The census of the key-set routes' callers (broker_route_callers_test.go), which parses the
 # broker's route table, walks packages/ from its runfiles and reads every Go and TypeScript file of
-# it: its data is the whole tree (//:tree). text-checks' unit runs it on every change; the
-# package's other tests read only textcheck_test's data.
+# it: its data is the whole tree (//:tree). Job text-checks runs it with the package's other tests,
+# which read only textcheck_test's data.
 # keep
 go_test_part(
     name = "textcheck_packages_walk_test",

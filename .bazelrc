@@ -23,7 +23,7 @@ test --test_env=LEGION_GH_PATH
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
 # an absolute path, and exports it only if that HOME came in the environment, so the empty value
 # puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
-# The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
+# The runner's own HOME is no answer: the sandbox mounts it read-only. A run whose tests need the
 # runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
 # sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
@@ -46,9 +46,8 @@ test:ci --nocache_test_results
 # Bazel 8.9.0's UiOptions takes -1 as no limit.
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 # Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
-# test's events and its test.xml every test, passed and skipped ones too: the steps after a run
-# that count skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the
-# events go tool test2json makes of that test.log.
+# test's events and its test.xml every test, passed and skipped ones too: go tool test2json reads
+# that test.log as the events `go test -json` writes, the run's skips and passes among them.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
 # the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
@@ -78,7 +77,7 @@ test:ci --test_env=GOROOT
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 
-# One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
+# One configuration for each Go build tag a test runs under; each builds
 # the files of that tag into the same go_test targets. A go vet target passes its tags in its own
 # args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
 # has a configuration here.

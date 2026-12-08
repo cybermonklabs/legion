@@ -15,7 +15,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 #
 # Every build tag of the repository's own Go files but the platforms', so each tagged file is in
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
-# --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
+# --config=<tag> for each tag a test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
 # gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,e2e,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,pulumilive,race,serverchange,smoke,twobuild
 #
@@ -440,8 +440,8 @@ filegroup(
 # Dockerfile copies nothing out of it. The job keeps its step for the push: that step runs only
 # when the recipe's hash is not the published image's label (a registry read no file holds), and
 # its digest and label feed the record step. This target runs the same build (the context, the
-# Dockerfile, the platform) with no output whenever a change reaches it, so it proves the build;
-# on the job's builder (--test_env=HOME) the push that follows reads its cache.
+# Dockerfile, the platform) with no output, so it proves the build; run on the job's builder (with
+# --test_env=HOME), it leaves its cache for the push that follows.
 step_test(
     name = "browser_image",
     timeout = "moderate",

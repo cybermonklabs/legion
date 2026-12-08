@@ -19,7 +19,7 @@ filegroup(
     ),
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): autodeploy.sh's rollback and
+# Job envoy-go-checks: autodeploy.sh's rollback and
 # credential cases (fakes docker/jj/curl and a libpq client; the runner's Compose plugin resolves
 # the compose file; no Postgres): harness.sh runs each group that --groups prints, over two
 # shards. The real docker CLI and its Compose plugin resolve the compose file, and the
@@ -44,7 +44,7 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): up-dispatch.sh's identity check
+# Job envoy-go-checks: up-dispatch.sh's identity check
 # (fakes docker but for the runner's docker compose, which resolves the compose file): no-sandbox,
 # requires-network, as above.
 harness_test(

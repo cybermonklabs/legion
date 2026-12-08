@@ -4,7 +4,7 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
-bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
+bun_script_test: one other step of a package that a job runs (typecheck, build, lint, ...),
   as `bun run <script>` or as its own command, named after the step.
 
 Both run bazel/bun/runner.sh, which copies the files the target declares into $TEST_TMPDIR and
@@ -26,11 +26,6 @@ _INSTALL = [
     "@bun_deps//:package.json",
     "//:bun_install_inputs",
 ]
-
-# A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
-# the package's built modules): the contracts build in the target's own copy, which then holds
-# //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
-BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
 # A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules and runs
 # no gen-api.ts of its own (the typechecks of the script directories and the test lanes of

@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job broker-client (unit broker-client/broker-client): the package's test script (`bun run test`).
+# Job broker-client: the package's test script (`bun run test`).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -25,7 +25,7 @@ bun_test(
     ],
 )
 
-# Job broker-client (unit broker-client/broker-client): the package's typecheck (`bun run
+# Job broker-client: the package's typecheck (`bun run
 # typecheck`: contracts' gen-api.ts, then tsc over src/, test/ and scripts/).
 bun_script_test(
     name = "typecheck",

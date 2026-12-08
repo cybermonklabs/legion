@@ -146,8 +146,9 @@ go_test_part(
 )
 
 # The credential check (credential_argument_test.go), which reads every text file of the
-# repository: under Bazel it walks its runfiles, so its data is the whole tree. text-checks' unit
-# runs it on every change; the package's other tests read only textcheck_test's data.
+# repository: under Bazel it walks its runfiles, so its data is the whole tree. Job text-checks
+# runs it with the package's other tests (`go test ./internal/textcheck/`), which read only
+# textcheck_test's data.
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",

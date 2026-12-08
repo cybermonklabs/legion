@@ -14,7 +14,7 @@ _GO_READS = [
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
-# Job contracts (unit contracts/contracts): the package's test script (`bun run test`). Two cases
+# Job contracts: the package's test script (`bun run test`). Two cases
 # of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
 # without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
 # modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
@@ -35,7 +35,7 @@ bun_test(
     git_index = True,
 )
 
-# Job contracts (unit contracts/contracts): the typecheck (`bun run typecheck`: gen-api.ts, then
+# Job contracts: the typecheck (`bun run typecheck`: gen-api.ts, then
 # tsc over src/, whose tests import @legion/test-fixtures).
 bun_script_test(
     name = "typecheck",
@@ -47,7 +47,7 @@ bun_script_test(
 
 # Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
 # each beside its own targets: `bun run build` into the copy's dist/. A test that reads dist/
-# builds it in its own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# builds it in its own copy first, as //packages/dispatch:bun_test_harness does.
 bun_script_test(
     name = "build",
     data = glob(
@@ -56,7 +56,7 @@ bun_script_test(
     ),
 )
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
+# Job envoy-go-build: the Go contracts' check (`bun run
 # check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
 # and compares it with the committed file.
 bun_script_test(

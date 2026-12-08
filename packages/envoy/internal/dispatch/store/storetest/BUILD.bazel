@@ -115,7 +115,7 @@ go_test(
     }),
 )
 
-# The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
+# The package whole without the race detector, alone on a runner (the envoy-go-alone job), where
 # its xid window rows judge their gaps.
 # keep
 go_test_part(

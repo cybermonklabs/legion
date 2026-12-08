@@ -61,7 +61,7 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job pi-legion (unit pi-legion/pi-legion): the package's test script, two `bun run`s, each a lane
+# Job pi-legion: the package's test script, two `bun run`s, each a lane
 # below: `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the
 # script to those two, so a command the script gains fails here rather than running in no target;
 # then it commits its copy (below).
@@ -137,7 +137,7 @@ bun_test(
     ],
 )
 
-# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:
+# Job pi-legion-build: the typecheck (`bun run typecheck`:
 # contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
@@ -146,7 +146,7 @@ bun_script_test(
     ],
 )
 
-# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the skills' guard (`bun test
+# Job pi-legion-build: the skills' guard (`bun test
 # src/skills-guard.test.ts`, under Bun's own per-test guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
@@ -154,18 +154,6 @@ bun_test(
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
-)
-
-# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the release's pack
-# (scripts/pack-check.sh): the tarball goes to the target's undeclared outputs, from which the job
-# uploads pi-legion-pr.
-bun_script_test(
-    name = "pack",
-    command = [
-        "bash",
-        "scripts/pack-check.sh",
-    ],
-    data = _PACK_DATA + ["scripts/pack-check.sh"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

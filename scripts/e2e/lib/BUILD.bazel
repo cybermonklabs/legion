@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
-# Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
+# Job test: the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
 # bun_test_worker_tar). Eight
@@ -89,7 +89,7 @@ bun_test(
     tags = ["no-sandbox"],
 )
 
-# Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
+# Job tooling-checks: the typecheck of the e2e scripts and
 # their tests (`bunx tsc --noEmit -p scripts/e2e/lib` from the root), whose tsconfig.json
 # includes the drivers of scripts/e2e.
 bun_script_test(

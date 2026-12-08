@@ -1916,7 +1916,7 @@ go_test_part(
     data = ["//:tree"],
 )
 
-# The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
+# The rows the race build cannot judge, alone on a runner (the envoy-go-alone job): the issue-list
 # bound and every xid window row, by its prefix, so a row added later lands here.
 # keep
 go_test_part(
@@ -1954,7 +1954,7 @@ go_test_part(
     ],
 )
 
-# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# The six tests the envoy-go-race-impossible job runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
 # builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in

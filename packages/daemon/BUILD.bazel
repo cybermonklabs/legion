@@ -15,11 +15,11 @@ all_files()
 # context. The job keeps its step for the build, which pushes on every run but a merge group's:
 # the same workflow pushes release.yaml's images, and that step's provenance, metadata and cache
 # settings guard what a release pins. This target runs the same build (the context, the
-# Dockerfile, the platform, the four build arguments) with no output, so it proves the build;
-# after that step, on the job's builder (--test_env=HOME), it reads that build's cache.
-# The unit passes the build arguments with --test_env, as the step computes them: the built
-# commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
-# an input no file holds) and the two plugin versions.
+# Dockerfile, the platform, the four build arguments) with no output, so it proves the build; run
+# after that step on the job's builder (with --test_env=HOME), it reads that build's cache. A run
+# passes the build arguments with --test_env, as the step computes them: the built commit, the
+# contract entries' merge order (scripts/daemon-contract-order.sh over git history, an input no
+# file holds) and the two plugin versions.
 # keep
 step_test(
     name = "worker_image",
@@ -75,7 +75,7 @@ step_test(
     ],
 )
 
-# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon, its e2e-tagged live proofs
+# Job typecheck (step "Vet the Go daemon, its e2e-tagged live proofs
 # included"):
 # `go vet -tags e2e ./...` (.github/workflows/ci-job-typecheck.yaml), the host go's vet with its
 # analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
@@ -105,7 +105,7 @@ step_test(
     ],
 )
 
-# Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs
+# Job typecheck: the module's darwin vet, its e2e-tagged live proofs
 # included (bazel/go/defs.bzl, go_vet_darwin).
 # keep
 go_vet_darwin(

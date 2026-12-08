@@ -518,7 +518,7 @@ go_test_part(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
+# The xid window rows the race build cannot judge, alone on a runner (the envoy-go-alone job), by
 # their prefix, so a row added later lands here.
 # keep
 go_test_part(
@@ -539,7 +539,7 @@ go_test_part(
 # The room-memory bounds and render-reuse storms the race build cannot run at full size, and the
 # upload past the decode cap and the settlement past ygo's default queue, which it does not compile
 # (upload_rebuild_plain_test.go and document_copy_plain_test.go, //go:build !race): at full size,
-# for envoy-go's race-impossible unit.
+# for the envoy-go-race-impossible job.
 # keep
 go_test_part(
     name = "docs_norace_test",

@@ -550,8 +550,8 @@ go_test(
     }),
 )
 
-# The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
-# The legs' natscallout_test runs it too.
+# The auth service's storm at its full 500 connections, alone on a runner (the envoy-go-alone job).
+# envoy-go's legs run it too, with the rest of the package (natscallout_test).
 # keep
 go_test_part(
     name = "natscallout_alone_test",
