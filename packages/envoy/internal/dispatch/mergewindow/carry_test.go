@@ -105,8 +105,11 @@ func TestApprovalCarry(t *testing.T) {
 				t.Fatal("the evaluator posted no verdict")
 			}
 			posted := posts[len(posts)-1]
-			if posted.Head != row.head || posted.Conclusion != "success" {
-				t.Fatalf("the evaluator posted %+v, want a settled verdict at %s", posted, row.head)
+			// A verdict with the same conclusion patches the existing run's output.
+			// Read its conclusion from the run at the head, not the patch request.
+			got, ok := h.GitHub.LatestCheckRun(row.head)
+			if posted.Head != row.head || !ok || got.Conclusion != "success" || got.Summary != posted.Summary {
+				t.Fatalf("the evaluator posted %+v, head holds %+v (present %t), want a settled verdict at %s with the posted summary", posted, got, ok, row.head)
 			}
 			if row.readyAt != "" {
 				// The line's basis names the approval's commit, and an approval of an earlier head
@@ -115,17 +118,17 @@ func TestApprovalCarry(t *testing.T) {
 				if row.readyAt != row.head {
 					basis += ", carried across merges of main"
 				}
-				if !strings.Contains(posted.Summary, "; "+basis+")") || strings.Contains(posted.Summary, "not ready") {
-					t.Fatalf("valid approval did not establish readiness on the basis %q: %s", basis, posted.Summary)
+				if !strings.Contains(got.Summary, "; "+basis+")") || strings.Contains(got.Summary, "not ready") {
+					t.Fatalf("valid approval did not establish readiness on the basis %q: %s", basis, got.Summary)
 				}
-			} else if !strings.Contains(posted.Summary, "not ready") || strings.Contains(posted.Summary, " not read)") {
-				t.Fatalf("refused approval was accepted or left unread: %s", posted.Summary)
+			} else if !strings.Contains(got.Summary, "not ready") || strings.Contains(got.Summary, " not read)") {
+				t.Fatalf("refused approval was accepted or left unread: %s", got.Summary)
 			}
-			if row.refusedMerge != "" && !strings.Contains(posted.Summary, "merge "+row.refusedMerge[:7]) {
-				t.Fatalf("refusal does not name conflict merge %s: %s", row.refusedMerge, posted.Summary)
+			if row.refusedMerge != "" && !strings.Contains(got.Summary, "merge "+row.refusedMerge[:7]) {
+				t.Fatalf("refusal does not name conflict merge %s: %s", row.refusedMerge, got.Summary)
 			}
-			if words, ok := refusals[row.name]; ok && !strings.Contains(posted.Summary, "; not ready: "+words+")") {
-				t.Fatalf("refusal does not say %q: %s", words, posted.Summary)
+			if words, ok := refusals[row.name]; ok && !strings.Contains(got.Summary, "; not ready: "+words+")") {
+				t.Fatalf("refusal does not say %q: %s", words, got.Summary)
 			}
 			for _, a := range s.PullRequests[0].Approvals {
 				if a.Proof != (mergewindow.Readiness{}) {
@@ -187,9 +190,10 @@ func TestApprovalCarry(t *testing.T) {
 		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 		h.Pass()
 		posts := h.Posted()
-		got := posts[len(posts)-1]
-		if got.Head != resolved || got.Conclusion != "success" || strings.Contains(got.Summary, "not ready") ||
-			!strings.Contains(got.Summary, "approved at "+resolved[:7]) {
+		posted := posts[len(posts)-1]
+		got, ok := h.GitHub.LatestCheckRun(resolved)
+		if posted.Head != resolved || !ok || got.Conclusion != "success" || got.Summary != posted.Summary ||
+			strings.Contains(got.Summary, "not ready") || !strings.Contains(got.Summary, "approved at "+resolved[:7]) {
 			t.Fatalf("the first approval required a pre-boundary independent read: %+v", got)
 		}
 		if calls.Load() != 0 || h.GitHub.CommitAccountReads() != reads {
@@ -233,8 +237,10 @@ func TestApprovalCarry(t *testing.T) {
 		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 		h.Pass()
 		posts := h.Posted()
-		got := posts[len(posts)-1]
-		if got.Head != resolved || got.Conclusion != "success" || !strings.Contains(got.Summary, "; approval check dispatch-approval passed at "+resolved[:7]+")") {
+		posted := posts[len(posts)-1]
+		got, ok := h.GitHub.LatestCheckRun(resolved)
+		if posted.Head != resolved || !ok || got.Conclusion != "success" || got.Summary != posted.Summary ||
+			!strings.Contains(got.Summary, "; approval check dispatch-approval passed at "+resolved[:7]+")") {
 			t.Fatalf("check mode did not judge #400 ready by its approval check: %+v", got)
 		}
 		if calls.Load() != 0 || h.GitHub.CommitAccountReads() != reads {
