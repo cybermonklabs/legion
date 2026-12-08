@@ -7,7 +7,10 @@ body: |-
   reads back in its paragraph at the top level, in a quote, in a list item and in a footnote, and
   the blocks after it stay as they were. The browser editor writes the same code so that its
   opening fence opens no code block. A code span's padding of spaces around a tab now reads back
-  as CommonMark reads it. Stored display trees are read again (display tree version 8).
+  as CommonMark reads it. The work of these decisions has a fixed bound in each render: past it, in
+  a document with code spans of thousands of lines, Dispatch writes a space before each later line
+  that does not begin with a letter, the code still reads back whole, and the server logs that the
+  bound was reached. Stored display trees are read again (display tree version 8).
 time: 2026-12-08T11:51:50Z
 custom:
   Issue: LINUX-3151

@@ -1,0 +1,246 @@
+package pmdoc
+
+// The timed leaf uses Render only, so the identical file also builds at the comparison commit.
+// Head-only work-count and readback assertions live in code_span_budget_test.go.
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cputest"
+)
+
+type codeSpanCostDocument struct {
+	tree                     *Node
+	lines, codeBytes, budget int
+	name                     string
+}
+
+func codeSpanCostTemplate(place string) string {
+	switch place {
+	case "top":
+		return "x `probe`\n"
+	case "quote":
+		return "> x `probe`\n"
+	case "item":
+		return "1. x `probe`\n"
+	case "footnote":
+		return "x[^1]\n\n[^1]: x `probe`\n"
+	default:
+		panic("unknown code span cost place: " + place)
+	}
+}
+
+// codeSpanCostValue builds the most complete lines in budget. The generated lines have at most
+// one ASCII space of indentation, so neither a list item nor a footnote takes an indentation
+// prefix on later lines. The first line's container syntax is charged by codeSpanCostInput.
+func codeSpanCostValue(shape, ending string, budget int) (string, int) {
+	line := func(n int) string {
+		switch shape {
+		case "list":
+			return "- a"
+		case "distinct":
+			return "- a" + strconv.Itoa(n)
+		case "space-list":
+			return " - a" + strconv.Itoa(n)
+		case "ordered":
+			return "1. a" + strconv.Itoa(n)
+		case "quotes":
+			return "> a" + strconv.Itoa(n)
+		case "heading":
+			return "# a" + strconv.Itoa(n)
+		case "nbsp-directive":
+			return "\u00a0::x" + strconv.Itoa(n)
+		case "directive":
+			return ":x{a" + strconv.Itoa(n) + "}"
+		case "setext":
+			if n%2 == 0 {
+				return "x"
+			}
+			return "="
+		case "table":
+			if n%2 == 0 {
+				return "| a | b |"
+			}
+			return "|-|-|"
+		case "html":
+			return "<b>a" + strconv.Itoa(n)
+		case "thematic":
+			return "---"
+		case "pipe-rows":
+			return "- " + strings.Repeat("|-", 150)
+		default:
+			panic("unknown code span cost shape: " + shape)
+		}
+	}
+	var b strings.Builder
+	count := 0
+	add := func(s string) bool {
+		width := len(s)
+		if count > 0 {
+			width += len(ending)
+		}
+		if b.Len()+width > budget {
+			return false
+		}
+		if count > 0 {
+			b.WriteString(ending)
+		}
+		b.WriteString(s)
+		count++
+		return true
+	}
+	if shape == "many-writings" {
+		parts := []string{"q", "a|b"}
+		size, columns := len("q")+len(ending)+len("a|b")+len(ending)+len("z"), 2
+		for {
+			delim := strings.Repeat("-|", columns-1) + "-"
+			if size+len(ending)+len(delim) > budget {
+				break
+			}
+			parts = append(parts, delim)
+			size += len(ending) + len(delim)
+			columns = 2*columns - 1
+		}
+		parts[len(parts)-1] += strings.Repeat("-", budget-size)
+		parts = append(parts, "z")
+		return strings.Join(parts, ending), len(parts)
+	}
+	if strings.HasPrefix(shape, "long-") {
+		parts := strings.Split(shape, "-")
+		width, _ := strconv.Atoi(parts[2])
+		lead := map[string]string{"hash": "# ", "quote": "> ", "list": "- "}[parts[1]]
+		s := lead + strings.Repeat("a", width-len(lead))
+		for add(s) {
+		}
+		return b.String(), count
+	}
+	if shape == "mixed" {
+		for n := 0; ; n++ {
+			s := "# a" + strconv.Itoa(n)
+			if n%30 == 0 {
+				s = "> " + strings.Repeat("a", 4000)
+			}
+			if !add(s) {
+				break
+			}
+		}
+		return b.String(), count
+	}
+	if shape == "wide-header" {
+		add(strings.Repeat("|", 300000*budget/(1<<20)))
+		for add("- |-|-|") {
+		}
+		return b.String(), count
+	}
+	if shape == "punctuation" {
+		alphabet := "-=*_|:#>+~"
+		for length := 1; ; length++ {
+			digits := make([]int, length)
+			for {
+				s := make([]byte, length)
+				for i, d := range digits {
+					s[i] = alphabet[d]
+				}
+				if !add(string(s)) {
+					return b.String(), count
+				}
+				at := length - 1
+				for at >= 0 && digits[at]+1 == len(alphabet) {
+					digits[at] = 0
+					at--
+				}
+				if at < 0 {
+					break
+				}
+				digits[at]++
+			}
+		}
+	}
+	for n := 1; add(line(n)); n++ {
+	}
+	return b.String(), count
+}
+
+func codeSpanCostInput(t *testing.T, shape, place string, crlf bool, budget int) codeSpanCostDocument {
+	t.Helper()
+	if shape == "paragraphs" {
+		// Many paragraphs, each written again once, so that the units of writings reach W before
+		// the units of reads reach B: each code span opens its line after a hard break, which keeps
+		// each probe's lines short, and the text before the break fills the byte budget. 6,000
+		// paragraphs pass W one unit each and stay within the element cap.
+		count := max(1, 6000*budget/(1<<20))
+		extra := budget - (count*len("x \\\n`a\n- b`\n\n") - 1)
+		doc := &Node{Type: "doc"}
+		for n := range count {
+			padding := extra / count
+			if n < extra%count {
+				padding++
+			}
+			doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: []*Node{
+				{Type: "text", Text: "x " + strings.Repeat("p", padding)},
+				{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+				{Type: "text", Text: "a\n- b", Marks: []Mark{{Type: "inlineCode"}}},
+			}})
+		}
+		return codeSpanCostDocument{doc, count * 3, count * len("a\n- b"), budget, shape + "/top"}
+	}
+	template := codeSpanCostTemplate(place)
+	ending := "\n"
+	if crlf {
+		ending = "\r\n"
+	}
+	value, lines := codeSpanCostValue(shape, ending, budget-(len(template)-len("probe")))
+	p := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x "}, {Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}}}}
+	doc := &Node{Type: "doc"}
+	switch place {
+	case "top":
+		doc.Children = []*Node{p}
+	case "quote":
+		doc.Children = []*Node{{Type: "blockquote", Children: []*Node{p}}}
+	case "item":
+		item := &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Null[bool](), Spread: Some(false)}}, Children: []*Node{p}}
+		doc.Children = []*Node{{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{item}}}
+	case "footnote":
+		doc.Children = []*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}}}},
+			{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}, Children: []*Node{p}},
+		}
+	}
+	return codeSpanCostDocument{doc, lines, len(value), budget, fmt.Sprintf("%s/%s/crlf=%v", shape, place, crlf)}
+}
+
+// TestCodeSpanCostSample is the fresh-process leaf used for both commits' measurements. The
+// parent supplies one document per process; no preceding render warms this process's caches.
+func TestCodeSpanCostSample(t *testing.T) {
+	// Not parallel: measures process CPU time for the first Render in this process.
+	shape := os.Getenv("PMDOC_COST_SHAPE")
+	if shape == "" {
+		t.Skip("measurement child; requires PMDOC_COST_SHAPE")
+	}
+	place := os.Getenv("PMDOC_COST_PLACE")
+	if place == "" {
+		place = "top"
+	}
+	budget := 1 << 20
+	if os.Getenv("PMDOC_COST_HALF") == "1" {
+		budget /= 2
+	}
+	input := codeSpanCostInput(t, shape, place, os.Getenv("PMDOC_COST_CRLF") == "1", budget)
+	cpu := cputest.Process()
+	start := time.Now()
+	markdown, err := Render(input.tree)
+	wall := time.Since(start)
+	cpu = cputest.Process() - cpu
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(markdown) > budget {
+		t.Fatalf("%s: %d bytes exceed budget %d", input.name, len(markdown), budget)
+	}
+	t.Logf("gVisor shape=%s budget=%d lines=%d code_bytes=%d markdown_bytes=%d wall_ns=%d cpu_ns=%d", input.name, budget, input.lines, input.codeBytes, len(markdown), wall.Nanoseconds(), cpu.Nanoseconds())
+}

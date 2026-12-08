@@ -340,7 +340,7 @@ func TestCodeSpanLongLineStandIns(t *testing.T) {
 		"[^" + strings.Repeat("a|", 150) + "]",
 		"`" + long + "|b|" + long + "|c\r",
 	}
-	p := &codeLineProbe{head: []byte("|"), kinds: probeBlockKinds([]byte("|"))}
+	p := &codeLineProbe{head: []byte("|"), kinds: probeBlockKinds([]byte("|")), kindsRead: true, render: &renderer{}}
 	for index, value := range lines {
 		raw := []byte(value)
 		standin, units := codeLineStandIn(nil, raw, 0, 0)
@@ -348,6 +348,8 @@ func TestCodeSpanLongLineStandIns(t *testing.T) {
 			t.Fatalf("line %d stand-in has %d bytes", index, len(standin))
 		}
 		for _, prefix := range []string{"", "--- ", "[^", "[^a[", "[^a[b[c[", ":::x{", "```y ", "a|"} {
+			// Each comparison context has its own render budget; none may take the safe rule.
+			p.render.codeWork = &codeLineWork{}
 			full := append([]byte(prefix), raw...)
 			short := append([]byte(prefix), standin...)
 			short, count := codeLineStandIn(nil, short, 0, units)
@@ -372,6 +374,9 @@ func TestCodeSpanLongLineStandIns(t *testing.T) {
 						t.Errorf("line=%d prefix=%q after=%q header following=%q: got %v want %v; stand-in %q count=%d", index, prefix, after, following, got, want, shortHeader, count)
 					}
 				}
+			}
+			if p.render.codeWork.spent {
+				t.Fatal("stand-in comparison exhausted its probe budget")
 			}
 		}
 	}

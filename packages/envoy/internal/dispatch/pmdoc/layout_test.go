@@ -123,6 +123,7 @@ func cloneLayout(layout *Layout) *Layout {
 	clone := *layout
 	clone.ends = slices.Clone(layout.ends)
 	clone.flags = slices.Clone(layout.flags)
+	clone.code = slices.Clone(layout.code)
 	return &clone
 }
 
@@ -908,12 +909,12 @@ func TestIncrementalRenderLayoutRecordsAsksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout); size < 5*5 || size > 5*5+64 {
-		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
+	if size := layoutSize(layout); size < 13*5 || size > 13*5+int(unsafe.Sizeof(*layout)) {
+		t.Errorf("layoutSize = %d, want 13 bytes per block and the layout's own fields", size)
 	}
 }
 
-// layoutSize is how many bytes l holds: its own fields and its two slices' arrays.
+// layoutSize is how many bytes l holds: its own fields and its three slices' arrays.
 func layoutSize(l *Layout) int {
-	return int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)
+	return int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags) + cap(l.code)*int(unsafe.Sizeof(codeBlockWork{}))
 }

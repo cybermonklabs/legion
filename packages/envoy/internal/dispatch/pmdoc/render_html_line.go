@@ -4,32 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"strings"
-
-	"github.com/yuin/goldmark/ast"
 )
 
-// htmlProbeHead opens the list items, quotes and footnote definitions the textblock being written
-// stands in, each with a marker of its kind, and a paragraph in them of a lone `|`, a line no table
-// heads: a line after it, written behind its prefix or lazily, reads as a later line of that
-// paragraph would in the textblock. A typed block adds nothing to its lines' prefix, so the probe
-// opens none, and a line is read there as it would be outside the typed block.
+// htmlProbeHead is the head of the containers the textblock being written stands in
+// (containerProbeHead), each item opened with a bullet and the item's other columns as spaces,
+// and each footnote definition as `[^html]: `.
 func (r *renderer) htmlProbeHead() string {
-	var opener strings.Builder
-	previous := ""
-	for _, frame := range r.scopes {
-		part := strings.TrimPrefix(frame.prefix, previous)
-		switch frame.node.Type {
-		case "list_item":
-			opener.WriteString("- " + part[2:])
-		case "footnote_definition":
-			opener.WriteString("[^html]: ")
-		default:
-			opener.WriteString(part)
-		}
-		previous = frame.prefix
-	}
-	opener.WriteString("|")
-	return opener.String()
+	return string(r.containerProbeHead("[^html]: ", false))
 }
 
 // writeInlineHTML writes an inline HTML value. A value on the line a hard break opens
@@ -58,37 +39,19 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
-	kinds := blockKinds(head)
+	kinds := probeBlockKinds([]byte(head))
 	indented := prefix + pastAnyBlock
 	var probe []byte
 	// continues reports whether line, written at form after above, reads as the last line of the
-	// paragraph above it in its containers. goldmark takes the spaces and tabs off the end of a
-	// paragraph's last line, so the line is compared without them.
+	// paragraph above it in its containers (probeParagraphLines). goldmark takes the spaces and
+	// tabs off the end of a paragraph's last line, so the line is compared without them.
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
-		if err != nil || refuseBlocks(root, probe, fromStart.line, goReading) != nil {
+		lines := probeParagraphLines(probe, kinds, goReading)
+		if lines == nil || lines.Len() < 3 {
 			return false
 		}
-		count := 0
-		var last ast.Node
-		_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-			if entering && node.Type() == ast.TypeBlock {
-				if count == len(kinds) || kinds[count] != node.Kind() {
-					count = -1
-					return ast.WalkStop, nil
-				}
-				count++
-				if node.Kind() == ast.KindParagraph || node.Kind() == ast.KindTextBlock {
-					last = node
-				}
-			}
-			return ast.WalkContinue, nil
-		})
-		if count != len(kinds) || last == nil || last.Lines().Len() < 3 {
-			return false
-		}
-		segment := last.Lines().At(last.Lines().Len() - 1)
+		segment := lines.At(lines.Len() - 1)
 		return strings.Trim(string(segment.Value(probe)), " \t") == strings.TrimRight(line, " \t")
 	}
 	held := false

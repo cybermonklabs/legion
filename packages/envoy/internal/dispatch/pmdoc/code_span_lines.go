@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"log/slog"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -48,6 +49,14 @@ import (
 // line is prepended, or, in joinOnward, more of the paragraph runs on after them. A counted
 // placeholder holds repeated table columns; each probe materializes only enough columns to
 // preserve equality with its other line.
+//
+// A rendering spends bounded budgets deciding line endings so: one of reads (codeLineReadBudget)
+// and one of writings again (codeLineWritingBudget). Past either, each later line ending is a
+// space unless the next line begins with an ASCII letter and stands behind the whole prefix of the
+// typed block around the paragraph, and a line-start span's fence still has its code's line
+// endings before its first backtick written as spaces (codeLinesSafeJoined): a line feed before a
+// line that changes nothing can then be a space, as the browser editor's writer writes it before
+// such a line, and both readers read the paragraph back whole.
 //
 // The browser editor's writer keeps its own rule, a space before each line one of its `atBreak`
 // patterns matches and before a line opening a directive Go's reader refuses
@@ -131,12 +140,24 @@ func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, recor
 // each code span's text it wrote so (codeJoins), from which writtenTree gives the tree it wrote.
 //
 // Each nonfinal pass replaces at least one code line ending with a space and introduces none.
-// With k line endings there are at most k+1 writings. Probes read adjacent lines, not the document;
-// joined continuations have bounded stand-ins. joinOnward resolves an opening fence's chain of
-// line endings in one pass rather than writing the whole run again for each line.
+// With k line endings there are at most k+1 writings. Each writing after a run's first, with the
+// decision pass after it, spends 1+floor(runBytes/Cw) units of the rendering's budget of writings
+// (codeLineWritingBudget, codeLineWritingBytes), charged before it is written, and each read its
+// units of the budget of reads (codeLineReadBudget). Where either would pass its budget, the
+// rendering reads no more lines back: the run's current writing is decided whole by the safe
+// rule (codeLinesSafeJoined), its decisions so far included, since a join the safe rule makes
+// can change the line above one the probe kept, and the run is written once more and is final.
+// Probes read adjacent lines, not the document; joined continuations have bounded stand-ins.
+// joinOnward resolves an opening fence's chain of line endings in one pass rather than writing
+// the whole run again for each line. A renderer with no budget (codeWork nil) refuses to decide
+// any.
 func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
+	if r.codeWork == nil {
+		panic("pmdoc: a renderer with no code line budget writes a code span's line endings")
+	}
 	run := r.codeRuns
 	r.codeRuns++
+	r.codeWork.runs++
 	from := r.b.Len()
 	written := nodes
 	// The probe reads the containers and prefix alone, which no writing of the run changes.
@@ -146,12 +167,26 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 		if r.err != nil {
 			return
 		}
+		safe := r.codeWork.spent
 		joined := r.codeLinesJoined(written, from, probe)
+		if joined != nil && !r.codeWork.spent {
+			r.spendCodeLineWriting(r.b.Len() - from)
+		}
+		if !safe && r.codeWork.spent {
+			joined = r.codeLinesJoined(written, from, probe)
+		}
 		if joined == nil {
 			break
 		}
 		r.b.Truncate(from)
 		written = joined
+		if r.codeWork.spent {
+			r.inlineWithEscapes(written, prefix, inlineContext{startsLine: true})
+			if r.err != nil {
+				return
+			}
+			break
+		}
 	}
 	for index, node := range written {
 		if node != nodes[index] {
@@ -168,10 +203,20 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 // A join can also change the line above a later break. At a paragraph boundary, where no earlier
 // code break can absorb that line, joinOnward checks those later breaks against the joined line
 // immediately. The caller renders again to check the remaining breaks against the new spelling.
+//
+// Apart from the budgeted reads, a pass is linear in its run's bytes. Each fragment between code
+// breaks is scanned a fixed number of times, and each held continuation has bounded size.
+// Ordinary line feeds partition joinOnward's chains: only the first break in such a group can
+// have !afterBreak, and runsOn stops its walk at the next ordinary line feed, so boundary joins
+// cannot walk the same chain twice. codeLineAbove scans backward only to the preceding line feed;
+// where several code breaks share that line, its first branch reads only the preceding fragment.
 func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe) []*Node {
 	breaks := r.codeBreaks
 	if len(breaks) == 0 {
 		return nil
+	}
+	if r.codeWork.spent {
+		return r.codeLinesSafeJoined(nodes, from, probe)
 	}
 	written := r.b.Bytes()
 	prefix := probe.prefix
@@ -218,16 +263,70 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 		var text int
 		var afterBreak bool
 		above, text, afterBreak = r.codeLineAbove(above[:0], breaks, index, from, prefix)
+		probe.position = codeLinePosition{run: r.codeWork.runs - 1, lineBreak: index, offset: at.at}
 		probeAbove, probeLine := probe.materialize(above, 0, line, units)
 		joins[index] = probe.changes(probeAbove, text, afterBreak, written[at.at+at.width:at.end()], probeLine, last)
+		if r.codeWork.spent {
+			return nil // The caller discards every answer of this pass and decides it safely.
+		}
 		lineFrom := len(held)
 		var heldUnits int
 		held, heldUnits = codeLineStandIn(held, line, 0, units)
 		reads[index] = codeLineRead{runsOn: runsOn, last: last, from: lineFrom, to: len(held), units: heldUnits}
 		if joins[index] && !afterBreak {
 			probe.joinOnward(written, breaks, reads, held, joins, index, above, text)
+			if r.codeWork.spent {
+				return nil
+			}
 		}
 		joined = joined || joins[index]
+	}
+	if !joined {
+		return nil
+	}
+	return withCodeLinesJoined(nodes, breaks, joins)
+}
+
+// codeLinesSafeJoined decides the whole run without probes or held continuations. A nonblank
+// code value has text before its next code break, or its closing fence before the next span's
+// break, so joining onward cannot change that text's first non-space/tab byte. Blank code values
+// stay excluded. An opening fence is the only state carried forward: each of its breaks joins
+// until a fragment holding a backtick reaches its opening line. Ordinary line feeds reset it.
+// Every fragment is scanned once and no joined prefix is copied or re-walked.
+func (r *renderer) codeLinesSafeJoined(nodes []*Node, from int, p *codeLineProbe) []*Node {
+	written, breaks := r.b.Bytes(), r.codeBreaks
+	joins := make([]bool, len(breaks))
+	joined, fence := false, false
+	blankNode, blank := -1, false
+	var above []byte
+	for index, at := range breaks {
+		if at.node != blankNode {
+			blankNode, blank = at.node, codeHoldsBlankLine(nodes[at.node].Text)
+		}
+		if blank {
+			fence = false
+			continue
+		}
+		var text int
+		var afterBreak bool
+		above, text, afterBreak = r.codeLineAbove(above[:0], breaks, index, from, p.prefix)
+		if !afterBreak {
+			fence = opensBacktickFence(above[text:])
+		}
+		limit, runsOn := len(written), index+1 < len(breaks)
+		if runsOn {
+			limit = breaks[index+1].at
+		}
+		if next := bytes.IndexByte(written[at.end():limit], '\n'); next >= 0 {
+			limit, runsOn = at.end()+next, false
+		}
+		line := written[at.end():limit]
+		content := bytes.TrimLeft(line, " \t")
+		joins[index] = at.form < p.typedPrefix || fence || len(content) == 0 || !isASCIILetter(content[0])
+		joined = joined || joins[index]
+		if !runsOn || fence && bytes.IndexByte(line, '`') >= 0 {
+			fence = false
+		}
 	}
 	if !joined {
 		return nil
@@ -271,8 +370,10 @@ func (p *codeLineProbe) joinOnward(written []byte, breaks []codeBreak, reads []c
 		}
 		if !joins[next] {
 			read := reads[next]
+			p.position.lineBreak, p.position.offset = next, at.at
 			probeAbove, probeLine := p.materialize(merged, units, held[read.from:read.to], read.units)
-			if !p.changes(probeAbove, text, false, written[at.at+at.width:at.end()], probeLine, read.last) {
+			changes := p.changes(probeAbove, text, false, written[at.at+at.width:at.end()], probeLine, read.last)
+			if p.render.codeWork.spent || !changes {
 				break
 			}
 			joins[next] = true
@@ -726,6 +827,11 @@ type codeLineProbe struct {
 	body, source []byte
 	// merged and standin hold joinOnward's raw line. Probe buffers hold materialized copies.
 	merged, standin, probeAbove, probeLine []byte
+	// render is the rendering whose reads the probe spends (codeLineReadBudget). kinds is read
+	// with the probe's first read, so a run past the budget reads not even the head.
+	render    *renderer
+	kindsRead bool
+	position  codeLinePosition
 }
 
 func (r *renderer) newCodeLineProbe(prefix string) *codeLineProbe {
@@ -737,58 +843,126 @@ func (r *renderer) newCodeLineProbe(prefix string) *codeLineProbe {
 	}
 	return &codeLineProbe{
 		head:        head,
-		kinds:       probeBlockKinds(head),
 		prefix:      prefix,
 		typedPrefix: typedPrefix,
 		closesTyped: r.closesTypedAt(prefix),
+		render:      r,
 	}
 }
 
-// paragraphProbeHead opens the list items, quotes and footnote definitions the paragraph being
-// written stands in, each with a marker of its kind as wide as its columns - a bullet for an item
-// two columns wide, a number for a wider one - and a paragraph in them of a lone `|`, a line no table
-// heads: a line after it, written behind its prefix or lazily, reads as a later line of that
-// paragraph would. A wider item's number has as many digits as leave one space after its `.`, up
-// to the nine CommonMark allows: five spaces or more after the marker would read as one space and
-// indented code. A typed block adds nothing to its lines' prefix, so the head opens none.
+// codeLineReadBudget bounds the work spent reading code span lines back in one render. Each
+// parse, including the paragraph head and both CRLF readings, costs 1+floor(sourceBytes/C) units,
+// with C=codeLineReadBytes. Long lines therefore spend more of the budget than short ones. Past
+// the limit the safe rule replaces the probe; no clock or cache moves that boundary.
+//
+// Calibration in a 2-CPU gVisor pod at GOMAXPROCS=2 recorded 1,525,847 reads over the generated
+// procedures and long-line documents, then repeated 627 distinct slow inputs 2,000 times each.
+// With C=1 the largest mean per unit was 2.67486375 us, for a three-byte list head taking
+// 10.699455 us per read. floor(0.5 s / 2.67486375 us) is 186,925. These are finite calibration
+// figures, not a timing bound for every input or machine.
+var codeLineReadBudget = 186_925
+
+// codeLineReadBytes is C in the read budget's 1+floor(bytes/C) units. C=1 directly bounds both
+// calls and parsed bytes: total units equal reads+bytes, so even one very long line cannot hide
+// arbitrarily much parsing behind a single charged read.
+const codeLineReadBytes = 1
+
+// codeLineWritingBudget bounds the writings of runs again across the render, with the decision
+// pass after each, in units: each costs 1+floor(runBytes/Cw), with Cw=codeLineWritingBytes and
+// runBytes the bytes of the run's writing before it. Reads are charged separately. The final safe
+// writing is outside this count and happens at most once for each run.
+//
+// Calibration in a 2-CPU gVisor pod at GOMAXPROCS=2 timed each writing of a run with the decision
+// pass after it, less the time inside Go's reader there, which the read budget counts: 529,652
+// passes of the generated procedures and of the long-line spans once, then the slowest of them and
+// a seeded sample of 2,000 more inputs again, 2,000 times for each short run and 3 and 10 times
+// for each 1 MiB span. With Cw=1024 the largest mean per unit was 48.231 us, for a 1,048,094-byte
+// run of `- ` lines of 1 KB with CRLF in a footnote, 49.4 ms in 1,024 units; the largest for a
+// short run was 26.236 us in one unit. floor(0.25 s / 48.231 us) is 5,183. These are finite
+// calibration figures, not a timing bound for every input or machine.
+var codeLineWritingBudget = 5_183
+
+// codeLineWritingBytes is Cw in the writing budget's 1+floor(runBytes/Cw) units: a short run's
+// writing and decision pass cost about what 1 KB of a long run's do.
+const codeLineWritingBytes = 1024
+
+// codeLinePosition locates a decision in the render. run counts runs across both writings of a
+// browser-only empty code block and all bodies of an exchange; lineBreak is -1 for a whole run.
+type codeLinePosition struct {
+	run, lineBreak, offset int
+}
+
+type codeLineLimit struct {
+	kind string
+	at   codeLinePosition
+}
+
+// codeLineWork records all reads and rewritings of this render, and the first operation that
+// would exceed a limit. All runs share it; a stopped rendering makes no further probe reads.
+type codeLineWork struct {
+	readUnits, reads, bytes, writingUnits, writings, runs int
+	spent                                                 bool
+	limit                                                 codeLineLimit
+}
+
+// spendCodeLineWork charges before work. A failed charge changes no count, records where it
+// stopped, and warns once; every later decision in this render uses the safe rule.
+func (r *renderer) spendCodeLineWork(spent *int, units, budget int, what string, at codeLinePosition) bool {
+	work := r.codeWork
+	if !work.spent && units <= budget-*spent {
+		*spent += units
+		return true
+	}
+	if !work.spent {
+		work.spent = true
+		work.limit = codeLineLimit{kind: what, at: at}
+		slog.Warn("pmdoc: code span decision budget reached; using the safe line-ending rule",
+			"bound", what, "read_units", work.readUnits, "read_budget", codeLineReadBudget,
+			"reads", work.reads, "bytes", work.bytes, "writing_units", work.writingUnits,
+			"writings", work.writings, "writing_budget", codeLineWritingBudget,
+			"run", at.run, "break", at.lineBreak, "offset", at.offset)
+	}
+	return false
+}
+
+// spendCodeLineWriting spends the units of a writing again of a run whose writing before it holds
+// runBytes bytes, with the decision pass after it, before it is written.
+func (r *renderer) spendCodeLineWriting(runBytes int) {
+	at := codeLinePosition{run: r.codeWork.runs - 1, lineBreak: -1, offset: r.b.Len() - runBytes}
+	if r.spendCodeLineWork(&r.codeWork.writingUnits, 1+runBytes/codeLineWritingBytes, codeLineWritingBudget, "writings", at) {
+		r.codeWork.writings++
+	}
+}
+
+// read spends the units of a read of source bytes, or reports false once too few are left.
+func (p *codeLineProbe) read(source int) bool {
+	if !p.render.spendCodeLineWork(&p.render.codeWork.readUnits, 1+source/codeLineReadBytes, codeLineReadBudget, "reads", p.position) {
+		return false
+	}
+	p.render.codeWork.reads++
+	p.render.codeWork.bytes += source
+	return true
+}
+
+// opensBacktickFence reports whether line opens a fenced code block of backticks: at most three
+// spaces, three backticks or more, and no backtick after them, which an info string may not hold.
+func opensBacktickFence(line []byte) bool {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	run := indent
+	for run < len(line) && line[run] == '`' {
+		run++
+	}
+	return indent <= 3 && run-indent >= 3 && bytes.IndexByte(line[run:], '`') < 0
+}
+
+// paragraphProbeHead is the head of the containers the paragraph being written stands in
+// (containerProbeHead), each wider item opened with a number, so that its marker is as wide as
+// its columns, and each footnote definition as `[^code]: `.
 func (r *renderer) paragraphProbeHead() []byte {
-	var head []byte
-	previous := ""
-	for _, frame := range r.scopes {
-		part := strings.TrimPrefix(frame.prefix, previous)
-		switch frame.node.Type {
-		case "list_item":
-			if width := len(part); width > 2 {
-				digits := min(width-2, 9)
-				head = append(append(append(head, "100000000"[:digits]...), '.'), part[digits+1:]...)
-			} else {
-				head = append(head, "- "...)
-			}
-		case "footnote_definition":
-			head = append(head, "[^code]: "...)
-		default:
-			head = append(head, part...)
-		}
-		previous = frame.prefix
-	}
-	return append(head, '|')
-}
-
-// probeBlockKinds is the kind of each block Go's reader reads source as, in document order, or nil
-// where it reads none.
-func probeBlockKinds(source []byte) []ast.NodeKind {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
-	if err != nil {
-		return nil
-	}
-	var kinds []ast.NodeKind
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if entering && node.Type() == ast.TypeBlock {
-			kinds = append(kinds, node.Kind())
-		}
-		return ast.WalkContinue, nil
-	})
-	return kinds
+	return r.containerProbeHead("[^code]: ", true)
 }
 
 // changes reports whether line, emitted behind form after above, changes the paragraph. last
@@ -805,6 +979,9 @@ func probeBlockKinds(source []byte) []ast.NodeKind {
 // container takes the markers it opens with, or Go's reader reads it as continuing the typed
 // block's paragraph from outside the container and refuses it (lazyTypedParagraphAttr). So it
 // changes the paragraph whatever it holds, an ASCII letter included, and is not read.
+//
+// Once the rendering's read budget is spent it reads nothing and answers false: its caller
+// discards the whole pass and decides the run by the safe rule (codeLinesSafeJoined).
 func (p *codeLineProbe) changes(above []byte, text int, afterBreak bool, form, line []byte, last bool) bool {
 	if len(form) < p.typedPrefix {
 		return true
@@ -815,14 +992,17 @@ func (p *codeLineProbe) changes(above []byte, text int, afterBreak bool, form, l
 	if p.closesTyped && closesTypedBlock(string(form)+string(line), p.prefix) {
 		return true
 	}
-	if p.readChanges(above, text, afterBreak, form, line, last, goReading) {
-		return true
-	}
-	aboveLF, lineLF := bytes.TrimSuffix(above, []byte{'\r'}), bytes.TrimSuffix(line, []byte{'\r'})
-	if len(aboveLF) == len(above) && len(lineLF) == len(line) {
+	if p.render.codeWork.spent {
 		return false
 	}
-	return p.readChanges(aboveLF, min(text, len(aboveLF)), afterBreak, form, lineLF, last, browserReading)
+	changes := p.readChanges(above, text, afterBreak, form, line, last, goReading)
+	if aboveLF, lineLF := bytes.TrimSuffix(above, []byte{'\r'}), bytes.TrimSuffix(line, []byte{'\r'}); !changes && (len(aboveLF) < len(above) || len(lineLF) < len(line)) {
+		changes = p.readChanges(aboveLF, min(text, len(aboveLF)), afterBreak, form, lineLF, last, browserReading)
+	}
+	if p.render.codeWork.spent {
+		return false
+	}
+	return changes
 }
 
 // readChanges checks one reader's interpretation. If above itself leaves the paragraph and a code
@@ -858,6 +1038,19 @@ const codeLineFiller = "x"
 // as the paragraph's last. It takes the spaces and tabs off each end of a paragraph's line, so the
 // two are compared without them, and without the CR of a CRLF that ends the line.
 func (p *codeLineProbe) continues(body []byte, lines int, line []byte, last bool, reading refusalReading) bool {
+	if !p.kindsRead {
+		if !p.read(len(p.head)) {
+			return false
+		}
+		p.kinds, p.kindsRead = probeBlockKinds(p.head), true
+	}
+	size := len(p.head) + 1 + len(body)
+	if !last {
+		size += 1 + len(codeLineFiller)
+	}
+	if !p.read(size) {
+		return false
+	}
 	probe := append(append(append(p.source[:0], p.head...), '\n'), body...)
 	after := 0
 	if !last {
@@ -865,37 +1058,18 @@ func (p *codeLineProbe) continues(body []byte, lines int, line []byte, last bool
 		after = 1
 	}
 	p.source = probe
-	root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
-	if err != nil || refuseBlocks(root, probe, fromStart.line, reading) != nil {
+	paragraph := probeParagraphLines(probe, p.kinds, reading)
+	if paragraph == nil || paragraph.Len() < lines+1+after {
 		return false
 	}
-	count := 0
-	var paragraph ast.Node
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering || node.Type() != ast.TypeBlock {
-			return ast.WalkContinue, nil
-		}
-		if count == len(p.kinds) || p.kinds[count] != node.Kind() {
-			count = -1
-			return ast.WalkStop, nil
-		}
-		count++
-		if node.Kind() == ast.KindParagraph || node.Kind() == ast.KindTextBlock {
-			paragraph = node
-		}
-		return ast.WalkContinue, nil
-	})
-	if count != len(p.kinds) || paragraph == nil || paragraph.Lines().Len() < lines+1+after {
-		return false
-	}
-	total := paragraph.Lines().Len()
+	total := paragraph.Len()
 	if after > 0 {
-		filler := paragraph.Lines().At(total - 1)
+		filler := paragraph.At(total - 1)
 		if !bytes.Equal(bytes.Trim(filler.Value(probe), " \t\r\n"), []byte(codeLineFiller)) {
 			return false
 		}
 	}
-	segment := paragraph.Lines().At(total - 1 - after)
+	segment := paragraph.At(total - 1 - after)
 	return bytes.Equal(bytes.Trim(segment.Value(probe), " \t\r\n"), bytes.Trim(line, " \t\r"))
 }
 

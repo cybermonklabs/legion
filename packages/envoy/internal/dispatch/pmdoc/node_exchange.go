@@ -150,7 +150,7 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 		return "", err
 	}
 	written := asWritten(doc)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision, codeWork: &codeLineWork{}}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -185,6 +185,8 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 type exchangeWriter struct {
 	labels   footnoteLabelSet
 	revision func(blockID string) string
+	// codeWork is shared by every body, so many small paragraphs cannot each start a new budget.
+	codeWork *codeLineWork
 	blocks   []exchangeBlock
 	longest  int
 	deepest  int
@@ -256,7 +258,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
 		// is written so too.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false, w.codeWork)
 		if r.err != nil {
 			return "", r.err
 		}
