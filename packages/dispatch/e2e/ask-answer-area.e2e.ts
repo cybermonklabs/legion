@@ -114,6 +114,8 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
  *  of that instant in the form the place draws, at the page's own clock. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
+  await expect(place.locator("[data-ask-header][data-ask-asker]")).toBeVisible();
+  await expect(place.locator('[data-ask-header] [data-agent-state="unknown"]')).toHaveCount(0);
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {

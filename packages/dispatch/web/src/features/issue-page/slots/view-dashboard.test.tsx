@@ -1,8 +1,8 @@
 import { expect, jest, test } from "bun:test";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock } from "../../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns } from "../../../__tests__/fake-clock";
 import { createApiClient } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { openInteractiveScope, READ_SCOPE_QUIET_MS } from "../../../api/read-purpose";
@@ -58,7 +58,8 @@ test("Dashboard's first read, once its code lands after the quiet wait, is the p
         jest.advanceTimersByTime(READ_SCOPE_QUIET_MS * 2);
       });
     });
-    await waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    await onRealTurns(() => sent.length > 0, "Dashboard's first read");
+    expect(sent.length).toBeGreaterThan(0);
     expect(sent[0]).toStartWith("interactive ");
   } finally {
     view?.unmount();
