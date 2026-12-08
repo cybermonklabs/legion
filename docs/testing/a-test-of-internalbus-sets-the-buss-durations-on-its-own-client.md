@@ -12,9 +12,13 @@ The test sets such a timer short on its own client, and only where no verdict re
 A test that needs nats.go to redial soon gives `WithReconnectWait` the package's short wait by default, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
-A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`), which ends each of them at the test's give-up and not at a fixed time.
+A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
+With a test give-up, `answered` samples the time left once for its request wait and start guard, so a request or start step begun later can run past that original give-up.
+It also supplies an acknowledgement fake whose moment stands still.
+At the give-up, the guard fails the test before moving that fake to end pending stored acknowledgement waits.
 A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
-This keeps that publish's bound at the test's give-up instead of `publishBound`'s 5 s.
+This sets the publish budget to the time left when the option is made, instead of `publishBound`'s 5 s.
+A later publish reuses that duration, not the original absolute give-up.
 No deployment sets this option.
 
 An option that sets a duration of the bus's own code, such as `WithKeepInterval` or `WithStreamSubjectsRefresh`, is not a way to shorten a wait: the test moves the timer's clock.

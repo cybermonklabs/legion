@@ -572,6 +572,10 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 // arms that wait in publishBound's place for PublishCoreContext, so with a wait of a minute the
 // core publish is still waiting at publishBound and ends at the minute; a wait of zero keeps
 // publishBound.
+// A stored publish whose server's replies are held arms its outer bound on the client's clock
+// and its acknowledgement bound on a separate fake. The publish remains pending just before the
+// acknowledgement deadline and ends with ErrUnacknowledged and context.DeadlineExceeded at that
+// deadline, while the client's clock stands still.
 func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	item := contracts.Envelope{EventID: "evt-clock-options", Topic: "notifications.role.clock-options"}
@@ -612,6 +616,42 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			}
 		})
 	}
+	t.Run("PublishReportingDuplicate stored acknowledgement on a separate clock", func(t *testing.T) {
+		t.Parallel()
+		start := time.Now()
+		fake := clocktest.New(start)
+		acknowledgements := clocktest.New(start)
+		server, uri := testnats.Start(t)
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()), WithClock(fake), WithPublishAcknowledgementClock(acknowledgements))...)
+		if err != nil {
+			t.Fatalf("connect owning the stream: %v", err)
+		}
+		t.Cleanup(func() { closeClient(t, client) })
+		stored := contracts.Envelope{EventID: "evt-clock-options-stored", Topic: contracts.LegacyAgentSubject("ses_clock_options_stored")}
+		if client.UsesCoreTransport(stored.Topic) {
+			t.Fatalf("control: %s does not travel over JetStream", stored.Topic)
+		}
+		t.Cleanup(server.FreezeReplies(t))
+		ended := runCall(func() (bool, error) { return client.PublishReportingDuplicate(stored) })
+		end := start.Add(publishBound)
+		fake.AwaitArmedAt(t, "the stored publish's outer bound on WithClock", end)
+		acknowledgements.AwaitArmedAt(t, "the stored publish's acknowledgement bound on WithPublishAcknowledgementClock", end)
+		reads := testwait.Context(t)
+		testwait.Until(t, "the stream to store the publish whose acknowledgement is held", func() (string, bool) {
+			requireNothingYet(t, ended.done, "the stored publish's end")
+			count := server.StoredOn(t, reads, Stream, stored.Topic)
+			return fmt.Sprintf("the stream holds %d messages on %s", count, stored.Topic), count == 1
+		})
+		requireArmed(t, fake, end, "the stored publish's outer bound")
+		endsOnlyAt(t, acknowledgements, end, "the stored publish's acknowledgement bound", ended.done)
+		_, err = ended.await(t, "the stored publish that its acknowledgement bound ended")
+		if !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the stored publish ended with %v, want ErrUnacknowledged with its deadline passed", err)
+		}
+		if got := fake.Now(); !got.Equal(start) {
+			t.Fatalf("the client's outer clock moved from %s to %s while only the acknowledgement clock should move", start, got)
+		}
+	})
 }
 
 // The back-off between two attempts of a recovery runs on the client's clock: a recovery whose
@@ -829,8 +869,8 @@ func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
 }
 
 // serverClient is a client (Connect) of the server at uri, named after the row and closed when it
-// ends, with options, whose JetStream requests wait to the test's give-up (answered) unless options
-// set a wait of their own.
+// ends, with options and JetStream request budgets sampled from the time left to the test's
+// give-up (answered), unless options set a wait of their own.
 func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
