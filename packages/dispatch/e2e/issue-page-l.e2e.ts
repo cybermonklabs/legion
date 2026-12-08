@@ -26,6 +26,7 @@ import {
   getMessage,
   getMyState,
   listComments,
+  patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
 import { updateBanner } from "./foot-floats";
@@ -2656,6 +2657,216 @@ test("a held Reply caret yields after the reader moves to a parent link that a l
         const before = await offsets();
         await releaseFrames(page);
         await nextFrames(page);
+        await expectStillOnBody(page, offsets, before, "the expired Reply caret placement resumed");
+      } finally {
+        await releaseFrames(page);
+      }
+    }
+  );
+});
+
+// These probes reach `OutlineWriterProvider.focus` via `tree-reply` (`r`) and `replyTo`.
+// First prime the Reply with frames running: the first target also has an effect-driven prefill
+// focus in `useReplyPrefill`. Repeat Reply on that same target under the hold. Its prefill returns
+// at `previousReplyRef.current === replyTo.id`, while the writer schedules `focus.place` again.
+// The field is already drawn, the row still holds focus, and releasing this pending placement
+// either reaches the field (the live counterpart and mutants) or leaves the reader's place alone.
+
+interface WriterSeeded {
+  readonly comment: string;
+  readonly key: string;
+  readonly parent: string;
+}
+
+/** An issue under a parent, with one comment whose row `r` replies to. */
+async function seedWriterReply(project: string): Promise<WriterSeeded> {
+  await createProject({ key: project, name: "A held Reply caret" });
+  const parent = await createIssue({ project, title: "The reader's later place" });
+  const issue = await createIssue({
+    parent: parent.key,
+    project,
+    title: "Reply waits for its frame",
+  });
+  const comment = await createComment(issue.key, { body: "A comment whose Reply opens the line." });
+  return { comment: comment.id, key: issue.key, parent: parent.key };
+}
+
+/**
+ * Primes the Reply, returns to the comment's row, and repeats `r` with every frame held.
+ * This isolates the writer's scheduled placement from the first Reply's prefill focus.
+ */
+async function holdWriterReplyCaret(page: Page, seeded: WriterSeeded): Promise<Locator> {
+  await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+  await expectOpeningLanded(page);
+  await openDetails(page);
+  await focusRow(page, seeded.comment);
+  await page.keyboard.press("r");
+  await expect(composerTarget(page), "the first Reply set no target").toBeVisible();
+  await expect(composerField(page).first(), "the first Reply placed no caret").toBeFocused();
+  await nextFrames(page);
+  const row = await focusRow(page, seeded.comment);
+  await nextFrames(page);
+  await holdFrames(page);
+  const queuedBeforeReply = await heldFrameCount(page);
+  await page.keyboard.press("r");
+  await expect(composerTarget(page), "the repeated Reply lost its target").toBeVisible();
+  await expect(composerField(page).first(), "the line drew no field for the caret").toBeVisible();
+  await expect(row, "the repeated Reply focused the field before its held frame").toBeFocused();
+  await expect(
+    composerField(page).first(),
+    "the caret reached the line before its held frame"
+  ).not.toBeFocused();
+  expect(
+    await heldFrameCount(page),
+    "the repeated Reply queued no additional held frame"
+  ).toBeGreaterThan(queuedBeforeReply);
+  return row;
+}
+
+/** The server write comes from Bob, not the page's Alice session; its live issue read removes
+ * the focused link while animation frames remain held. */
+async function removeWriterParentElsewhere(
+  page: Page,
+  seeded: WriterSeeded,
+  parent: Locator
+): Promise<void> {
+  const updated = await patchIssue(seeded.key, { parent: null }, { login: "bob" });
+  expect(updated.parent, "Bob's write did not clear the issue's parent").toBeNull();
+  await expect(parent, "the live issue read did not remove the parent link").toHaveCount(0);
+  await expect(page.locator("body"), "removing the parent link did not drop focus").toBeFocused();
+}
+
+// The counterpart of the rows below: nothing comes between the Reply and its held frame, so
+// the frame puts the caret in the line. It proves that the frame each row holds is the one that
+// places the caret.
+// WebKit: the same frame hold and caret placement as the WebKit row below.
+// SLOW(>=2s): a seeded issue and comment, loaded cold, Details opened and a Reply's frame held.
+test("probe a held Reply caret lands in the line once its frame comes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedWriterReply("WRL"),
+    async (page, seeded) => {
+      try {
+        await holdWriterReplyCaret(page, seeded);
+        await releaseFrames(page);
+        await expect(
+          composerField(page).first(),
+          "the held Reply frame put no caret in the line"
+        ).toBeFocused();
+      } finally {
+        await releaseFrames(page);
+      }
+    }
+  );
+});
+
+// The focus moves from the Reply's row to the parent's link by a script, with no key and no
+// press, so only the watch on the focus leaving the row ends the placement; then another session
+// clears the parent, and the live update takes the focused link away to the page's body.
+// WebKit: a focused control taken away, which the HTML spec's focus fixup does with no
+// `focusout`, before the writer's held frame resumes.
+// SLOW(>=2s): Reply's caret placement is held across a parent-link removal from the live feed.
+test("probe a held Reply caret yields after the focus moves to a parent link that a live update removes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedWriterReply("WRM"),
+    async (page, seeded) => {
+      try {
+        await holdWriterReplyCaret(page, seeded);
+        const parent = detailsRow(page, "Parent").getByRole("link", {
+          exact: true,
+          name: seeded.parent,
+        });
+        await parent.focus();
+        await expect(parent).toBeFocused();
+        await removeWriterParentElsewhere(page, seeded, parent);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expect(
+          composerField(page).first(),
+          "the Reply caret placement resumed after the focus left its row for a control a live update removed"
+        ).not.toBeFocused();
+        await expectStillOnBody(page, offsets, before, "the expired Reply caret placement resumed");
+      } finally {
+        await releaseFrames(page);
+      }
+    }
+  );
+});
+
+// The reader presses a key that moves nothing while the focus is still on the Reply's row, so
+// no focus leaves the row and only the watch on the reader's acts ends the placement. No live
+// update is needed: the focus stays on the row, where the reader left it.
+// WebKit: the same frame hold and caret placement as the WebKit rows here.
+// SLOW(>=2s): a seeded issue and comment, loaded cold, Details opened and a Reply's frame held.
+test("probe a held Reply caret yields to the reader's key on the Reply's own row @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedWriterReply("WRK"),
+    async (page, seeded) => {
+      try {
+        const row = await holdWriterReplyCaret(page, seeded);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await page.keyboard.press("Shift");
+        await expect(row, "Shift alone moved the focus").toBeFocused();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expect(
+          composerField(page).first(),
+          "the Reply caret placement resumed after the reader's key on its row"
+        ).not.toBeFocused();
+        await expect(row, "the expired Reply caret placement left the row").toBeFocused();
+        expect(
+          await offsets(),
+          "the page or a box in it scrolled as the expired Reply caret placement resumed"
+        ).toEqual(before);
+      } finally {
+        await releaseFrames(page);
+      }
+    }
+  );
+});
+
+// Both: the focus moves to the parent's link, the reader presses a key there, and the live
+// update takes the link away. Either watch alone ends the placement, so only a control that
+// removes both makes this row fail.
+// WebKit: a focused control taken away, which the HTML spec's focus fixup does with no
+// `focusout`, before the writer's held frame resumes.
+// SLOW(>=2s): Reply's caret placement is held across a parent-link removal from the live feed.
+test("probe a held Reply caret yields after the reader's key on a parent link that a live update removes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedWriterReply("WRB"),
+    async (page, seeded) => {
+      try {
+        await holdWriterReplyCaret(page, seeded);
+        const parent = detailsRow(page, "Parent").getByRole("link", {
+          exact: true,
+          name: seeded.parent,
+        });
+        await parent.focus();
+        await expect(parent).toBeFocused();
+        await page.keyboard.press("Shift");
+        await removeWriterParentElsewhere(page, seeded, parent);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expect(
+          composerField(page).first(),
+          "the Reply caret placement resumed after the reader's key on a control a live update removed"
+        ).not.toBeFocused();
         await expectStillOnBody(page, offsets, before, "the expired Reply caret placement resumed");
       } finally {
         await releaseFrames(page);

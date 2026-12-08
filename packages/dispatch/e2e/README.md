@@ -812,6 +812,12 @@ in its reading view leaves the focus on the body, whose answer box the view's go
 the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
 turn of the history, and a reply under a view; the module doc of
 `web/src/components/focus-place.ts` states the hand-off rule.
+Its four held-frame Reply rows first prime the same reply target, then hold the writer's repeated caret placement after prefill has finished.
+The counterpart places the caret in the line when frames resume.
+The focus-only case preserves focus and scroll after a live update removes the parent link that took focus.
+The key-only case presses Shift on the Reply's own row.
+The combined case presses a key after moving focus to that parent link, before the live update removes it.
+They assert that the repeated Reply queued an additional held frame before testing either guard.
 The late view landings after that removal run in `issue-page-q` (the Decisions foot, an
 addressed decision, and the stage's take without an address), `issue-page-k` (the Plan stage's
 take and chart landing), and `issue-page-j` (the Spec view's absent line), and `inbox`'s row
@@ -828,6 +834,10 @@ Delayed margin disclosures, whose focus and scroll frames the engine schedules: 
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
 see the module doc of `web/src/components/focus-place.ts`.
+`ask-card-quote`'s cached-read recovery rows hold a successful Retry after a background error while Quote reply waits for its field.
+The quote must enter the draft without taking outside focus or body focus after another session removes the reader's control.
+The rows use default browser scroll anchoring and require unchanged scroll offsets.
+Pointer and real-touch Retry counterparts keep the reader's focus and caret landing when the reader stays.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s
