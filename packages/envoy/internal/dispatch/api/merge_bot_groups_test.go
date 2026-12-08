@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // GET /api/v2/merge-bot/groups answers the groups the merge bot recorded for a repository on one
@@ -22,7 +23,7 @@ import (
 // with no group answers an empty list, a caller with no identity is refused 401 NO_IDENTITY before
 // its query is read, a day that is no date 400 INVALID_QUERY and a repo that is no owner/name 400
 // INVALID_REPOSITORY. A handler that reads the query before the identity, reads no day or another
-// day, answers recording order, keeps the repository's case, or hands every caller the whole rank
+// day, changes judgement order, keeps the repository's case, or hands every caller the whole rank
 // fails its step.
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
@@ -35,15 +36,16 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
 	group := func(repo string, passAt time.Time) mergebot.Group {
 		return mergebot.Group{
-			Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: passAt, BaseSHA: "base-1",
+			Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: passAt, Judgement: storetest.Judgement(t, database.Pool, passAt),
+			BaseSHA: passAt.Format(time.RFC3339Nano),
 			Members: []mergebot.Member{{Number: 7, Head: "head-7", Rank: private}},
 			Size:    4, Mode: mergebot.ModePrint,
 			LeftOut: []mergebot.LeftOut{{Number: 10, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-10"}},
 		}
 	}
-	later, earlier := group("cybermonklabs/legion", day.Add(15*time.Hour)), group("cybermonklabs/legion", day.Add(9*time.Hour))
+	earlier, later := group("cybermonklabs/legion", day.Add(9*time.Hour)), group("cybermonklabs/legion", day.Add(15*time.Hour))
 	bot := mergebotstore.New(database.Pool)
-	for _, g := range []mergebot.Group{later, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour)), earlier} {
+	for _, g := range []mergebot.Group{earlier, later, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour))} {
 		if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
 			t.Fatalf("record a group: %t, %v", recorded, err)
 		}

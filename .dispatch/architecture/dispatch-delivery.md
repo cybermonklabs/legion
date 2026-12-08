@@ -96,7 +96,7 @@ They write it with the other facts under the same event fence.
 `CONFLICTING` records the answered head and base in `pull_request_window_facts` and clears the affirmative answer.
 `MERGEABLE` records its head, base branch and `baseRefOid`, and clears the conflicting pair.
 `UNKNOWN` or no answer clears the affirmative answer and retains a known conflict.
-`ReadWindow` accepts each answer only at the current head and base, and a `MERGEABLE` answer only while its recorded base commit remains current.
+`ReadWindow` accepts each answer only at the current pull-request head and base branch; the recorded `baseRefOid` is diagnostic, not a live-base readiness condition.
 With an approval check configured (`WindowReconcile.WithApprovalCheck`, `Attributor.WithApprovalCheck`), the list and direct read also request GitHub's check run of it at the head: the configured App's check suites at the head branch's last commit, each with its own App and commit, and each suite's latest run of the check's name.
 A run counts only where the answer itself names that App, the head and the check's name; an answer GitHub refused a part of, or whose last commit is not the head, marks the check unread rather than answering no run.
 The read is stored in `pull_request_window_facts` (`approval_check_*`) under the same event fence, and `Attributor.LoadWindowSnapshot` reads it only at the head row's head and only in a repository whose rules require the check.

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -46,6 +47,7 @@ func (records shadowRecords) seed(t *testing.T, database *store.Store) {
 	t.Helper()
 	bot := mergebotstore.New(database.Pool)
 	for _, group := range records.groups {
+		group.Judgement = storetest.Judgement(t, database.Pool, group.PassAt)
 		if recorded, err := bot.RecordGroup(t.Context(), group); err != nil || !recorded {
 			t.Fatalf("record group %s: %t, %v", group.ID, recorded, err)
 		}

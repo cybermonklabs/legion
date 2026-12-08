@@ -993,8 +993,9 @@ GraphQL's `mergeable` and `baseRefOid` fields supply GitHub's mergeable answer a
 `CONFLICTING` records the answered head and base branch, and clears the affirmative answer.
 `MERGEABLE` records its head, base branch and base commit, and clears the conflicting pair.
 An `UNKNOWN`, null or absent answer clears the affirmative answer and retains a known conflict.
-Only an answer at the current head and base applies, and a `MERGEABLE` answer also requires the recorded base commit to remain current.
-A push, retarget or base move therefore cannot reuse a stale affirmative answer.
+Only an answer at the current pull-request head and base branch applies.
+The recorded `baseRefOid` is the base at the pull request's last push, not the live base branch's head, and is diagnostic rather than a readiness condition.
+A push or retarget cannot reuse an answer from a different head/base-branch pair; the window's conflict worker checks against the current base.
 With an approval check configured, the same fields also ask GitHub for the check at the pull request's head (`delivery.windowApprovalCheckSelection`): the head branch's last commit, the check suites there of the configured App, each with its own App and commit, and each suite's latest run of the check's name.
 The suites are filtered by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
 A filter is a request, not proof: a run counts only where GitHub's answer names the configured App as its suite's App, the pull request's head (`headRefOid`) as its suite's commit and the check's name as the run's own, and of those the run with the greatest id is the newest.
@@ -3923,9 +3924,15 @@ Migration `20261206125702_merge_window_passes_mint_retry` adds `merge_window_pas
 It is additive: the release before names its columns of the table and reads neither, so the two roll side by side, a row that release writes leaves both as they were, and rolling back past it is an image rollback alone.
 A nullable column with no default is a catalog change that rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
 
-Migrations `20261207200400_merge_bot_groups`, `20261207200415_merge_bot_outcomes` and `20261207200433_merge_bot_queue_reads` create the merge bot's three tables (`mergebot.Store`): `merge_bot_groups`, the group the bot chose for a repository at a pass of the merge window that judged it, keyed by repository and group id; `merge_bot_outcomes`, how each pull-request head ended, keyed by repository, number and head, with `kind` held to `landed`, `left_own_failure` and `left_other`; and `merge_bot_queue_reads`, each queue read's entries by merge group, keyed by repository and the read's start.
-Each file's header names its columns.
-They are new tables: nothing existing is read, locked or rewritten, the release before neither reads nor writes them, so the two roll side by side, and rolling back past them is an image rollback alone; each census answers `0`.
+Migrations `20261207200400_merge_bot_groups`, `20261207200415_merge_bot_outcomes` and `20261207200433_merge_bot_queue_reads` create the merge bot's storage (`mergebot.Store`).
+`merge_bot_groups` stores proposals keyed by repository and group id, with a database-issued `judgement` and database decision time.
+The groups migration also creates `merge_window_judgements`, the sequence the evaluator allocates on its lease connection; `merge_bot_judgements`, the accepted judgement marker locked while recording each repository; and `merge_bot_outcome_claims`, the database-clock read-rate claim that holds no connection during GitHub reads.
+An unchanged proposal advances the accepted marker without adding a group row.
+A changed recheck retains that judgement and takes fresh database time, so it cannot backdate a changed decision.
+`merge_bot_outcomes` stores how each pull-request head ended, keyed by repository, number and head, with `kind` held to `landed`, `left_own_failure` and `left_other`.
+`merge_bot_queue_reads` stores each queue read's entries by merge group, keyed by repository and the read's database start time.
+The migration headers and definitions describe their columns and indexes.
+These are new objects: nothing existing is read, locked or rewritten, the release before neither reads nor writes them, so the two roll side by side, and rolling back past them is an image rollback alone; each census answers `0`.
 
 Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
 It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
