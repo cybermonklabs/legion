@@ -252,8 +252,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	leases := excerptLeases(t, database)
 	taken, release := make(chan struct{}), make(chan struct{})
-	releaseLease := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, releaseLease)
+	releaseLease := letGoOnCleanup(t, release)
 	held := make(chan bool, 1)
 	ctx := testwait.Context(t)
 	go func() {

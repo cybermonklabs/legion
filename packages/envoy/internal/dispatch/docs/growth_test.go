@@ -59,9 +59,8 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	} {
 		// A case's time is the weigh's own: the parse that measures markdown past a bound, 1.8 MB
 		// of prose or `)_` to the element guard, is what the case proves. The cases share nothing,
-		// but each keeps a CPU busy for its whole run, so they run one after another: beside each
-		// other on a machine of two CPUs, each took about twice as long and the file ended no
-		// sooner.
+		// but each keeps a CPU busy for its whole run, so they run one after another rather than
+		// beside each other.
 		t.Run(test.name, func(t *testing.T) {
 			want := test.refusal
 			if want == "" {

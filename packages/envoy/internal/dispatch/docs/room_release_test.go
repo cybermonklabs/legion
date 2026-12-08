@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -169,7 +168,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	actor := model.Actor{Kind: "session", ID: "seeding-session"}
 	released := false
 	service.afterStateLookup = func(room string) {
@@ -235,7 +233,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 func newRoomReleaseServiceWith(t *testing.T, roomCap int, serviceClock clock.Clock) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:                 database,
 		Clock:                 serviceClock,
 		Events:                events.NewBroker(),
@@ -245,11 +243,6 @@ func newRoomReleaseServiceWith(t *testing.T, roomCap int, serviceClock clock.Clo
 		MaxLiveRooms:          roomCap,
 		RoomIdleTimeout:       heldRoomIdleTimeout,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 	return service, database
 }

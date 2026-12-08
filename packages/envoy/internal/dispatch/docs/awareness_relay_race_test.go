@@ -46,7 +46,6 @@ func TestAReaderLeavingIsRelayedAtItsClientsClockThoughAPurgeRacesTheEncode(t *t
 	t.Parallel()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
-	holdRoomsResident(t, pair.taskA)
 	keepRelayedClientsOnTaskB(t, pair)
 	var purged atomic.Int64
 	pair.taskA.beforeAwarenessWatch = func(room string, aw *awareness.Awareness) {

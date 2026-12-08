@@ -15,10 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,16 +166,11 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	failing := &failingParkedStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Clock: clocktest.Held(),
 		Store: database, Persistence: failing, Events: events.NewBroker(),
 		Identity: headerIdentity(database), Settle: time.Hour,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 	server := newTestServer(t, service)
 

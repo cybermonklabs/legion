@@ -30,7 +30,6 @@ import (
 func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	spec := MarkSpec{Kind: MarkAsk, ID: "ask-1", By: model.Actor{Kind: "session", ID: "s1"}}
 
@@ -68,7 +67,6 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
@@ -101,12 +99,12 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: 300 * time.Millisecond,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Settle:                time.Hour,
+		MarkWait:              300 * time.Millisecond,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	drainsToTheGiveUp(t, service)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
@@ -311,7 +309,6 @@ func startVerifyMark(t *testing.T, service *Service, artifactID, id string) (<-c
 func TestVerifyMarkFindsEachOfTwoCommentsOverOneWord(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick brown", testRecordMarkAttrs("c1", "user:bob"))
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "brown", testRecordMarkAttrs("c2", "user:alice"))
@@ -327,7 +324,6 @@ func TestVerifyMarkFindsEachOfTwoCommentsOverOneWord(t *testing.T) {
 func TestMarkQuoteKeepsAnotherRecordOfTheKindOnTheSameText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	for _, step := range []struct{ id, quote string }{{"c1", "quick brown"}, {"c2", "brown"}} {
 		anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -348,7 +344,6 @@ func TestMarkQuoteKeepsAnotherRecordOfTheKindOnTheSameText(t *testing.T) {
 func TestSuggestionKindReadsBrowserMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick", testInsertMarkAttrs("insert-1", "user:alice"))
 	kind, err := service.SuggestionKind(context.Background(), artifactID, "insert-1")
@@ -360,7 +355,6 @@ func TestSuggestionKindReadsBrowserMark(t *testing.T) {
 func TestAcceptSuggestionReplacesMarkedTextAndRemovesTheMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
@@ -386,7 +380,6 @@ func TestAcceptSuggestionReplacesMarkedTextAndRemovesTheMark(t *testing.T) {
 func TestEditsBesideAPlainWebAddressInTheirParagraphAreAccepted(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Placeholder.\n")
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -415,7 +408,6 @@ func TestEditsBesideAPlainWebAddressInTheirParagraphAreAccepted(t *testing.T) {
 func TestRejectSuggestionInCodeGivesBackTheCode(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc added\n```\n:::\n")
 	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", " added", testInsertMarkAttrs("ins", "user:bob"))
@@ -459,7 +451,6 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			drainsToTheGiveUp(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
 			for _, run := range test.runs {
@@ -492,7 +483,6 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nZZ world.\n:::\n"
 	for index, test := range []struct{ name, spec, says string }{
@@ -552,7 +542,6 @@ func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T
 func TestRejectSuggestionIsKindAware(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "keep this and drop that")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -579,7 +568,6 @@ func TestRejectSuggestionIsKindAware(t *testing.T) {
 func TestProjectMarkWritesProofStoredMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	record := MarkRecord{
 		Kind:      "comment",
@@ -693,11 +681,7 @@ func newSettleClockService(t *testing.T, settle time.Duration) (*Service, string
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service, artifactID, fake
 }
 
@@ -979,12 +963,12 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	documentB := createDocument(t, database, "")
 	const ttl = time.Minute
 	service := New(Deps{
-		Store:             database,
-		Events:            events.NewBroker(),
-		Settle:            time.Hour,
-		UnrecordedMarkTTL: ttl,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Settle:                time.Hour,
+		UnrecordedMarkTTL:     ttl,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	drainsToTheGiveUp(t, service)
 	started := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	var aged atomic.Int64
 	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
@@ -1047,7 +1031,6 @@ func TestCompactionRetainsContentClassificationAcrossMarkUpdates(t *testing.T) {
 		t.Run(fmt.Sprintf("keep_%d", keep), func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			drainsToTheGiveUp(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
 			if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil {
@@ -1077,7 +1060,6 @@ func TestCompactionRetainsContentClassificationAcrossMarkUpdates(t *testing.T) {
 func TestCompactionDoesNotCarryCoveredContentClassificationPastCursor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
@@ -1106,7 +1088,6 @@ func TestCompactionDoesNotCarryCoveredContentClassificationPastCursor(t *testing
 func TestCompactionRetainsUncoveredContentBeyondVersionCursor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	alignLatestVersionWithUpdates(t, service, artifactID)
@@ -1196,7 +1177,6 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	alignLatestVersionWithUpdates(t, service, artifactID)
@@ -1228,7 +1208,6 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, artifactID, "brown")
@@ -1291,7 +1270,6 @@ func TestAReplaceKeepsTheAnchorOverItsWholeCurrentExtent(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			drainsToTheGiveUp(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, text)
 			askID := insertAnchoredAsk(t, service, artifactID, quote)
@@ -1336,7 +1314,6 @@ func TestAReplaceKeepsTheAnchorOverItsWholeCurrentExtent(t *testing.T) {
 func TestAnAcceptedSuggestionStaysInsideTheCommentAroundIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox jumps over the lazy dog")
 	commentID := insertAnchoredComment(t, service, artifactID, "quick brown fox jumps")
@@ -1363,7 +1340,6 @@ func TestAnAcceptedSuggestionStaysInsideTheCommentAroundIt(t *testing.T) {
 func TestAcceptingOneOfTwoSuggestionsOverAWordKeepsTheOther(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	for _, id := range []string{"earlier", "later"} {
@@ -1487,7 +1463,7 @@ func loadAnchor(t *testing.T, service *Service, table, id string) storedAnchor {
 // waits for a room's appends").
 func waitForPersistedUpdates(t *testing.T, service *Service, artifactID string, want int) {
 	t.Helper()
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 	var count int
 	if err := service.store.Pool.QueryRow(context.Background(),
 		`select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&count); err != nil {
@@ -1616,7 +1592,6 @@ func repeatLiveBlockID(t *testing.T, service *Service, artifactID string) {
 func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n\nIntro.\n\nBody.\n\nAfter.\n")
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1656,7 +1631,6 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 func TestAcceptSuggestionInAFootnoteDefinitionWhoseReferenceIsGone(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Intro[^1].\n\n[^1]: Body.\n")
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1695,7 +1669,6 @@ func TestAcceptSuggestionLeavesCodeItDoesNotWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	codeWithMarkedBreak := func(text string) func(*pmdoc.Node) *pmdoc.Node {
 		return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1740,7 +1713,6 @@ func TestAcceptSuggestionLeavesCodeItDoesNotWrite(t *testing.T) {
 func TestAcceptSuggestionLeavesASiblingItemsSpread(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "- Body.\n- two\n")
 	sibling := func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1798,7 +1770,6 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			drainsToTheGiveUp(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "| Cmd | Note |\n| --- | --- |\n| run | Body. |\n")
 			if test.browser {
@@ -1895,7 +1866,6 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			drainsToTheGiveUp(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, seed)
 			repeatLiveBlockID(t, service, artifactID)
@@ -2024,7 +1994,6 @@ func refreshedAnchor(t *testing.T, event model.Event) (string, model.Anchor) {
 func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -2062,7 +2031,6 @@ func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	// No settlement may run: it refreshes without the accept's skip.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox jumps")
@@ -2113,7 +2081,6 @@ func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
 func TestRefreshAnchorsFollowsAMarkRemovedRestoredAndRemovedAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -2171,7 +2138,6 @@ func TestRefreshAnchorsFollowsAMarkRemovedRestoredAndRemovedAgain(t *testing.T) 
 func TestRefreshAnchorsAnnouncesEveryKindInRowOrder(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "alpha bravo charlie delta echo")
 	rows := []struct{ kind, id, quote string }{
@@ -2284,7 +2250,6 @@ func TestMarkQuoteReturnsTheWrittenMarksAnchor(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			drainsToTheGiveUp(t, service)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.text)
 			spec := MarkSpec{Kind: MarkComment, ID: "c1", By: model.Actor{Kind: "user", ID: "alice"}}

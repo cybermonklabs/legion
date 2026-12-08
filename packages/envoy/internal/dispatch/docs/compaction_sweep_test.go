@@ -413,11 +413,7 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	busyRows := storedRows(t, database, busy)
 	unlock := holdDocumentLock(t, database, busy)
 	steps := &compactionSteps{}
-	service.compactions.afterStep = func(room string, retry time.Duration, next compactionNext) {
-		steps.mu.Lock()
-		defer steps.mu.Unlock()
-		steps.steps = append(steps.steps, compactionStepRecord{room: room, retry: retry, next: next})
-	}
+	service.compactions.afterStep = steps.record
 	awaitStep := func(from int, what string, kind compactionNextKind) []compactionStepRecord {
 		t.Helper()
 		return testwait.Until(t, what, func() ([]compactionStepRecord, bool) {

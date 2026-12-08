@@ -17,14 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -408,11 +406,7 @@ func newTestServiceOnFakeClock(t *testing.T) (*Service, *clocktest.Fake, string)
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service, fake, artifactID
 }
 
@@ -1833,8 +1827,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				// out, the count must be one: a second settlement of the copy that reached the hook
 				// while it was installed fails the row.
 				reconciled, proceed := make(chan struct{}), make(chan struct{})
-				letSettlementGo := sync.OnceFunc(func() { close(proceed) })
-				testcleanup.Add(t, letSettlementGo)
+				letSettlementGo := letGoOnCleanup(t, proceed)
 				var reconciles atomic.Int32
 				service.afterSettleReconcile = func(room string) {
 					if room == copied && reconciles.Add(1) == 1 {

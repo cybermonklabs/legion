@@ -772,11 +772,7 @@ func newQueueTestService(t *testing.T, database *store.Store, c clock.Clock) *Se
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service
 }
 
@@ -813,17 +809,20 @@ type compactionSteps struct {
 	steps []compactionStepRecord
 }
 
+// record appends a queue step without changing the queue's timing.
+func (s *compactionSteps) record(room string, retry time.Duration, next compactionNext) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.steps = append(s.steps, compactionStepRecord{room: room, retry: retry, next: next})
+}
+
 // quickCompactionQueue makes the service's compaction queue check a noted room at once and retry
 // after backoff on the service's clock, doubling to four times it, and returns the record of its
 // steps. It runs before anything notes a room, so the worker reads none of it before it is set.
 func quickCompactionQueue(service *Service, backoff time.Duration) *compactionSteps {
 	steps := &compactionSteps{}
 	q := service.compactions
-	q.afterStep = func(room string, retry time.Duration, next compactionNext) {
-		steps.mu.Lock()
-		defer steps.mu.Unlock()
-		steps.steps = append(steps.steps, compactionStepRecord{room: room, retry: retry, next: next})
-	}
+	q.afterStep = steps.record
 	q.mu.Lock()
 	q.timing = compactionTiming{backoff: backoff, backoffCap: 4 * backoff}
 	q.mu.Unlock()
@@ -855,7 +854,7 @@ func (s *compactionSteps) of(room string) []compactionStepRecord {
 func (s *compactionSteps) await(t *testing.T, room string, from int, description string, want func(compactionStepRecord) bool) compactionStepRecord {
 	t.Helper()
 	var found compactionStepRecord
-	testwait.Until(t, description, func() (string, bool) {
+	testwait.Until(t, description, func() ([]compactionStepRecord, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var ran []compactionStepRecord
@@ -865,11 +864,11 @@ func (s *compactionSteps) await(t *testing.T, room string, from int, description
 			}
 			if index >= from && want(step) {
 				found = step
-				return "", true
+				return nil, true
 			}
 			ran = append(ran, step)
 		}
-		return fmt.Sprintf("the queue's steps of the room: %v", ran), false
+		return ran, false
 	})
 	return found
 }

@@ -109,8 +109,7 @@ func versionCreatedAt(t *testing.T, database *store.Store, document string, numb
 func holdNextSettlementAfterItsVersionWrite(t *testing.T, service *Service, artifactID, whose string) (letGo func(), settled <-chan struct{}) {
 	t.Helper()
 	held, proceed := make(chan struct{}), make(chan struct{})
-	letGo = sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, letGo)
+	letGo = letGoOnCleanup(t, proceed)
 	var reached atomic.Int32
 	service.afterSettleVersionWrite = func(room string) error {
 		if room == artifactID && reached.Add(1) == 1 {

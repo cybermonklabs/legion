@@ -687,8 +687,7 @@ func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	committed, proceed := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	letGo := sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, letGo)
+	letGo := letGoOnCleanup(t, proceed)
 	pair.taskA.afterLiveCommit = func(string) {
 		once.Do(func() {
 			close(committed)

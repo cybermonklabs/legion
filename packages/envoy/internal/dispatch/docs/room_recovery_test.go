@@ -29,11 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recoveryBound bounds a wait on a failed room's recovery. The eviction compacts under the
-// document's advisory lock, so an operation inside a transaction that waited for it could be
-// waiting on its own transaction, which Postgres cannot see.
-const recoveryBound = 10 * time.Second
-
 // seedFoldableText seeds the document as markdown in rows older than the tail, so a failed room's
 // eviction has rows to compact and waits for the document's advisory lock to write them: every
 // test here that holds that lock across an eviction needs the eviction to wait for it.
@@ -315,7 +310,7 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	deps.Clock, deps.Settle = fake, DefaultSettle
 	service := New(deps)
 	service.SetFormGate(formKept)
-	closedIssueRoomShutdown(t, service)
+	shutDownAtTheEnd(t, service)
 	ctx := testwait.Context(t)
 	seedServiceText(t, service, artifactID,
 		":::ask{#ask-block urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n")
@@ -831,8 +826,7 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 	}
 	service := New(Deps{Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
-	release := sync.OnceFunc(func() { close(store.release) })
-	testcleanup.Add(t, release)
+	release := letGoOnCleanup(t, store.release)
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)
 
@@ -851,8 +845,7 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 	// Hold the joined write just before its first append so the test goroutine can wait
 	// for the browser's append to fail the room before the write resumes.
 	beforeAppend, resumeAppend := make(chan struct{}), make(chan struct{})
-	resume := sync.OnceFunc(func() { close(resumeAppend) })
-	testcleanup.Add(t, resume)
+	resume := letGoOnCleanup(t, resumeAppend)
 	hold := func() {
 		close(beforeAppend)
 		<-resumeAppend

@@ -9,10 +9,8 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -161,12 +159,7 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			deps := testServiceDeps(database)
 			deps.Persistence, deps.Settle = store, stagedAhead
 			deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
-			service := New(deps)
-			testcleanup.Add(t, func() {
-				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-					t.Errorf("shutdown document service: %v", err)
-				}
-			})
+			service := newSeamService(t, deps)
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
 			closeDocumentRoom(t, service, artifactID)
 

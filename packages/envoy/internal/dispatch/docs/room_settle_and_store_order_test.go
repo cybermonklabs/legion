@@ -16,7 +16,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,8 +37,6 @@ import (
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	drainsToTheGiveUp(t, pair.taskA)
-	drainsToTheGiveUp(t, pair.taskB)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -99,8 +96,6 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	drainsToTheGiveUp(t, pair.taskA)
-	drainsToTheGiveUp(t, pair.taskB)
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
@@ -242,12 +237,7 @@ func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger 
 	deps.Persistence = gated
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
-	service := New(deps)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, deps)
 	// Registered after the shutdown, so it runs first: a test that fails with the gate held does
 	// not leave the shutdown waiting on an append that never comes.
 	testcleanup.Add(t, gated.release)
@@ -385,7 +375,7 @@ func storedHistoryRun(t *testing.T, first, rounds int) {
 		// next updates (roomAppendLinger, on the wall clock) before it reached the gate; a reader
 		// asking for the room's appends, as another process's room query does (askRoomAppends), ends
 		// that linger, so the append goes to the gate as soon as the room's persistence takes it. The
-		// ask ends before the keystroke, whose append is held behind the rewrite's as before.
+		// ask ends before the keystroke, whose append is held behind the rewrite's.
 		writer.gate.hold()
 		writer.service.addConnection(artifactID, 2, typist)
 		asked := writer.service.askRoomAppends(artifactID)

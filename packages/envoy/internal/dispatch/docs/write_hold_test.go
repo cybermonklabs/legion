@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -134,17 +133,12 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	counter := &anchorQueryCounter{}
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:                 storetest.TracedStore(t, database, counter),
 		Events:                events.NewBroker(),
 		Settle:                stagedAhead,
 		Clock:                 clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 	return service, artifactID, counter
 }

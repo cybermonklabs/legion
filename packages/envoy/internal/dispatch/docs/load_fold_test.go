@@ -178,8 +178,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	appendUpdates(t, versioned, holding, rows...)
 	appendUpdates(t, versioned, waiting, rows...)
 	held, released := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(released) })
-	testcleanup.Add(t, release)
+	release := letGoOnCleanup(t, released)
 	var waitedFolds atomic.Int32
 	versioned.beforeFold = func(room string) {
 		switch room {

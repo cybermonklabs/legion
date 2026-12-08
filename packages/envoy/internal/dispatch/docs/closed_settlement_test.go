@@ -116,11 +116,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		Logger:                logger,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	// Cleanups run in reverse, and Shutdown waits for the room's persistence worker this hold parks.
 	testcleanup.Add(t, held.let)
 	server := newTestServer(t, service)

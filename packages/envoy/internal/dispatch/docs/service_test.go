@@ -423,12 +423,7 @@ func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -457,12 +452,7 @@ func TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange(t *tes
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "snake_case here")
 	seedUnidentifiedProofDocument(t, database, artifactID, "snake_case here")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -544,8 +534,8 @@ func typeAndUndo(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, replaceRun("first", "first typed"))
 	editLiveTree(t, service, artifactID, replaceRun("first typed", "first"))
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	awaitRoomAppends(t, artifactID, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 	if rows := contentRowsPastLatestVersion(t, service.store, artifactID); rows == 0 {
 		t.Fatal("the typed and undone edit left no content-class row past the latest version's cursor")
 	}
@@ -4480,12 +4470,7 @@ func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 
 	service.settleRoom(artifactID, 0)
 
@@ -4515,17 +4500,12 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 		t.Fatalf("load legacy document: %v", err)
 	}
 	captured := make(chan []byte, 1)
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:                 database,
 		Persistence:           captureAppendUpdateTxStore{VersionedStore: NewPgVersioned(database), captured: captured},
 		Events:                events.NewBroker(),
 		Settle:                time.Hour,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 
 	var injected atomic.Bool
@@ -4603,12 +4583,7 @@ func TestSettleStampsLegacyChangeInExactlyOneVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForPersistedProofText(t, database, artifactID, "after\n")
@@ -4638,12 +4613,7 @@ func TestSettleDiscardsIdentityUpdateWhenVersionTransactionFails(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function dispatch_test_reject_identity_settlement() returns trigger language plpgsql as $$
 		begin
@@ -4718,17 +4688,12 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 		entered:        entered,
 		release:        release,
 	}
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:                 database,
 		Persistence:           persistence,
 		Events:                events.NewBroker(),
 		Settle:                time.Hour,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
@@ -4783,12 +4748,7 @@ func TestBackfillStampsClosedIssueDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
@@ -4816,12 +4776,7 @@ func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
@@ -4846,12 +4801,7 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
@@ -4904,12 +4854,7 @@ func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	service.stopping.Store(true)
 
 	reports, err := service.BackfillBlockIDs(context.Background())
@@ -4932,7 +4877,7 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store: database,
 		Persistence: failingBackfillVersionedStore{
 			VersionedStore: NewPgVersioned(database),
@@ -4941,11 +4886,6 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 		Events:                events.NewBroker(),
 		Settle:                time.Hour,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 
 	reports, err := service.BackfillBlockIDs(context.Background())
@@ -4968,12 +4908,7 @@ func TestSettleWritesArtifactOwnedEventForUnlinkedDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
 	broker := events.NewBroker()
-	service := New(Deps{Store: database, Events: broker, Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: broker, Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	settleCurrentGeneration(t, service, artifactID)
@@ -4998,12 +4933,7 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	seedServiceText(t, service, artifactID, "before")
 	open, err := service.issueOpen(context.Background(), service.queryFrom(context.Background()), artifactID)
 	if err != nil {
@@ -5358,14 +5288,14 @@ func snapshotAndCommitVersion(t *testing.T, service *Service, artifactID string,
 // settlement after a quiet settle delay does; settleNow settles the room as it stands.
 func settleCurrentGeneration(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	awaitRoomAppends(t, artifactID, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 	settleNow(service, artifactID)
 }
 
 // awaitRoomAppends waits on the room's idle signal until its live updates reach persistence or
 // become durable. The shared test deadline bounds the wait, not a span on the appends queue.
-func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait func(context.Context, string) error) {
+func awaitRoomAppends(t *testing.T, room, what string, wait func(context.Context, string) error) {
 	t.Helper()
 	if err := wait(testwait.Context(t), room); err != nil {
 		t.Fatalf("wait for live updates to %s: %v", what, err)
@@ -5836,8 +5766,7 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	// past the shutdown budget, as a settlement that renders 1 MiB under load does.
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	letSettle := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letSettle)
+	letSettle := letGoOnCleanup(t, release)
 	var enteredOnce sync.Once
 	service.afterSettleLock = func(string) {
 		enteredOnce.Do(func() { close(entered) })

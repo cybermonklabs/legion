@@ -65,37 +65,6 @@ func writeIssueClosedAgo(t *testing.T, database *store.Store, issueKey string, c
 	}
 }
 
-// waitPastCloseMargin waits on the database's clock until it stands more than closeMargin past
-// the moment issueKey closed (issues.closed_at), and fails the test unless it does. Inside the
-// margin the gate admits a browser's update whatever its age (observedBeforeClose), so a test of
-// the age term must put the close that far behind first. It waits in the database, in one
-// statement, rather than sleeping on this process's clock: the two terms the gate compares are
-// read on the database's clock and this one, and only the database's says when the margin is out.
-func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		select pg_sleep(greatest(0::double precision,
-			$2::double precision - extract(epoch from clock_timestamp() - closed_at)::double precision))
-		from issues where key = $1
-	`, issueKey, (closeMargin + 50*time.Millisecond).Seconds()); err != nil {
-		t.Fatalf("wait out issue %s's close margin: %v", issueKey, err)
-	}
-	var micros *int64
-	if err := database.Pool.QueryRow(ctx, `
-		select (extract(epoch from clock_timestamp() - closed_at) * 1000000)::bigint from issues where key = $1
-	`, issueKey).Scan(&micros); err != nil {
-		t.Fatalf("read how long ago issue %s closed: %v", issueKey, err)
-	}
-	if micros == nil {
-		t.Fatalf("issue %s is open, so no close margin applies and nothing waits it out", issueKey)
-	}
-	if closedFor := time.Duration(*micros) * time.Microsecond; closedFor <= closeMargin {
-		t.Fatalf("the database's clock stands %s past issue %s's close, want more than the gate's close margin of %s",
-			closedFor.Round(time.Millisecond), issueKey, closeMargin)
-	}
-}
-
 // setIssueClosedHere writes issueKey's closed_at (writeIssueClosed) and hands service the
 // notification that commit sends, at once and on the test's goroutine, for a test that runs no
 // room sync.
@@ -595,21 +564,29 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 // TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime reads before it releases it.
 func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, alice *docstest.Peer, artifactID, from string) (queued []*queuedClass, release func()) {
 	t.Helper()
-	if err := service.HoldRoomPersistenceUntilReleased(artifactID); err != nil {
-		t.Fatalf("hold the room's appends: %v", err)
-	}
-	release = func() {
-		if err := service.ReleaseRoomPersistence(artifactID); err != nil {
-			t.Errorf("release the room's appends: %v", err)
-		}
-	}
-	testcleanup.Add(t, release)
+	release = holdRoomAppendsUntilCleanup(t, service, artifactID)
 	typeOver(t, alice, from, "typed in time")
 	awaitQueuedClasses(t, service, artifactID, 1)
 	writeIssueClosedAgo(t, database, "DOC-1", heldAppendsCloseMargin+time.Hour)
 	dateQueuedKeystrokeObservedBack(t, service, artifactID, heldAppendsCloseMargin)
 	typeOver(t, alice, "typed in time", "typed after the close")
 	return awaitQueuedClasses(t, service, artifactID, 2), release
+}
+
+// holdRoomAppendsUntilCleanup holds the room's appends until release is called or the test ends.
+// Release runs once, so its cleanup cannot release a later hold after an early release.
+func holdRoomAppendsUntilCleanup(t *testing.T, service *Service, artifactID string) (release func()) {
+	t.Helper()
+	if err := service.HoldRoomPersistenceUntilReleased(artifactID); err != nil {
+		t.Fatalf("hold the room's appends: %v", err)
+	}
+	release = sync.OnceFunc(func() {
+		if err := service.ReleaseRoomPersistence(artifactID); err != nil {
+			t.Errorf("release the room's appends: %v", err)
+		}
+	})
+	testcleanup.Add(t, release)
+	return release
 }
 
 // awaitQueuedClasses waits until artifactID's room queues want update classes - the keystrokes a

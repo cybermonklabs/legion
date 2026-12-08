@@ -188,8 +188,8 @@ func storedHoldsPeerEdit(t *testing.T, database *store.Store, artifactID string,
 // waits for a room's appends").
 func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	awaitRoomAppends(t, artifactID, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 }
 
 // awaitAppendLandedOrQueued returns once the room's latest update has either landed or is waiting
@@ -691,9 +691,8 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 // is handed as given, so roomAppendBatchUpdates, the cap on the run a room's own queued updates
 // land in (batchRunLocked), is not on their path. Each append notes the document to the compaction
 // queue, which folds its rows once compactMinRows of them are older than compactTail. No verdict
-// here depends on whether it does: with compactTail at zero and the queue's waits at a nanosecond,
-// the queue folded the document's rows twice during the appends and the test passed. The runs are
-// longer than that count all the same. The run folded before the break and the run held one by one
+// here depends on whether it does, and the runs are longer than that count all the same.
+// The run folded before the break and the run held one by one
 // after it are each one longer than compactMinRows: the fewest appends that make both runs longer
 // than it.
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {

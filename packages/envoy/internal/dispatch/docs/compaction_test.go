@@ -16,7 +16,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -524,11 +523,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 		deps.Persistence, deps.Logger = versioned, serviceLogger
 		deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 		service := New(deps)
-		testcleanup.Add(t, func() {
-			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtTheEnd(t, service)
 		artifactID := compactUnfoldable(t, database, service, versioned)
 		logtest.AwaitLogged(t, storeLogs, "the line leaving the document's rows as stored in the store's builder's logger", leftAsStored(artifactID))
 		if got := serviceLogs.Lines("compaction leaves them as stored"); got != "" {

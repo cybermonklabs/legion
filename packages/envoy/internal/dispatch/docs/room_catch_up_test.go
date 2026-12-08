@@ -511,10 +511,7 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 		defer close(caught)
 		service.catchUps.catchUp(ctx, artifactID)
 	}()
-	testwait.Until(t, "the catch-up to confirm its verdict under the document's lock", func() (int, bool) {
-		waiting := waitingAdvisoryLocks(t, database)
-		return waiting, waiting > 0
-	})
+	awaitVerdictUnderLock(t, database, "the catch-up")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
@@ -571,10 +568,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			defer close(caught)
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
-		testwait.Until(t, "the catch-up to confirm its verdict under the document's lock", func() (int, bool) {
-			waiting := waitingAdvisoryLocks(t, database)
-			return waiting, waiting > 0
-		})
+		awaitVerdictUnderLock(t, database, "the catch-up")
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	testwait.Receive(t, "the catch-up to finish once the settlement committed", caught)
@@ -760,8 +754,7 @@ func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 	lane := catchUps.lane
 	catchUps.mu.Unlock()
 	held := make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	testcleanup.Add(t, release)
+	release := letGoOnCleanup(t, held)
 	holding := make(chan struct{})
 	lane.push(func(context.Context) {
 		close(holding)

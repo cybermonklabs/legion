@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -495,7 +494,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	enteredCh := make(chan struct{})
 	releaseCh := make(chan struct{})
 	held := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: enteredCh, release: releaseCh}
-	service = New(Deps{
+	service = newSeamService(t, Deps{
 		Store:                 database,
 		Persistence:           held,
 		Events:                events.NewBroker(),
@@ -509,11 +508,6 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 			close(releaseCh)
 		}
 	}
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
 	// Registered after the service, it runs before the service's shutdown (cleanups run last in
 	// first out), so a row that fails while the first browser append is held lets it go rather than
 	// leave the shutdown waiting on it.
@@ -983,11 +977,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	service.srv.HandshakeTimeout, service.srv.PeerWriteTimeout = sockets, sockets
 	// The drain budget is on the fake clock, which nothing moves by then, so the shared wait's
 	// context is its end.
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 

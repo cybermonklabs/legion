@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -154,8 +152,7 @@ func TestAStillLoadingRoomKeepsItsState(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	// Release the load before the service's cleanup tries to shut its rooms down.
-	letLoad := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letLoad)
+	letLoad := letGoOnCleanup(t, release)
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if err := load(ctx, room, doc); err != nil {
 			return err

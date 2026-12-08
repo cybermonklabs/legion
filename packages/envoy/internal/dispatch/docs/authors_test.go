@@ -6,7 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -379,8 +377,7 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	t.Helper()
 	held := make(chan struct{})
 	proceed := make(chan struct{})
-	let := sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, let)
+	let := letGoOnCleanup(t, proceed)
 	var holding atomic.Bool
 	holding.Store(true)
 	*hook = func(name string) {

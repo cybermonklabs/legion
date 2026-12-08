@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -208,8 +207,7 @@ func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func()
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
-	let = sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, let)
+	let = letGoOnCleanup(t, release)
 	var holding atomic.Bool
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == artifactID && holding.CompareAndSwap(false, true) {

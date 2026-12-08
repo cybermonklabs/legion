@@ -1054,11 +1054,7 @@ func newTestServiceOnFake(t *testing.T, fake *clocktest.Fake) (*Service, string)
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service, artifactID
 }
 

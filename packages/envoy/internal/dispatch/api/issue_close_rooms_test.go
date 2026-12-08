@@ -215,7 +215,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 }
 
 // waitPastOnTheDatabasesClock waits on database's clock for more than span, from a moment no
-// earlier than the call. It waits in the database, as the docs package's waitPastCloseMargin does,
+// earlier than the call. It waits in the database
 // rather than sleeping on this process's clock: the append gate reads a close's age on the
 // database's clock, and pg_sleep returns only once that clock stands its argument past the moment
 // the sleep began.

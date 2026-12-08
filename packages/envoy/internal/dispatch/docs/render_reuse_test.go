@@ -751,12 +751,6 @@ func sortedIDs(ids map[string]struct{}) []string {
 	return slices.Sorted(maps.Keys(ids))
 }
 
-// newRenderReuseService seeds the full document for the nil-origin cases. No room holds it yet.
-func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
-	t.Helper()
-	return newRenderReuseServiceTo(t, nil, renderReuseDocument())
-}
-
 // newRenderReuseServiceTo watches renders from before the seed. Settlement is staged so a test
 // controls when it runs. The rooms stay resident: an idle sweep could retire a room the shadow
 // must check, or stop its persistence worker while a test holds an append across a transaction.
@@ -1257,8 +1251,7 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	service, artifactID, sh := newRenderReuseServiceTo(t, nil, renderReuseSections(22))
 	entered, release := make(chan struct{}), make(chan struct{})
 	// A failure still releases the held load before service shutdown.
-	letLoad := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letLoad)
+	letLoad := letGoOnCleanup(t, release)
 	var once sync.Once
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {

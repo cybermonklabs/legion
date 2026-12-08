@@ -86,31 +86,20 @@ func roomQueryTestWait(t *testing.T) time.Duration {
 	return time.Duration(math.MaxInt64)
 }
 
-// newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
-// leaves task A holding no room of its own: where the room-query tests start. Each process's
-// queries wait for the other's answers for what is left of the shared wait when each is asked
-// (roomQueryTestWait), not production's roomQueryWait: what the tests over the pair check is what
-// an answer holds and what a write does with it, and on a loaded machine an answer can take
-// longer than that latency budget to cross Postgres twice.
+// newSeededProcessPairOnClock is the pair on a document seeded with markdown and not settled,
+// which leaves task A holding no room of its own: where the room-query tests start. Both
+// processes, and task B's gated store, write their lines to logger (Deps.Logger) and run on
+// serviceClock (Deps.Clock): a nil logger writes them where the default logger points as each
+// is written, and a nil clock is the real clock.
+// Each process's queries wait for the other's answers for what is left of the shared wait when
+// each is asked (roomQueryTestWait), not production's roomQueryWait: what the tests over the pair
+// check is what an answer holds and what a write does with it, and on a loaded machine an answer
+// can take longer than that latency budget to cross Postgres twice.
 // TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
-func newSeededProcessPair(t *testing.T, markdown string) processPair {
-	t.Helper()
-	return newSeededProcessPairTo(t, markdown, nil)
-}
-
-// newSeededProcessPairTo is newSeededProcessPairOnClock on the real clock.
-func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) processPair {
-	t.Helper()
-	return newSeededProcessPairOnClock(t, markdown, logger, nil)
-}
-
-// newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
-// store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
-// nil logger writes them where the default logger points as each is written, and a nil clock is
-// the real clock. Each process's socket writes, and ygo's first read of each socket, end at the
-// test's give-up: the pair sets each service's srv.PeerWriteTimeout and srv.HandshakeTimeout after
-// New to the span New gives for Deps.PeerWriteDeadline (socketWriteTimeout). Each process shuts
-// down through docstest.Shutdown (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
+// Each process's socket writes, and ygo's first read of each socket, end at the test's give-up:
+// the pair sets each service's srv.PeerWriteTimeout and srv.HandshakeTimeout after New to the
+// span New gives for Deps.PeerWriteDeadline (socketWriteTimeout). Each process shuts down through
+// docstest.Shutdown (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
 func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
 	database := storetest.Open(t)

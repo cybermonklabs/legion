@@ -263,7 +263,7 @@ func TestAServiceTheTestConstructorBuildsHasEndedOnceItsTestEnds(t *testing.T) {
 func TestTheLeakCheckNamesAServiceItsTestLeftRunning(t *testing.T) {
 	t.Parallel()
 	service := New(testServiceDeps(storetest.Open(t)))
-	testcleanup.Add(t, func() { shutdownLeakCheckService(t, service) })
+	shutDownAtTheEnd(t, service)
 	_, live := liveServices()
 	const name = "docs.TestTheLeakCheckNamesAServiceItsTestLeftRunning"
 	if !slices.Contains(live, liveService{test: name}) {

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -60,36 +59,25 @@ func nilOriginDocument() string {
 	b.WriteString("\n")
 	blocks := 2
 	for section := 0; blocks <= maxTouchedBlocks; section++ {
-		fmt.Fprintf(&b, "## Section %d\n\n", section)
-		fmt.Fprintf(&b, "Paragraph %d opens the section with enough words to read like specification prose about the subject at hand.\n\n", section)
-		fmt.Fprintf(&b, "- Bullet %d alpha names one requirement of the section.\n- Bullet %d beta names another requirement of the section.\n\n", section, section)
-		fmt.Fprintf(&b, "1. Step %d one is taken first.\n2. Step %d two is taken next.\n\n", section, section)
+		writeRenderReuseSection(&b, section)
 		blocks += 4
 		if section%5 == 0 {
-			fmt.Fprintf(&b, ":::callout{#callout-%d kind=\"note\" title=\"\"}\nCallout %d holds a note the readers of the section need.\n:::\n\n", section, section)
 			blocks++
 		}
 		if section == 0 {
-			fmt.Fprintf(&b, ":::ask{#ask-%d urgency=\"high\" multiple=\"false\"}\nWhich option does section %d take?\n:::\n\n", section, section)
 			blocks++
 		}
 	}
 	return b.String()
 }
 
-// newNilOriginService is newRenderReuseService on nilOriginDocument: a service on a database of
+// newNilOriginService is newRenderReuseServiceTo on nilOriginDocument: a service on a database of
 // its own whose settlement waits an hour and whose rooms stay resident for the test's run
 // (holdRoomsResident), with renders watched from before the document is seeded. No room holds the
 // document yet.
 func newNilOriginService(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
-	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
-	service.settle = time.Hour
-	holdRoomsResident(t, service)
-	sh := watchRenders(t, service, artifactID)
-	seedServiceText(t, service, artifactID, nilOriginDocument())
-	return service, artifactID, sh
+	return newRenderReuseServiceTo(t, nil, nilOriginDocument())
 }
 
 // nilOriginCommit is what the service's own update observer made of one of the room's commits,

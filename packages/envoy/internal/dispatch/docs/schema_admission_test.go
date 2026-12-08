@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -666,8 +665,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		socket.mu.Lock()
 		socket.documentWriteRelease = release
 		socket.mu.Unlock()
-		letDocumentWriteReturn = sync.OnceFunc(func() { close(release) })
-		testcleanup.Add(t, letDocumentWriteReturn)
+		letDocumentWriteReturn = letGoOnCleanup(t, release)
 	})
 
 	// A process of the build after this one, which creates up to version, what this page cannot
@@ -735,14 +733,6 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	t.Logf("write %d of %d was held across the revoke, with %d whole document frames before it; the page read %d whole document frames, then the admission-revoked close",
 		inFlight+1, len(writes), before.documentFrames, documentFrames)
 }
-
-// ygoCloseFrameTimeout is how long ygo waits for a revoked socket's close frame to go out before
-// it closes the connection without it (cybermonklabs/ygo provider/websocket/server.go,
-// closeFrameTimeout, the deadline on the WriteControl of closeForCause, provider/websocket/peer.go,
-// which ServeHTTP's context watcher calls). The slow page below does not reach it: the server's
-// send buffer holds the whole document with as much again free (slowPageDocumentSize), so the
-// close frame goes out at once.
-const ygoCloseFrameTimeout = time.Second
 
 // ygoCloseHandshakeTimeout is how long ygo waits after a revoked socket's close WriteControl
 // returns for the page's own close frame in reply before it closes the connection anyway (the

@@ -339,7 +339,6 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 func TestRebuildDocumentRefusesALiveRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "before\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load live room: %v", err)
@@ -768,8 +767,6 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	taskA, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
-	drainsToTheGiveUp(t, taskA)
-	drainsToTheGiveUp(t, taskB)
 	seedServiceText(t, taskA, artifactID, "before\n")
 	runRoomSyncOnClock(t, newRoomSync(taskA), clocktest.Held())
 	runRoomSyncOnClock(t, newRoomSync(taskB), clocktest.Held())
@@ -790,18 +787,6 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	}
 }
 
-// drainsToTheGiveUp ends service's Shutdown drain where the test gives up
-// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
-// on the wall clock that a loaded machine can outlast, and returns service. A drain that budget
-// cuts short fails a cleanup that checks Shutdown's error, and leaves alive for the leak check a
-// service whose cleanup does not. The shared builders already set this deadline; this helper
-// also bounds a service built directly with caller-supplied dependencies.
-func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
-	t.Helper()
-	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
-	return service
-}
-
 // Two rebuilds of one document on two processes that each loaded the same history that cannot
 // load: both wait on the issue's owner lock (lockArtifactOwner) until the test lets them go, so
 // each validated the old history before either replaces it. Exactly one replaces it; the other
@@ -815,8 +800,6 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	drainsToTheGiveUp(t, taskA)
-	drainsToTheGiveUp(t, taskB)
 	seedServiceText(t, taskA, artifactID, "before\n")
 	corruptStoredHistory(t, database, artifactID)
 	head := storedHead(t, database, artifactID)

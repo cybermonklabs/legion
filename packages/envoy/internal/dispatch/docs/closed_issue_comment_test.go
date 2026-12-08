@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -94,7 +93,7 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	deps.Clock, deps.Settle, deps.Logger = fake, DefaultSettle, logger
 	service := New(deps)
 	service.SetFormGate(formKept)
-	closedIssueRoomShutdown(t, service)
+	shutDownAtTheEnd(t, service)
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	// hold is set once the seed has settled, and the first settlement to start after that, the one
@@ -529,18 +528,9 @@ func closedIssueRoomServiceOnClock(t *testing.T, database *store.Store, artifact
 		Clock:                 c,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	closedIssueRoomShutdown(t, service)
+	shutDownAtTheEnd(t, service)
 	testcleanup.Add(t, held.let)
 	return service, held
-}
-
-func closedIssueRoomShutdown(t *testing.T, service *Service) {
-	t.Helper()
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
 }
 
 // holdOneRoomUpdate runs write, a browser's change straight into the room, with the store holding

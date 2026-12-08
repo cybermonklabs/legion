@@ -344,8 +344,7 @@ func (s *serverSocket) holdTheRevokedClose(t *testing.T) func() {
 	s.mu.Lock()
 	s.revokedCloseRelease = release
 	s.mu.Unlock()
-	letGo := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letGo)
+	letGo := letGoOnCleanup(t, release)
 	return letGo
 }
 

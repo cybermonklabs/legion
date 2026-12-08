@@ -491,8 +491,7 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	release := make(chan struct{})
 	// Release a held apply even if the test fails before the browser edit returns. This cleanup
 	// runs before the service shuts down.
-	letApply := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letApply)
+	letApply := letGoOnCleanup(t, release)
 	service.srv.OnInject = func(ctx context.Context, info ygws.InjectInfo) error {
 		select {
 		case <-entered:

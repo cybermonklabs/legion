@@ -13,11 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -130,8 +128,6 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 		t.Fatalf("settlementResumeBatch is %d, want 50: this test's counts are chosen for it", settlementResumeBatch)
 	}
 	pair := newProcessPair(t)
-	drainsToTheGiveUp(t, pair.taskA)
-	drainsToTheGiveUp(t, pair.taskB)
 	a, b := pair.taskA, pair.taskB
 	// Each pass a service runs is counted on its own hooks (countSettlementResumption).
 	a.hooks, b.hooks = newTestHooks(), newTestHooks()
@@ -189,18 +185,13 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:                 database,
 		Events:                events.NewBroker(),
 		Origins:               testOrigins,
 		Settle:                time.Hour,
 		TestHooks:             true,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 	return database, service
 }

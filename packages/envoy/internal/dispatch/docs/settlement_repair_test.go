@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -202,20 +201,18 @@ func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *te
 	}
 	repaired := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
 		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\n"
-	requireLatestVersionMarkdown(t, service, artifactID, repaired+"Context before.\n")
-	repairVersion := latestVersionNumber(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, bob) {
+	repairVersion, authors := requireLatestVersionMarkdown(t, service, artifactID, repaired+"Context before.\n")
+	if slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want no bob, whose edit it lacks", repairVersion, authors)
 	}
 
 	service.afterSettleVersionRead = nil
 	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, repaired+"Context after.\n")
-	editVersion := latestVersionNumber(t, service, artifactID)
+	editVersion, authors := requireLatestVersionMarkdown(t, service, artifactID, repaired+"Context after.\n")
 	if editVersion != repairVersion+1 {
 		t.Fatalf("latest version = %d, want %d, the edit's own", editVersion, repairVersion+1)
 	}
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, bob) {
+	if !slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want bob, whose edit it holds", editVersion, authors)
 	}
 }
@@ -268,8 +265,7 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	}
 	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
 		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\nContext after.\n"
-	requireLatestVersionMarkdown(t, service, artifactID, want)
-	versioned := latestVersionNumber(t, service, artifactID)
+	versioned, _ := requireLatestVersionMarkdown(t, service, artifactID, want)
 	assertStoredOrder(t, service, artifactID)
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -386,12 +382,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	var stampedFirst atomic.Bool

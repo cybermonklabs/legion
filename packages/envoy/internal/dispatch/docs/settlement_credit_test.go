@@ -65,7 +65,6 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	holdRoomsResident(t, service)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
-	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
 	ctx := context.Background()
 	actor := model.Actor{Kind: "session", ID: "restarted-asking-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -103,7 +102,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	waitForAskAuthor(t, restarted, artifactID, actor)
 }
 
-// newRestartedService resumes settlements from the previous process's database, with production's
+// newRestartedService builds a service on the previous process's database, with production's
 // settle on a fake the test moves. Its shutdown drain ends where the shared wait for shutdown does.
 func newRestartedService(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
@@ -854,12 +853,7 @@ func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
-	service := New(deps)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, deps)
 	return service, newTestServer(t, service)
 }
 

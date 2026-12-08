@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -817,8 +816,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 	}{
 		{"its failure's own eviction", func(t *testing.T, pair processPair, live *crdt.Doc) func() {
 			hold := make(chan struct{})
-			release := sync.OnceFunc(func() { close(hold) })
-			testcleanup.Add(t, release)
+			release := letGoOnCleanup(t, hold)
 			pair.taskA.beforeFailedEviction = func(room string) {
 				if room == pair.artifactID {
 					<-hold
@@ -853,8 +851,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 			// Apply, which the failure refuses (allowInject). That refusal is no fault of the
 			// close's: the failure's own eviction closes the room.
 			hold := make(chan struct{})
-			release := sync.OnceFunc(func() { close(hold) })
-			testcleanup.Add(t, release)
+			release := letGoOnCleanup(t, hold)
 			pair.taskA.beforeFailedEviction = func(room string) {
 				if room == pair.artifactID {
 					<-hold
@@ -1016,8 +1013,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	}
 	// Registered after the service's shutdown, so it runs first: a test that fails while the
 	// close holds the room lets the close go before the shutdown waits for it.
-	letGo := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letGo)
+	letGo := letGoOnCleanup(t, release)
 	type closeAnswer struct {
 		closed bool
 		err    error
@@ -2134,8 +2130,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 	// The load waits on release until the test lets it go; a test that fails before then lets it go
 	// in its cleanup, which runs before the service's shutdown.
-	letLoadGo := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letLoadGo)
+	letLoadGo := letGoOnCleanup(t, release)
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	testwait.Receive(t, "the room's load to reach the window it is held in", entered)
@@ -2210,12 +2205,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	// failingBrowserAppendStore fails nothing here; it is the hook that runs just before the
 	// backfill's append, inside the transaction that holds the document's advisory lock.
 	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	var read int64

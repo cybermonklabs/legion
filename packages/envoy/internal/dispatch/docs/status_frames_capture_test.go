@@ -12,7 +12,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -149,15 +147,7 @@ var statusFrameShapes = []statusFrameShape{
 			// Every store before the edit's has landed, so the room's next durable append is the
 			// edit's own.
 			waitForLandedAppends(t, service, artifactID)
-			if err := service.HoldRoomPersistenceUntilReleased(artifactID); err != nil {
-				t.Fatalf("hold the room's appends: %v", err)
-			}
-			release := sync.OnceFunc(func() {
-				if err := service.ReleaseRoomPersistence(artifactID); err != nil {
-					t.Errorf("release the room's appends: %v", err)
-				}
-			})
-			testcleanup.Add(t, release)
+			release := holdRoomAppendsUntilCleanup(t, service, artifactID)
 			socket.sendSync(ygsync.EncodeUpdate(typedParagraph(t, "An edit whose store the hold keeps.")))
 			waitFor(t, 0, "the room to take the edit and wait on its store", func() bool {
 				return service.hasDurableAppend(artifactID)

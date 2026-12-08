@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,8 +164,7 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
-	letLoad := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letLoad)
+	letLoad := letGoOnCleanup(t, release)
 	var holding atomic.Bool
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if err := load(ctx, room, doc); err != nil {
@@ -183,8 +181,7 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 	lane := catchUps.lane
 	catchUps.mu.Unlock()
 	held := make(chan struct{})
-	releaseLane := sync.OnceFunc(func() { close(held) })
-	testcleanup.Add(t, releaseLane)
+	releaseLane := letGoOnCleanup(t, held)
 	laneHeld := make(chan struct{})
 	lane.push(func(context.Context) {
 		close(laneHeld)

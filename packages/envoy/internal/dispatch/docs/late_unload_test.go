@@ -698,8 +698,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		r.releaseFirstRoom()
 
 		retryEntered, releaseRetry := make(chan struct{}), make(chan struct{})
-		letRetry := sync.OnceFunc(func() { close(releaseRetry) })
-		testcleanup.Add(t, letRetry)
+		letRetry := letGoOnCleanup(t, releaseRetry)
 		var versionWrites atomic.Int32
 		r.service.afterSettleVersionWrite = func(room string) error {
 			if room != r.room {
@@ -845,7 +844,7 @@ func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 }
 
 // reloadedRoom is a document whose first room has left ygo's map with its unload held, and whose
-// second room has loaded and taken a write meanwhile (unloadAcrossAReload). first and second are
+// second room has loaded and taken a write meanwhile (unloadAcrossAReloadOnClock). first and second are
 // the resident bytes each load counted, and second is larger, so an unload that took back the
 // wrong load's bytes shows. loads counts the loads of the document (Service.bootstrapping).
 //
@@ -1005,7 +1004,7 @@ func (r *reloadedRoom) awaitHeld(held <-chan struct{}, who string) {
 	testwait.Receive(r.t, who+" to reach its departure hold", held)
 }
 
-// releaseFirstRoom lets the first room's held unload go (unloadAcrossAReload), and waits for that
+// releaseFirstRoom lets the first room's held unload go (unloadAcrossAReloadOnClock), and waits for that
 // room's close to return and its unload to run.
 func (r *reloadedRoom) releaseFirstRoom() {
 	r.t.Helper()

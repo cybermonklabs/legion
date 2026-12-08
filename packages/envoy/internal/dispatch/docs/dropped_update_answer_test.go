@@ -55,15 +55,7 @@ func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 			// Both keystrokes stay queued until the test releases persistence. Their observations
 			// straddle the database's backdated close by at least an hour on each side.
 			const inTime, afterTheClose = "typed in time", "typed after the close"
-			if err := r.service.HoldRoomPersistenceUntilReleased(r.artifactID); err != nil {
-				t.Fatalf("hold the room's appends: %v", err)
-			}
-			release := sync.OnceFunc(func() {
-				if err := r.service.ReleaseRoomPersistence(r.artifactID); err != nil {
-					t.Errorf("release the room's appends: %v", err)
-				}
-			})
-			testcleanup.Add(t, release)
+			release := holdRoomAppendsUntilCleanup(t, r.service, r.artifactID)
 			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, inTime))
 			awaitQueuedClasses(t, r.service, r.artifactID, 1)
 			dateQueuedKeystrokeObservedBack(t, r.service, r.artifactID, 2*time.Hour)

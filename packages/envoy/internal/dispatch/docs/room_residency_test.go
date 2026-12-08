@@ -283,8 +283,7 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	// A failure below still lets the held write go, so it never stays wedged inside its Apply past
 	// the test, where it would hold the room the service's Shutdown closes.
-	letWrite := sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, letWrite)
+	letWrite := letGoOnCleanup(t, proceed)
 	first := make(chan error, 1)
 	go func() {
 		first <- write("first", func() {
@@ -1251,7 +1250,7 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// wedgedCommitChildGuard, the child's -timeout, is a hang guard only, which a child whose wait
 	// for the commit never gives up runs into, and never what decides the row. The child's whole run
 	// measured 5.8 s plain and 19.0 s under -race alone on a two-CPU pod, almost all of it a
-	// template migration of the child's own, which it no longer makes, and 36.7 s under -race
+	// template migration of the child's own, and 36.7 s under -race
 	// beside this file's other tests; five minutes is eight times the slowest of them.
 	// A child stuck after its tests, where its -timeout no longer watches it (testing.go, M.Run's
 	// startAlarm and stopAlarm), is killed where this test's own wait gives up, which fails this row

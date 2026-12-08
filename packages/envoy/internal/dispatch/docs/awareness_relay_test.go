@@ -431,7 +431,6 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 	t.Parallel()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
-	holdRoomsResident(t, pair.taskA)
 	handledB := runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	if err := pair.taskA.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
