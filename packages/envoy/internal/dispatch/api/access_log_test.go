@@ -559,7 +559,8 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 	}
 }
 
-// The dismiss route names on its line how many threads it dismissed (inbox_dismissed): 2 for two
+// The dismiss route names on its line how many threads it dismissed (inbox_dismissed): 1 for the
+// seed's Agent row alone, still in the Inbox, for which the request inserts a mark, 2 for two
 // named Reply threads, 0 for the same two again, which are already dismissed, 0 for a restore of
 // both, which dismisses none, and 3 for the list's filters through a mark over three threads. A
 // dismissal refused for naming both threads and filters (400) and one nobody signed in sent (401)
@@ -569,6 +570,7 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	named := []string{inboxDismissReplyPrefix + seed.first, inboxDismissReplyPrefix + seed.second}
+	agent := []string{inboxDismissAgentPrefix + seed.agent}
 	var marks []string
 	logged := captureLog(t)
 	for _, row := range []struct {
@@ -581,6 +583,8 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 		dismissed int
 		want      string
 	}{
+		{name: "an Agent row still in the Inbox", login: "alice", status: http.StatusOK, dismissed: 1, want: "inbox_dismissed=1",
+			body: func(t *testing.T) map[string]any { return dismissBody(t, database, "alice", agent) }},
 		{name: "two named Reply threads", login: "alice", status: http.StatusOK, dismissed: 2, want: "inbox_dismissed=2",
 			body: func(t *testing.T) map[string]any { return dismissBody(t, database, "alice", named) }},
 		{name: "the same two again, already dismissed", login: "alice", status: http.StatusOK, dismissed: 0, want: "inbox_dismissed=0",
@@ -1158,20 +1162,11 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 			commentAnswer := awaitResponse(t, commentReply)
 			requireOwnWriteStatus(t, commentAnswer, http.StatusCreated)
 
-			requestLine := func(method, route string) string {
-				t.Helper()
-				named := routeLines(t, logged, method, route)
-				if len(named) != 1 {
-					t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
-						len(named), method, route, strings.Join(accessLines(t, logged), "\n"))
-				}
-				return named[0]
-			}
-			requireDismissedFieldAlone(t, database, requestLine(row.method, row.route), "inbox_dismissed=0")
+			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0")
 			requireDismissedFieldAlone(t, database,
-				requestLine(http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
 			requireDismissedFieldAlone(t, database,
-				requestLine(http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
 			requireOwnDismissal(t, f, ownWrite{
 				person: "alice", rootID: root.ID, at: decodeBody[model.Message](t, agentAnswer).CreatedAt, agent: true,
 			})
@@ -1261,18 +1256,9 @@ func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
 					mark, written.CreatedAt)
 			}
 
-			requestLine := func(method, route string) string {
-				t.Helper()
-				named := routeLines(t, logged, method, route)
-				if len(named) != 1 {
-					t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
-						len(named), method, route, strings.Join(accessLines(t, logged), "\n"))
-				}
-				return named[0]
-			}
 			requireDismissedFieldAlone(t, database,
-				requestLine(http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
-			requireDismissedFieldAlone(t, database, requestLine(row.method, row.route), "inbox_dismissed=0", marks...)
+				oneRouteLine(t, logged, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
+			requireDismissedFieldAlone(t, database, oneRouteLine(t, logged, row.method, row.route), "inbox_dismissed=0", marks...)
 		})
 	}
 }

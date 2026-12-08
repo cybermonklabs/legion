@@ -703,8 +703,6 @@ func (s *server) dismissInboxThreads(
 	if err != nil {
 		return 0, nil, err
 	}
-	// The request line names how many threads the request took out of the Inbox, which a restore,
-	// whatever it put back, answers 0 for.
 	accesslog.NoteInboxDismissed(ctx, dismissed)
 	return answered, appended, nil
 }
@@ -717,9 +715,9 @@ func (s *server) dismissInboxThreads(
 //
 // The threads it newly dismissed are the Reply threads it marked, none of which carried a mark
 // before (inboxDismissMarkThreads), and the Agent threads it inserted a mark for. An Agent thread
-// whose mark another write committed while this request waited at its root, and which this
-// request only moved, is changed and not newly dismissed: it was out of the Inbox before this
-// request wrote (inboxDismissMarkAgentThreads). A restore newly dismisses none.
+// whose mark another write committed after this request read the thread as in the Inbox, and
+// which this request only moved, is changed and not newly dismissed: it was out of the Inbox
+// before this request wrote (inboxDismissMarkAgentThreads). A restore newly dismisses none.
 func (s *server) dismissInboxThreadsIn(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, int, []model.Event, error) {

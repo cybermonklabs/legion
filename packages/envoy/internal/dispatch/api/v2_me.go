@@ -945,8 +945,6 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if err != nil {
 			return 0, nil, err
 		}
-		// The line names the threads the dismiss pass took out of the Inbox; the restore pass
-		// answers 0 (dismissInboxThreadsIn).
 		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
