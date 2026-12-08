@@ -401,6 +401,7 @@ packages/envoy:
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
@@ -506,6 +507,8 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - mergegroupcancel
+      - mergegroupcancel/mergegroupcanceltest
       - httpoutage
       - natsconn
       - natsurl
