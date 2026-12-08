@@ -54,6 +54,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
+	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
@@ -657,6 +658,12 @@ type Client struct {
 	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
 	// event in that moment.
 	afterInstall func(*nats.Conn)
+	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
+	// RequestCore, RequestOnConnection) after the wait for the connection (ensureConnWithContext)
+	// and after the connection watch is taken and before the send begins. It is nil outside
+	// tests: a test sets it to drop the connection in that window and check that the refused send
+	// waits for the connection and goes out once.
+	beforeRequestSend func()
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it
 	// (window.request). It is nil outside tests: a test sets it (WithBeforeRequestFlush,
@@ -1163,6 +1170,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
+		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,

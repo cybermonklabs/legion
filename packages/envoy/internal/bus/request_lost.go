@@ -155,3 +155,14 @@ func (c *Client) watchWentOnForTest() {
 func lostWithConnection(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), ErrRequestLostWithConnection)
 }
+
+// sentNothingWhileDown reports whether err, a request's answer while ctx runs, is a send nats.go
+// refused because the request's connection was down as the request was about to go out: nats.go
+// refuses every send while it reconnects a connection (nats.ErrReconnectBufExceeded, the client
+// keeping no reconnect buffer, and nats.ErrConnectionReconnecting). The server holds nothing of
+// such a request, so requestConfirmed, RequestCore and RequestOnConnection answer it as a request
+// made while the connection is down: they wait for the connection within ctx and send it once it
+// is back.
+func sentNothingWhileDown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting))
+}

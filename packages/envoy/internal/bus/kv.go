@@ -700,23 +700,54 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // and request returns when its context ends, so nothing it sent waits on past this call. It takes
 // no deadline of its own: a deadline ctx carries is request's bound, and a request on a context
 // without one waits the JetStream context's MaxWait, as it does without this. A client with no
-// connection hands request ctx itself. The watch's read of the connection waits for nats.go's
-// connection lock, so it is made within ctx (watchConnectionWithin): a read ctx ends first sends
-// nothing and answers as a wait for a reconnecting connection that ctx ended.
+// connection hands request ctx itself.
+//
+// request is made only once client's connection can take it: a request made while nats.go
+// reconnects that connection, or while the client replaces a closed one, waits for the connection
+// within ctx (Client.ensureConnWithContext) and goes out once it is back, and a ctx that ends in
+// that wait sends nothing and answers `bus: NATS is reconnecting` with ctx's error. A request
+// nats.go refuses while it reconnects the connection, which drops between that wait and the send,
+// sent nothing, and is made again the same way (sentNothingWhileDown). The watch's read of the
+// connection waits for nats.go's connection lock, so it is made within ctx
+// (watchConnectionWithin): a read ctx ends first sends nothing and answers as a wait for a
+// reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	for {
+		value, err := requestOnConnectionOnce(ctx, client, request)
+		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
+			return value, err
+		}
+	}
+}
+
+// requestOnConnectionOnce is one send of RequestOnConnection's request, once client's connection
+// can take it.
+func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	var zero T
+	if client.Connection() != nil {
+		if err := client.ensureConnWithContext(ctx); err != nil {
+			return zero, err
+		}
+	}
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
-		var zero T
 		return zero, reconnectWaitEnded(ctx)
 	}
 	if watch.conn == nil {
 		return request(ctx)
 	}
+	if client.beforeRequestSend != nil {
+		client.beforeRequestSend()
+	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	value, err := request(requestCtx)
+	// A request nats.go refused while it reconnects the connection sent nothing, whatever the
+	// watch has seen of the drop since: RequestOnConnection makes it again.
+	if sentNothingWhileDown(ctx, err) {
+		return value, err
+	}
 	if err != nil && ctx.Err() == nil && lostWithConnection(requestCtx) {
-		var zero T
 		return zero, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
 	}
 	return value, err
