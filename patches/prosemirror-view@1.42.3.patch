@@ -1,5 +1,6 @@
-prosemirror-view 1.42.3 with three changes, each in both files the package loads. For each change,
-the header names the upstream change that replaces it.
+prosemirror-view 1.42.3 with three changes, each in both files the package loads. The first two are
+upstream commits that 1.43.0 carries. The third is this repository's own, and no upstream release
+replaces it.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
 changed at focus time, not right after"
@@ -18,18 +19,20 @@ reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.4
 takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
 patch calls `flush()`.
 
-The kept selection, which 1.43.0 replaces: an update that leaves the editor's selection where it
+The kept selection, this repository's own: an update that leaves the editor's selection where it
 was, as a decoration change, writes nothing over a caret the page moved and has not reported yet
 (its `selectionchange` waits behind the update), so a key's caret move is kept and the editor reads
 it at the browser's report or at the next key's keydown. The page's selection is taken before the
-update writes the DOM, and is kept only while the update leaves it where it stood. Replaced by
-1.43.0's changelog entry "Dispatching a transaction right after the user changes the selection but
-before the corresponding `selectionchange` fires will now, if possible, no longer overwrite that
-selection change."
+update writes the DOM, and is kept only while the update leaves it where it stood. No upstream
+release does this: 1.43.0's changelog says such an update no longer overwrites the selection
+change, but its published `updateStateInner` still calls `domSel.sync`, which writes the editor's
+old selection over the caret the page moved.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
-image with no title, so the repository stays on 1.42.3 and takes these changes alone. Delete this
-patch once the repository resolves prosemirror-view 1.43.0 or later.
+image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
+to 1.43.0 or later, drop the focus and keydown changes, which that release carries, and keep the
+kept selection, adapted to the new release, until
+`packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without it.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
 index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95ee6609113 100644
