@@ -151,9 +151,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           # Neither the planner nor the cache helpers read host-Go caches.
           # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
           restore-go-caches: 'false'
@@ -284,9 +281,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: shard-${{ matrix.entry.entry }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -351,7 +345,7 @@ jobs:
         run: printf 'path=%s/go-build/fuzz\n' "${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
-        if: contains(matrix.entry.restores, 'airlock-fuzz')
+        if: false && (contains(matrix.entry.restores, 'airlock-fuzz'))
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
@@ -453,9 +447,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-${{ matrix.entry.entry }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -539,9 +530,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: lint-${{ matrix.entry.entry }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -676,9 +664,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-report
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The results of the entries that run browser targets: the x86-64 shards (the full lane's
       # shard legs) and the browser jobs.
       # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
