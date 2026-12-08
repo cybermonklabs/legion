@@ -22,11 +22,14 @@ type writeReading struct {
 	// c reads the catalog: in the census's transaction (c.census), by oid, for a table's keys,
 	// rules, row-level security, child tables and triggers (Catalog read 8), of the table the
 	// census found or of one an update beside graph_tuples' question triggers writes
-	// (questionWrite), and for the definitions of graph_tuples' triggers and the collations of its
-	// kind and to_kind (Catalog read 10), and in the migration's catalog (c.catalog), nil where
-	// Census gives the migration none, for the type a value casts to and the function it calls
-	// (defaultPartsOf), and for what the name of the relation a write writes beside graph_tuples'
-	// question triggers resolves to (Catalog read 11).
+	// (questionWrite), for the definitions of graph_tuples' triggers and the collations of its
+	// kind and to_kind (Catalog read 10), and, for the proof beside those triggers, for the routines
+	// of a name (Catalog read 12), the foreign keys with an action that reference a table (Catalog
+	// read 13), the code a write of a table runs (Catalog read 14) and the enabled event triggers
+	// (Catalog read 16); and in the migration's catalog (c.catalog), nil where Census gives the
+	// migration none, for the type a value casts to and the function it calls (defaultPartsOf), for
+	// what the name of a relation a write writes or reads beside graph_tuples' question triggers
+	// resolves to (Catalog read 11), and for what the reviewed shapes rest on (Catalog read 15).
 	c *classifier
 	// statements are the migration's statements as Postgres's parser reads them, nil where it does
 	// not parse, and touched the tables each one touches, read the first time a table asks.
@@ -49,16 +52,29 @@ type writeReading struct {
 	// (questionEarlier).
 	migration string
 	earlier   []MigrationCensus
+	// writeSet is what the migration's writes reach (writeSetOf), nil until the proof beside
+	// graph_tuples' question triggers first reads it. tableCodes, referencingKeys, routineNames,
+	// shapeFacts and eventTriggers keep Catalog reads 14, 13, 12, 15 and 16, so the proof reads
+	// each once for the migration.
+	writeSet        *reach
+	tableCodes      map[uint32]*tableCode
+	referencingKeys map[uint32][]referencingKey
+	routineNames    map[string]routineNames
+	shapeFacts      *string
+	eventTriggers   *string
 }
 
 // boundedVerdict is what boundedWrites answers for one table: where it admits the table, the
-// number of the migration's statements that touch it, each a bounded write, and the table's
-// enabled triggers, each of them on reviewedTriggers, whether or not those writes run it, without
-// the question triggers of graph_tuples boundedWrites proves run for none of them
-// (questionTupleTriggers); where it does not, why, in words that follow "and".
+// number of the migration's statements that touch it, each a bounded write, the table's enabled
+// triggers, each of them on reviewedTriggers, whether or not those writes run it, without the
+// question triggers of graph_tuples boundedWrites proves run for none of them
+// (questionTupleTriggers), and what that proof read whole of the code the earlier pending
+// migrations run, in words that follow a semicolon, "" where it read none
+// (questionTriggersUnfired); where it does not, why, in words that follow "and".
 type boundedVerdict struct {
 	statements int
 	triggers   []string
+	read       string
 	why        string
 }
 
@@ -126,7 +142,8 @@ type boundedVerdict struct {
 // out, since they run for no row those writes write; where it cannot prove that, the refusal says
 // why after the list's own words. That proof reads every statement of the migration and of each
 // earlier pending migration, whether or not it touches the table, and holds only where none of
-// them can write the table unjudged or make code the census does not read.
+// them can write the table unjudged or make or run code that the writes can run while the census
+// does not read it.
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
@@ -214,7 +231,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		if table != "graph_tuples" {
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed)}, nil
 		}
-		unfired, err := w.questionTriggersUnfired(table, oid, unreviewed, touching)
+		unfired, read, err := w.questionTriggersUnfired(table, oid, unreviewed, touching)
 		if err != nil {
 			return boundedVerdict{}, err
 		}
@@ -222,15 +239,22 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed) + ", and the census cannot prove that none of them runs for the migration's writes of " + table + ": " + unfired}, nil
 		}
 		facts.triggers = slices.DeleteFunc(facts.triggers, func(trigger string) bool { return slices.Contains(unreviewed, trigger) })
+		return boundedVerdict{statements: len(touching), triggers: facts.triggers, read: read}, nil
 	}
 	return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the
 // table, the trigger's name, and why its body reads and writes a bounded number of rows for each
-// row a bounded write writes.
+// row a bounded write writes; and, as its reviewer read them, as bounded says the bound, the
+// tables its function and the functions that one calls write, by the unqualified names the
+// functions write them by, and each routine name those functions call. The proof beside
+// graph_tuples' question triggers follows writes to those tables, through their triggers and the
+// actions of their foreign keys, which the census reads itself (reachOf), and it refuses a pending
+// routine of a name the trigger calls (codeChange).
 type reviewedTrigger struct {
 	table, trigger, bounded string
+	writes, calls           []string
 }
 
 // reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit beside.
@@ -244,6 +268,15 @@ type reviewedTrigger struct {
 // replaces the trigger's function changes the body the entry reviewed, so that migration reads the
 // entry again.
 //
+// An entry's writes and calls come from the functions its trigger runs, as the store's
+// TestTheReviewedTriggersAreTheOnesTheStoreHolds holds their source (reviewedFunctions and
+// reviewedCallees) and the migrations that create them write it: block_schema_changed
+// (20261109051232_graph_supertags) writes no table and calls pg_notify; graph_nodes_question_revisions
+// and the bumps it calls, question_document_bump and question_owner_bump
+// (20261203165018_question_map_revisions), write question_document_revisions and
+// question_owner_revisions, and call array_length, pg_input_is_valid, the two bumps,
+// pg_current_xact_id and sum.
+//
 // graph_nodes' two are Dispatch's: the first type migration written after the store's backfill
 // (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by bounded writes alone, and
 // the census admits it above the limit only beside them. Both run block_schema_changed, as
@@ -256,17 +289,25 @@ type reviewedTrigger struct {
 // so, or no longer so) whose kind is artifact, ask, comment or message, so a bounded write of
 // supertag, attribute or any other node runs none of them.
 var reviewedTriggers = []reviewedTrigger{
-	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
+	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written", calls: []string{"pg_notify"},
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
-	{table: "graph_nodes", trigger: "graph_nodes_block_schema_removed",
+	{table: "graph_nodes", trigger: "graph_nodes_block_schema_removed", calls: []string{"pg_notify"},
 		bounded: "it runs, after a delete of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
-	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_inserted",
+	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_inserted", writes: questionRevisionTables, calls: questionRevisionCalls,
 		bounded: "it runs, after an insert of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (for an artifact node the artifacts row whose ref_key is the node's id, through artifacts_ref_key_key; for an ask, comment or message node the row whose id::text is the node's id, through asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index (a probe of one entry, then the key's first 16 rows, locked without waiting) and deletes at most 16 and inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
-	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_changed",
+	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_changed", writes: questionRevisionTables, calls: questionRevisionCalls,
 		bounded: "it runs, after an update of a node whose visibility changes, or whose made_by changes while either side is reserved for its author, and whose kind is artifact, ask, comment or message on either side (its when clause), graph_nodes_question_revisions, which reads one row of the node's own thing by a unique key for each of the node's sides (two only where an update of the primary key names another kind or id: artifacts_ref_key_key, asks_id_text, comments_id_text, messages_id_text) and bumps at most four keys for each side, eight in all, by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
-	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_deleted",
+	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_deleted", writes: questionRevisionTables, calls: questionRevisionCalls,
 		bounded: "it runs, after a delete of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (artifacts_ref_key_key, asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
 }
+
+// questionRevisionTables are the tables graph_nodes_question_revisions and the bumps it calls
+// write, and questionRevisionCalls the routines they call by name: the writes and calls of the
+// question map's three reviewed triggers of graph_nodes.
+var (
+	questionRevisionTables = []string{"question_document_revisions", "question_owner_revisions"}
+	questionRevisionCalls  = []string{"array_length", "pg_current_xact_id", "pg_input_is_valid", "question_document_bump", "question_owner_bump", "sum"}
+)
 
 // ReviewedTriggerNames is the names of the enabled triggers of table that reviewedTriggers holds,
 // in its order: the triggers a store's own test holds to the definitions their entries reviewed

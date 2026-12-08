@@ -1,10 +1,16 @@
 package pgmigrate
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // questionTupleTriggers are the question map's three triggers of graph_tuples, by name, each with
@@ -53,11 +59,190 @@ const questionTuplesQuery = `with defined as (
 			where a.attrelid = $1::oid and a.attname in ('kind', 'to_kind') and not a.attisdropped), false)`
 
 // relationKindQuery, Catalog read 11, reads the relkind of the relation the name $1 resolves to,
-// and its oid, by which Catalog read 8 reads the keys of a table an update writes (questionWrite):
-// an empty text and 0 where the name resolves to none or Postgres refuses it. It resolves the
-// name, so it reads only in the migration's catalog.
+// and its oid, by which Catalog read 8 reads the keys of a table an update writes (questionWrite)
+// and the triggers of a table of the migration's write set (writeSetOf): an empty text and 0 where
+// the name resolves to none or Postgres refuses it. It resolves the name, so it reads only in the
+// migration's catalog.
 const relationKindQuery = `select coalesce((select c.relkind::text from pg_class c where c.oid = to_regclass($1)), ''),
 	coalesce(to_regclass($1)::oid, 0::oid)`
+
+// routineNamesQuery, Catalog read 12, says whether pg_catalog holds a routine, a function or a
+// procedure, whose name is $1, and whether another schema does (codeChange, runs). It resolves no
+// name, so it reads in the census's transaction, the catalog as it stands before any pending
+// migration applies.
+const routineNamesQuery = `select exists (select from pg_proc where proname = $1 and pronamespace = 'pg_catalog'::regnamespace),
+	exists (select from pg_proc where proname = $1 and pronamespace <> 'pg_catalog'::regnamespace)`
+
+// referencingKeysQuery, Catalog read 13, reads by a table's oid each foreign key that references
+// the table with an action that writes the key's own table, a cascade, a set null or a set default
+// on a delete or on an update of the row it references (reachOf): for each, in one order, the
+// relname of the key's table, that relname after its schema and a dot where the schema is not
+// public (as writtenName names a written table), the table's oid, the key's name, and its
+// confdeltype and confupdtype. It resolves no name.
+const referencingKeysQuery = `with referencing as (
+		select r.relname::text as relname,
+			case when n.nspname = 'public' then r.relname::text else n.nspname::text || '.' || r.relname::text end as name,
+			f.conrelid as oid, f.conname::text as key, f.confdeltype::text as on_delete, f.confupdtype::text as on_update
+		from pg_constraint f
+		join pg_class r on r.oid = f.conrelid
+		join pg_namespace n on n.oid = r.relnamespace
+		where f.contype = 'f' and f.confrelid = $1::oid
+			and (f.confdeltype in ('c', 'n', 'd') or f.confupdtype in ('c', 'n', 'd'))
+	)
+	select coalesce((select array_agg(relname order by name, key) from referencing), '{}'),
+		coalesce((select array_agg(name order by name, key) from referencing), '{}'),
+		coalesce((select array_agg(oid order by name, key) from referencing), '{}'),
+		coalesce((select array_agg(key order by name, key) from referencing), '{}'),
+		coalesce((select array_agg(on_delete order by name, key) from referencing), '{}'),
+		coalesce((select array_agg(on_update order by name, key) from referencing), '{}')`
+
+// tableCodeQuery, Catalog read 14, reads by a table's oid the code the catalog holds that a write
+// of the table runs (reachOf): its enabled triggers, without those a foreign key makes
+// (tgisinternal), by name, each with its tgtype, which holds its timing and its events; the
+// columns of each UPDATE OF that names no generated column, as (trigger, column) pairs, so a
+// trigger whose UPDATE OF names a generated column reads as one of every update; whether the table
+// has a rule and row-level security; and, for its defaults, its checks, its generated columns and
+// its policies, the first routine outside pg_catalog one of them calls, ” where none does. A
+// stored expression names each function it calls by oid, as ":funcid <oid>", and each operator's
+// function as ":opfuncid <oid>"; a text of the expression that holds those words reads as a call
+// too, which only refuses more. No row answers a table the catalog does not hold. It resolves no
+// name.
+const tableCodeQuery = `with triggers as (
+		select t.tgname::text as name, t.tgtype::integer as type, t.tgattr
+		from pg_trigger t
+		where t.tgrelid = $1::oid and not t.tgisinternal and t.tgenabled <> 'D'
+	), columns as (
+		select t.name, a.attname::text as column_name, a.attnum
+		from triggers t join pg_attribute a on a.attrelid = $1::oid and a.attnum = any (t.tgattr)
+		where not exists (select from pg_attribute g where g.attrelid = $1::oid and g.attnum = any (t.tgattr) and g.attgenerated <> '')
+	), expressions as (
+		select case when a.attgenerated = '' then 'default' else 'generated' end as kind, d.adbin::text as tree
+		from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+		where d.adrelid = $1::oid and not a.attisdropped
+		union all
+		select 'check', c.conbin::text from pg_constraint c where c.conrelid = $1::oid and c.contype = 'c'
+		union all
+		select 'policy', coalesce(p.polqual::text, '') || ' ' || coalesce(p.polwithcheck::text, '') from pg_policy p where p.polrelid = $1::oid
+	), outside as (
+		select e.kind, min(p.proname::text) as routine
+		from expressions e
+		cross join lateral regexp_matches(e.tree, ':(?:op)?funcid ([0-9]+)', 'g') m
+		join pg_proc p on p.oid = m[1]::oid
+		where p.pronamespace <> 'pg_catalog'::regnamespace
+		group by e.kind
+	)
+	select coalesce((select array_agg(name order by name) from triggers), '{}'),
+		coalesce((select array_agg(type order by name) from triggers), '{}'),
+		coalesce((select array_agg(name order by name, attnum) from columns), '{}'),
+		coalesce((select array_agg(column_name order by name, attnum) from columns), '{}'),
+		exists (select from pg_rewrite w where w.ev_class = r.oid),
+		r.relrowsecurity,
+		coalesce((select routine from outside where kind = 'default'), ''),
+		coalesce((select routine from outside where kind = 'check'), ''),
+		coalesce((select routine from outside where kind = 'generated'), ''),
+		coalesce((select routine from outside where kind = 'policy'), '')
+	from pg_class r where r.oid = $1::oid`
+
+// shapeFactsQuery, Catalog read 15, says what of the catalog the routines of reviewedShapes rest on
+// does not hold, each fact in words, sorted; none where all of it holds (readWhole). The shapes are
+// typed by their arguments and answers and by the columns of artifact_reviews they read, so each
+// built-in they run, worked out by hand from those types, is held by its signature, and must be
+// pg_catalog's own, of an oid below 16384, the first a database gives an object it makes:
+//
+//   - artifact_reviews, as the name resolves, is an ordinary table without row-level security, and
+//     each column the shapes read is of the type they were reviewed over;
+//   - regexp_match(text, text), which the named version matches a reason with; min(integer), the
+//     carried version's answer; <(integer, integer), the named version's bound; =(integer,
+//     integer), =(uuid, uuid), =(text, text) and ->>(jsonb, text), the carried version's
+//     comparisons of versions, documents, states and actors, nullif's among them; and its sort's
+//     <(boolean, boolean), >(bigint, bigint), >(timestamptz, timestamptz) and >(uuid, uuid), through
+//     the default btree class of each type sorted;
+//   - text's input and output and integer's input (textin, textout, int4in): each constant is
+//     text by textin, and the named version's cast of its match to integer converts by output and
+//     input, since pg_cast holds no cast from text to integer; LIMIT 1's cast of an integer to
+//     bigint, int8(integer); and text[]'s subscript, array_subscript_handler, which the match's [1]
+//     runs;
+//   - and no operator, cast, btree class or aggregate outside pg_catalog, or of an oid above the
+//     built-ins, takes one of the types the shapes use, and no function there has the name of one
+//     they call (regexp_match, min), whatever its language or its function's: Postgres can pick
+//     such an object for a call, an operator, a cast or a sort of the shapes.
+//
+// It resolves artifact_reviews by name, so it reads only in the migration's catalog.
+const shapeFactsQuery = `with reviewed(type) as (
+		select unnest(array['pg_catalog.int4', 'pg_catalog.text', 'pg_catalog.uuid', 'pg_catalog.jsonb', 'pg_catalog.int8',
+			'pg_catalog.timestamptz', 'pg_catalog.bool', 'pg_catalog._text']::regtype[])::oid
+	), columns(name, type) as (
+		values ('artifact_id', 'pg_catalog.uuid'::regtype), ('version', 'pg_catalog.int4'::regtype), ('state', 'pg_catalog.text'::regtype),
+			('actor', 'pg_catalog.jsonb'::regtype), ('reason', 'pg_catalog.text'::regtype), ('event_seq', 'pg_catalog.int8'::regtype),
+			('created_at', 'pg_catalog.timestamptz'::regtype), ('id', 'pg_catalog.uuid'::regtype)
+	), routines(signature) as (
+		values ('pg_catalog.regexp_match(text, text)'), ('pg_catalog.min(integer)')
+	), operators(signature) as (
+		values ('pg_catalog.<(integer, integer)'), ('pg_catalog.=(integer, integer)'), ('pg_catalog.=(uuid, uuid)'),
+			('pg_catalog.=(text, text)'), ('pg_catalog.->>(jsonb, text)'), ('pg_catalog.<(boolean, boolean)'),
+			('pg_catalog.>(bigint, bigint)'), ('pg_catalog.>(timestamp with time zone, timestamp with time zone)'), ('pg_catalog.>(uuid, uuid)')
+	), sorted(type) as (
+		values ('pg_catalog.bool'::regtype), ('pg_catalog.int8'::regtype), ('pg_catalog.timestamptz'::regtype), ('pg_catalog.uuid'::regtype)
+	), facts(fact) as (
+		select 'artifact_reviews is no ordinary table without row-level security'
+		where not exists (select from pg_class c where c.oid = to_regclass('artifact_reviews') and c.relkind = 'r' and not c.relrowsecurity)
+		union all
+		select format('the column %s of artifact_reviews is not of the type %s', l.name, l.type) from columns l
+		where not exists (select from pg_attribute a where a.attrelid = to_regclass('artifact_reviews') and a.attname = l.name
+			and not a.attisdropped and a.atttypid = l.type::oid)
+		union all
+		select format('%s is no built-in routine of pg_catalog', r.signature) from routines r
+		where not exists (select from pg_proc p where p.oid = to_regprocedure(r.signature) and p.pronamespace = 'pg_catalog'::regnamespace and p.oid < 16384)
+		union all
+		select format('%s is no built-in operator of pg_catalog', o.signature) from operators o
+		where not exists (select from pg_operator p where p.oid = to_regoperator(o.signature) and p.oprnamespace = 'pg_catalog'::regnamespace and p.oid < 16384)
+		union all
+		select format('the default btree operator class of %s is no built-in one of pg_catalog', s.type) from sorted s
+		where not exists (select from pg_opclass c join pg_am m on m.oid = c.opcmethod
+			where m.amname = 'btree' and c.opcdefault and c.opcintype = s.type::oid and c.opcnamespace = 'pg_catalog'::regnamespace and c.oid < 16384)
+		union all
+		select 'text does not read and print by pg_catalog.textin and pg_catalog.textout, or integer read by pg_catalog.int4in'
+		where not exists (select from pg_type t where t.oid = 'pg_catalog.text'::regtype
+				and t.typinput = 'pg_catalog.textin(cstring)'::regprocedure and t.typoutput = 'pg_catalog.textout(text)'::regprocedure)
+			or not exists (select from pg_type t where t.oid = 'pg_catalog.int4'::regtype and t.typinput = 'pg_catalog.int4in(cstring)'::regprocedure)
+		union all
+		select 'a cast from text to integer exists, where the census reads the conversion by output and input'
+		where exists (select from pg_cast c where c.castsource = 'pg_catalog.text'::regtype and c.casttarget = 'pg_catalog.int4'::regtype)
+		union all
+		select 'the cast from integer to bigint is not the built-in pg_catalog.int8(integer)'
+		where not exists (select from pg_cast c where c.castsource = 'pg_catalog.int4'::regtype and c.casttarget = 'pg_catalog.int8'::regtype
+			and c.oid < 16384 and c.castfunc = 'pg_catalog.int8(integer)'::regprocedure)
+		union all
+		select 'text[] does not subscript by pg_catalog.array_subscript_handler'
+		where not exists (select from pg_type t where t.oid = 'pg_catalog._text'::regtype
+			and t.typsubscript = 'pg_catalog.array_subscript_handler(internal)'::regprocedure)
+		union all
+		select format('the operator %s.%s(%s, %s), outside pg_catalog, takes a type the reviewed shapes use', n.nspname, o.oprname, o.oprleft::regtype, o.oprright::regtype)
+		from pg_operator o join pg_namespace n on n.oid = o.oprnamespace
+		where (n.nspname <> 'pg_catalog' or o.oid >= 16384) and (o.oprleft in (select type from reviewed) or o.oprright in (select type from reviewed))
+		union all
+		select format('the cast from %s to %s, outside pg_catalog, takes a type the reviewed shapes use', c.castsource::regtype, c.casttarget::regtype)
+		from pg_cast c
+		where c.oid >= 16384 and (c.castsource in (select type from reviewed) or c.casttarget in (select type from reviewed))
+		union all
+		select format('the btree operator class %s.%s, outside pg_catalog, indexes a type the reviewed shapes use', n.nspname, c.opcname)
+		from pg_opclass c join pg_am m on m.oid = c.opcmethod join pg_namespace n on n.oid = c.opcnamespace
+		where m.amname = 'btree' and (n.nspname <> 'pg_catalog' or c.oid >= 16384) and c.opcintype in (select type from reviewed)
+		union all
+		select format('the aggregate %s, outside pg_catalog, takes a type the reviewed shapes use', p.oid::regprocedure) from pg_proc p
+		where p.prokind = 'a' and (p.pronamespace <> 'pg_catalog'::regnamespace or p.oid >= 16384)
+			and p.proargtypes::oid[] && array(select type from reviewed)
+		union all
+		select format('the routine %s, outside pg_catalog, has the name of a built-in the reviewed shapes call', p.oid::regprocedure) from pg_proc p
+		where p.proname in ('regexp_match', 'min') and (p.pronamespace <> 'pg_catalog'::regnamespace or p.oid >= 16384)
+	)
+	select coalesce(array_agg(fact order by fact), '{}') from facts`
+
+// eventTriggersQuery, Catalog read 16, names the enabled event triggers of every event, sorted,
+// ” where there are none (codeChange): unlike ddlEventTriggersQuery, which reads only those that
+// run on the catalog-only statements, it reads table_rewrite's too, since each runs code of its own
+// that can call a routine by its name. It resolves no name.
+const eventTriggersQuery = `select coalesce(string_agg(evtname, ', ' order by evtname), '') from pg_event_trigger where evtenabled <> 'D'`
 
 // questionStatementsRule is what the proof's refusal of a statement of the migration says it is
 // not, after the statement's place and kind (questionStatement).
@@ -68,7 +253,9 @@ const questionStatementsRule = "neither an insert of literal rows, an update by 
 // the migration writes, in words that follow a colon; "" where it proves it. touching holds the
 // indexes in w.statements of the statements that touch the table, as the census reads touches
 // (CensusTables, over each statement's own text), each a bounded insert or a bounded update
-// (boundedWrites). The proof holds only where:
+// (boundedWrites). read says, where it proves it, what it read whole of the code the earlier
+// pending migrations run (earlierCode.report), in words that follow a semicolon; "" where it read
+// none. The proof holds only where:
 //
 //   - each of unreviewed is one of questionTupleTriggers, defined exactly as that map holds it, as
 //     Catalog read 10 reads the definitions before any pending migration applies;
@@ -80,8 +267,9 @@ const questionStatementsRule = "neither an insert of literal rows, an update by 
 //     names of the relations the migration writes and of the types and functions its literals
 //     cast to and call, and an earlier pending migration that can change what a name resolves to
 //     takes that catalog away;
-//   - no earlier pending migration changes graph_tuples, a relation that a statement of the
-//     migration names, or code the migration's writes can run (questionEarlier);
+//   - no earlier pending migration changes graph_tuples or another table of the migration's write
+//     set, makes a view or a routine of a name that code the writes run can call, or runs a routine
+//     a pending migration makes that the census cannot read whole (questionEarlier);
 //   - and every statement of the migration is one the proof reads whole (questionStatement).
 //
 // The proof runs only after boundedWrites has refused every migration that does not parse, and
@@ -98,44 +286,47 @@ const questionStatementsRule = "neither an insert of literal rows, an update by 
 // an event trigger, a PREPARE and, in the migration, a set or a reset of any other setting are
 // refused by voided, whose words name what the migration does and no statement's place.
 //
-// The census reads no function's body and no trigger's, so the proof admits no statement that can
-// make a write it does not judge: one that names the table in a spelling the reader of touched
-// tables misses, a function, a procedure, a trigger or a view that the migration or an earlier
-// pending one makes or changes, and a write of another relation that is no bounded write of an
-// ordinary table (questionWrite). Code the catalog holds before the pending migrations apply, a
-// trigger, a rule, a default or a policy of an ordinary table a statement writes, and an operator
-// that an unqualified = resolves to, a cast function and a type input function outside
-// pg_catalog, which a bounded write's values and key can run, is code production runs already,
-// and the census does not read it, as it reads it for no bounded-write admission.
-func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unreviewed []string, touching []int) (string, error) {
+// The census reads no trigger's body and no function's but a pending one it reads whole, so the
+// proof admits no statement that can make a write it does not judge: one that names the table in a
+// spelling the reader of touched tables misses, a function, a procedure, a trigger or a view that
+// the migration makes, a write of another relation that is no bounded write of an ordinary table
+// (questionWrite), and of an earlier pending migration, each statement questionEarlier refuses.
+// Code the catalog holds before the pending migrations apply, a trigger, a rule, a default or a
+// policy of an ordinary table a statement writes, and an operator that an unqualified = resolves
+// to, a cast function and a type input function outside pg_catalog, which a bounded write's values
+// and key can run, is code production runs already, and the census does not read it, as it reads
+// it for no bounded-write admission; it reads only which tables and routines such code can reach
+// (reachOf).
+func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unreviewed []string, touching []int) (why, read string, err error) {
 	var names, definitions []string
 	var deterministic bool
 	found, err := w.c.read(w.c.census, questionTuplesQuery, oid, &names, &definitions, &deterministic)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !found {
-		return "the census could not read the definitions of its triggers and the collations of kind and to_kind", nil
+		return "the census could not read the definitions of its triggers and the collations of kind and to_kind", "", nil
 	}
 	for _, trigger := range unreviewed {
 		known, ok := questionTupleTriggers[trigger]
 		if !ok {
-			return trigger + " is not one of the triggers whose definitions the census holds a proof for", nil
+			return trigger + " is not one of the triggers whose definitions the census holds a proof for", "", nil
 		}
 		var definition string
 		if i := slices.Index(names, trigger); i >= 0 {
 			definition = definitions[i]
 		}
 		if definition != known {
-			return fmt.Sprintf("%s is defined as %s, not as 20261203165025_question_revisions_graph_tuples_triggers defines it", trigger, definition), nil
+			return fmt.Sprintf("%s is defined as %s, not as 20261203165025_question_revisions_graph_tuples_triggers defines it", trigger, definition), "", nil
 		}
 	}
 	if !deterministic {
-		return "kind or to_kind compares by a nondeterministic collation", nil
+		return "kind or to_kind compares by a nondeterministic collation", "", nil
 	}
 	if w.c.catalog == nil {
-		return "an earlier pending migration can change what a name resolves to, so the census cannot resolve the names the migration writes and calls", nil
+		return "an earlier pending migration can change what a name resolves to, so the census cannot resolve the names the migration writes and calls", "", nil
 	}
+	code := &earlierCode{routines: map[string][]pendingRoutine{}, attached: map[string][]attachedCode{}, keys: map[string][]referencingKey{}}
 	if len(w.earlier) > 0 {
 		// The relations that a statement of the migration names, but table, in order, so a refusal
 		// names the same one on every census: no earlier pending migration may change them
@@ -150,17 +341,17 @@ func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unrevie
 		}
 		slices.Sort(named)
 		for _, earlier := range w.earlier {
-			if why, err := w.questionEarlier(earlier.Migration, table, named); err != nil || why != "" {
-				return why, err
+			if why, err := w.questionEarlier(earlier.Migration, table, oid, named, code); err != nil || why != "" {
+				return why, "", err
 			}
 		}
 	}
 	for i, s := range w.statements {
 		if why, err := w.questionStatement(i+1, s, table, slices.Contains(touching, i)); err != nil || why != "" {
-			return why, err
+			return why, "", err
 		}
 	}
-	return "", nil
+	return "", code.report(), nil
 }
 
 // questionStatement says why statement n of the migration, s, counted from 1, is none the proof
@@ -320,31 +511,39 @@ func questionNames(s statement, table string) (string, bool) {
 
 // questionEarlier says why earlier, a pending migration that applies before this one, changes
 // what the migration's writes meet, in words that follow a colon; "" where it does not. named are
-// the relations that a statement of the migration names, but table, by name, sorted. The census
-// reads graph_tuples' triggers and columns, and resolves every name, in the catalog as it stands
-// before any pending migration applies, and it reads no function's or trigger's body, nor a
-// default or a check, so a statement of an earlier pending migration moves what the proof reads
-// where it:
+// the relations that a statement of the migration names, but table, by name, sorted, and oid is
+// table's. code is what the earlier pending statements before earlier made, to which
+// questionEarlier adds what earlier's make (earlierCode.record). The census reads graph_tuples'
+// triggers and columns, and resolves every name, in the catalog as it stands before any pending
+// migration applies, and it reads no trigger's body, nor a default or a check, so a statement of
+// an earlier pending migration moves what the proof reads where it, in this order:
 //
-//   - names table or a relation of named in its parse tree, in any schema or none, quoted or not
-//     (questionNames), and is no insert or update the proof reads whole (questionWrite), as it
-//     reads a write of the migration's own. For table, that refuses a rename of kind and to_kind,
-//     which the when clauses read by number, a foreign key ON UPDATE CASCADE, by which an update
-//     of the table it references updates graph_tuples, and a view over the table, which a write
-//     into the view writes through. For a relation of named, it refuses a default, a check or a
-//     trigger of the relation, which a write of the migration runs for each row, row-level
-//     security, whose policies an update runs for each row it meets, a foreign key of another
-//     table that references it ON UPDATE CASCADE, and a create or a drop of it;
-//   - or makes or changes code a write of the migration can run (codeChange).
+//   - names a table of the migration's write set in its parse tree, in any schema or none, quoted
+//     or not (questionNames), and is no insert or update the proof reads whole (questionWrite), as
+//     it reads a write of the migration's own. The set is table, the relations of named, and each
+//     table the triggers and the foreign-key actions of their writes reach (writeSetOf), or every
+//     table where the census cannot tell which those are. For table, that refuses a rename of kind
+//     and to_kind, which the when clauses read by number, a foreign key ON UPDATE CASCADE, by which
+//     an update of the table it references updates graph_tuples, and a view over the table, which a
+//     write into the view writes through. For another table of the set, it refuses a trigger, a
+//     default, a check or row-level security of it, which a write of it runs for each row, a
+//     foreign key of another table that references it with an action, and a create or a drop of it;
+//   - makes a view, or makes or replaces a routine of a name that code a write of the migration
+//     runs can call (codeChange);
+//   - or can run code a pending statement before it makes that the census cannot read whole, or
+//     code the catalog holds that can call a routine a pending statement before it declares
+//     (earlierRuns).
 //
-// A table that a write of the migration reaches only through a foreign key the catalog holds is
-// not in named: a bounded update sets no column a foreign key references, so no ON UPDATE action
-// writes that table.
+// A table that a bounded write of the migration reaches only through a foreign key is not in the
+// set: such a write sets no column a foreign key references and deletes no row, so no action of a
+// key writes that table. Code that an earlier pending statement attaches to a table outside the
+// set runs for no write of the migration, and earlierRuns judges each later earlier-pending
+// statement that can run it.
 //
 // voided refuses a migration after one that does not parse before the proof runs
 // (questionTriggersUnfired), so earlier parses; a migration parseStatements does not read is
 // refused here all the same, since the proof holds only where it reads every statement.
-func (w *writeReading) questionEarlier(earlier Migration, table string, named []string) (string, error) {
+func (w *writeReading) questionEarlier(earlier Migration, table string, oid uint32, named []string, code *earlierCode) (string, error) {
 	statements, ok := parseStatements(earlier.SQL)
 	if !ok {
 		return fmt.Sprintf("the earlier pending migration %s, which applies before %s, does not parse, so the census cannot read what it changes", earlier.Name, w.migration), nil
@@ -353,20 +552,12 @@ func (w *writeReading) questionEarlier(earlier Migration, table string, named []
 		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s,", j+1, earlier.Name, w.migration)
 	}
 	for j, s := range statements {
-		relation := table
-		spelling, ok := questionNames(s, table)
-		for _, name := range named {
-			if ok {
-				break
-			}
-			relation = name
-			spelling, ok = questionNames(s, name)
+		name, ok, err := w.earlierNameOf(s, table, oid, named)
+		if err != nil {
+			return "", err
 		}
 		switch {
 		case !ok:
-			if does := codeChange(s); does != "" {
-				return fmt.Sprintf("%s %s, whose code a write of the migration can run while the census does not read it", at(j), does), nil
-			}
 		case s.node == "InsertStmt" || s.node == "UpdateStmt":
 			why, err := w.questionWrite(s, table)
 			if err != nil {
@@ -376,58 +567,1358 @@ func (w *writeReading) questionEarlier(earlier Migration, table string, named []
 				return at(j) + " " + why, nil
 			}
 		default:
-			return fmt.Sprintf("%s names %s as %s, and an earlier pending migration may name it only in an insert or an update the proof reads whole: %s is not one", at(j), relation, spelling, statementKind(s.node)), nil
+			return fmt.Sprintf("%s names %s as %s%s, and an earlier pending migration may name it only in an insert or an update the proof reads whole: %s is not one", at(j), name.relation, name.spelling, name.joined, statementKind(s.node)), nil
+		}
+		made := earlierCodeOf(s)
+		place := fmt.Sprintf("statement %d of the earlier pending migration %s", j+1, earlier.Name)
+		does, err := w.codeChange(s, table, oid)
+		if err == nil && does == "" {
+			does, err = w.earlierRuns(s, made, oid, code)
+		}
+		if err != nil {
+			return "", err
+		}
+		if does != "" {
+			return at(j) + " " + does, nil
+		}
+		code.record(s, place, made)
+		code.noteShapeTable(s, place)
+	}
+	return "", nil
+}
+
+// earlierName is how a statement of an earlier pending migration names a table of the migration's
+// write set (questionEarlier): the table's relname, the statement's spelling of it
+// (questionNames), and how the table joined the set, in words that follow the spelling; "" for
+// table and the relations of named, which the migration's statements name themselves.
+type earlierName struct{ relation, spelling, joined string }
+
+// earlierNameOf reads how s names a table of the migration's write set, ok false where it names
+// none. It reads the set (writeSetOf) only for a statement that names a relation outside table and
+// named, by a RangeVar or a drop's object, so a census whose earlier pending statements name no
+// other relation reads nothing more. Where the census cannot bound the set, the first relation s
+// names stands for it (anyRelation).
+func (w *writeReading) earlierNameOf(s statement, table string, oid uint32, named []string) (earlierName, bool, error) {
+	if spelling, ok := questionNames(s, table); ok {
+		return earlierName{relation: table, spelling: spelling}, true, nil
+	}
+	for _, name := range named {
+		if spelling, ok := questionNames(s, name); ok {
+			return earlierName{relation: name, spelling: spelling}, true, nil
+		}
+	}
+	if len(s.names.relations) == 0 && s.node != "DropStmt" {
+		return earlierName{}, false, nil
+	}
+	set, err := w.writeSetOf(table, oid)
+	if err != nil {
+		return earlierName{}, false, err
+	}
+	if set.unbounded != "" {
+		relation, spelling, ok := anyRelation(s)
+		return earlierName{relation, spelling, ", and a write of the migration can write " + set.unbounded + ", so the census cannot tell which tables its writes write"}, ok, nil
+	}
+	for _, name := range set.names {
+		if spelling, ok := questionNames(s, name); ok {
+			return earlierName{name, spelling, ", which a write of the migration can write through " + set.through[name]}, true, nil
+		}
+	}
+	return earlierName{}, false, nil
+}
+
+// anyRelation reads the first relation s names: its first RangeVar, as treeNamesOf sorts them, or
+// the relation the first object of a drop of a table, a view, an index or a trigger names, a
+// trigger by its table; ok false where s names none, a drop of a function among them.
+func anyRelation(s statement) (relation, spelling string, ok bool) {
+	if len(s.names.relations) > 0 {
+		return s.names.relations[0].Relname, s.names.relations[0].sanitized(), true
+	}
+	drop := s.tree.GetDropStmt()
+	if len(drop.GetObjects()) == 0 || drop.GetRemoveType() == pg_query.ObjectType_OBJECT_FUNCTION {
+		return "", "", false
+	}
+	parts := names(drop.GetObjects()[0].GetList().GetItems())
+	if drop.GetRemoveType() == pg_query.ObjectType_OBJECT_TRIGGER && len(parts) > 1 {
+		parts = parts[:len(parts)-1]
+	}
+	if len(parts) == 0 {
+		return "", "", false
+	}
+	return parts[len(parts)-1], parts.Sanitize(), true
+}
+
+// codeChange says what statement s, of an earlier pending migration, makes of the code a write of
+// the migration can run while the census reads none of it, in words that follow the statement's
+// place; "" where it makes none. It refuses:
+//
+//   - a create or a replace of a view, whose query and rules a write into the view runs;
+//   - a create or a replace of a function or a procedure whose name, the last part of the
+//     routine's, a routine of the catalog has, in any schema, pg_catalog among them (Catalog read
+//     12): a replace keeps the routine's oid, by which a trigger, a default, a check or a policy of
+//     the catalog names the function it runs, so it changes the body they run, and a new overload,
+//     or a routine of a pg_catalog function's name in another schema, can take a call made by name;
+//   - such a create of a new name where code that calls a routine by a name it resolves when it
+//     runs can run after it: an enabled event trigger of any event, table_rewrite among them, which
+//     runs for the create and for each later statement of its kind (Catalog read 16); code the
+//     writes of the migration run whose reach the census cannot bound (reach.unbounded); and a
+//     reviewed trigger those writes run that calls that name (reviewedTrigger.calls).
+//
+// No trigger, default, check or policy the catalog holds names a routine of a new name, and a
+// statement the proof admits calls only a function of pg_catalog with no argument (admittedCall),
+// whose names the catalog holds. A later earlier-pending statement that can run the routine, or can
+// run code of the catalog that can call it by its name, is judged there (earlierRuns). The proof
+// reads only statements of the keep-on list (questionTriggersUnfired), so these are all the forms
+// of code it meets: a rule, an event trigger, a policy, a cast, an operator, an ALTER of a view, a
+// function, a procedure, a trigger or a domain, and a rename or a move of one of them, are off the
+// list, and voided refuses the migration after one before the proof runs.
+func (w *writeReading) codeChange(s statement, table string, oid uint32) (string, error) {
+	switch s.node {
+	case "ViewStmt":
+		return "creates or replaces a view, whose code a write of the migration can run while the census does not read it", nil
+	case "CreateFunctionStmt":
+	default:
+		return "", nil
+	}
+	create := s.tree.GetCreateFunctionStmt()
+	name := lastName(create.GetFuncname())
+	routine := "function " + name
+	if create.GetIsProcedure() {
+		routine = "procedure " + name
+	}
+	held, err := w.routineNamesOf(name)
+	if err != nil {
+		return "", err
+	}
+	if held.inCatalog || held.outside {
+		return fmt.Sprintf("creates or replaces the %s, a name the catalog already holds, so it can change code that a write of the migration runs, while the census does not read it", routine), nil
+	}
+	triggers, err := w.eventTriggersOf()
+	if err != nil {
+		return "", err
+	}
+	if triggers != "" {
+		return fmt.Sprintf("creates or replaces the %s, and the catalog holds the enabled event triggers %s, whose code can run for this statement and for later ones and call it by its name, while the census does not read that code", routine, triggers), nil
+	}
+	set, err := w.writeSetOf(table, oid)
+	if err != nil {
+		return "", err
+	}
+	if set.unbounded != "" {
+		return fmt.Sprintf("creates or replaces the %s, and a write of the migration can write %s, so the census cannot tell which routines its writes call by name", routine, set.unbounded), nil
+	}
+	if via, ok := set.calls[name]; ok {
+		return fmt.Sprintf("creates or replaces the %s, which %s, on the census's reviewed list, calls by that name, so a write of the migration can run it while the census does not read it", routine, via), nil
+	}
+	return "", nil
+}
+
+// earlierRuns says why statement s of an earlier pending migration can run code the census does
+// not read, in words that follow the statement's place; "" where it runs none. made is what s runs
+// and attaches (earlierCodeOf), and code what the earlier pending statements before s made. It
+// refuses, in this order:
+//
+//   - a call of a routine a pending statement made that the census cannot read whole (readWhole);
+//   - where a pending statement before s declares a routine of a new name, code s can run that can
+//     call a routine by a name it resolves when it runs, none of which the census reads: a call of
+//     a routine outside pg_catalog or of one of pg_catalog that runs SQL (sqlTextRoutines), and a
+//     read of a view or of a table with row-level security, whose query or policies can call any
+//     routine;
+//   - and for each write of s, at any depth (writesOf), what it reaches (reachOf): with such a
+//     declaration, code whose reach the census cannot bound (reach.unbounded) and a reviewed
+//     trigger that calls the declared name (reviewedTrigger.calls); and each piece of attached code
+//     that runs, which runs as a call does. Where the census cannot bound the reach, every piece of
+//     attached code counts as one that runs.
+//
+// A routine the catalog holds stays unread where s runs it only through code the census reads as
+// bounded: a reviewed trigger's function, whose reviewer names its calls, and a trigger's when
+// clause, which the census does not read.
+func (w *writeReading) earlierRuns(s statement, made madeCode, graphTuples uint32, code *earlierCode) (string, error) {
+	if len(code.routines) == 0 && len(code.attached) == 0 {
+		return "", nil
+	}
+	for _, routine := range made.runs {
+		if why, err := w.runs(routine, "by a call", code); err != nil || why != "" {
+			return why, err
+		}
+	}
+	if len(code.declared) > 0 {
+		declared := code.declared[0]
+		for _, relation := range s.names.relations {
+			var relkind string
+			var oid uint32
+			if _, err := w.c.read(w.c.catalog, relationKindQuery, relation.sanitized(), &relkind, &oid); err != nil {
+				return "", err
+			}
+			is := ""
+			switch relkind {
+			case "v":
+				is = "a view, whose query"
+			case "r", "p":
+				held, err := w.tableCodeOf(oid)
+				switch {
+				case err != nil:
+					return "", err
+				case held == nil:
+					is = "a table whose code the census cannot read, and that code"
+				case held.rowSecurity:
+					is = "a table with row-level security, whose policies"
+				}
+			}
+			if is != "" {
+				return fmt.Sprintf("reads %s, %s can call %s, which %s creates, by its name when it runs", relation.Relname, is, declared, code.routines[declared][0].at), nil
+			}
+		}
+	}
+	for _, write := range writesOf(s.tree, true) {
+		r, err := w.reachOf([]reachedWrite{write}, graphTuples, code)
+		if err != nil {
+			return "", err
+		}
+		runs, how := r.runs, ""
+		if r.unbounded != "" {
+			if len(code.declared) > 0 {
+				declared := code.declared[0]
+				return fmt.Sprintf("can write %s, and that code can call %s, which %s creates, by its name when it runs", r.unbounded, declared, code.routines[declared][0].at), nil
+			}
+			runs, how = code.allAttached(), ", since it can write "+r.unbounded+", so the census cannot tell which tables its writes reach"
+		}
+		for _, name := range code.declared {
+			if via, ok := r.calls[name]; ok {
+				return fmt.Sprintf("can run %s, on the census's reviewed list, which calls %s, which %s creates, by that name", via, name, code.routines[name][0].at), nil
+			}
+		}
+		for _, attached := range runs {
+			if why, err := w.runs(attached.routine, "through "+attached.how+how, code); err != nil || why != "" {
+				return why, err
+			}
 		}
 	}
 	return "", nil
 }
 
-// enabledCode names, by ALTER TABLE's subcommand, the object each one enables or disables, a
-// trigger or a rule: a trigger or a rule that was disabled runs once it is enabled, and one
-// enabled for replication or always runs under a session_replication_role it skipped.
-var enabledCode = map[pg_query.AlterTableType]string{
-	pg_query.AlterTableType_AT_EnableTrig:        "a trigger",
-	pg_query.AlterTableType_AT_EnableAlwaysTrig:  "a trigger",
-	pg_query.AlterTableType_AT_EnableReplicaTrig: "a trigger",
-	pg_query.AlterTableType_AT_DisableTrig:       "a trigger",
-	pg_query.AlterTableType_AT_EnableTrigAll:     "a trigger",
-	pg_query.AlterTableType_AT_DisableTrigAll:    "a trigger",
-	pg_query.AlterTableType_AT_EnableTrigUser:    "a trigger",
-	pg_query.AlterTableType_AT_DisableTrigUser:   "a trigger",
-	pg_query.AlterTableType_AT_EnableRule:        "a rule",
-	pg_query.AlterTableType_AT_EnableAlwaysRule:  "a rule",
-	pg_query.AlterTableType_AT_EnableReplicaRule: "a rule",
-	pg_query.AlterTableType_AT_DisableRule:       "a rule",
+// sqlTextRoutines are the routines of pg_catalog that run SQL: query_to_xml and the others of its
+// family run the query they are given, or a query of their own over each table, view or schema they
+// are given, cursor_to_xml and cursor_to_xmlschema fetch from a cursor whose query runs as they
+// fetch, and ts_stat runs the query it is given. SQL that such a routine runs can call any routine
+// by its name, so where a pending statement has declared a routine of a new name, a later one may
+// call none of them (runs).
+var sqlTextRoutines = []string{
+	"cursor_to_xml", "cursor_to_xmlschema",
+	"database_to_xml", "database_to_xml_and_xmlschema", "database_to_xmlschema",
+	"query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema",
+	"schema_to_xml", "schema_to_xml_and_xmlschema", "schema_to_xmlschema",
+	"table_to_xml", "table_to_xml_and_xmlschema", "table_to_xmlschema",
+	"ts_stat",
 }
 
-// codeChange says what statement s, of an earlier pending migration, makes or changes of the code
-// a write of the migration can run while the census reads none of it, in words that follow the
-// statement; "" where it changes none: a create or a replace of a view, whose query and rules a
-// write into the view runs, of a function or a procedure, whose body a call, a trigger or a rule
-// runs, and of a trigger, which a write of its table runs; and an ALTER TABLE that enables or
-// disables a trigger or a rule (enabledCode). The proof reads only statements of the keep-on list
-// (questionTriggersUnfired), so these are all the forms it meets: a rule, an event trigger, an
-// ALTER of a view, a function, a procedure, a trigger or a domain, and a rename or a move of one
-// of them, are off the list, and voided refuses the migration after one before the proof runs.
-func codeChange(s statement) string {
-	switch s.node {
-	case "ViewStmt":
-		return "creates or replaces a view"
-	case "CreateFunctionStmt":
-		if s.tree.GetCreateFunctionStmt().GetIsProcedure() {
-			return "creates or replaces a procedure"
+// runs says why an earlier pending statement can run routine, how ("by a call", "through the
+// trigger T of X"), while the census does not read it, in words that follow the statement's place;
+// "" where it reads it (earlierRuns). A routine a pending statement made must be one the census
+// reads whole. After a pending statement has declared a routine of a new name, a routine of the
+// catalog outside pg_catalog, and one of pg_catalog that runs SQL (sqlTextRoutines), may not run:
+// each can call the declared routine by its name.
+func (w *writeReading) runs(routine, how string, code *earlierCode) (string, error) {
+	if creates, ok := code.routines[routine]; ok {
+		why, err := w.readWhole(routine, code, map[string]bool{})
+		if err != nil || why == "" {
+			return "", err
 		}
-		return "creates or replaces a function"
-	case "CreateTrigStmt":
-		return "creates or replaces a trigger"
-	case "AlterTableStmt":
-		for _, item := range s.tree.GetAlterTableStmt().GetCmds() {
-			if object, ok := enabledCode[item.GetAlterTableCmd().GetSubtype()]; ok {
-				return "enables or disables " + object
+		return fmt.Sprintf("can run %s, which %s creates, %s, and the census cannot read it whole: %s", routine, creates[0].at, how, why), nil
+	}
+	if len(code.declared) == 0 {
+		return "", nil
+	}
+	declared := code.declared[0]
+	if slices.Contains(sqlTextRoutines, routine) {
+		return fmt.Sprintf("can run %s, a routine of pg_catalog that runs SQL, %s, and that SQL can call %s, which %s creates, by its name when it runs", routine, how, declared, code.routines[declared][0].at), nil
+	}
+	held, err := w.routineNamesOf(routine)
+	if err != nil || !held.outside {
+		return "", err
+	}
+	return fmt.Sprintf("can run %s, a routine the catalog holds outside pg_catalog, %s, and it can call %s, which %s creates, by its name when it runs", routine, how, declared, code.routines[declared][0].at), nil
+}
+
+// readWhole says why the census cannot read whole the routines of name that pending statements
+// create (code.routines), in words that follow "cannot read it whole: "; "" where it reads them,
+// and then it records name for the report (earlierCode.report). It reads no routine's body: it
+// reads whole only a routine of reviewedShapes, every pending create of whose name is the shape's
+// statement exactly (sameShape), each routine whose body the shape calls read whole too, over a
+// table no pending statement before has named in an unread way (earlierCode.shapeTable) and a
+// catalog that holds what the shapes rest on (shapeFactsOf). seen holds the names being read, so a
+// call back into one of them reads nothing again.
+func (w *writeReading) readWhole(name string, code *earlierCode, seen map[string]bool) (string, error) {
+	if seen[name] {
+		return "", nil
+	}
+	seen[name] = true
+	i := slices.IndexFunc(reviewedShapes, func(shape reviewedShape) bool { return shape.name == name })
+	if i < 0 {
+		return "it is none of the routines whose create statement a person has reviewed (reviewedShapes)", nil
+	}
+	creates := code.routines[name]
+	if len(creates) == 0 {
+		return "no earlier pending statement creates it", nil
+	}
+	for _, routine := range creates {
+		same, err := sameShape(reviewedShapes[i].create, routine.tree)
+		if err != nil {
+			return "", err
+		}
+		if !same {
+			return routine.at + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)", nil
+		}
+	}
+	if code.shapeTable != "" {
+		return code.shapeTable, nil
+	}
+	facts, err := w.shapeFactsOf()
+	if err != nil {
+		return "", err
+	}
+	if facts != "" {
+		return "the catalog does not hold what the census's reviewed shapes rest on: " + facts, nil
+	}
+	for _, callee := range reviewedShapes[i].calls {
+		why, err := w.readWhole(callee, code, seen)
+		if err != nil {
+			return "", err
+		}
+		if why != "" {
+			return fmt.Sprintf("it calls %s, which the census cannot read whole: %s", callee, why), nil
+		}
+	}
+	code.readWhole = append(code.readWhole, name)
+	return "", nil
+}
+
+// reviewedShape is a routine whose whole create statement a person has read (reviewedShapes): its
+// name, the statement as its migration writes it, and the reviewed routines its body calls.
+type reviewedShape struct {
+	name, create string
+	calls        []string
+}
+
+// reviewedShapes are the routines the census reads whole by their create statements alone, without
+// reading a body: the two sql functions of 20261130181700_artifact_reviews_carries_version, which
+// the update of 20261130181734_artifact_reviews_carries_version_backfill calls. A person read each
+// body as written here, over artifact_reviews' columns of the types shapeFactsQuery holds them to:
+// each selects from artifact_reviews and from its own WITH alone, writes no table, and calls no
+// routine but the built-ins shapeFactsQuery reads and, for the carried version, the named one. Each
+// statement is held whole, every constant, name, type and option of it; a pending create that
+// differs in anything is no reviewed routine. A change to either function in a later migration
+// changes what was reviewed, so that migration's shape is read and written here before a census
+// reads it whole.
+var reviewedShapes = []reviewedShape{
+	{name: "artifact_review_named_version", create: `create function artifact_review_named_version(review_version integer, review_reason text)
+returns integer language sql immutable as $$
+  select named.version
+  from (select (regexp_match(review_reason,
+    '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again|this version''s text is version [1-9][0-9]{0,8}''s, unchanged, which that approval was carried to|.+, were the whole change since it|.+, were the whole change since version [1-9][0-9]{0,8}, which that approval was carried to)[.]$'))[1]::integer) named (version)
+  where named.version < review_version
+$$`},
+	{name: "artifact_review_carried_version", calls: []string{"artifact_review_named_version"}, create: `create function artifact_review_carried_version(
+  review_artifact_id uuid, review_version integer, review_state text, review_actor jsonb, review_reason text
+) returns integer language sql stable as $$
+  with recursive walk (version, reason) as (
+    select review_version, review_reason
+    where review_state = 'approved'
+    union all
+    select step.version, step.reason
+    from walk
+    cross join lateral (
+      select approval.version, approval.reason
+      from artifact_reviews approval
+      where approval.artifact_id = review_artifact_id
+        and approval.version = artifact_review_named_version(walk.version, walk.reason)
+        and approval.state = 'approved'
+        and approval.actor->>'kind' = review_actor->>'kind'
+        and approval.actor->>'id' = review_actor->>'id'
+      order by
+        exists (
+          select 1
+          from artifact_reviews carried
+          where carried.artifact_id = review_artifact_id
+            and carried.version = artifact_review_named_version(approval.version, approval.reason)
+            and carried.state = 'approved'
+            and carried.actor->>'kind' = review_actor->>'kind'
+            and carried.actor->>'id' = review_actor->>'id'
+        ),
+        approval.event_seq desc nulls last, approval.created_at desc, approval.id desc
+      limit 1
+    ) step
+  )
+  select nullif(min(walk.version), review_version) from walk
+$$`},
+}
+
+// sameShape says whether tree, a CREATE FUNCTION a pending statement holds, is create, a reviewed
+// shape's statement, exactly: Postgres's own deparser prints the two parse trees the same
+// (deparseTree), every constant, the body's text among them, and every name, type and option, its
+// language, volatility, strictness, security, parallel and leakproof marks and settings among
+// them. A tree the deparser cannot print is no reviewed shape.
+func sameShape(create string, tree *pg_query.Node) (bool, error) {
+	held, err := parseTree(create)
+	if err != nil {
+		return false, fmt.Errorf("parse a reviewed shape: %w", err)
+	}
+	shape, err := deparseTree(held)
+	if err != nil {
+		return false, fmt.Errorf("deparse a reviewed shape: %w", err)
+	}
+	pending, err := deparseTree(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: tree}}})
+	return err == nil && pending == shape, nil
+}
+
+// deparseTree prints tree as SQL with go-pgquery's Deparse, Postgres's own deparser, and keeps
+// parseTree's guard of the parser: once go-pgquery has panicked in this process it answers a
+// parserTrappedError and calls Deparse no more, and it turns a panic of its own into
+// errParserPanicked, which every later parse and deparse then answers as a trap.
+func deparseTree(tree *pg_query.ParseResult) (output string, err error) {
+	if first := trappedLine.Load(); first != nil {
+		return "", parserTrappedError{first: *first}
+	}
+	defer func() {
+		if recover() != nil {
+			line := "a deparse of a reviewed shape or of a pending create function"
+			trappedLine.CompareAndSwap(nil, &line)
+			output, err = "", errParserPanicked
+		}
+	}()
+	return pgquery.Deparse(tree)
+}
+
+// shapeFactsOf reads, once for the migration, the first of what the routines of reviewedShapes
+// rest on that the catalog does not hold (Catalog read 15), in words; "" where it holds all of it.
+func (w *writeReading) shapeFactsOf() (string, error) {
+	if w.shapeFacts != nil {
+		return *w.shapeFacts, nil
+	}
+	var facts []string
+	found, err := w.c.readInSavepoint(w.c.catalog, func(tx pgx.Tx) error {
+		return tx.QueryRow(w.c.ctx, shapeFactsQuery).Scan(&facts)
+	})
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("read what the census's reviewed shapes rest on: the catalog answered no row")
+	}
+	first := ""
+	if len(facts) > 0 {
+		first = facts[0]
+	}
+	w.shapeFacts = &first
+	return first, nil
+}
+
+// routineNames is what Catalog read 12 finds of a routine name: whether pg_catalog holds a routine
+// of it, and whether another schema does.
+type routineNames struct{ inCatalog, outside bool }
+
+// routineNamesOf reads the routineNames of name (Catalog read 12), once for the migration.
+func (w *writeReading) routineNamesOf(name string) (routineNames, error) {
+	if held, ok := w.routineNames[name]; ok {
+		return held, nil
+	}
+	var held routineNames
+	found, err := w.c.read(w.c.census, routineNamesQuery, name, &held.inCatalog, &held.outside)
+	if err != nil {
+		return held, err
+	}
+	if !found {
+		return held, fmt.Errorf("read the routines named %s: the catalog answered no row", name)
+	}
+	if w.routineNames == nil {
+		w.routineNames = map[string]routineNames{}
+	}
+	w.routineNames[name] = held
+	return held, nil
+}
+
+// eventTriggersOf names the enabled event triggers of the catalog, of every event (Catalog read
+// 16), once for the migration, "" where it holds none.
+func (w *writeReading) eventTriggersOf() (string, error) {
+	if w.eventTriggers != nil {
+		return *w.eventTriggers, nil
+	}
+	var triggers string
+	found, err := w.c.readInSavepoint(w.c.census, func(tx pgx.Tx) error {
+		return tx.QueryRow(w.c.ctx, eventTriggersQuery).Scan(&triggers)
+	})
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("read the enabled event triggers: the catalog answered no row")
+	}
+	w.eventTriggers = &triggers
+	return triggers, nil
+}
+
+// events are the writes of a table that a piece of code runs for, or the kinds of one write: an
+// insert, an update and a delete, and for an update the columns it names, none for every column:
+// those a trigger's UPDATE OF names, or those an update sets.
+type events struct {
+	insert, update, delete bool
+	columns                []string
+}
+
+// meets says whether code that runs for e runs for write: for an insert or a delete where e holds
+// that kind, and for an update where e holds one and either names no columns, the update names
+// none, or the update sets a column e names.
+func (e events) meets(write events) bool {
+	switch {
+	case write.insert && e.insert, write.delete && e.delete:
+		return true
+	case write.update && e.update:
+		return len(e.columns) == 0 || len(write.columns) == 0 ||
+			slices.ContainsFunc(write.columns, func(column string) bool { return slices.Contains(e.columns, column) })
+	}
+	return false
+}
+
+// String names the writes e holds as a trigger's events read: "insert or update of a, b".
+func (e events) String() string {
+	var kinds []string
+	if e.insert {
+		kinds = append(kinds, "insert")
+	}
+	if e.update {
+		update := "update"
+		if len(e.columns) > 0 {
+			update += " of " + strings.Join(e.columns, ", ")
+		}
+		kinds = append(kinds, update)
+	}
+	if e.delete {
+		kinds = append(kinds, "delete")
+	}
+	return strings.Join(kinds, " or ")
+}
+
+// triggerEvents reads the events and the timing a trigger's bits hold, as pg_trigger.tgtype and a
+// CREATE TRIGGER's timing and events hold them: insert 4, delete 8 and update 16; before 2 and
+// instead of 64, after where neither is set. A truncate runs no trigger the proof meets, since a
+// TRUNCATE is off the keep-on list.
+func triggerEvents(timing, kinds int32) (events, string) {
+	runs := events{insert: kinds&4 != 0, update: kinds&16 != 0, delete: kinds&8 != 0}
+	switch {
+	case timing&2 != 0:
+		return runs, "before"
+	case timing&64 != 0:
+		return runs, "instead of"
+	}
+	return runs, "after"
+}
+
+// reachedWrite is one write reachOf follows: of the table relname names, which questionNames
+// compares, and name names as writtenName does, for the reviewed list and the refusals, found by
+// oid, or by resolving spelling in the migration's catalog (Catalog read 11) where oid is 0; of the
+// kinds of write it is; following the actions of the table's foreign keys where keys is set; and
+// joined to the reach through, in words that follow "through", "" for a write reachOf starts from.
+type reachedWrite struct {
+	relname, name, spelling string
+	oid                     uint32
+	kinds                   events
+	keys                    bool
+	through                 string
+}
+
+// writesOf reads each write node holds at any depth, a WITH's among them: an insert, and an update
+// of the columns its ON CONFLICT … DO UPDATE sets; an update of the columns it sets; and a delete;
+// each of the table its RangeVar names, as the statement spells it, in the order of the spellings.
+// keys says whether reachOf follows the table's foreign keys from the write: a write of the
+// migration, a bounded one, starts no key's action (questionWrite), and one of an earlier pending
+// migration can.
+func writesOf(node *pg_query.Node, keys bool) []reachedWrite {
+	_, m, ok := nodeOf(node)
+	if !ok {
+		return nil
+	}
+	var writes []reachedWrite
+	walk(m, func(msg protoreflect.Message) {
+		var relation *pg_query.RangeVar
+		var kinds events
+		switch n := msg.Interface().(type) {
+		case *pg_query.InsertStmt:
+			relation, kinds = n.GetRelation(), events{insert: true}
+			if n.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
+				kinds.update = true
+				for _, target := range n.GetOnConflictClause().GetTargetList() {
+					kinds.columns = append(kinds.columns, target.GetResTarget().GetName())
+				}
+			}
+		case *pg_query.UpdateStmt:
+			relation, kinds = n.GetRelation(), events{update: true}
+			for _, target := range n.GetTargetList() {
+				kinds.columns = append(kinds.columns, target.GetResTarget().GetName())
+			}
+		case *pg_query.DeleteStmt:
+			relation, kinds = n.GetRelation(), events{delete: true}
+		default:
+			return
+		}
+		writes = append(writes, reachedWrite{relname: relation.GetRelname(), name: writtenName(relation), spelling: rangeVarOf(relation).sanitized(), kinds: kinds, keys: keys})
+	})
+	slices.SortStableFunc(writes, func(a, b reachedWrite) int { return strings.Compare(a.spelling, b.spelling) })
+	return writes
+}
+
+// reach is what a set of writes reaches (reachOf). through says, by relname, how each table the
+// writes do not name joined it, in words that follow "through" ("the trigger T of R", "its
+// foreign key K to R"), and names holds those relnames sorted, so a refusal names the same table on
+// every census. unbounded says, in words that follow "can write", why the census cannot tell which
+// tables the writes reach and which routines they call by name; "" where it can. calls names, by
+// each routine name a reviewed trigger the writes run calls (reviewedTrigger.calls), that trigger,
+// and runs is the code earlier pending statements attached that the writes run.
+type reach struct {
+	through   map[string]string
+	names     []string
+	unbounded string
+	calls     map[string]string
+	runs      []attachedCode
+}
+
+// reachOf follows writes to a fixpoint, through the code each written table runs for the write, as
+// the catalog holds it before the pending migrations apply (Catalog read 14) and, where code is not
+// nil, as the earlier pending statements read so far attached it:
+//
+//   - an enabled trigger whose events the write meets (events.meets), its when clause unread, and
+//     one whose UPDATE OF names a generated column for every update, since the column changes with
+//     the columns it is computed from: a reviewed one writes the tables its entry names
+//     (reviewedTrigger.writes), each by any write, and calls the routines its entry names;
+//     graph_tuples' question triggers (graphTuples is its oid) write none, since the proof refuses
+//     the table unless none of them runs; any other one makes the reach unbounded;
+//   - a rule, and a default, a check, a generated column or a policy that calls a routine outside
+//     pg_catalog, which can write any table and call any routine by name: unbounded;
+//   - where keys is set, each foreign key that references the table with an action the write starts
+//     (referencingKey.started, Catalog read 13), which writes the key's table, whose own keys the
+//     reach follows on;
+//   - each piece of attached code whose events the write meets runs (reach.runs), and a trigger
+//     whose events it does not meet is recorded for the report (earlierCode.unrun). The census
+//     counts an attached trigger's UPDATE OF as every update, since it does not read whether a
+//     column it names is generated;
+//   - where keys is set, each foreign key with an action that an earlier pending statement adds
+//     (earlierCode.keys) and that references the table, which the reach follows as it follows the
+//     catalog's, to the key's table, by its name.
+//
+// A table whose name resolves to none holds no code of the catalog: a write of it fails, or it is
+// one a pending statement creates, whose code is the attached code.
+func (w *writeReading) reachOf(writes []reachedWrite, graphTuples uint32, code *earlierCode) (*reach, error) {
+	r := &reach{through: map[string]string{}, calls: map[string]string{}}
+	if code != nil && code.unreadKey != "" {
+		r.unbounded = "a table through a foreign key that " + code.unreadKey + ", which the census does not read"
+		return r, nil
+	}
+	seen := map[string]bool{}
+	for len(writes) > 0 && r.unbounded == "" {
+		t := writes[0]
+		writes = writes[1:]
+		if t.oid == 0 && t.spelling != "" {
+			var relkind string
+			if _, err := w.c.read(w.c.catalog, relationKindQuery, t.spelling, &relkind, &t.oid); err != nil {
+				return nil, err
+			}
+		}
+		visit := fmt.Sprint(t.relname, "\x00", t.oid, "\x00", t.kinds, "\x00", t.keys)
+		if seen[visit] {
+			continue
+		}
+		seen[visit] = true
+		if _, ok := r.through[t.relname]; t.through != "" && !ok {
+			r.through[t.relname] = t.through
+		}
+		if code != nil {
+			for _, attached := range code.attached[t.relname] {
+				switch {
+				case attached.runs.meets(t.kinds):
+					r.runs = append(r.runs, attached)
+				case attached.trigger != "":
+					code.unrun = append(code.unrun, fmt.Sprintf("%s of %s, which runs %s %s", attached.trigger, t.name, attached.timing, attached.runs))
+				}
+			}
+			for _, key := range code.keys[t.relname] {
+				if kinds, ok := key.started(t.kinds); ok && t.keys {
+					writes = append(writes, reachedWrite{relname: key.relname, name: key.name, spelling: key.spelling, kinds: kinds, keys: true, through: "its foreign key to " + t.name + ", which " + key.at + " adds"})
+				}
+			}
+		}
+		if t.oid == 0 {
+			continue
+		}
+		held, err := w.tableCodeOf(t.oid)
+		if err != nil {
+			return nil, err
+		}
+		if why := held.unbounded(t.kinds); why != "" {
+			r.unbounded = t.name + why
+			break
+		}
+		for _, trigger := range held.triggers {
+			if !trigger.runs.meets(t.kinds) {
+				continue
+			}
+			_, question := questionTupleTriggers[trigger.name]
+			switch i := slices.IndexFunc(w.reviewed, func(entry reviewedTrigger) bool { return entry.table == t.name && entry.trigger == trigger.name }); {
+			case i >= 0:
+				via := "the trigger " + trigger.name + " of " + t.name
+				for _, written := range w.reviewed[i].writes {
+					writes = append(writes, reachedWrite{relname: written, name: written, spelling: rangeVar{Relname: written}.sanitized(), kinds: events{insert: true, update: true, delete: true}, keys: true, through: via})
+				}
+				for _, call := range w.reviewed[i].calls {
+					if _, ok := r.calls[call]; !ok {
+						r.calls[call] = via
+					}
+				}
+			case question && t.oid == graphTuples:
+			default:
+				r.unbounded = fmt.Sprintf("%s, whose trigger %s is not on the census's reviewed list", t.name, trigger.name)
+			}
+			if r.unbounded != "" {
+				break
+			}
+		}
+		if r.unbounded != "" || !t.keys {
+			continue
+		}
+		keys, found, err := w.referencingKeysOf(t.oid)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			r.unbounded = t.name + ", whose foreign keys the census cannot read"
+			break
+		}
+		for _, key := range keys {
+			if kinds, ok := key.started(t.kinds); ok {
+				writes = append(writes, reachedWrite{relname: key.relname, name: key.name, oid: key.oid, kinds: kinds, keys: true, through: "its foreign key " + key.key + " to " + t.name})
 			}
 		}
 	}
+	r.names = slices.Sorted(maps.Keys(r.through))
+	return r, nil
+}
+
+// writeSetOf reads the migration's write set once and keeps it (writeReading.writeSet): what the
+// migration's writes reach (reachOf), from its insert into table, graph_tuples, found by oid, and
+// each other insert and update of the migration (writesOf), whose table Catalog read 11 resolves.
+// A bounded write starts no action of a foreign key, so the set follows keys only from the tables
+// a trigger or a key's action writes.
+func (w *writeReading) writeSetOf(table string, oid uint32) (*reach, error) {
+	if w.writeSet != nil {
+		return w.writeSet, nil
+	}
+	start := []reachedWrite{{relname: table, name: table, oid: oid, kinds: events{insert: true}}}
+	for _, s := range w.statements {
+		for _, write := range writesOf(s.tree, false) {
+			if write.relname != table {
+				start = append(start, write)
+			}
+		}
+	}
+	set, err := w.reachOf(start, oid, nil)
+	if err != nil {
+		return nil, err
+	}
+	w.writeSet = set
+	return set, nil
+}
+
+// tableCode is what Catalog read 14 finds of the code a write of a table runs (reachOf): its
+// enabled triggers, without those a foreign key makes, sorted by name; whether it has a rule and
+// row-level security; and the first routine outside pg_catalog one of its defaults, checks,
+// generated columns or policies calls, "" for each kind where none does.
+type tableCode struct {
+	triggers                              []catalogTrigger
+	ruled, rowSecurity                    bool
+	defaults, checks, generated, policies string
+}
+
+// catalogTrigger is one enabled trigger of a table as Catalog read 14 reads it: its name and the
+// writes it runs for, every update where its UPDATE OF names a generated column.
+type catalogTrigger struct {
+	name string
+	runs events
+}
+
+// unbounded says why the census cannot bound what a write of kinds of the table c is of reaches,
+// in words that follow the table's name; "" where it can: a table whose code it cannot read, a
+// rule, which can run any statement beside the write or in its place, and a default an insert or
+// an update can run, a check or a generated column either runs, or a policy any write runs, that
+// calls a routine outside pg_catalog.
+func (c *tableCode) unbounded(write events) string {
+	writes := write.insert || write.update
+	switch {
+	case c == nil:
+		return ", whose code the census cannot read"
+	case c.ruled:
+		return ", which has a rule"
+	case writes && c.defaults != "":
+		return ", whose default calls " + c.defaults + ", a routine outside pg_catalog"
+	case writes && c.checks != "":
+		return ", whose check calls " + c.checks + ", a routine outside pg_catalog"
+	case writes && c.generated != "":
+		return ", whose generated column calls " + c.generated + ", a routine outside pg_catalog"
+	case c.policies != "":
+		return ", whose policy calls " + c.policies + ", a routine outside pg_catalog"
+	}
 	return ""
+}
+
+// tableCodeOf reads the tableCode of the table of oid (Catalog read 14), once for the migration;
+// nil where the read finds none.
+func (w *writeReading) tableCodeOf(oid uint32) (*tableCode, error) {
+	if held, ok := w.tableCodes[oid]; ok {
+		return held, nil
+	}
+	var names, columnTriggers, columns []string
+	var types []int32
+	held := &tableCode{}
+	found, err := w.c.read(w.c.census, tableCodeQuery, oid, &names, &types, &columnTriggers, &columns, &held.ruled, &held.rowSecurity,
+		&held.defaults, &held.checks, &held.generated, &held.policies)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		held = nil
+	} else {
+		for i, name := range names {
+			runs, _ := triggerEvents(types[i], types[i])
+			for j, trigger := range columnTriggers {
+				if trigger == name {
+					runs.columns = append(runs.columns, columns[j])
+				}
+			}
+			held.triggers = append(held.triggers, catalogTrigger{name: name, runs: runs})
+		}
+	}
+	if w.tableCodes == nil {
+		w.tableCodes = map[uint32]*tableCode{}
+	}
+	w.tableCodes[oid] = held
+	return held, nil
+}
+
+// referencingKey is one foreign key that references a table with an action: one the catalog holds
+// (Catalog read 13), or one an earlier pending statement adds (earlierCode.keys). It holds the
+// key's table, by relname, by the name writtenName would give it, by oid, 0 for a pending key, and
+// by its spelling, which resolves a pending key's table; the key's name, "" for a pending key; its
+// actions on a delete and on an update of the row it references, as pg_constraint's confdeltype
+// and confupdtype, and the parse tree's fk_del_action and fk_upd_action, give them; and, for a
+// pending key, the place of the statement that adds it.
+type referencingKey struct {
+	relname, name, spelling string
+	oid                     uint32
+	key                     string
+	onDelete, onUpdate      string
+	at                      string
+}
+
+// started says what write of the key's table a write of the referenced table, of kinds, starts
+// through the key's actions: a delete's cascade deletes, its set null or set default updates, and
+// an update's cascade, set null or set default updates, each of the key's columns, read as any
+// column; ok false where it starts none. The census does not read which columns an update sets
+// against those the key references, which only counts more.
+func (k referencingKey) started(write events) (events, bool) {
+	var induced events
+	if write.delete {
+		induced.delete = k.onDelete == "c"
+		induced.update = k.onDelete == "n" || k.onDelete == "d"
+	}
+	if write.update && (k.onUpdate == "c" || k.onUpdate == "n" || k.onUpdate == "d") {
+		induced.update = true
+	}
+	return induced, induced.delete || induced.update
+}
+
+// referencingKeysOf reads the referencingKeys of the table of oid (Catalog read 13), once for the
+// migration, found false where the read fails.
+func (w *writeReading) referencingKeysOf(oid uint32) ([]referencingKey, bool, error) {
+	if keys, ok := w.referencingKeys[oid]; ok {
+		return keys, true, nil
+	}
+	var relnames, names, keyNames, onDelete, onUpdate []string
+	var oids []uint32
+	found, err := w.c.read(w.c.census, referencingKeysQuery, oid, &relnames, &names, &oids, &keyNames, &onDelete, &onUpdate)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	keys := make([]referencingKey, len(relnames))
+	for i := range relnames {
+		keys[i] = referencingKey{relname: relnames[i], name: names[i], oid: oids[i], key: keyNames[i], onDelete: onDelete[i], onUpdate: onUpdate[i]}
+	}
+	if w.referencingKeys == nil {
+		w.referencingKeys = map[uint32][]referencingKey{}
+	}
+	w.referencingKeys[oid] = keys
+	return keys, true, nil
+}
+
+// earlierCode is what the proof reads of the code the earlier pending migrations make, statement
+// by statement in the order they apply (questionEarlier), so that it judges each later statement
+// that can run that code (earlierRuns), and what it read whole of it, for the report.
+type earlierCode struct {
+	// routines are the routines the pending statements read so far create, by name, the last part
+	// of the routine's: each create of that name, an overload or a replace among them, with the
+	// statement's place; declared are their names, in the order of their first create.
+	routines map[string][]pendingRoutine
+	declared []string
+	// attached is the code the statements attach to a table, by the table's relname
+	// (earlierCodeOf).
+	attached map[string][]attachedCode
+	// keys are the foreign keys with an action, a cascade, a set null or a set default, that the
+	// statements add, by the relname of the table each references (record, reachOf).
+	keys map[string][]referencingKey
+	// unreadKey says which statement can add, change or carry a foreign key the census cannot
+	// read whole (recordKeys). Every reach after it is unbounded (reachOf).
+	unreadKey string
+	// shapeTable says, in words that follow "cannot read it whole: ", the first statement before
+	// the one being read that names shapesTable in a way the census does not read
+	// (noteShapeTable); "" where none does. shapeColumns are the columns of a reviewed type the
+	// statements add to the table, which a check of the table may compare (shapeCheck).
+	shapeTable   string
+	shapeColumns map[string]bool
+	// readWhole names each pending routine the census read whole, and unrun each trigger a pending
+	// statement attached that a write met and does not run, in words, for the report.
+	readWhole, unrun []string
+}
+
+// pendingRoutine is one create of a routine by an earlier pending statement: its parse node, and
+// the statement's place, "statement 1 of the earlier pending migration <name>".
+type pendingRoutine struct {
+	tree *pg_query.Node
+	at   string
+}
+
+// attachedCode is one routine an earlier pending statement attaches to a table to run on its
+// writes: its name, how it runs, in words that follow "through" ("the trigger T of X", "a default
+// of X"), the writes it runs for, and, for a trigger, the trigger's name and timing, "" for code of
+// another kind.
+type attachedCode struct {
+	routine, how    string
+	runs            events
+	trigger, timing string
+}
+
+// madeCode is what a statement of an earlier pending migration runs when it applies and what it
+// attaches to a table to run later (earlierCodeOf): runs names each routine it calls, by the last
+// part of its name, and attached each routine it attaches, by the relname of the table.
+type madeCode struct {
+	runs     []string
+	attached []tableAttached
+}
+
+// tableAttached is one routine a statement attaches to the table of relname.
+type tableAttached struct {
+	table string
+	code  attachedCode
+}
+
+// earlierCodeOf reads the madeCode of s, which the proof admits:
+//
+//   - a CREATE TRIGGER attaches its function, and each routine its when clause calls, to its table,
+//     for the writes its events name, every update where it names UPDATE OF columns;
+//   - a CREATE TABLE attaches each routine its columns' defaults, checks and generated columns and
+//     its table checks call, for an insert and an update, and runs each other routine it names, of
+//     a partition bound or key among them;
+//   - an ALTER TABLE attaches the routines of a set default and of a check, which it also runs where
+//     it validates the check over the rows already there, runs and attaches those of an added
+//     column's default, check and generated column, which it computes for each row already there,
+//     and runs every other routine it names;
+//   - a CREATE FUNCTION runs and attaches nothing: its body runs only where it is called
+//     (readWhole);
+//   - every other statement runs each routine it calls.
+func earlierCodeOf(s statement) madeCode {
+	var made madeCode
+	switch s.node {
+	case "CreateFunctionStmt":
+	case "CreateTrigStmt":
+		trigger := s.tree.GetCreateTrigStmt()
+		table := trigger.GetRelation().GetRelname()
+		runs, timing := triggerEvents(trigger.GetTiming(), trigger.GetEvents())
+		attached := attachedCode{how: "the trigger " + trigger.GetTrigname() + " of " + table, runs: runs, trigger: trigger.GetTrigname(), timing: timing}
+		for _, routine := range append([]string{lastName(trigger.GetFuncname())}, callNames(trigger.GetWhenClause().ProtoReflect())...) {
+			attached.routine = routine
+			made.attached = append(made.attached, tableAttached{table, attached})
+		}
+	case "CreateStmt":
+		create := s.tree.GetCreateStmt()
+		table := create.GetRelation().GetRelname()
+		for _, element := range create.GetTableElts() {
+			constraints := element.GetColumnDef().GetConstraints()
+			if element.GetConstraint() != nil {
+				constraints = []*pg_query.Node{element}
+			}
+			for _, constraint := range constraints {
+				made.attach(table, constraint.GetConstraint(), false)
+			}
+		}
+		made.runs = append(made.runs, callNames(create.GetPartbound().ProtoReflect())...)
+		made.runs = append(made.runs, callNames(create.GetPartspec().ProtoReflect())...)
+	case "AlterTableStmt":
+		alter := s.tree.GetAlterTableStmt()
+		table := alter.GetRelation().GetRelname()
+		for _, item := range alter.GetCmds() {
+			command := item.GetAlterTableCmd()
+			switch command.GetSubtype() {
+			case pg_query.AlterTableType_AT_ColumnDefault:
+				for _, routine := range callNames(command.GetDef().ProtoReflect()) {
+					made.attached = append(made.attached, tableAttached{table, attachedCode{routine: routine, how: "a default of " + table, runs: events{insert: true, update: true}}})
+				}
+			case pg_query.AlterTableType_AT_AddConstraint:
+				constraint := command.GetDef().GetConstraint()
+				made.attach(table, constraint, !constraint.GetSkipValidation())
+			case pg_query.AlterTableType_AT_AddColumn:
+				for _, constraint := range command.GetDef().GetColumnDef().GetConstraints() {
+					made.attach(table, constraint.GetConstraint(), true)
+				}
+			default:
+				made.runs = append(made.runs, callNames(command.ProtoReflect())...)
+			}
+		}
+	default:
+		made.runs = callNames(s.tree.ProtoReflect())
+	}
+	return made
+}
+
+// attach adds to m the routines constraint, of the table of relname table, calls: a default, a
+// check or a generated column attaches them, for an insert and an update, and runs them too where
+// now says the statement computes them over the rows already there; any other constraint runs
+// them.
+func (m *madeCode) attach(table string, constraint *pg_query.Constraint, now bool) {
+	var how string
+	switch constraint.GetContype() {
+	case pg_query.ConstrType_CONSTR_DEFAULT:
+		how = "a default of " + table
+	case pg_query.ConstrType_CONSTR_CHECK:
+		how = "a check of " + table
+	case pg_query.ConstrType_CONSTR_GENERATED:
+		how = "a generated column of " + table
+	default:
+		m.runs = append(m.runs, callNames(constraint.ProtoReflect())...)
+		return
+	}
+	for _, routine := range callNames(constraint.GetRawExpr().ProtoReflect()) {
+		m.attached = append(m.attached, tableAttached{table, attachedCode{routine: routine, how: how, runs: events{insert: true, update: true}}})
+		if now {
+			m.runs = append(m.runs, routine)
+		}
+	}
+}
+
+// callNames names each routine a FuncCall under m calls, by the last part of its name, sorted and
+// each once, so a refusal names the same routine on every census.
+func callNames(m protoreflect.Message) []string {
+	var calls []string
+	walk(m, func(msg protoreflect.Message) {
+		if call, ok := msg.Interface().(*pg_query.FuncCall); ok {
+			calls = append(calls, lastName(call.GetFuncname()))
+		}
+	})
+	slices.Sort(calls)
+	return slices.Compact(calls)
+}
+
+// lastName is the last part of a name as the parse tree gives it, "" for none.
+func lastName(parts []*pg_query.Node) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	return parts[len(parts)-1].GetString_().GetSval()
+}
+
+// record adds to c what statement s, at place, which the proof admits, makes for the statements
+// after it: the routine it creates, the code it attaches to tables (made), and the foreign keys it
+// adds (recordKeys).
+func (c *earlierCode) record(s statement, place string, made madeCode) {
+	if s.node == "CreateFunctionStmt" {
+		name := lastName(s.tree.GetCreateFunctionStmt().GetFuncname())
+		if _, ok := c.routines[name]; !ok {
+			c.declared = append(c.declared, name)
+		}
+		c.routines[name] = append(c.routines[name], pendingRoutine{tree: s.tree, at: place})
+	}
+	for _, attached := range made.attached {
+		c.attached[attached.table] = append(c.attached[attached.table], attached.code)
+	}
+	c.recordKeys(s, place)
+}
+
+// recordKeys reads the foreign keys s adds, at place, for statements after it. It reads a CREATE
+// TABLE's column and table constraints, and an ALTER TABLE's ADD CONSTRAINT and ADD COLUMN
+// constraints. It matches referenced tables by relname, in any schema, which only follows more.
+// An unread key, and a statement that can add, change or carry keys in any other way, makes every
+// later reach unbounded: partition attachment and detachment, inheritance, LIKE and ALTER
+// CONSTRAINT among them. Keys with no writing action are read whole too, then need no walk.
+func (c *earlierCode) recordKeys(s statement, place string) {
+	var table *pg_query.RangeVar
+	var constraints []*pg_query.Constraint
+	var unread string
+	switch s.node {
+	case "CreateStmt":
+		create := s.tree.GetCreateStmt()
+		table = create.GetRelation()
+		switch {
+		case create.GetPartbound() != nil:
+			unread = "creates a partition"
+		case len(create.GetInhRelations()) > 0:
+			unread = "creates a table with inheritance"
+		}
+		for _, elements := range [][]*pg_query.Node{create.GetTableElts(), create.GetConstraints()} {
+			for _, element := range elements {
+				switch {
+				case element.GetTableLikeClause() != nil:
+					unread = "creates a table with LIKE"
+				case element.GetConstraint() != nil:
+					constraints = append(constraints, element.GetConstraint())
+				case element.GetColumnDef() != nil:
+					for _, constraint := range element.GetColumnDef().GetConstraints() {
+						constraints = append(constraints, constraint.GetConstraint())
+					}
+				default:
+					unread = "creates a table with an unread element"
+				}
+			}
+		}
+	case "AlterTableStmt":
+		table = s.tree.GetAlterTableStmt().GetRelation()
+		for _, item := range s.tree.GetAlterTableStmt().GetCmds() {
+			command := item.GetAlterTableCmd()
+			switch command.GetSubtype() {
+			case pg_query.AlterTableType_AT_AddConstraint:
+				constraints = append(constraints, command.GetDef().GetConstraint())
+			case pg_query.AlterTableType_AT_AddColumn:
+				for _, constraint := range command.GetDef().GetColumnDef().GetConstraints() {
+					constraints = append(constraints, constraint.GetConstraint())
+				}
+			case pg_query.AlterTableType_AT_AttachPartition, pg_query.AlterTableType_AT_DetachPartition,
+				pg_query.AlterTableType_AT_DetachPartitionFinalize, pg_query.AlterTableType_AT_AddInherit,
+				pg_query.AlterTableType_AT_DropInherit, pg_query.AlterTableType_AT_AlterConstraint,
+				pg_query.AlterTableType_AT_ReAddConstraint, pg_query.AlterTableType_ALTER_TABLE_TYPE_UNDEFINED:
+				unread = "holds the alter table subcommand " + strings.TrimPrefix(command.GetSubtype().String(), "AT_")
+			}
+		}
+	}
+	_, m, _ := nodeOf(s.tree)
+	walk(m, func(msg protoreflect.Message) {
+		if key, ok := msg.Interface().(*pg_query.Constraint); ok && key.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN && !slices.Contains(constraints, key) {
+			unread = "holds a foreign key in an unread form"
+		}
+	})
+	for _, key := range constraints {
+		if key.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN {
+			continue
+		}
+		if table.GetRelname() == "" || key.GetPktable().GetRelname() == "" ||
+			!slices.Contains([]string{"a", "r", "c", "n", "d"}, key.GetFkDelAction()) ||
+			!slices.Contains([]string{"a", "r", "c", "n", "d"}, key.GetFkUpdAction()) {
+			unread = "holds a foreign key whose tables or actions the census cannot read"
+			continue
+		}
+		if !strings.ContainsAny(key.GetFkDelAction()+key.GetFkUpdAction(), "cnd") {
+			continue
+		}
+		referenced := key.GetPktable().GetRelname()
+		c.keys[referenced] = append(c.keys[referenced], referencingKey{relname: table.GetRelname(), name: writtenName(table), spelling: rangeVarOf(table).sanitized(),
+			onDelete: key.GetFkDelAction(), onUpdate: key.GetFkUpdAction(), at: place})
+	}
+	if unread != "" && c.unreadKey == "" {
+		c.unreadKey = place + " " + unread
+	}
+}
+
+// shapesTable is the table the routines of reviewedShapes read, whose kind, row-level security and
+// column types the census reads before the pending migrations apply (shapeFactsQuery), and
+// shapesColumns are the columns of it the shapes read, which shapeFactsQuery holds to their types.
+const shapesTable = "artifact_reviews"
+
+var shapesColumns = []string{"artifact_id", "version", "state", "actor", "reason", "event_seq", "created_at", "id"}
+
+// noteShapeTable records in c, as shapeTable, statement s at place where it is the first that
+// names shapesTable, in any schema, which only refuses more, in a way the census does not read
+// (shapeTableChange). The census reads the table's columns, kind and row-level security before
+// the pending migrations apply, so a routine a reviewed shape runs after such a statement reads a
+// table the census did not read (readWhole).
+func (c *earlierCode) noteShapeTable(s statement, place string) {
+	if c.shapeTable != "" {
+		return
+	}
+	if _, ok := questionNames(s, shapesTable); !ok {
+		return
+	}
+	if c.shapeColumns == nil {
+		c.shapeColumns = map[string]bool{}
+	}
+	if what := shapeTableChange(s, c.shapeColumns); what != "" {
+		c.shapeTable = fmt.Sprintf("%s names %s in %s, which the census does not read, so it did not read the table the reviewed shapes run over", place, shapesTable, what)
+	}
+}
+
+// shapeTableChange says what s, a statement that names shapesTable, does to the table that the
+// census does not read, in words that follow "names artifact_reviews in "; "" where s is one it
+// reads: an ALTER TABLE of the table each of whose subcommands adds a column with no default or a
+// constant one and no constraint but NOT NULL, NULL and a check shapeCheck reads, sets a column's
+// default to a constant, or adds a check shapeCheck reads, NOT VALID or not; and a CREATE TRIGGER
+// on the table, whose code the census judges as attached code (earlierRuns). The four statements
+// of 20261130181700_artifact_reviews_carries_version on the table are of these. added are the
+// columns of a reviewed type the pending statements have added to the table so far, to which an
+// added column of a reviewed type joins (shapeColumnType).
+func shapeTableChange(s statement, added map[string]bool) string {
+	switch s.node {
+	case "CreateTrigStmt":
+		if s.tree.GetCreateTrigStmt().GetRelation().GetRelname() == shapesTable {
+			return ""
+		}
+	case "AlterTableStmt":
+		alter := s.tree.GetAlterTableStmt()
+		if alter.GetRelation().GetRelname() != shapesTable {
+			return "an alter of another table, a reference to it among them"
+		}
+		for _, item := range alter.GetCmds() {
+			if what := shapeTableCommand(item.GetAlterTableCmd(), added); what != "" {
+				return what
+			}
+		}
+		return ""
+	case "CreateStmt":
+		if s.tree.GetCreateStmt().GetRelation().GetRelname() == shapesTable {
+			return "a create of a table of its name"
+		}
+		return "a create of another table, a reference to it among them"
+	case "RenameStmt":
+		return "a rename"
+	case "DropStmt":
+		return "a drop"
+	}
+	return statementKind(s.node)
+}
+
+// shapeCheckRule is what a check of shapesTable must be for the census to read it (shapeCheck),
+// in words that follow "a check that is ".
+const shapeCheckRule = "no comparison of the reviewed columns and constants by =, <>, !=, <, <=, > or >="
+
+// shapeTableCommand says what command, a subcommand of an ALTER TABLE of shapesTable, does that
+// the census does not read, in words that follow "names artifact_reviews in "; "" where it is one
+// shapeTableChange reads.
+func shapeTableCommand(command *pg_query.AlterTableCmd, added map[string]bool) string {
+	switch command.GetSubtype() {
+	case pg_query.AlterTableType_AT_AddColumn:
+		column := command.GetDef().GetColumnDef()
+		if shapeColumnType(column.GetTypeName()) {
+			added[column.GetColname()] = true
+		}
+		for _, item := range column.GetConstraints() {
+			constraint := item.GetConstraint()
+			switch constraint.GetContype() {
+			case pg_query.ConstrType_CONSTR_NOTNULL, pg_query.ConstrType_CONSTR_NULL:
+			case pg_query.ConstrType_CONSTR_DEFAULT:
+				if constraint.GetRawExpr().GetAConst() == nil {
+					return "an added column whose default is no constant"
+				}
+			case pg_query.ConstrType_CONSTR_CHECK:
+				if !shapeCheck(constraint.GetRawExpr(), added) {
+					return "an added column whose check is " + shapeCheckRule
+				}
+			default:
+				return "an added column with a constraint other than NOT NULL, NULL, a constant default or a check"
+			}
+		}
+	case pg_query.AlterTableType_AT_ColumnDefault:
+		if command.GetDef().GetAConst() == nil {
+			return "a default that is no constant"
+		}
+	case pg_query.AlterTableType_AT_AddConstraint:
+		constraint := command.GetDef().GetConstraint()
+		switch {
+		case constraint.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN:
+			return "a foreign key"
+		case constraint.GetContype() != pg_query.ConstrType_CONSTR_CHECK:
+			return "a constraint other than a check"
+		case !shapeCheck(constraint.GetRawExpr(), added):
+			return "a check that is " + shapeCheckRule
+		}
+	case pg_query.AlterTableType_AT_AlterColumnType:
+		return "an alter of a column's type"
+	case pg_query.AlterTableType_AT_EnableRowSecurity, pg_query.AlterTableType_AT_DisableRowSecurity,
+		pg_query.AlterTableType_AT_ForceRowSecurity, pg_query.AlterTableType_AT_NoForceRowSecurity:
+		return "a change of its row-level security"
+	case pg_query.AlterTableType_AT_DropColumn:
+		return "a drop of a column"
+	default:
+		return "an alter table subcommand " + strings.TrimPrefix(command.GetSubtype().String(), "AT_")
+	}
+	return ""
+}
+
+// shapeCheck says whether expr, the expression of a check of shapesTable, is one the census reads:
+// integer, string, boolean and NULL constants, NULL tests, boolean tests and AND, OR and NOT over
+// comparisons by =, <>, !=, <, <=, > or >=, unqualified or of pg_catalog, of shapesColumns, or of
+// added, the columns of a reviewed type pending statements added, and those constants. Each column
+// has a type shapeFactsQuery holds no operator outside pg_catalog of, so the operator is its own;
+// a call, a cast and a subquery are refused.
+func shapeCheck(expr *pg_query.Node, added map[string]bool) bool {
+	_, m, ok := nodeOf(expr)
+	if !ok {
+		return false
+	}
+	holds := true
+	walk(m, func(msg protoreflect.Message) {
+		switch node := msg.Interface().(type) {
+		case *pg_query.Node, *pg_query.String, *pg_query.A_Const, *pg_query.Integer, *pg_query.Boolean,
+			*pg_query.BoolExpr, *pg_query.NullTest, *pg_query.BooleanTest:
+		case *pg_query.ColumnRef:
+			fields := node.GetFields()
+			holds = holds && len(fields) == 1 && fields[0].GetString_() != nil &&
+				(slices.Contains(shapesColumns, fields[0].GetString_().GetSval()) || added[fields[0].GetString_().GetSval()])
+		case *pg_query.A_Expr:
+			parts := names(node.GetName())
+			holds = holds && node.GetKind() == pg_query.A_Expr_Kind_AEXPR_OP && (len(parts) == 1 || len(parts) == 2 && parts[0] == "pg_catalog") &&
+				slices.Contains([]string{"=", "<>", "!=", "<", "<=", ">", ">="}, parts[len(parts)-1])
+		default:
+			holds = false
+		}
+	})
+	return holds
+}
+
+// shapeColumnType says whether t names a type of shapeFactsQuery's reviewed types explicitly in
+// pg_catalog, with no array bounds, modifier, SETOF or %TYPE: integer, bigint, text, boolean, uuid,
+// jsonb and timestamptz. The parser qualifies the SQL names integer, bigint and boolean itself;
+// a bare type name the parser leaves unqualified could resolve to a type outside pg_catalog.
+func shapeColumnType(t *pg_query.TypeName) bool {
+	parts := names(t.GetNames())
+	return len(parts) == 2 && parts[0] == "pg_catalog" && len(t.GetArrayBounds()) == 0 && len(t.GetTypmods()) == 0 &&
+		!t.GetSetof() && !t.GetPctType() && slices.Contains([]string{"int4", "int8", "text", "bool", "uuid", "jsonb", "timestamptz"}, parts[len(parts)-1])
+}
+
+// allAttached is every piece of code the pending statements attached, by table in the order of
+// the tables' relnames.
+func (c *earlierCode) allAttached() []attachedCode {
+	var all []attachedCode
+	for _, table := range slices.Sorted(maps.Keys(c.attached)) {
+		all = append(all, c.attached[table]...)
+	}
+	return all
+}
+
+// report says what the proof read whole of the code the earlier pending migrations run, in words
+// that follow a semicolon, for the line of the admission (TableCensus.Read): the pending routines
+// it matched to their reviewed shapes (readWhole), over a catalog that holds what the shapes rest
+// on, and the triggers pending statements attached that the writes they met do not run; "" where
+// it read neither.
+func (c *earlierCode) report() string {
+	routines := slices.Compact(slices.Sorted(slices.Values(c.readWhole)))
+	unrun := slices.Compact(slices.Sorted(slices.Values(c.unrun)))
+	var parts []string
+	if len(routines) > 0 {
+		parts = append(parts, "it matched "+strings.Join(routines, ", ")+", which earlier pending migrations run, to the census's reviewed shapes, over a catalog that holds what those shapes rest on")
+	}
+	if len(unrun) > 0 {
+		parts = append(parts, "the writes of the earlier pending migrations do not run these pending triggers of the tables they write: "+strings.Join(unrun, "; "))
+	}
+	return strings.Join(parts, ", and ")
 }
 
 // questionRowsUnfired says why the census cannot prove that graph_tuples_question_revisions_inserted

@@ -670,6 +670,12 @@ const safeTupleInsert = graphTupleInsert + safeTupleRow
 // key holds or references: a bounded write by the bounded-write rule (boundedWrites, boundedUpdate).
 const tuplesUpdateByKey = "update graph_tuples set asserted = false where seq = 1"
 
+// calloutUpdate is an update of one graph_nodes row by its key that sets a literal, as
+// 20261203111020's update of the ask supertag is, of the callout supertag: a bounded write of
+// graph_nodes beside its reviewed triggers, the second write of the type migrations' shape beside
+// a safe insert.
+const calloutUpdate = `update graph_nodes set attributes = '{"block_type": true, "waits_on_person": false}'::jsonb where kind = 'supertag' and id = 'callout'`
+
 // unreviewedQuestionTriggers is the reviewed list's refusal (unreviewedRefusal) of graph_tuples
 // beside the question triggers and extra, the other enabled triggers a case adds, in the order
 // the census names them (unreviewedTriggers).
@@ -761,17 +767,34 @@ func refusedTuples(t *testing.T, report *Report, says ...string) {
 	}
 }
 
-// runsRolledBack applies m on conn as the store's runner does (Exec), in a transaction it rolls back,
-// and fails t where Postgres refuses it, so that no migration a test admits is one Postgres refuses.
-func runsRolledBack(t *testing.T, ctx context.Context, conn *pgx.Conn, m Migration) {
+// smallBeside fails t unless the census read name, a small table the report's last pending
+// migration writes beside graph_tuples, in the database and within the one-byte limit, so that the
+// migration's refusal is the proof's and not the size rule's of that table. It logs both tables'
+// sizes, which the run's -v output records.
+func smallBeside(t *testing.T, report *Report, name string) {
+	t.Helper()
+	entry, tuples := pendingTuples(t, report)
+	table, ok := tableNamed(entry, name)
+	t.Logf("%s is %d bytes and graph_tuples %d bytes, beside the %d-byte limit", name, table.Bytes, tuples.Bytes, report.TableLimit)
+	if !ok || !table.Exists || table.Bytes > report.TableLimit {
+		t.Fatalf("the census read %s as %+v (found %v); want it in the database and within the limit", name, table, ok)
+	}
+}
+
+// runsRolledBack applies each of ms on conn, in order, as the store's runner does (Exec), in one
+// transaction it rolls back, and fails t where Postgres refuses one, so that no migration a test
+// admits is one Postgres refuses.
+func runsRolledBack(t *testing.T, ctx context.Context, conn *pgx.Conn, ms ...Migration) {
 	t.Helper()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := Exec(ctx, tx, m, nil); err != nil {
-		t.Fatalf("the admitted migration failed on the production catalog: %v", err)
+	for _, m := range ms {
+		if err := Exec(ctx, tx, m, nil); err != nil {
+			t.Fatalf("the admitted migration %s failed on the production catalog: %v", m.Name, err)
+		}
 	}
 }
 
@@ -1254,8 +1277,23 @@ func TestCensusRefusesASafeTupleInsertBesideAWriteOfARelationThatIsNoOrdinaryTab
 //   - an insert into public . graph_tuples of a copied_from tuple to an ask, and of a value that is
 //     no literal, each refused as an insert of the migration's own is; spelled graph_tuples, the
 //     firing insert is a change of the table too;
-//   - a function and a procedure that insert such a tuple, a trigger of census_notes, a trigger
-//     of census_notes enabled, and a view over census_notes;
+//   - beside an update of graph_nodes by its key that sets a literal (calloutUpdate): a replace of
+//     graph_tuples_question_revisions(), whose name the catalog holds, and a procedure overload of
+//     census_noop, which the setup creates; a new overload of now, a name of pg_catalog, after which
+//     the census gives the migration no catalog (keepsReadsOn), so its refusal is that the safe
+//     insert's now() and cast are no literals without one; a trigger on graph_tuples, on
+//     public . graph_tuples and on graph_nodes, which the migration names; a trigger on
+//     question_document_revisions, a check of it and a default of question_owner_revisions that
+//     call a new function, and an enable of question_owner_revisions' triggers, each a table a
+//     reviewed trigger of graph_nodes writes (reviewedTrigger.writes); checks of census_cascade_v
+//     and census_update_v, which the bumps' deletes and updates of question_document_revisions
+//     reach through chains of ON DELETE CASCADE and ON UPDATE CASCADE keys; a trigger of
+//     census_other while the migration writes census_logged, whose trigger is off the reviewed
+//     list, so the census cannot bound what the writes write; and a view over census_notes;
+//   - a trigger on census_ruled_log while the migration inserts into census_ruled, whose rule
+//     inserts into census_ruled_log: a rule puts every table in the write set. census_logged and
+//     census_ruled hold no row and no index, 0 bytes, within the one-byte limit, so each refusal is
+//     the proof's and not the size rule's, and the test logs both sizes;
 //   - a statement other than an insert or an update the proof reads whole that names census_notes,
 //     which the migration then writes: a trigger, a default set on a column or given to an added
 //     one, a check, and a foreign key of census_other that references it ON UPDATE CASCADE, the
@@ -1279,7 +1317,16 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		"create table census_other (id integer, note_id integer)",
 		"create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$",
 		"create function census_flag() returns integer language plpgsql as $$ begin "+graphTupleInsert+copiedFromAskRow+"; return 1; end $$",
-		"create domain census_flags as integer", "create table census_domained (id integer, flag census_flags)")
+		"create domain census_flags as integer", "create table census_domained (id integer, flag census_flags)",
+		"create table census_logged (id integer)", "create trigger census_logged_noop after insert on census_logged for each row execute function census_noop()",
+		"create table census_ruled (id integer)", "create table census_ruled_log (id integer)",
+		"create rule census_ruled_logs as on insert to census_ruled do also insert into census_ruled_log (id) values (new.id)",
+		"create function census_fire_trigger() returns trigger language plpgsql as $$ begin "+graphTupleInsert+copiedFromAskRow+"; return new; end $$",
+		"alter table question_document_revisions add constraint census_revisions_key unique (artifact_id, xid)",
+		"create table census_cascade_u (artifact_id uuid, xid xid8, unique (artifact_id, xid), constraint census_cascade_u_revision foreign key (artifact_id, xid) references question_document_revisions (artifact_id, xid) on delete cascade)",
+		"create table census_cascade_v (artifact_id uuid, xid xid8, constraint census_cascade_v_u foreign key (artifact_id, xid) references census_cascade_u (artifact_id, xid) on delete cascade)",
+		"create table census_update_u (artifact_id uuid, xid xid8, unique (artifact_id, xid), constraint census_update_u_revision foreign key (artifact_id, xid) references question_document_revisions (artifact_id, xid) on update cascade)",
+		"create table census_update_v (artifact_id uuid, xid xid8, constraint census_update_v_u foreign key (artifact_id, xid) references census_update_u (artifact_id, xid) on update cascade)")
 	firing := graphTupleInsert + copiedFromAskRow
 	qualified := func(sql string) string { return strings.Replace(sql, "graph_tuples", "public . graph_tuples", 1) }
 	earlier := earlierMigration("graph_tuples_route", "").Name
@@ -1291,7 +1338,29 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " inserts into graph_tuples, and " + why)}
 	}
 	code := func(does string) []string {
-		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " " + does + ", whose code a write of the migration can run while the census does not read it")}
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + " " + does)}
+	}
+	heldName := func(kind, name string) []string {
+		return code("creates or replaces the " + kind + " " + name + ", a name the catalog already holds, so it can change code that a write of the migration runs, while the census does not read it")
+	}
+	// reached is the refusal of statement n of the earlier migration, of kind, which names relation, a
+	// table the migration's writes reach through through.
+	reached := func(n int, relation, through, kind string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s, names %s as %q, which a write of the migration can write through %s%s%s is not one",
+			n, earlier, caseMigration("graph_tuples_after_route", "").Name, relation, relation, through, namedOnlyInAWrite, kind))}
+	}
+	// unbounded is the refusal of the earlier migration's first statement, of kind, which names
+	// relation, where a write of the migration can write written, which keeps the census from
+	// bounding the write set.
+	unbounded := func(relation, written, kind string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(fmt.Sprintf("%s names %s as %q, and a write of the migration can write %s, so the census cannot tell which tables its writes write%s%s is not one",
+			at, relation, relation, written, namedOnlyInAWrite, kind))}
+	}
+	const bumped = "the trigger graph_nodes_question_revisions_changed of graph_nodes"
+	// newFiring is a new plpgsql function name that inserts a firing tuple and answers value of
+	// type returns.
+	newFiring := func(name, returns, value string) string {
+		return "create function " + name + "() returns " + returns + " language plpgsql as $$ begin " + firing + "; return " + value + "; end $$"
 	}
 	notesNamed := func(why string) []string {
 		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + ` names census_notes as "census_notes"` + namedOnlyInAWrite + why)}
@@ -1304,6 +1373,11 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		return []string{boundedWritesRule, "and the earlier pending migration " + earlier + " " + does + ", and the census cannot read what such a statement changes of the table before this migration runs"}
 	}
 	const cascade = "alter table graph_tuples add constraint census_keys_cascade foreign key (to_id) references census_keys (id) on update cascade not valid"
+	// small names, by row, the table of no row the migration writes beside graph_tuples.
+	small := map[string]string{
+		"a trigger of another table while the migration writes a table whose trigger is off the reviewed list": "census_logged",
+		"a trigger on the table a rule of a table the migration writes inserts into":                           "census_ruled",
+	}
 	for _, row := range []struct {
 		name, earlier, sql string
 		says               []string
@@ -1325,13 +1399,40 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 			qualified(graphTupleInsert) + `('supertag', 'callout', 'waits_on_person', 'value', 'false', now(), jsonb_build_object('kind', 'system'), 0, null, true)`, "",
 			tuplesInserted("an insert whose values hold something other than a literal (a constant, a cast of one, a SQL value function or a call of no argument of a pg_catalog function) is not one (row 1, column who)")},
 		{"an insert of a firing tuple into graph_tuples", firing, "", changed},
-		{"a function that inserts a firing tuple", "create function census_fires() returns trigger language plpgsql as $$ begin " + firing + "; return new; end $$", "",
-			code("creates or replaces a function")},
-		{"a procedure that inserts a firing tuple", "create procedure census_fires() language plpgsql as $$ begin " + firing + "; end $$", "",
-			code("creates or replaces a procedure")},
-		{"a trigger of an ordinary table", "create trigger census_notes_noop after insert on census_notes for each row execute function census_noop()", "",
-			code("creates or replaces a trigger")},
-		{"a trigger of an ordinary table enabled", "alter table census_notes enable trigger all", "", code("enables or disables a trigger")},
+		{"a replace of the function graph_tuples' question triggers run", "create or replace function graph_tuples_question_revisions() returns trigger language plpgsql as $$ begin return null; end $$",
+			calloutUpdate, heldName("function", "graph_tuples_question_revisions")},
+		{"a procedure overload of a function the catalog holds", "create procedure census_noop(integer) language plpgsql as $$ begin end $$",
+			calloutUpdate, heldName("procedure", "census_noop")},
+		{"a function overload of a name pg_catalog holds", "create function now(integer) returns timestamptz language sql stable as $$ select now() $$", calloutUpdate,
+			[]string{boundedWritesRule, "and an insert whose values hold something other than a literal (a constant, a cast of one, a SQL value function or a call of no argument of a pg_catalog function) is not one (row 1, column at)"}},
+		{"a trigger on graph_tuples", "create trigger census_tuples_noop after insert on graph_tuples for each row execute function census_noop()", calloutUpdate, changed},
+		{"a trigger on public . graph_tuples", qualified("create trigger census_tuples_noop after insert on graph_tuples for each row execute function census_noop()"), calloutUpdate,
+			named(`"public"."graph_tuples"`, "create trigger is not one")},
+		{"a trigger on graph_nodes", "create trigger census_nodes_noop after update on graph_nodes for each row execute function census_noop()", calloutUpdate,
+			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(at + ` names graph_nodes as "graph_nodes"` + namedOnlyInAWrite + "create trigger is not one")}},
+		{"a trigger on question_document_revisions", "create trigger census_revisions_noop after insert on question_document_revisions for each row execute function census_noop()", calloutUpdate,
+			reached(1, "question_document_revisions", bumped, "create trigger")},
+		{"a check of question_document_revisions that calls a new function", newFiring("census_revisions_check", "boolean", "true") +
+			";\nalter table question_document_revisions add constraint census_revisions_fires check (census_revisions_check()) not valid", calloutUpdate,
+			reached(2, "question_document_revisions", bumped, "alter table")},
+		{"a default of question_owner_revisions that calls a new function", newFiring("census_owner_default", "uuid", "gen_random_uuid()") +
+			";\nalter table question_owner_revisions alter column artifact_id set default census_owner_default()", calloutUpdate,
+			reached(2, "question_owner_revisions", bumped, "alter table")},
+		{"an enable of the triggers of question_owner_revisions", "alter table question_owner_revisions enable trigger all", calloutUpdate,
+			reached(1, "question_owner_revisions", bumped, "alter table")},
+		{"a check of a table an on delete cascade chain from question_document_revisions reaches", newFiring("census_cascade_check", "boolean", "true") +
+			";\nalter table census_cascade_v add constraint census_cascade_v_fires check (census_cascade_check()) not valid", calloutUpdate,
+			reached(2, "census_cascade_v", "its foreign key census_cascade_v_u to census_cascade_u", "alter table")},
+		{"a check of a table an on update cascade chain from question_document_revisions reaches", newFiring("census_update_check", "boolean", "true") +
+			";\nalter table census_update_v add constraint census_update_v_fires check (census_update_check()) not valid", calloutUpdate,
+			reached(2, "census_update_v", "its foreign key census_update_v_u to census_update_u", "alter table")},
+		{"a trigger of another table while the migration writes a table whose trigger is off the reviewed list",
+			"create trigger census_other_noop after insert on census_other for each row execute function census_noop()",
+			calloutUpdate + ";\ninsert into census_logged (id) values (1)",
+			unbounded("census_other", "census_logged, whose trigger census_logged_noop is not on the census's reviewed list", "create trigger")},
+		{"a trigger on the table a rule of a table the migration writes inserts into",
+			"create trigger census_ruled_log_fires after insert on census_ruled_log for each row execute function census_fire_trigger()",
+			"insert into census_ruled (id) values (1)", unbounded("census_ruled_log", "census_ruled, which has a rule", "create trigger")},
 		{"a trigger of an ordinary table, then an insert into it", "create trigger census_notes_noop after insert on census_notes for each row execute function census_noop()",
 			"insert into census_notes (id, flag) values (1, 1)", notesNamed("create trigger is not one")},
 		{"a default set on a column of an ordinary table, then an insert into it that leaves the column out", "alter table census_notes alter column flag set default census_flag()",
@@ -1352,7 +1453,8 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		{"a check added to a table whose foreign key cascades an update of another, then an update of the unique column it references",
 			"alter table census_refs add constraint census_refs_fires check (census_flag() = 1) not valid",
 			"update census_keys set code = 2 where id = 'a'", keysWritten("an update that sets code, which a foreign key references, is not one")},
-		{"a view over an ordinary table", "create view census_view as select * from census_notes", "", code("creates or replaces a view")},
+		{"a view over an ordinary table", "create view census_view as select * from census_notes", calloutUpdate,
+			code("creates or replaces a view, whose code a write of the migration can run while the census does not read it")},
 		{"a rule that inserts a firing tuple, then an insert into its table", "create rule census_notes_fires as on insert to census_notes do also " + firing,
 			"insert into census_notes (id, flag) values (1, 1)", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
 		{"an event trigger", "create event trigger census_ddl on ddl_command_start execute function census_noop()", "", voided("creates or alters an event trigger")},
@@ -1366,7 +1468,11 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 			if row.sql != "" {
 				sql += ";\n" + row.sql
 			}
-			refusedTuples(t, store.census(t, ctx, earlierMigration("graph_tuples_route", row.earlier), caseMigration("graph_tuples_after_route", sql)), row.says...)
+			report := store.census(t, ctx, earlierMigration("graph_tuples_route", row.earlier), caseMigration("graph_tuples_after_route", sql))
+			refusedTuples(t, report, row.says...)
+			if table := small[row.name]; table != "" {
+				smallBeside(t, report, table)
+			}
 		})
 	}
 }
@@ -1392,6 +1498,427 @@ func TestCensusAdmitsASafeTupleInsertAfterAnEarlierPendingSafeTupleInsert(t *tes
 	}
 }
 
+// A safe insert beside an update of graph_nodes by its key that sets a literal is admitted after an
+// earlier pending migration whose code no write of the migration runs, and whose later statements
+// run no code the census does not read: a replace of a function of a new name and a procedure of a
+// new name, each inserting a copied_from tuple to an ask, which nothing calls; a trigger of
+// census_notes, which is outside the write set, an enable of its triggers, a check of it, added
+// NOT VALID so it checks no row already there, that calls a new function, and an index of it; and a
+// declaration of a routine of a new name, then an update of census_watched that sets id alone,
+// while its trigger, whose function calls that name when it runs, is BEFORE UPDATE OF flag and runs
+// for no such update. graph_nodes is admitted for its one bounded write too, and the earlier
+// migration and the migration then run on the catalog in one transaction the test rolls back.
+func TestCensusAdmitsASafeTupleInsertAfterEarlierPendingCodeTheWritesCannotRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, censusNotes,
+		"create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$",
+		"create table census_watched (id integer, flag integer)",
+		"create function census_calls_later() returns trigger language plpgsql as $$ begin perform census_later(); return new; end $$",
+		"create trigger census_watched_calls before update of flag on census_watched for each row execute function census_calls_later()")
+	firing := graphTupleInsert + copiedFromAskRow
+	for _, row := range []struct{ name, earlier string }{
+		{"a replace of a function of a new name that inserts a firing tuple",
+			"create or replace function census_fires() returns trigger language plpgsql as $$ begin " + firing + "; return new; end $$"},
+		{"a procedure of a new name that inserts a firing tuple", "create procedure census_fires() language plpgsql as $$ begin " + firing + "; end $$"},
+		{"a trigger of an ordinary table outside the write set", "create trigger census_notes_noop after insert on census_notes for each row execute function census_noop()"},
+		{"an enable of the triggers of an ordinary table outside the write set", "alter table census_notes enable trigger all"},
+		{"a check that calls a new function, of an ordinary table outside the write set",
+			"create function census_notes_check() returns boolean language plpgsql as $$ begin " + firing + "; return true; end $$;\n" +
+				"alter table census_notes add constraint census_notes_fires check (census_notes_check()) not valid"},
+		{"an index of an ordinary table outside the write set", "create index census_notes_id on census_notes (id)"},
+		{"a declaration of a new name, then an update that runs no trigger that can call it",
+			"create function census_later() returns integer language sql immutable as $$ select 1 $$;\nupdate census_watched set id = 2 where id = 1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			earlier := earlierMigration("graph_tuples_code", row.earlier)
+			later := caseMigration("graph_tuples_after_code", safeTupleInsert+";\n"+calloutUpdate)
+			entry := admittedTuples(t, store.census(t, ctx, earlier, later), 1)
+			if nodes, ok := tableNamed(entry, "graph_nodes"); !ok || nodes.BoundedWrites != 1 {
+				t.Fatalf("the census read graph_nodes as %+v (found %v); want it admitted for 1 bounded write", nodes, ok)
+			}
+			runsRolledBack(t, ctx, store.conn, earlier, later)
+		})
+	}
+}
+
+// A safe insert beside an update of graph_nodes by its key is refused after an earlier pending
+// migration a later statement of which can run code the census does not read, and the refusal names
+// that statement and the routine. A routine a pending statement makes runs only where it is one of
+// reviewedShapes: a helper table's insert trigger whose plpgsql function would create a trigger on
+// graph_tuples, then an insert into the helper; a call of a new plpgsql function; a call of a new
+// sql function whose body inserts; and an insert into census_notes whose new default calls a new
+// plpgsql function. A new operator over a new plpgsql function is off the keep-on list, so the
+// census refuses every bounded write after it (voided), with words that name the earlier migration
+// and no statement. A routine of a name a reviewed trigger of graph_nodes calls, question_owner_bump,
+// which the setup drops, is refused by its declaration. After a declaration of census_later, a
+// routine of a new name, no later statement may run code the catalog holds that can call it by that
+// name when it runs: an insert into census_small, whose trigger off the reviewed list calls it;
+// an insert into census_defaulted, whose default calls census_helper_later, which calls it; an
+// update of x of census_generated, whose trigger off the reviewed list is AFTER UPDATE OF g, a
+// generated column computed from x, and so runs for every update; a select of a view whose query
+// calls census_helper_later; a call of census_helper_later itself; and a call of query_to_xml,
+// which runs the SQL it is given.
+func TestCensusRefusesASafeTupleInsertAfterEarlierPendingCodeTheCensusCannotRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, censusNotes,
+		"create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$",
+		"create function census_calls_later() returns trigger language plpgsql as $$ begin perform census_later(); return new; end $$",
+		"create function census_helper_later() returns integer language plpgsql as $$ begin perform census_later(); return 1; end $$",
+		"create table census_small (id integer)",
+		"create trigger census_small_calls after insert on census_small for each row execute function census_calls_later()",
+		"create table census_defaulted (id integer, flag integer default census_helper_later())",
+		"create table census_generated (x integer, g integer generated always as (x + 1) stored)",
+		"create trigger census_generated_calls after update of g on census_generated for each row execute function census_calls_later()",
+		"create view census_later_view as select census_helper_later() as n",
+		"drop function question_owner_bump(text, uuid)")
+	firing := graphTupleInsert + copiedFromAskRow
+	earlier := earlierMigration("graph_tuples_code", "").Name
+	at := func(n int) string {
+		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s,", n, earlier, caseMigration("graph_tuples_after_code", "").Name)
+	}
+	proof := func(why string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(why)}
+	}
+	unread := func(n int, routine, how string) []string {
+		return proof(fmt.Sprintf("%s can run %s, which statement 1 of the earlier pending migration %s creates, %s, and the census cannot read it whole: it is none of the routines whose create statement a person has reviewed (reviewedShapes)",
+			at(n), routine, earlier, how))
+	}
+	callable := func(code string) []string {
+		return proof(fmt.Sprintf("%s %s census_later, which statement 1 of the earlier pending migration %s creates, by its name when it runs", at(2), code, earlier))
+	}
+	const declaration = "create function census_later() returns integer language sql immutable as $$ select 1 $$"
+	for _, row := range []struct {
+		name, earlier string
+		says          []string
+	}{
+		{"an insert into a helper table whose trigger's function would create a trigger on graph_tuples",
+			"create function census_arm() returns trigger language plpgsql as $$ begin execute 'create trigger census_armed after insert on graph_tuples for each row execute function census_noop()'; return new; end $$;\n" +
+				"create table census_helper (id integer);\ncreate trigger census_helper_arms after insert on census_helper for each row execute function census_arm();\ninsert into census_helper (id) values (1)",
+			unread(4, "census_arm", "through the trigger census_helper_arms of census_helper")},
+		{"a call of a new plpgsql function", "create function census_fires() returns integer language plpgsql as $$ begin " + firing + "; return 1; end $$;\nselect census_fires()",
+			unread(2, "census_fires", "by a call")},
+		{"a call of a new sql function whose body inserts",
+			"create function census_inserts() returns integer language sql as $$ insert into census_notes (id) values (1) returning 1 $$;\nselect census_inserts()",
+			unread(2, "census_inserts", "by a call")},
+		{"an insert into a table whose new default calls a new plpgsql function",
+			"create function census_default() returns integer language plpgsql as $$ begin " + firing + "; return 1; end $$;\n" +
+				"alter table census_notes alter column flag set default census_default();\ninsert into census_notes (id) values (1)",
+			unread(3, "census_default", "through a default of census_notes")},
+		{"an operator whose function is a new plpgsql function, then a use of it",
+			"create function census_eq_fires(integer, integer) returns boolean language plpgsql as $$ begin " + firing + "; return true; end $$;\n" +
+				"create operator #=# (leftarg = integer, rightarg = integer, function = census_eq_fires);\nselect 1 #=# 1",
+			[]string{boundedWritesRule, "and the earlier pending migration " + earlier + " holds a statement that is off the list of statements that keep the catalog reads on, and the census cannot read what such a statement changes of the table before this migration runs"}},
+		{"a routine of a name a reviewed trigger calls",
+			"create function question_owner_bump(bump_issue_key text, bump_artifact_id uuid) returns void language plpgsql as $$ begin end $$",
+			proof(at(1) + " creates or replaces the function question_owner_bump, which the trigger graph_nodes_question_revisions_changed of graph_nodes, on the census's reviewed list, calls by that name, so a write of the migration can run it while the census does not read it")},
+		{"a declaration, then an insert into a table whose trigger can call it", declaration + ";\ninsert into census_small (id) values (1)",
+			callable("can write census_small, whose trigger census_small_calls is not on the census's reviewed list, and that code can call")},
+		{"a declaration, then an insert into a table whose default calls a function that can call it", declaration + ";\ninsert into census_defaulted (id) values (1)",
+			callable("can write census_defaulted, whose default calls census_helper_later, a routine outside pg_catalog, and that code can call")},
+		{"a declaration, then an update of the column an update-of trigger's generated column is computed from", declaration + ";\nupdate census_generated set x = 2 where x = 1",
+			callable("can write census_generated, whose trigger census_generated_calls is not on the census's reviewed list, and that code can call")},
+		{"a declaration, then a select of a view whose query calls a function that can call it", declaration + ";\nselect n from census_later_view",
+			callable("reads census_later_view, a view, whose query can call")},
+		{"a declaration, then a call of a function that can call it", declaration + ";\nselect census_helper_later()",
+			callable("can run census_helper_later, a routine the catalog holds outside pg_catalog, by a call, and it can call")},
+		{"a declaration, then a call of query_to_xml whose query can call it", declaration + ";\nselect query_to_xml('select census_later()', false, false, '')",
+			callable("can run query_to_xml, a routine of pg_catalog that runs SQL, by a call, and that SQL can call")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			refusedTuples(t, store.census(t, ctx, earlierMigration("graph_tuples_code", row.earlier), caseMigration("graph_tuples_after_code", safeTupleInsert+";\n"+calloutUpdate)), row.says...)
+		})
+	}
+}
+
+// A declaration of a routine of a new name, the one statement of an earlier pending migration, is
+// refused beside a safe insert and an update of graph_nodes by its key where the setup gives
+// question_owner_revisions, which a reviewed trigger of graph_nodes writes and no statement names,
+// an enabled trigger off the reviewed list whose function calls that name when it runs: the census
+// cannot tell which routines such a trigger calls by name, and the refusal names the declaration
+// and the trigger.
+func TestCensusRefusesANewRoutineNameAnUnreviewedTriggerOfTheWriteSetCanCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, "create function census_calls_later() returns trigger language plpgsql as $$ begin perform census_later(); return new; end $$",
+		"create trigger census_owner_calls after insert on question_owner_revisions for each row execute function census_calls_later()")
+	earlier := earlierMigration("graph_tuples_declaration", "create function census_later() returns integer language sql immutable as $$ select 1 $$")
+	later := caseMigration("graph_tuples_after_declaration", safeTupleInsert+";\n"+calloutUpdate)
+	refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the earlier pending migration "+earlier.Name+
+		", which applies before "+later.Name+", creates or replaces the function census_later, and a write of the migration can write question_owner_revisions, whose trigger census_owner_calls is not on the census's reviewed list, so the census cannot tell which routines its writes call by name"))
+}
+
+// A declaration of a routine of a new name is refused where the catalog holds an enabled event
+// trigger whose function calls that name when it runs, and the refusal names the declaration and
+// the event trigger: one on ddl_command_end for CREATE FUNCTION, which the declaration itself runs,
+// the one statement of the earlier pending migration, and one on table_rewrite, which a later
+// statement's rewrite of a small table runs. Each event trigger is the step's own: the step drops
+// it once the census is taken. An event trigger needs a superuser, as CI's server's role is.
+func TestCensusRefusesANewRoutineNameAnEventTriggerCanCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, "create function census_ddl_calls() returns event_trigger language plpgsql as $$ begin perform census_later(); end $$",
+		"create table census_small (id integer)")
+	const declaration = "create function census_later() returns integer language sql immutable as $$ select 1 $$"
+	for _, row := range []struct{ name, trigger, create, earlier string }{
+		{"an event trigger on ddl_command_end for CREATE FUNCTION", "census_ddl",
+			"create event trigger census_ddl on ddl_command_end when tag in ('CREATE FUNCTION') execute function census_ddl_calls()", declaration},
+		{"an event trigger on table_rewrite, then a rewrite of a small table", "census_rewrites",
+			"create event trigger census_rewrites on table_rewrite execute function census_ddl_calls()", declaration + ";\nalter table census_small alter column id type bigint"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store.setUp(t, ctx, row.create)
+			earlier := earlierMigration("graph_tuples_declaration", row.earlier)
+			later := caseMigration("graph_tuples_after_declaration", safeTupleInsert+";\n"+calloutUpdate)
+			report := store.census(t, ctx, earlier, later)
+			store.setUp(t, ctx, "drop event trigger "+row.trigger)
+			refusedTuples(t, report, boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the earlier pending migration "+earlier.Name+", which applies before "+later.Name+
+				", creates or replaces the function census_later, and the catalog holds the enabled event triggers "+row.trigger+", whose code can run for this statement and for later ones and call it by its name, while the census does not read that code"))
+		})
+	}
+}
+
+// The census's reviewed shapes are the two sql functions of
+// 20261130181700_artifact_reviews_carries_version as the store's file holds them, each the same
+// statement to Postgres's deparser (sameShape), and a statement whose constant differs from a
+// shape's is not that shape: the named version's pattern bound by one digit more, and the carried
+// version's state compared with Approved.
+func TestCensusHoldsThe20261130181700FunctionsAsItsReviewedShapes(t *testing.T) {
+	t.Parallel()
+	sql, err := os.ReadFile("../dispatch/store/migrations/20261130181700_artifact_reviews_carries_version.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements, ok := parseStatements(string(sql))
+	if !ok {
+		t.Fatal("20261130181700 does not parse")
+	}
+	changes := map[string][2]string{
+		"artifact_review_named_version":   {"{0,8}", "{0,9}"},
+		"artifact_review_carried_version": {"'approved'", "'Approved'"},
+	}
+	for _, shape := range reviewedShapes {
+		i := slices.IndexFunc(statements, func(s statement) bool {
+			return s.node == "CreateFunctionStmt" && lastName(s.tree.GetCreateFunctionStmt().GetFuncname()) == shape.name
+		})
+		if i < 0 {
+			t.Fatalf("20261130181700 creates no %s", shape.name)
+		}
+		if same, err := sameShape(shape.create, statements[i].tree); err != nil || !same {
+			t.Errorf("%s: the reviewed shape is not the statement 20261130181700 holds (same %v, %v)", shape.name, same, err)
+		}
+		change := changes[shape.name]
+		changed, ok := parseStatements(strings.Replace(statements[i].text, change[0], change[1], 1))
+		if !ok || len(changed) != 1 || changed[0].text == statements[i].text {
+			t.Fatalf("%s: the control holds no %q to change", shape.name, change[0])
+		}
+		if same, err := sameShape(shape.create, changed[0].tree); err != nil || same {
+			t.Errorf("%s: a statement with %q in place of %q reads as the reviewed shape (same %v, %v)", shape.name, change[1], change[0], same, err)
+		}
+	}
+}
+
+// 20261130181700_artifact_reviews_carries_version and its back-fill,
+// 20261130181734_artifact_reviews_carries_version_backfill, pending before 20261203111020 as
+// production's database holds them: the setup takes 20261130181700's trigger, functions and column
+// off the store's catalog through 20261203165025 and both versions off schema_migrations, and the
+// census takes the three as its pending migrations. As the store's files hold them, 20261203111020
+// is admitted with no refusal: the back-fill's update calls artifact_review_carried_version, which
+// with artifact_review_named_version, the routine it calls, is the census's reviewed shape, over a
+// catalog that holds what the shapes rest on, and the update runs no trigger 20261130181700
+// creates, since artifact_reviews_carries_version runs before an insert. The admission's line says
+// both, and the three then run on the catalog in one transaction the test rolls back. The back-fill
+// is refused, naming its update and the routine, where the named version's pattern differs by one
+// constant, where the carried version is SECURITY DEFINER, and where a pending statement before
+// the back-fill changes artifact_reviews.state's type or adds a check that calls a function
+// outside pg_catalog. Pending foreign keys to asks and artifacts start no write from the
+// back-fill and leave it admitted. Last, as it leaves its operator in place, public's operator =
+// of two uuids over pg_catalog.uuid_eq refuses it.
+func TestCensusReadsThe20261130181700FunctionsWholeByTheirReviewedShapes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	carries, backfill := store.migration(t, 20261130181700), store.migration(t, 20261130181734)
+	store.setUp(t, ctx, "drop trigger artifact_reviews_carries_version on artifact_reviews",
+		"drop function artifact_reviews_carries_version()",
+		"drop function artifact_review_carried_version(uuid, integer, text, jsonb, text)",
+		"drop function artifact_review_named_version(integer, text)",
+		"alter table artifact_reviews drop column carries_version",
+		"delete from schema_migrations where version in (20261130181700, 20261130181734)")
+	store.applied = slices.DeleteFunc(slices.Clone(store.applied), func(m Migration) bool { return m.Version == carries.Version || m.Version == backfill.Version })
+	refused := func(why string) []string {
+		return []string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the earlier pending migration " + backfill.Name + ", which applies before " + store.askWaitsOnPerson.Name +
+			", can run artifact_review_carried_version, which statement 5 of the earlier pending migration " + carries.Name + " creates, by a call, and the census cannot read it whole: " + why)}
+	}
+	t.Run("as the store's files hold them", func(t *testing.T) {
+		report := store.census(t, ctx, carries, backfill, store.askWaitsOnPerson)
+		entry := admittedTuples(t, report, 1)
+		tuples, _ := tableNamed(entry, "graph_tuples")
+		const read = "it matched artifact_review_carried_version, artifact_review_named_version, which earlier pending migrations run, to the census's reviewed shapes, over a catalog that holds what those shapes rest on, and the writes of the earlier pending migrations do not run these pending triggers of the tables they write: artifact_reviews_carries_version of artifact_reviews, which runs before insert"
+		var out strings.Builder
+		report.Write(&out)
+		if tuples.Read != read || !strings.Contains(out.String(), "reviewed enabled triggers: none; "+read+"; locks held by other sessions: ") {
+			t.Fatalf("graph_tuples read %q; want %q, and the report to print it:\n%s", tuples.Read, read, out.String())
+		}
+		runsRolledBack(t, ctx, store.conn, carries, backfill, store.askWaitsOnPerson)
+	})
+	for _, row := range []struct{ name, old, new, why string }{
+		{"with a constant of the named version's pattern changed", "([1-9][0-9]{0,8})", "([1-9][0-9]{0,9})",
+			"it calls artifact_review_named_version, which the census cannot read whole: statement 4 of the earlier pending migration " + carries.Name + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)"},
+		{"with the carried version made security definer", ") returns integer language sql stable as $$", ") returns integer language sql stable security definer as $$",
+			"statement 5 of the earlier pending migration " + carries.Name + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := carries
+			changed.SQL = strings.Replace(carries.SQL, row.old, row.new, 1)
+			if changed.SQL == carries.SQL {
+				t.Fatalf("20261130181700 holds no %q", row.old)
+			}
+			refusedTuples(t, store.census(t, ctx, changed, backfill, store.askWaitsOnPerson), refused(row.why)...)
+		})
+	}
+	t.Run("after pending foreign keys to asks and artifacts", func(t *testing.T) {
+		keys := Migration{Version: 20261130181699, Name: "20261130181699_census_pending_keys.up.sql",
+			SQL: "create table census_pending_ask (ask_id uuid references asks (id) on delete cascade);" +
+				"create table census_pending_artifact (artifact_id uuid, foreign key (artifact_id) references artifacts (id) on delete cascade)"}
+		admittedTuples(t, store.census(t, ctx, keys, carries, backfill, store.askWaitsOnPerson), 1)
+		runsRolledBack(t, ctx, store.conn, keys, carries, backfill, store.askWaitsOnPerson)
+	})
+	for _, row := range []struct{ name, sql, why string }{
+		{"a change of the type of a column the shapes read", "alter table artifact_reviews alter column state type varchar(40)", "an alter of a column's type"},
+		{"a check that calls a function outside pg_catalog", "alter table artifact_reviews add constraint census_pending_check check (census_review_check()) not valid",
+			"a check that is " + shapeCheckRule},
+	} {
+		t.Run("after "+row.name, func(t *testing.T) {
+			changed := Migration{Version: 20261130181720, Name: "20261130181720_census_reviews_change.up.sql", SQL: row.sql}
+			if strings.Contains(row.sql, "census_review_check") {
+				store.setUp(t, ctx, "create function census_review_check() returns boolean language plpgsql as $$ begin return true; end $$")
+			}
+			refusedTuples(t, store.census(t, ctx, carries, changed, backfill, store.askWaitsOnPerson),
+				refused("statement 1 of the earlier pending migration "+changed.Name+" names artifact_reviews in "+row.why+", which the census does not read, so it did not read the table the reviewed shapes run over")...)
+		})
+	}
+	t.Run("beside an operator = of two uuids in public", func(t *testing.T) {
+		store.setUp(t, ctx, "create operator public.= (leftarg = uuid, rightarg = uuid, function = pg_catalog.uuid_eq)")
+		refusedTuples(t, store.census(t, ctx, carries, backfill, store.askWaitsOnPerson),
+			refused("the catalog does not hold what the census's reviewed shapes rest on: the operator public.=(uuid, uuid), outside pg_catalog, takes a type the reviewed shapes use")...)
+	})
+}
+
+// The census reads pending foreign keys from column and table constraints of CREATE TABLE and
+// from ALTER TABLE ADD CONSTRAINT and ADD COLUMN. Each key is read whole, both actions and both
+// tables included, before a writing action joins the walk. An unread key and every other way to
+// add, change or carry keys makes the walk unbounded, even where there is no Constraint node.
+func TestCensusReadsPendingForeignKeysWhole(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{
+		"create table census_refs (id uuid references artifact_reviews (id) on delete set null on update cascade)",
+		"create table census_refs (id uuid, foreign key (id) references artifact_reviews (id) on delete set null on update cascade)",
+		"alter table census_refs add constraint census_ref foreign key (id) references artifact_reviews (id) on delete set null on update cascade",
+		"alter table census_refs add column id uuid references artifact_reviews (id) on delete set null on update cascade",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			statements, ok := parseStatements(sql)
+			if !ok || len(statements) != 1 {
+				t.Fatalf("could not read one statement from %q", sql)
+			}
+			code := &earlierCode{keys: map[string][]referencingKey{}}
+			code.recordKeys(statements[0], "statement 1")
+			keys := code.keys["artifact_reviews"]
+			if code.unreadKey != "" || len(keys) != 1 {
+				t.Fatalf("keys %v; unread %q; want one read key", code.keys, code.unreadKey)
+			}
+			key := keys[0]
+			if key.relname != "census_refs" || key.name != "census_refs" || key.spelling != `"census_refs"` ||
+				key.onDelete != "n" || key.onUpdate != "c" || key.at != "statement 1" {
+				t.Fatalf("read key %+v; want census_refs to artifact_reviews, delete set null, update cascade, at statement 1", key)
+			}
+		})
+	}
+	for _, sql := range []string{
+		"create table census_child partition of census_parent for values in (1)",
+		"create table census_child (extra integer) inherits (census_parent)",
+		"create table census_child (like census_parent including all)",
+		"alter table census_parent attach partition census_child for values in (1)",
+		"alter table census_child inherit census_parent",
+		"alter table census_refs alter constraint census_ref deferrable",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			statements, ok := parseStatements(sql)
+			if !ok || len(statements) != 1 {
+				t.Fatalf("could not read one statement from %q", sql)
+			}
+			code := &earlierCode{keys: map[string][]referencingKey{}}
+			code.recordKeys(statements[0], "statement 1")
+			r, err := (&writeReading{}).reachOf(nil, 0, code)
+			if err != nil || code.unreadKey == "" || r.unbounded == "" {
+				t.Fatalf("unread %q, reach %+v, error %v; want an unbounded reach", code.unreadKey, r, err)
+			}
+		})
+	}
+	for _, part := range []string{"referenced table", "holding table", "on delete", "on update"} {
+		t.Run("an unread "+part, func(t *testing.T) {
+			statements, ok := parseStatements("create table census_refs (id uuid references artifact_reviews (id) on update cascade)")
+			if !ok || len(statements) != 1 {
+				t.Fatal("could not read the foreign key")
+			}
+			create := statements[0].tree.GetCreateStmt()
+			key := create.GetTableElts()[0].GetColumnDef().GetConstraints()[0].GetConstraint()
+			switch part {
+			case "referenced table":
+				key.Pktable = nil
+			case "holding table":
+				create.Relation = nil
+			case "on delete":
+				key.FkDelAction = "?"
+			case "on update":
+				key.FkUpdAction = ""
+			}
+			code := &earlierCode{keys: map[string][]referencingKey{}}
+			code.recordKeys(statements[0], "statement 1")
+			if code.unreadKey != "statement 1 holds a foreign key whose tables or actions the census cannot read" {
+				t.Fatalf("unread %q; want an unread foreign key", code.unreadKey)
+			}
+		})
+	}
+}
+
+// A pending key starts actions only for statements after it. Once added, an ON UPDATE CASCADE
+// key from a table with an unreviewed trigger to artifact_reviews makes its update's reach
+// unbounded. A pending new routine name then refuses, naming the update and that trigger, even
+// though the final migration writes only graph_nodes and graph_tuples.
+func TestCensusFollowsPendingForeignKeysOnlyAfterTheirDeclaration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := productionCatalog(t, ctx)
+	store.setUp(t, ctx, "create table census_pending_refs (review_id uuid)",
+		"create function census_pending_noop() returns trigger language plpgsql as $$ begin return new; end $$",
+		"create trigger census_pending_update after update on census_pending_refs for each row execute function census_pending_noop()")
+	const declare = "create function census_pending_name() returns integer language plpgsql as $$ begin return 1; end $$;"
+	const update = "update artifact_reviews set carries_version = 0 where id = '00000000-0000-0000-0000-000000000001';"
+	later := caseMigration("graph_tuples_pending_keys", calloutUpdate+";\n"+safeTupleInsert)
+	for _, key := range []string{
+		"alter table census_pending_refs add constraint census_pending_key foreign key (review_id) references artifact_reviews (id) on update cascade not valid;",
+		"alter table census_pending_refs add column added_review_id uuid references artifact_reviews (id) on update cascade;",
+	} {
+		t.Run(key, func(t *testing.T) {
+			earlier := earlierMigration("graph_tuples_pending_keys", declare+update+key)
+			admittedTuples(t, store.census(t, ctx, earlier, later), 1)
+			runsRolledBack(t, ctx, store.conn, earlier, later)
+			earlier.SQL = declare + key + update
+			why := "statement 3 of the earlier pending migration " + earlier.Name + ", which applies before " + later.Name +
+				", can write census_pending_refs, whose trigger census_pending_update is not on the census's reviewed list, and that code can call census_pending_name, which statement 1 of the earlier pending migration " +
+				earlier.Name + " creates, by its name when it runs"
+			refusedTuples(t, store.census(t, ctx, earlier, later), boundedWritesRule, unreviewedQuestionTriggers(), cannotProve(why))
+		})
+	}
+}
+
 // Two pending migrations of the type migrations' shape, each an update of one graph_nodes row by
 // its key that sets a literal and a safe insert into graph_tuples, are both admitted beside the
 // question triggers: 20261203111020, as the store's file holds it, and a later one that updates
@@ -1406,8 +1933,7 @@ func TestCensusAdmitsTwoPendingNodeUpdatesEachBesideASafeTupleInsert(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
-	later := caseMigration("graph_supertags_callout_waits_on_person",
-		`update graph_nodes set attributes = '{"block_type": true, "waits_on_person": false}'::jsonb where kind = 'supertag' and id = 'callout';`+"\n"+safeTupleInsert+";")
+	later := caseMigration("graph_supertags_callout_waits_on_person", calloutUpdate+";\n"+safeTupleInsert+";")
 	report := store.census(t, ctx, store.askWaitsOnPerson, later)
 	first := report.Pending[0]
 	if tuples, ok := tableNamed(first, "graph_tuples"); len(first.Refusals) != 0 || !ok || tuples.BoundedWrites != 1 {

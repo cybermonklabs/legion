@@ -1,0 +1,34 @@
+kind: Fixed
+body: |-
+  The pre-deploy census admits `20261203111020_graph_supertags_ask_waits_on_person` beside the
+  earlier pending migrations a production database still lacks, among them
+  `20261130181700_artifact_reviews_carries_version` and its back-fill
+  `20261130181734_artifact_reviews_carries_version_backfill`, which it refused because the first
+  creates functions. The proof beside `graph_tuples`' three question-map triggers now reads a
+  write set: `graph_tuples`, the relations the migration names, and every table their writes
+  reach through each enabled trigger whose events the write meets (a reviewed trigger's listed
+  tables; an `update of` a generated column counts for every update) and through each `on delete`
+  or `on update` foreign-key action, to the end of the chain. The walk reads the keys the catalog
+  holds and the keys earlier pending statements add, the latter only from their declaration on;
+  an unread key, a partition attachment, inheritance, `like` or `alter constraint` puts every
+  table in it, and so do a trigger off the reviewed list, a rule, and a default, check or policy
+  that calls a routine outside `pg_catalog`. No earlier pending migration may name a table of the
+  write set but in a bounded write of it, create a view, or create or replace a routine of a name
+  the catalog holds; code it attaches to another table is admitted. A routine of a new name is
+  refused where an enabled event trigger of any event, a reviewed trigger that calls that name,
+  or a later earlier-pending statement that calls a routine outside `pg_catalog` or of the
+  `query_to_xml` family, reads a view or a row-security table, or writes into such code can call
+  it by name. A later earlier-pending statement may run a pending routine only where it matches
+  one of two reviewed shapes, the `language sql` functions of `20261130181700`, held whole and
+  compared through Postgres's deparser, over a catalog whose `artifact_reviews` columns,
+  built-ins and operators the shapes rest on are `pg_catalog`'s own. Before a statement runs a
+  shape, an earlier statement on that table may only add a column with no default or a literal
+  default, set a literal default, add a check of reviewed columns and literals by built-in
+  comparisons, or create a trigger the new-code rule judges; a type change, row-level security, a
+  rename, a drop, a create or a foreign key refuses the shape. Every refusal names the earlier
+  migration and its statement. The report line of a table admitted for bounded writes now says
+  which pending routines the census matched to its reviewed shapes and which pending triggers the
+  earlier writes do not run.
+time: 2026-12-08T18:25:08Z
+custom:
+    Issue: LINUX-3113

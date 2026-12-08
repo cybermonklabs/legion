@@ -38,10 +38,12 @@ import (
 // of the migration is a bounded insert into graph_tuples none of whose rows they run for, a
 // bounded write of another ordinary table (an update of it by its primary key sets no column of
 // the key and none a foreign key references, so it starts no ON UPDATE action) or a timeout
-// setting, and no earlier pending migration names graph_tuples but in such an insert, names a
-// relation that a statement of the migration names but in a bounded write of it, or makes code
-// (questionTriggersUnfired). An earlier pending migration that can create or alter an event
-// trigger unseen voids it too, since such a statement can also change the table the census read.
+// setting, and no earlier pending migration names graph_tuples but in such an insert, or names a
+// table the migration's writes can write (the relations it names, and the tables their triggers and
+// those tables' foreign-key actions write) but in a bounded write of it, and none makes a view or
+// makes or replaces a routine of a name the catalog holds (questionTriggersUnfired). An earlier
+// pending migration that can create or alter an event trigger unseen voids it too, since such a
+// statement can also change the table the census read.
 // Sizes and lock holders are still reported, holders still refuse, and no table above the limit is
 // counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
@@ -153,6 +155,9 @@ type TableCensus struct {
 	// (questionTupleTriggers). The report names them.
 	BoundedWrites int
 	Triggers      []string
+	// Read is what the proof beside graph_tuples' question triggers read whole of the earlier
+	// pending migrations' code, in words that follow a semicolon; empty where it read none.
+	Read string
 }
 
 // MigrationCensus is the census of one pending migration.
@@ -901,6 +906,7 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 	}
 	if verdict.statements > 0 {
 		table.BoundedWrites, table.Triggers = verdict.statements, verdict.triggers
+		table.Read = verdict.read
 		return nil
 	}
 	size, limit := sizesAbove(table.Bytes, options.TableLimit)
@@ -1504,8 +1510,12 @@ func (r *Report) Write(w io.Writer) {
 				if len(table.Triggers) > 0 {
 					triggers = strings.Join(table.Triggers, ", ")
 				}
-				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; reviewed enabled triggers: %s; locks held by other sessions: %s\n",
-					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, holders)
+				read := ""
+				if table.Read != "" {
+					read = "; " + table.Read
+				}
+				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; reviewed enabled triggers: %s%s; locks held by other sessions: %s\n",
+					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, read, holders)
 			case table.Bytes > r.TableLimit:
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)
 				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, so its rows were not counted; locks held by other sessions: %s\n",

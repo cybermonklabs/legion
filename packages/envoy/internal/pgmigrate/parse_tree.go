@@ -42,9 +42,10 @@ func (e parserTrappedError) Error() string {
 // that trapped, and calls Parse no more (trappedLine). Otherwise it first checks the whole text with
 // utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8, wherever the bad
 // byte is, a comment included: without the check, Parse refuses a bad byte in a literal, a quoted
-// name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, the
-// one call of go-pgquery outside the tests, and turns a panic into errParserPanicked. The first
-// panic in the process keeps the text's firstLine, which the check has made valid UTF-8.
+// name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, one
+// of the two calls of go-pgquery outside the tests, beside deparseTree's Deparse, and turns a panic
+// into errParserPanicked. The first panic in the process keeps the text's firstLine, which the
+// check has made valid UTF-8.
 func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
 	if first := trappedLine.Load(); first != nil {
 		return nil, parserTrappedError{first: *first}
