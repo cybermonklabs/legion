@@ -9,7 +9,7 @@ import (
 
 // Cuts use the original stored bytes while their line scans agree with RenderingOutline about
 // lone CRs. A heading's title stops at the CR, separators end its text, and the closing line of a
-// typed block around its heading is not part of that text. CR LF retains its existing cut bytes.
+// typed block around its heading is not part of that text.
 func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -37,7 +37,6 @@ func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
 			second: "## Second\n\nLast.",
 		},
 		{
-			// The existing cut trims the final LF and stops at the CR preceding it.
 			name:     "CR LF control",
 			markdown: "# Decisions\r\n\r\n## First\r\n\r\nBody.\r\n\r\n## Second\r\n\r\nLast.\r\n",
 			first:    "## First\r\n\r\nBody.\r\n\r",

@@ -7,4 +7,4 @@ body: |-
   feeds, and item block cuts keep the original stored bytes.
 time: 2026-12-08T06:56:36Z
 custom:
-    Issue: lone-carriage-return-line-endings
+    Issue: pr7994

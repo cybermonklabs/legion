@@ -146,8 +146,7 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 		end := closing
 		for end > open.start && closing-end < separator {
 			char := markdown[end-1]
-			// A lone CR ends a line in the outline's read. Keep the existing CR LF handling:
-			// backing over its LF still stops at its CR.
+			// A lone CR ends a line in the outline's read.
 			if char != '\n' && (char != '\r' || end < len(markdown) && markdown[end] == '\n') {
 				break
 			}
