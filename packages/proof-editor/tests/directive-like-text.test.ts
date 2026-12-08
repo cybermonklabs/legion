@@ -176,8 +176,10 @@ test("the strict reader reports the refused line from its source offset", async 
     ["a\n\n- [ ]\n  :0{x}\n", 4],
     ["> - [ ]\n>   :0{x}\n", 2],
     ["a\n:0{x}\n", 2],
+    ["a\r:0{x}\r", 2],
     ["> - [ ]  \n>   :0{x}\n", 2],
     ["> - [ ]\r\n>   :0{x}\r\n", 2],
+    ["before\r\n\r\n> - [ ] \r\n>   :0{x}\r\n", 4],
     ["> - [ ]\r>   :0{x}\r", 2],
     ["- [ ]\r  :0{x}\r", 2],
   ] as const) {

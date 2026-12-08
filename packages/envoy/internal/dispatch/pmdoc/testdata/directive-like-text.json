@@ -729,6 +729,18 @@
     {
       "markdown": "1. [ ]  \r       :a{x}\r",
       "refused": true
+    },
+    {
+      "markdown": "a\r\u00a0:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "a\r:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "a\r10:30\r",
+      "refused": false
     }
   ]
 }

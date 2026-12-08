@@ -22,6 +22,7 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import { lineFeedText } from "./line-feeds.js";
 import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -564,14 +565,14 @@ export function unsupportedDirectiveReason(line: string, directives: number): st
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
   const ancestors: MarkdownNode[] = [];
+  const source = lineFeedText(markdown);
+  const { text } = source;
   const refuse = (offset: number, reason: string): never => {
     // Count only on refusal, once per document, since the task extension can move an offset
     // across a line ending without updating its line number.
     let line = 1;
     for (let index = 0; index < offset; index++) {
-      if (markdown[index] === "\n" || (markdown[index] === "\r" && markdown[index + 1] !== "\n")) {
-        line++;
-      }
+      if (text[index] === "\n") line++;
     }
     throw new Error(`line ${line}: ${reason}`);
   };
@@ -581,11 +582,11 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
         const taskLine = opensWithCheckbox
-          ? taskContinuationLine(markdown, start.offset, ancestors)
+          ? taskContinuationLine(source, start.offset, ancestors)
           : undefined;
-        let lineOffset = start.offset;
-        for (const [index, line] of markdown
-          .slice(start.offset, end.offset)
+        let lineOffset = source.at(start.offset);
+        for (const [index, line] of text
+          .slice(lineOffset, source.at(end.offset))
           .split("\n")
           .entries()) {
           const offset = lineOffset;
