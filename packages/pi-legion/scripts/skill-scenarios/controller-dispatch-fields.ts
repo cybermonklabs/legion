@@ -103,6 +103,16 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/status-writes"],
+      ["POST", "/api/v2/issues/{key}/status-writes"],
+    ]),
+    fields: exclusions([
+      "write_id",
+      "the marked status write's machine UUID, not person-written prose",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
