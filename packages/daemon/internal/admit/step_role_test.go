@@ -157,8 +157,13 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 						runAtCheckerStep(t, pool, key, 1)
 					}
 				}, roles...)
+				// effects omits task-less phase starts, which this case must count too.
+				startsByRole := make(map[claim.Role][]record.SuperviseRequest, len(roles))
+				for _, start := range memberStartRequests(t, pool, member) {
+					startsByRole[start.Role] = append(startsByRole[start.Role], start)
+				}
 				for _, role := range roles {
-					starts := roleStarts(t, pool, member, role)
+					starts := startsByRole[role]
 					work := c.at == phase.Step && c.planned && role == checker ||
 						c.at == phase.Testing && role == claim.RoleTester
 					if len(starts) != 1 || starts[0].Phase != c.at || (starts[0].Task != "") != work {

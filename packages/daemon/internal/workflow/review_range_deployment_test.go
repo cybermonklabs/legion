@@ -33,7 +33,7 @@ const (
 // refusal. An implementer's completion names the handoff record id.
 func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key string, generation uint64, role claim.Role, verdict, commit string, entry int64) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: generation, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: "reported",
+	fact := intake.HandoffComplete{Generation: generation, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: "reported",
 		Commit: commit, Verdict: verdict, Entry: entry}
 	if role == claim.RoleImplementer {
 		fact.HandoffRecord, fact.HandoffVersion = id, 1
@@ -129,7 +129,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedStepsAt(t, pool, "LEGION-208", 1, 2, map[string]string{"critic": "review"}, "implementer", "critic")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 43,
 		Branch: "legion/LEGION-208", HeadSHA: stepCommitX})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: "critic-claim", Entry: resetEntry,
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: wakeTokenOf(t, "LEGION-208", "critic"), Entry: resetEntry,
 		EntryTask: "Continue child. Issue: LEGION-208. Phase: step.", ReviewedHead: stepCommitW})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return deploymentEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, time.Now().UTC())
@@ -179,7 +179,7 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 
 			if tc.refused {
 				result := applyFacts(t, pool, engine)("critic-fail", intake.HandoffComplete{Generation: child.Generation, Issue: child.Key, Role: "critic",
-					Claim: "critic-claim", Summary: "reported", Commit: stepCommitX, Verdict: "fail", Entry: tc.entry})
+					Claim: wakeTokenOf(t, child.Key, "critic"), Summary: "reported", Commit: stepCommitX, Verdict: "fail", Entry: tc.entry})
 				got := issueOf(t, pool, engine, child.Key)
 				if refusalCode(result) != "HANDOFF_STALE_ENTRY" || got.Phase != phase.Step || got.WorkerAt(phase.Step) != "critic" {
 					t.Fatalf("the critic's fail of entry %d with entry %d standing: refusal %+v, %s stands in %s at the %q step; want HANDOFF_STALE_ENTRY and the critic's step",

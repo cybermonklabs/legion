@@ -223,7 +223,8 @@ func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T)
 
 	r.enqueue(issue)
 	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{
-		{Role: "checker", Session: "ses-c"}, {Role: "tester", Session: "ses-t"},
+		{Role: "checker", Session: "ses-c", Claim: heldClaim(t, issue, "checker"), WorksStep: true},
+		{Role: "tester", Session: "ses-t", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true},
 	}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("published %+v, want %+v", got, want)
