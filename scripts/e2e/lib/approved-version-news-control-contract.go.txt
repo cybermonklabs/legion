@@ -8,6 +8,6 @@
 // the constant.
 package daemon
 
-import "github.com/sjawhar/legion/daemon/internal/api"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/api"
 
 func versionNewsPluginContract() int { return api.DaemonAPIVersion }

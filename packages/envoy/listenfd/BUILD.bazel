@@ -7,7 +7,7 @@ go_library(
         "inspect_unix.go",
         "listenfd.go",
     ],
-    importpath = "github.com/sjawhar/envoy/listenfd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/listenfd",
     visibility = ["//visibility:public"],
     deps = select({
         "@rules_go//go/platform:android": [

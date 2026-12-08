@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 )
 
 // A path checks the fence before it publishes a forward, which bounds when the publish starts and

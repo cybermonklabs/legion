@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // rules is one direction of a grant as nats-server's permissions block spells it.

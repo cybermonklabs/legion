@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompdirs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
 )
 
 // Variables are two of the variables that place a pod's sessions, both reserved to the runtime,
