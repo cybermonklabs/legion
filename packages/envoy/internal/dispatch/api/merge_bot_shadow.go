@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // mergeBotShadowReads is what GET /api/v2/merge-bot/shadow reads of the merge bot's records: the
@@ -73,7 +75,7 @@ type mergeBotRunV2 struct {
 // mergeBotShadowRunV2 compares a GitHub run with the bot group in effect at its start, including
 // a group carried from an earlier day. Membership is cumulative, null if no queue read holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
-// BotVerdict is not_tested unless the proposal has exactly the run's ordered members and heads.
+// BotVerdict is not_tested unless the proposal has the run's base and ordered members and heads.
 // The actual run's conclusion and cause always describe its own group.
 type mergeBotShadowRunV2 struct {
 	mergeBotRunV2
@@ -166,7 +168,7 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
+	report, err := mergeBotShadow(r.Context(), pool, s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
@@ -198,7 +200,7 @@ func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 // run's merge group was read only then. bot_runs are the CI runs the bot started: push runs of
 // the workflow on a staging branch created on day. failures names each reason the day fails as a
 // print-only day.
-func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
+func mergeBotShadow(ctx context.Context, pool *store.Pool, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
 	groups, err := reads.DayGroups(ctx, repo, day)
 	if err != nil {
@@ -237,6 +239,10 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if pushRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "push", day, through); err != nil {
 			return mergeBotShadowV2{}, gitHubRunsUnread("push", repo, err)
 		}
+	}
+	bases, err := mergeBotShadowBases(ctx, pool, repo, groupRuns)
+	if err != nil {
+		return mergeBotShadowV2{}, fmt.Errorf("read the merge groups' tested bases: %w", err)
 	}
 
 	members := mergeGroupMembers(queueReads)
@@ -309,10 +315,23 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if fetched.Conclusion != nil && *fetched.Conclusion == "success" {
 			verdict = "lands"
 		}
-		if hasGroup && shadowGroupWasTested(run.Members, group.Members) {
+		if hasGroup && shadowGroupWasTested(run.Members, group.Members, bases[fetched.HeadSHA], group.BaseSHA) {
 			run.BotVerdict = verdict
 		}
 		run.Differences = shadowDifferences(run, group, hasGroup)
+		if hasGroup {
+			base := bases[fetched.HeadSHA]
+			switch {
+			case base == "":
+				run.Differences = append(run.Differences, mergeBotShadowDifferenceV2{
+					Kind: "unknown", GitHub: "base unknown", Bot: "base " + group.BaseSHA, Reason: "fact_not_read",
+				})
+			case base != group.BaseSHA:
+				run.Differences = append(run.Differences, mergeBotShadowDifferenceV2{
+					Kind: "head", GitHub: "base " + base, Bot: "base " + group.BaseSHA, Reason: "head_changed",
+				})
+			}
+		}
 		report.Runs = append(report.Runs, run)
 	}
 	slices.SortFunc(pushRuns, oldestRunFirst)
@@ -323,6 +342,31 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 	}
 	report.Failures = shadowFailures(repo, day, through, now, len(groups), len(report.Runs), known, report.BotRuns)
 	return report, nil
+}
+
+// mergeBotShadowBases reads GitHub's recorded group bases, including destroyed historical
+// groups. The queue reader's current-branch fallback has an empty head_ref and proves no base.
+func mergeBotShadowBases(ctx context.Context, pool *store.Pool, repo string, runs []delivery.FetchedRun) (map[string]string, error) {
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	heads := make([]string, len(runs))
+	for i, run := range runs {
+		heads[i] = run.HeadSHA
+	}
+	rows, err := pool.Query(ctx, `
+		select head_sha, base_sha from merge_window_merge_groups
+		where repo = $1 and head_sha = any($2::text[]) and head_ref <> '' and base_sha <> ''`, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	bases := make(map[string]string, len(runs))
+	var head, base string
+	_, err = pgx.ForEachRow(rows, []any{&head, &base}, func() error {
+		bases[head] = base
+		return nil
+	})
+	return bases, err
 }
 
 // gitHubRunsUnread is the failed read of repo's merge-group or push runs of the workflow: GitHub's
@@ -452,10 +496,10 @@ func runCause(records map[mergeBotAttempt]mergebot.RunCause, run delivery.Fetche
 	return cause
 }
 
-// shadowGroupWasTested requires the same ordered heads. Equal sets in a different order need
-// not produce the same merge tree, and an unknown membership proves no proposal.
-func shadowGroupWasTested(actual []mergeBotShadowMemberV2, proposed []mergebot.Member) bool {
-	if actual == nil || len(actual) != len(proposed) {
+// shadowGroupWasTested requires the same known base and ordered heads. Equal sets in a different
+// order need not produce the same merge tree, and an unknown base or membership proves nothing.
+func shadowGroupWasTested(actual []mergeBotShadowMemberV2, proposed []mergebot.Member, actualBase, proposedBase string) bool {
+	if actualBase == "" || actualBase != proposedBase || actual == nil || len(actual) != len(proposed) {
 		return false
 	}
 	for i, member := range actual {
