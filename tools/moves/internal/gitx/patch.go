@@ -178,12 +178,9 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 		// Resolve only the probe index, never the conflict metadata. Later patches need
 		// the applied clean hunks as well as valid source, not Git's marker text.
 		var info bytes.Buffer
-		oid, err := r.Tree(ctx, tree)
-		if err != nil {
-			return MergeResult{}, err
-		}
+		null := strings.Repeat("0", len(result.Stages[0].OID))
 		for _, p := range result.Conflicted {
-			fmt.Fprintf(&info, "0 %s\t%s\x00", strings.Repeat("0", len(oid)), p)
+			fmt.Fprintf(&info, "0 %s\t%s\x00", null, p)
 		}
 		for i := 0; i < len(result.Stages); {
 			end := i + 1

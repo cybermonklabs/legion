@@ -112,6 +112,11 @@ func Parse(data []byte) (Manifest, error) {
 	default:
 		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract, ModuleMerge)
 	}
+	// fields holds the map's top-level keys, for the fields refused where they are present at all.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return Manifest{}, err
+	}
 	if m.Kind == ModuleMerge {
 		if len(m.Destinations) != 0 {
 			return Manifest{}, errors.New("a module_merge has no destinations: its module is at the repository root")
@@ -123,10 +128,6 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("module: %w", err)
 		}
 	} else {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(data, &fields); err != nil {
-			return Manifest{}, err
-		}
 		for _, field := range []string{"module", "replace", "ignore"} {
 			if _, present := fields[field]; present {
 				return Manifest{}, fmt.Errorf("%s is only accepted by module_merge", field)
@@ -177,7 +178,7 @@ func Parse(data []byte) (Manifest, error) {
 			}
 		}
 	}
-	if err := validatePatchFields(m, data); err != nil {
+	if err := validatePatchFields(m, fields); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil

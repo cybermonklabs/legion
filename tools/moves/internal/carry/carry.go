@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -107,13 +108,10 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	entries := splitSides{base: transform.SplitEntries{}, branch: transform.SplitEntries{}}
 	var patches *transform.PatchCarry
 	baseCtx, headCtx := transform.WithSplitEntries(ctx, entries.base), transform.WithSplitEntries(ctx, entries.branch)
-	for _, move := range moves {
-		if len(move.Patches) > 0 {
-			patches = &transform.PatchCarry{}
-			baseCtx = transform.WithPatchCarry(baseCtx, patches, false)
-			headCtx = transform.WithPatchCarry(headCtx, patches, true)
-			break
-		}
+	if slices.ContainsFunc(moves, func(m manifest.Loaded) bool { return len(m.Patches) > 0 }) {
+		patches = &transform.PatchCarry{}
+		baseCtx = transform.WithPatchCarry(baseCtx, patches, false)
+		headCtx = transform.WithPatchCarry(headCtx, patches, true)
 	}
 	baseSide, headSide := base, head
 	if len(moves) > 0 {

@@ -109,17 +109,15 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p, Reason: err.Error(),
 					Next: "recreate the patch with git diff --full-index against the kind-transformed patches_base"}
 			}
-			if len(renames) > 0 {
-				for k := range side.state.Conflicts {
-					c := &side.state.Conflicts[k]
-					if c.MapID != m.ID {
-						continue
-					}
-					for _, rename := range renames {
-						if c.Path == rename[0] {
-							c.Path = rename[1]
-							break
-						}
+			for k := range side.state.Conflicts {
+				c := &side.state.Conflicts[k]
+				if c.MapID != m.ID {
+					continue
+				}
+				for _, rename := range renames {
+					if c.Path == rename[0] {
+						c.Path = rename[1]
+						break
 					}
 				}
 			}
@@ -194,8 +192,7 @@ func patchPreimages(ctx context.Context, r *gitx.Repo, m manifest.Manifest, stat
 	}
 	// Full-index preimages may be kind-generated blobs that no commit holds. Generate
 	// them even for strict one-off Apply calls. Do not record this transform's split entries.
-	seedCtx := context.WithValue(ctx, splitEntriesKey{}, SplitEntries(nil))
-	seed, err := applyKind(seedCtx, r, m.PatchesBase+"^{tree}", m)
+	seed, err := applyKind(WithSplitEntries(ctx, nil), r, m.PatchesBase+"^{tree}", m)
 	if err != nil {
 		return nil, &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID,
 			Reason: fmt.Sprintf("patches_base %s cannot take the kind transform: %v", m.PatchesBase, err),

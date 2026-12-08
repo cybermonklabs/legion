@@ -14,12 +14,8 @@ import (
 var fullObjectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 var fullIndex = regexp.MustCompile(`^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]{6})?$`)
 
-func validatePatchFields(m Manifest, data []byte) error {
+func validatePatchFields(m Manifest, fields map[string]json.RawMessage) error {
 	if len(m.Patches) == 0 {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(data, &fields); err != nil {
-			return err
-		}
 		if _, declared := fields["patches"]; declared || fields["patches_base"] != nil {
 			return fmt.Errorf("a patch declaration requires nonempty patches and patches_base")
 		}

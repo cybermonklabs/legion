@@ -17,6 +17,7 @@ import (
 )
 
 const patchID = "20261211120000-patch"
+const patchRegistry = manifest.RegistryDir + "/" + patchID + "/"
 const laterPatchID = "20261211130000-later"
 const patchFile = "client.go"
 
@@ -31,19 +32,22 @@ type patchFixture struct {
 	m                                     manifest.Manifest
 }
 
-func patchBinary(t *testing.T) string {
+// buildCarry builds this package's legion-carry into a temporary directory, from the caller's
+// module cache alone, and returns its path.
+func buildCarry(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "legion-carry")
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
-	build.Dir = wd
 	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build legion-carry: %v\n%s", err, out)
 	}
+	return bin
+}
+
+func patchBinary(t *testing.T) string {
+	t.Helper()
+	bin := buildCarry(t)
 	// Drop the pod's repository pointers and credentials before any fixture command.
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
@@ -105,8 +109,7 @@ func newPatchFixture(t *testing.T, bin, intervening string) patchFixture {
 	m := manifest.Manifest{ID: patchID, Kind: manifest.FileRename,
 		Sources: []string{"old/lib"}, Destinations: []string{"new/lib"}, Writes: []string{"old", "new", patchFile, "clean.txt", "delete.txt"}}
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
-	registry := manifest.RegistryDir + "/" + patchID + "/"
-	testrepo.Commit(t, dir, map[string]string{registry + "manifest.json": mapJSON(t, m)}, nil, "kind-only map for diff creation")
+	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m)}, nil, "kind-only map for diff creation")
 	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
 	preimage := testrepo.Git(t, dir, "rev-parse", ":"+patchFile)
 	kindSource := testrepo.Read(t, dir, patchFile)
@@ -117,7 +120,7 @@ func newPatchFixture(t *testing.T, bin, intervening string) patchFixture {
 	diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", patchFile, "clean.txt") + "\n"
 	testrepo.Git(t, dir, "restore", "--source=HEAD", "--staged", "--worktree", ".")
 	m.Patches, m.PatchesBase = []string{"diffs/change.diff"}, patchesBase
-	testrepo.Commit(t, dir, map[string]string{registry + "manifest.json": mapJSON(t, m), registry + m.Patches[0]: diff}, nil, "full patch map")
+	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: diff}, nil, "full patch map")
 	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
 	first := testrepo.Commit(t, dir, nil, nil, "kind then patches")
 	return patchFixture{dir: dir, bin: bin, base: base, first: first, preimage: preimage, diff: diff, m: m}
@@ -206,7 +209,7 @@ func TestPatchCleanApply(t *testing.T) {
 	t.Run("immutable registry bytes", func(t *testing.T) {
 		f := newPatchFixture(t, bin, "")
 		f.branch(t, false)
-		testrepo.Commit(t, f.dir, map[string]string{manifest.RegistryDir + "/" + patchID + "/diffs/change.diff": "not a diff\n"}, nil, "branch replacement registry")
+		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "diffs/change.diff": "not a diff\n"}, nil, "branch replacement registry")
 		patchCLI(t, f.dir, bin, 2, "-C", f.dir, "move")
 		if got := testrepo.Read(t, f.dir, patchFile); !strings.Contains(got, "patch-line") {
 			t.Fatalf("branch registry bytes replaced the target's patch:\n%s", got)
@@ -222,8 +225,7 @@ func TestPatchCleanApply(t *testing.T) {
 		second := testrepo.Git(t, f.dir, "diff", "--full-index", "--", "clean.txt", "added.txt") + "\n"
 		m := f.m
 		m.Patches = append(m.Patches, "diffs/second.diff")
-		registry := manifest.RegistryDir + "/" + patchID + "/"
-		testrepo.Commit(t, f.dir, map[string]string{registry + "manifest.json": mapJSON(t, m), registry + "diffs/second.diff": second}, nil, "second ordered patch")
+		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/second.diff": second}, nil, "second ordered patch")
 		f.branch(t, false)
 		patchCLI(t, f.dir, bin, 0, "-C", f.dir, "move")
 		if got := testrepo.Read(t, f.dir, "clean.txt"); got != "clean second\n" {
@@ -252,7 +254,7 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 		{"stray index masks missing section index", headers[1] + "\n" + strings.Replace(f.diff, headers[1], "", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testrepo.Commit(t, f.dir, map[string]string{manifest.RegistryDir + "/" + patchID + "/diffs/change.diff": tc.diff}, nil, "invalid patch")
+			testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "diffs/change.diff": tc.diff}, nil, "invalid patch")
 			before := testrepo.Git(t, f.dir, "rev-parse", "HEAD^{tree}")
 			out := patchCLI(t, f.dir, bin, 1, "apply", "-C", f.dir, patchID)
 			if !strings.Contains(out, "bad-move-map") || !strings.Contains(out, "full") || !strings.Contains(out, "index") {
@@ -280,8 +282,7 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 			case "invalid declared base":
 				diff = strings.Replace(diff, "-const Choice = \"base-line\"", "-const Choice = \"not-the-declared-base\"", 1)
 			}
-			registry := manifest.RegistryDir + "/" + patchID + "/"
-			testrepo.Commit(t, f.dir, map[string]string{registry + "manifest.json": mapJSON(t, m), registry + "diffs/change.diff": diff}, nil, "invalid patch declaration")
+			testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/change.diff": diff}, nil, "invalid patch declaration")
 			out := patchCLI(t, f.dir, bin, 1, "apply", "-C", f.dir, patchID)
 			if !strings.Contains(out, "bad-move-map") {
 				t.Fatalf("invalid declaration was not refused:\n%s", out)
@@ -344,8 +345,7 @@ func TestPatchConflictGit(t *testing.T) {
 			m := f.m
 			m.Patches = append(m.Patches, "diffs/rename.diff")
 			m.Writes = append(m.Writes, destination)
-			registry := manifest.RegistryDir + "/" + patchID + "/"
-			testrepo.Commit(t, f.dir, map[string]string{registry + "manifest.json": mapJSON(t, m), registry + "diffs/rename.diff": second}, nil, "ordered patch renames conflicted input")
+			testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/rename.diff": second}, nil, "ordered patch renames conflicted input")
 			testrepo.Commit(t, f.dir, map[string]string{
 				destination:  strings.Replace(testrepo.Read(t, f.dir, destination), "main-slot: base", "main-slot: final-target", 1),
 				"target.txt": "independent target\n",
@@ -391,8 +391,7 @@ func TestPatchConflictGit(t *testing.T) {
 		second := testrepo.Git(t, f.dir, "diff", "--full-index", "--", patchFile) + "\n"
 		m := f.m
 		m.Patches = append(m.Patches, "diffs/reverse.diff")
-		registry := manifest.RegistryDir + "/" + patchID + "/"
-		testrepo.Commit(t, f.dir, map[string]string{registry + "manifest.json": mapJSON(t, m), registry + "diffs/reverse.diff": second}, nil, "second patch reverses conflicting line")
+		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/reverse.diff": second}, nil, "second patch reverses conflicting line")
 		f.branch(t, true)
 		f = f.fresh(t)
 		patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
@@ -459,8 +458,7 @@ func (f patchFixture) deletionPatch(t *testing.T) {
 	diff := testrepo.Git(t, f.dir, "diff", "--cached", "--full-index") + "\n"
 	m := f.m
 	m.Patches = append(m.Patches, "diffs/delete.diff")
-	registry := manifest.RegistryDir + "/" + patchID + "/"
-	testrepo.Commit(t, f.dir, map[string]string{registry + "manifest.json": mapJSON(t, m), registry + "diffs/delete.diff": diff}, nil, "patch deletes input")
+	testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/delete.diff": diff}, nil, "patch deletes input")
 }
 
 func TestPatchConflictJJ(t *testing.T) {

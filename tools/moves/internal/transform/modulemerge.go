@@ -146,11 +146,7 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		return "", err
 	}
 	// go mod edit requires a file; it writes every directive into this empty one.
-	empty, err := os.Create(filepath.Join(scratch, "go.mod"))
-	if err != nil {
-		return "", err
-	}
-	if err := empty.Close(); err != nil {
+	if err := os.WriteFile(filepath.Join(scratch, "go.mod"), nil, 0o666); err != nil {
 		return "", err
 	}
 	// Go parses the map's replacements on their own and prints them without writing. Each
@@ -186,10 +182,9 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	var moduleEdits []gitx.Edit
 	for _, name := range []string{"go.mod", "go.sum"} {
 		data, err := os.ReadFile(filepath.Join(scratch, name))
+		// go mod tidy writes no go.sum for a module with no dependencies, and the fold has
+		// already deleted the root's.
 		if errors.Is(err, os.ErrNotExist) && name == "go.sum" {
-			if _, present := byPath[name]; present {
-				moduleEdits = append(moduleEdits, gitx.Edit{Path: name, Delete: true})
-			}
 			continue
 		}
 		if err != nil {

@@ -21,6 +21,7 @@ import (
 )
 
 const moduleMergeID = "20261210120000-root-module"
+const moduleMergeManifest = manifest.RegistryDir + "/" + moduleMergeID + "/manifest.json"
 
 const mergeModuleA = `module "example.com/fold"
 
@@ -71,17 +72,7 @@ type moduleMergeFixture struct {
 func newModuleMergeFixture(t *testing.T) moduleMergeFixture {
 	t.Helper()
 	// Build before replacing the caller's populated module cache with the fixture's empty one.
-	bin := filepath.Join(t.TempDir(), "legion-carry")
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
-	build.Dir = wd
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build legion-carry: %v\n%s", err, out)
-	}
+	bin := buildCarry(t)
 	testrepo.Isolate(t)
 	proxy := moduleMergeProxy(t)
 	for name, value := range map[string]string{
@@ -168,7 +159,7 @@ func (f moduleMergeFixture) run(t *testing.T, args ...string) {
 
 func (f moduleMergeFixture) mapCommit(t *testing.T) {
 	t.Helper()
-	testrepo.Commit(t, f.dir, map[string]string{manifest.RegistryDir + "/" + moduleMergeID + "/manifest.json": mapJSON(t, f.m)}, nil, "module merge map")
+	testrepo.Commit(t, f.dir, map[string]string{moduleMergeManifest: mapJSON(t, f.m)}, nil, "module merge map")
 }
 
 func (f moduleMergeFixture) move(t *testing.T) {
@@ -235,7 +226,7 @@ func TestModuleMergeRaisedRequirement(t *testing.T) {
 				files["a/nested/go.mod"] = mergeModuleB + "replace " + tc.folded + " => example.com/outside v1.9.0\n"
 				m := f.m
 				m.Replace = []string{tc.replace}
-				files[manifest.RegistryDir+"/"+moduleMergeID+"/manifest.json"] = mapJSON(t, m)
+				files[moduleMergeManifest] = mapJSON(t, m)
 				c := f
 				c.dir = testrepo.Init(t, files)
 				c.run(t, "apply", "-C", c.dir, moduleMergeID)
@@ -381,7 +372,7 @@ go_library(
 		m.Sources = slices.Concat(f.m.Sources, []string{"scripts/nats-census"})
 		m.NonGoTargets = slices.Concat(f.m.NonGoTargets, []string{"scripts/nats-census/BUILD.bazel", "docs"})
 		m.Writes = slices.Concat(f.m.Writes, []string{"scripts/nats-census", "docs"})
-		files[manifest.RegistryDir+"/"+moduleMergeID+"/manifest.json"] = mapJSON(t, m)
+		files[moduleMergeManifest] = mapJSON(t, m)
 		c := f
 		c.dir = testrepo.Init(t, files)
 		c.run(t, "apply", "-C", c.dir, moduleMergeID)
@@ -426,7 +417,7 @@ go_library(
 				files := maps.Clone(f.files)
 				m := f.m
 				tc.change(&m, files)
-				files[manifest.RegistryDir+"/"+moduleMergeID+"/manifest.json"] = mapJSON(t, m)
+				files[moduleMergeManifest] = mapJSON(t, m)
 				dir := testrepo.Init(t, files)
 				before := testrepo.Git(t, dir, "rev-parse", "HEAD")
 				out, err := testrepo.Try(dir, f.bin, "apply", "-C", dir, moduleMergeID)
