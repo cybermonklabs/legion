@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "deepjobs",
+    srcs = [
+        "api.go",
+        "google.go",
+        "reconcile.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/deepjobs",
+    visibility = ["//tools/models:__subpackages__"],
+    deps = [
+        "//tools/models/internal/buildjob",
+        "//tools/models/internal/manifest",
+    ],
+)
+
+go_test(
+    name = "deepjobs_test",
+    srcs = [
+        "google_test.go",
+        "reconcile_test.go",
+    ],
+    embed = [":deepjobs"],
+    deps = [
+        "//tools/models/internal/buildjob",
+        "//tools/models/internal/manifest",
+    ],
+)

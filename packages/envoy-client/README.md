@@ -8,6 +8,21 @@ This package has no release of its own, so nothing renders its changelog entries
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
 
+## Session answers
+
+`@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and
+capped rendering used by automatic-context hosts.
+`renderSessionAnswers(items, options)` returns `{ text, shown }`: the list text, or undefined
+when nothing renders, and the kind/id identities of the items actually printed.
+`sessionAnswersWithinWindow` filters source items, `sessionAnswersWindow` supplies their comparison
+words and window start, and `decodeSessionAnswerWord` reads a serialized word's identity and time.
+
+`readSessionAnswers({ includeSnapshot: true, … })` also returns a `SessionAnswersSnapshot` with
+the source items, render options and actual shown identities.
+An explicit omission at a cut has an empty snapshot that keeps that cut and shows no identities.
+Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
+the shared answer cache.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
@@ -369,23 +384,25 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
 (`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
-step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
-command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
-first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
-the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
-558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
+target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
+`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
+session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
+the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
+natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
 `LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory before
-its pool starts and sets the variable on each step whose suite starts this stack, so none of those
-suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
-started that way, so run them as the job does: link the two first and add
-`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
-longer under load than the guard leaves it.
+regular file there. The `envoy-session-stall` job links the two once into such a directory in a
+step before its Bazel step, which passes the variable to each target it runs
+(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
+real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
+job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+that builds the two itself can take longer under load than the guard leaves it.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -1986,10 +2003,19 @@ flag of the command moves, is told to move that parent first
 (`dispatch issue-update --issue <PARENT> --status in_progress --include-parent`), then to run the
 reparent again, with `--issue` and `--status` only where the call had them.
 A status change prints the flags of `dispatch issue-update --status` that move the issues.
-Those flags go with `--status` alone, and with `--reason` for done, so a call that also changed
-another field is told to send that change in a call of its own.
+Those flags go with `--status` alone, with `--reason` for done and with `--expected-sequence` for
+another status, so a call that also changed another field is told to send that change in a call
+of its own.
 A reparent refused for a child, against the status it also wrote, is told to run the status change
 first, in a call of its own, and the reparent after it, without `--status`.
+Either way, a call that carried `--expected-sequence` is told that the first of its two calls
+keeps that sequence, and that before the second it reads the issue again, decides the second
+call's changes again from that read (a `--blocked-by` list from that read's `blocked_by`, for
+example), and sends that read's `last_seq` in `--expected-sequence`.
+A fenced reparent after a status change is decided again the same way, so it is not told to keep
+the call's other flags.
+The sequence read again alone would let the second call write what the call decided on the old
+read, a whole `--blocked-by` list among it, over a link another session added between the calls.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
@@ -2338,8 +2364,9 @@ day whose answer carries no `due_date` says the day was not saved and exits 1
 stores, no due date, and says nothing of it.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
-the PATCH. The three flags go with `--status` alone, and with `--reason` beside `done`, which is
-posted first as for every close. The schema refuses them beside any other field,
+the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
+posted first as for every close, and with `--expected-sequence` beside any other status, which
+the status change route reads as the PATCH does. The schema refuses them beside any other field,
 `--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
 before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
 issues under an issue together with it, and the command presents a token: that person does it on

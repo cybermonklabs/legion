@@ -566,12 +566,12 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t *testing.T) {
 	t.Parallel()
 	section := decisionSection{
-		heading: &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "h-census", "level": 2},
+		heading: &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("h-census"), Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}},
 			Children: []*pmdoc.Node{{Type: "text", Text: "The census counts in one pass"}}},
 		level: 2, title: "The census counts in one pass",
 		body: []*pmdoc.Node{
-			{Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "p-once"}, Children: []*pmdoc.Node{{Type: "text", Text: "The census reads every row once."}}},
-			{Type: readingType, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "r-empty"}},
+			{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("p-once")}, Children: []*pmdoc.Node{{Type: "text", Text: "The census reads every row once."}}},
+			{Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("r-empty")}},
 		},
 	}
 	restore := func(indexed map[string]refs.BlockChange) (*convertedSection, error) {

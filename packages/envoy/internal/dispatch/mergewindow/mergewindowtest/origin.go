@@ -11,6 +11,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Origin is the script's commit graph, served with partial-clone support, and the environment
@@ -48,17 +50,19 @@ func NewOrigin(t testing.TB) *Origin {
 // sourceDirectory is this package's own directory, found from this file's own path rather than
 // from the process's working directory, so the test of every package that builds the fixture runs
 // the one testdata/origin.sh. A test binary built without -trimpath names the file by its absolute
-// path. One built with -trimpath, as the models runner builds each Go check (tests/models/README.md,
-// "Run checks"), names it by its module's path, which is the test binary's main module, then its
-// path in that module. That path is found under the module's root: the nearest directory at or
-// above the test's working directory that holds go.mod, since go test runs a test binary in its
-// package's source directory (go help testflag).
+// path. Under Bazel it names the file from the workspace root, and testcheckout.Runfile gives its
+// path in the test's runfiles tree. One built with -trimpath, as the models runner builds each Go
+// check (tests/models/README.md, "Run checks"), names it by its module's path, which is the test
+// binary's main module, then its path in that module. That path is found under the module's root:
+// the nearest directory at or above the test's working directory that holds go.mod, since go test
+// runs a test binary in its package's source directory (go help testflag).
 func sourceDirectory(t testing.TB) string {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("this test binary carries no path for origin.go")
 	}
+	source = testcheckout.Runfile(source)
 	if filepath.IsAbs(source) {
 		return filepath.Dir(source)
 	}

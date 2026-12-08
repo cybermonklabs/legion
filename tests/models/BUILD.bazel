@@ -1,0 +1,46 @@
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixture/fixture.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
+
+# The merge-window model's files the tests of //packages/envoy/internal/dispatch/mergewindow read,
+# named in the data of mergewindow_test (and so of mergewindow_model_test): merge_window.qnt, which
+# each Quint file of that package's testdata imports, directly or through sequence_actions.qnt;
+# merge_window_checks.qnt, whose module merge_window_full the sample tests have Quint run
+# (modelFullSampled); and the model's saved race, which the replays and TestModelSavedRaceSchema
+# read (modelRacePath).
+# keep
+filegroup(
+    name = "reads_mergewindow",
+    srcs = [
+        "merge-window/merge_window.qnt",
+        "merge-window/merge_window_checks.qnt",
+        "merge-window/traces/accepted-race.itf.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/mergewindow:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,9 +1,5 @@
 package mergewindow_test
 
-//ci:reads tests/models/merge-window/merge_window.qnt TestReplayRankFailuresStaySeparate and TestModelDecoderBoundaries use the model's actual verdicts and rank controls
-//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_actions.qnt The rank replay regression uses the real window actions and their posted-facts rank control
-//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_scenarios.qnt The rank replay regression runs crossProjectRankGap without changing its expectations
-
 import (
 	"errors"
 	"maps"

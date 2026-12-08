@@ -1,10 +1,5 @@
 package mergewindow_test
 
-//ci:reads tests/models/merge-window/merge_window.qnt TestVerdictAgreesWithTheModel, TestSampleTakesEveryEvent and TestConflictOnlySampleTakesEveryNonOrderEvent have Quint run the merge-window model, which each module of testdata/model_scenarios.qnt and merge_window_checks.qnt imports
-//ci:reads tests/models/merge-window/merge_window_checks.qnt TestSampleTakesEveryEvent and TestConflictOnlySampleTakesEveryNonOrderEvent have Quint sample its module merge_window_full (modelFullSampled)
-//ci:reads tests/models/merge-window/traces/accepted-race.itf.json TestVerdictAgreesWithTheModel reads the model's saved race (modelRacePath, ../../../../.. from this package)
-//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/model_scenarios.qnt TestVerdictAgreesWithTheModel has Quint run each of its scripted modules (modelScenarios), and it and TestConflictOnlySampleTakesEveryNonOrderEvent sample its module conflictOnlyWindow (modelSampled)
-
 import (
 	"cmp"
 	"errors"

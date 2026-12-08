@@ -1,11 +1,5 @@
 package mergewindow_test
 
-//ci:reads tests/models/merge-window/merge_window.qnt TestWindowSequenceAgreesWithTheModel and TestCapturedTraceIsAcceptedByTheModel have Quint run the merge-window model, which testdata/sequence_actions.qnt imports
-//ci:reads tests/models/merge-window/traces/accepted-race.itf.json TestWindowSequenceAgreesWithTheModel drives the window through the model's saved race (modelRacePath, ../../../../.. from this package)
-//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_actions.qnt TestWindowSequenceAgreesWithTheModel and TestCapturedTraceIsAcceptedByTheModel have Quint run the modules that import it
-//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/sequence_scenarios.qnt TestWindowSequenceAgreesWithTheModel has Quint run each of its modules (sequenceScenarios, sequenceSampled)
-//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/captured_trace.qnt TestCapturedTraceIsAcceptedByTheModel has Quint run it and compares the window's run with it (capturedTracePath)
-
 import (
 	"encoding/json"
 	"errors"

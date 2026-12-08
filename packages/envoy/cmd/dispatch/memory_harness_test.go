@@ -601,7 +601,7 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 // each line's own time instead (blockIndexPassIn).
 //
 // The handler is the slog.NewTextHandler main installs with slog.SetDefault in
-// cmd/dispatch/main.go, which writes the message mid-line as msg="dispatch: block index", so the
+// cmd/dispatch/startup_preflight.go, which writes the message mid-line as msg="dispatch: block index", so the
 // substring is the match and not a line's prefix.
 func requireNoBlockIndexPass(t *testing.T, window string, opened time.Time) {
 	t.Helper()
