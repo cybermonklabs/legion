@@ -1610,6 +1610,30 @@ describe.skipIf(withoutTools)("the browser gate's refusals with no input", () =>
 describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
   "the browser gate against stand-ins",
   () => {
+    /** The probe grant the workflow got as its input `grants_probe_id`, undefined where none. */
+    const probeOf = (run: StandInRun): unknown =>
+      JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id;
+    /** What the stand-in holder records of its self reads (state/self-reads): the read before the
+     *  workflow alone, and the reads before and after it. */
+    const holderReadBefore = "before\tkey-dir:existing-service-pod\n";
+    const holderReadsAround = `${holderReadBefore}after\tkey-dir:existing-service-pod\n`;
+    /** The environment `outside-agent-grants.sh` runs alone in: the prepared run's PATH unless
+     *  `path` replaces it, its HOME and TMPDIR, no transpiler cache, and the holder command unless
+     *  `command` replaces it. It names no Dispatch origin and no full member's token. */
+    const preflightEnvironment = (
+      prepared: PreparedStandIn,
+      {
+        path = prepared.env.PATH ?? "",
+        command = prepared.env.OUTSIDE_GRANTS_SELF_COMMAND ?? "",
+      }: { readonly path?: string; readonly command?: string } = {}
+    ): Record<string, string> => ({
+      PATH: path,
+      HOME: prepared.env.HOME ?? "",
+      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      OUTSIDE_GRANTS_SELF_COMMAND: command,
+    });
+
     test(
       "every row passes on the owner commands, the workflow's checks and its window step, with no edge listener pin, no agents' input and no owner's browser session; the same stand-ins under OUTSIDE_GATE=all read the edge listener's pin",
       async () => {
@@ -1656,9 +1680,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           `the same service holder ${serviceEnrollment} held safe grant ${serviceGrant} before and after the run`
         );
         expect(run.seen).not.toContain("GET /api/v1/credential-grants");
-        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
-          "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
-        );
+        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
         expect(readFileSync(join(run.state, "workflow-args"), "utf8")).not.toContain(linkToken);
         expect(`${run.stdout}${run.stderr}`).not.toContain(linkToken);
         // The window was read from the step's status; the owner's remove took the person off.
@@ -1807,14 +1829,11 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           verdicts: { grants: verdict, gate: verdict },
         });
         expect(run.code).toBe(verdict === "FAIL" ? 1 : 2);
-        const inputs = JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8"));
-        expect(inputs.grants_probe_id).toBe(self === "absent" ? undefined : serviceGrant);
+        expect(probeOf(run)).toBe(self === "absent" ? undefined : serviceGrant);
         if (self === "absent") {
           expect(existsSync(join(run.state, "self-reads"))).toBe(false);
         } else {
-          expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
-            "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
-          );
+          expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
         }
         if (rows === "none") {
           expect(rowsOf(run.stdout).get("grants")?.got).toContain(
@@ -1836,9 +1855,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(run.stdout).get("grants")?.got).toContain(
           "OUTSIDE_GRANTS_SELF_COMMAND is unset"
         );
-        expect(
-          JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id
-        ).toBeUndefined();
+        expect(probeOf(run)).toBeUndefined();
         expect(run.seen).not.toContain("GET /api/v1/credential-grants");
       },
       // The one run, a bounded child under the short bound.
@@ -1871,30 +1888,37 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       ["missing grants", holderSelf({ grants: undefined }), 0],
     ] as const;
 
-    test.each(
-      unsafeHolderReads.flatMap(([fault, stdout, exit]) =>
-        (["before", "after"] as const).map((phase) => ({ fault, phase, stdout, exit }))
-      )
-    )(
-      "grants reject $fault $phase the workflow",
-      async ({ phase, stdout, exit }) => {
-        const [run] = await runStandIns(browserRun({ self: { [phase]: { stdout, exit } } }));
-        if (run === undefined) throw new Error("one run, want one");
-        expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
-          verdicts: { grants: "UNKNOWN", gate: "UNKNOWN" },
-        });
-        expect(run.code).toBe(2);
-        const inputs = JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8"));
-        expect(inputs.grants_probe_id).toBe(phase === "before" ? undefined : serviceGrant);
-        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
-          "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
+    test.each(unsafeHolderReads.map(([fault, stdout, exit]) => ({ fault, stdout, exit })))(
+      "grants reject $fault before and after the workflow",
+      async ({ fault, stdout, exit }) => {
+        const [before, after] = await runStandIns(
+          browserRun({ self: { before: { stdout, exit } } }),
+          browserRun({ self: { after: { stdout, exit } } })
         );
-        expect(run.seen).not.toContain("GET /api/v1/credential-grants");
-        expect(`${run.stdout}${run.stderr}`).not.toContain("trailing");
-        expect(`${run.stdout}${run.stderr}`).not.toContain("holder adapter private diagnostic");
+        if (before === undefined || after === undefined) throw new Error("two runs, want two");
+        for (const [phase, run] of [
+          ["before", before],
+          ["after", after],
+        ] as const) {
+          const where = `${fault} ${phase} the workflow`;
+          expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }, where).toMatchObject({
+            verdicts: { grants: "UNKNOWN", gate: "UNKNOWN" },
+          });
+          expect(run.code, where).toBe(2);
+          expect(probeOf(run), where).toBe(phase === "before" ? undefined : serviceGrant);
+          // A first read that fails retains no holder, so no second read is made after it.
+          expect(readFileSync(join(run.state, "self-reads"), "utf8"), where).toBe(
+            phase === "before" ? holderReadBefore : holderReadsAround
+          );
+          expect(run.seen, where).not.toContain("GET /api/v1/credential-grants");
+          expect(`${run.stdout}${run.stderr}`, where).not.toContain("trailing");
+          expect(`${run.stdout}${run.stderr}`, where).not.toContain(
+            "holder adapter private diagnostic"
+          );
+        }
       },
-      // The one run, a bounded child under the short bound.
-      rowLimit("short")
+      // The two runs at once, each a bounded child under the short bound.
+      rowLimit({ atOnce: ["short", "short"] })
     );
 
     test.each([
@@ -1937,12 +1961,8 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           verdicts: { grants: verdict, gate: verdict },
         });
         expect(run.code).toBe(verdict === "PASS" ? 0 : 2);
-        expect(
-          JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")).grants_probe_id
-        ).toBe(serviceGrant);
-        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(
-          "before\tkey-dir:existing-service-pod\nafter\tkey-dir:existing-service-pod\n"
-        );
+        expect(probeOf(run)).toBe(serviceGrant);
+        expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
       },
       // The one run, a bounded child under the short bound.
       rowLimit("short")
@@ -2028,6 +2048,20 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       { evidence: "failed command", stdout: holderSelf(), exit: 1, code: 2 },
       { evidence: "no command", stdout: holderSelf(), absent: true, code: 2 },
       { evidence: "no parser", stdout: holderSelf(), noParser: true, code: 2 },
+      {
+        evidence: "a Bun first on PATH that exits 1",
+        stdout: holderSelf(),
+        parserExit: 1,
+        code: 2,
+        said: "the holder self parser exited 1 before the run (output is not quoted)",
+      },
+      {
+        evidence: "a Bun first on PATH that exits 0 and prints nothing",
+        stdout: holderSelf(),
+        parserExit: 0,
+        code: 2,
+        said: "the holder self parser printed no valid result before the run",
+      },
     ])(
       "outside-agent-grants.sh preflight: $evidence exits $code without a full token",
       async (each) => {
@@ -2041,19 +2075,24 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           })
         );
         try {
-          const run = await runLeg(join(prepared.leg, "..", "outside-agent-grants.sh"), [], {
-            PATH: each.noParser === true ? textToolPath(scratch) : (prepared.env.PATH ?? ""),
-            HOME: prepared.env.HOME ?? "",
-            ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
-            OUTSIDE_GRANTS_SELF_COMMAND: prepared.env.OUTSIDE_GRANTS_SELF_COMMAND ?? "",
-          });
+          let path = each.noParser === true ? textToolPath(scratch) : (prepared.env.PATH ?? "");
+          if (each.parserExit !== undefined) {
+            // A `bun` first on PATH that parses nothing: it prints nothing and exits parserExit.
+            const parser = scratch("bun");
+            script(join(parser, "bun"), `#!/usr/bin/env bash\nexit ${each.parserExit}\n`);
+            path = `${parser}:${path}`;
+          }
+          const run = await runLeg(
+            join(prepared.leg, "..", "outside-agent-grants.sh"),
+            [],
+            preflightEnvironment(prepared, { path })
+          );
           expect(run.code).toBe(each.code);
           if (each.code === 0) expect(run.stdout).toBe(`grant ${serviceGrant}\n`);
           else if (each.code === 1)
             expect(run.stdout).toBe("no grant with no approver and no operator\n");
+          else if (each.said !== undefined) expect(run.stdout).toBe(`UNKNOWN: ${each.said}\n`);
           else expect(run.stdout).toStartWith("UNKNOWN:");
-          expect(prepared.dispatch.seen()).not.toContain("GET /api/v1/credential-grants");
-          expect(prepared.dispatch.seen()).not.toContain("GET /api/v1/whoami");
           expect(existsSync(join(prepared.state, "self-reads"))).toBe(
             each.absent !== true && each.noParser !== true
           );
@@ -2072,13 +2111,13 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         const marker = join(scratch("adapter-marker"), "must-not-exist");
         const words = `${prepared.state}/* ; touch ${marker}`;
         try {
-          const run = await runLeg(join(prepared.leg, "..", "outside-agent-grants.sh"), [], {
-            PATH: prepared.env.PATH ?? "",
-            HOME: prepared.env.HOME ?? "",
-            ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
-            BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-            OUTSIDE_GRANTS_SELF_COMMAND: `${prepared.env.OUTSIDE_GRANTS_SELF_COMMAND} ${words}`,
-          });
+          const run = await runLeg(
+            join(prepared.leg, "..", "outside-agent-grants.sh"),
+            [],
+            preflightEnvironment(prepared, {
+              command: `${prepared.env.OUTSIDE_GRANTS_SELF_COMMAND} ${words}`,
+            })
+          );
           expect({ code: run.code, stdout: run.stdout }).toEqual({
             code: 0,
             stdout: `grant ${serviceGrant}\n`,
@@ -2086,9 +2125,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           expect(readFileSync(join(prepared.state, "self-adapter-calls"), "utf8")).toBe(
             `${words}\n`
           );
-          expect(readFileSync(join(prepared.state, "self-reads"), "utf8")).toBe(
-            "before\tkey-dir:existing-service-pod\n"
-          );
+          expect(readFileSync(join(prepared.state, "self-reads"), "utf8")).toBe(holderReadBefore);
           expect(existsSync(marker)).toBe(false);
         } finally {
           prepared.dispatch.stop();

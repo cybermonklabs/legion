@@ -39,8 +39,8 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		t.Helper()
 		return newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, kind+"-"+t.Name())
 	}
-	// Each id keeps its kind in diagnostics, so restoring either removed SQL arm identifies
-	// the actual newly exposed grant rather than merely changing a count.
+	// Each id keeps its kind, so a failure names each unexpected or missing grant by what it is,
+	// not only by a count.
 	kinds := map[string]string{}
 	var wantA, wantB []string
 	remember := func(id, kind string, a, b bool) {

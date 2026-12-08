@@ -51,6 +51,24 @@ import (
 // restricted member.
 const restrictedGuest = "guest@outside.example"
 
+// listedGrantIDs reads GET /v1/grants?approver=<person> through the route Dispatch's server relays
+// and answers the ids of the grants it lists, in its order, nil where it lists none. An answer other
+// than 200 fails the test.
+func (ts *testServer) listedGrantIDs(t *testing.T, person string) []string {
+	t.Helper()
+	status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(person), nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/grants?approver=%s = %d %s; want 200", person, status, body)
+	}
+	var ids []string
+	for _, g := range decode[struct {
+		Grants []wireApproverGrant `json:"grants"`
+	}](t, body).Grants {
+		ids = append(ids, g.GrantID)
+	}
+	return ids
+}
+
 // TestTheApproverRoutesGiveARestrictedMemberNothing: anyone-approved judged grants and an
 // expired shared request belong to PRIV. A restricted member cannot revoke or dismiss them,
 // while a full member can still do both by id. Separate grants naming each reader as approver
@@ -114,20 +132,6 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	})
 	access.Serve(stand)
 	before := ts.writtenRows(t)
-	listedGrants := func(t *testing.T, person string) []string {
-		t.Helper()
-		status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(person), nil)
-		if status != http.StatusOK {
-			t.Fatalf("GET /v1/grants?approver=%s = %d %s; want 200", person, status, body)
-		}
-		var ids []string
-		for _, g := range decode[struct {
-			Grants []wireApproverGrant `json:"grants"`
-		}](t, body).Grants {
-			ids = append(ids, g.GrantID)
-		}
-		return ids
-	}
 	revoke := func(t *testing.T, person, grantID string) answerRead {
 		t.Helper()
 		status, body := ts.ui(t, http.MethodPost, "/v1/grants/"+grantID+"/revoke-by-approver", map[string]any{"approver": person})
@@ -146,7 +150,7 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	}
 
 	t.Run("a restricted member on PRIV's list lists, ends and dismisses none of it", func(t *testing.T) {
-		if ids := listedGrants(t, restrictedGuest); len(ids) != 0 {
+		if ids := ts.listedGrantIDs(t, restrictedGuest); len(ids) != 0 {
 			t.Errorf("GET /v1/grants?approver=%s = %v; want no grants, including their approval %s and anyone-approved grant %s", restrictedGuest, ids, listGrants[restrictedGuest], grant)
 		}
 		for what, got := range map[string]struct {
@@ -177,7 +181,7 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	stand.SetMemberKind(hiddenInsider, projectaccess.MemberFull)
 	access.Serve(stand)
 	t.Run("a full member on PRIV's list lists, ends and dismisses it", func(t *testing.T) {
-		if ids := listedGrants(t, hiddenInsider); !slices.Equal(ids, []string{listGrants[hiddenInsider]}) {
+		if ids := ts.listedGrantIDs(t, hiddenInsider); !slices.Equal(ids, []string{listGrants[hiddenInsider]}) {
 			t.Fatalf("GET /v1/grants?approver=%s = %v; want only personal approval %s, not anyone-approved grant %s", hiddenInsider, ids, listGrants[hiddenInsider], grant)
 		}
 		if got := dismiss(t, hiddenInsider); got.status != http.StatusOK {
@@ -900,17 +904,7 @@ func TestAServicePodsGrantIsOnNoPersonsList(t *testing.T) {
 		t.Fatalf("the service pod's request = %+v; want WORKER_TOKEN granted at once", granted)
 	}
 	for _, person := range []string{restrictedGuest, "bob@example.com"} {
-		status, body := ts.ui(t, http.MethodGet, "/v1/grants?approver="+url.QueryEscape(person), nil)
-		if status != http.StatusOK {
-			t.Fatalf("GET /v1/grants?approver=%s = %d %s; want 200", person, status, body)
-		}
-		var ids []string
-		for _, g := range decode[struct {
-			Grants []wireApproverGrant `json:"grants"`
-		}](t, body).Grants {
-			ids = append(ids, g.GrantID)
-		}
-		if len(ids) != 0 {
+		if ids := ts.listedGrantIDs(t, person); len(ids) != 0 {
 			t.Errorf("GET /v1/grants?approver=%s = %v; want no grants, including automatic service pod grant %s", person, ids, *granted.GrantID)
 		}
 	}

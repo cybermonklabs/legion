@@ -46,6 +46,8 @@ One of a private Dispatch project they are not on, by a secret's project tag, a 
 Of the grants they may see, they end one whose approver is `anyone`, and one whose approver is a group the broker's last read of it lists them in, however old that read is, and the broker refuses them any other with `NOT_APPROVER`.
 A revoke names the grant by its id, and your list does not limit it.
 You may end a grant whose approver is `anyone` when you may see it, though your list shows that grant only when a session that acts for you holds it: end it by its id with `agent-secrets grant revoke <grant id>` ([below](#revoke-a-grant-from-your-shell)).
+Such an id comes from the session that holds the grant: run `agent-secrets self --json` inside that existing session, and each `grants[].grant_id` of its answer is one of that session's live grants ([Revoke a grant from its session](#revoke-a-grant-from-its-session)).
+That command reads the session's own enrollment; it signs nobody in and makes no enrollment, request or grant.
 A grant that a service's pod or VM got without asking names no approver and no operator, so no person's revoke of it is allowed.
 It ends when it expires or when its session ends, whichever comes first.
 Its session ends when someone revokes the machine login that enrolled it ([end a machine's login](#end-a-machines-login)), which ends every session that login started, or in another way ([end a session](#end-a-session)).

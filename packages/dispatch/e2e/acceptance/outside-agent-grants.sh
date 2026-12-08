@@ -16,7 +16,7 @@
 # Run alone, `bash outside-agent-grants.sh` needs only OUTSIDE_GRANTS_SELF_COMMAND and Bun. It
 # prints `grant <id>` (exit 0), `no grant with no approver and no operator` (exit 1), or
 # `UNKNOWN: <why>` (exit 2). Only its own scratch directory is written and removed.
-# full_token_get and token_setup remain the independent read sweep's token helpers.
+# full_token_get and token_setup are the independent read sweep's token helpers.
 
 # full_token_get PATH OUT: GET PATH at Dispatch's private origin with the full member's personal
 # token, which reaches curl in a header file of mode 0600 alone, never on a command line; prints the
@@ -45,11 +45,14 @@ token_setup() {
 }
 
 # grants_read LABEL [ENROLLMENT GRANT]: run the same read-only adapter each time, and validate its
-# JSON with Bun. Exit 0 writes the safe enrollment and grant, tab-separated, to grants-LABEL.probe;
-# exit 1 means no eligible control, and exit 2 means unavailable or malformed evidence. Only fixed
-# diagnostics are printed: adapter stdout/stderr and parser errors may contain private metadata.
+# JSON with Bun. The parser classifies valid evidence with exit 0 and exactly one line in
+# grants-LABEL.probe: `none`, or the safe enrollment and grant ids, tab-separated. Any other parser
+# exit or output is no evidence. Returns 0 for a validated pair (the given ENROLLMENT and GRANT
+# where they are given), 1 for `none`, which means no eligible control, and 2 for unavailable or
+# malformed evidence. Only fixed diagnostics are printed: adapter stdout/stderr and parser errors
+# may contain private metadata.
 grants_read() {
-  local label=$1 status
+  local label=$1 status parsed='' extra='' enrollment grant
   if [ -z "${OUTSIDE_GRANTS_SELF_COMMAND:-}" ]; then
     printf '%s' 'OUTSIDE_GRANTS_SELF_COMMAND is unset'
     return 2
@@ -94,24 +97,42 @@ grants_read() {
         if (!object(grant) || !id(grant.grant_id) || !named(grant.approver) ||
             !(grant.expires_at === null || Number.isFinite(stamp(grant.expires_at)))) process.exit(2);
       }
-      if (self.kind !== "pod" || self.operator !== null ||
-          (enrollment && self.enrollment_id !== enrollment)) process.exit(1);
-      const safe = self.grants.find((grant) =>
-        (!probe || grant.grant_id === probe) && grant.approver === null &&
-        (grant.expires_at === null || stamp(grant.expires_at) > now));
-      if (!safe) process.exit(1);
-      console.log(`${self.enrollment_id}\t${safe.grant_id}`);
+      const safe = self.kind === "pod" && self.operator === null &&
+        (!enrollment || self.enrollment_id === enrollment) &&
+        self.grants.find((grant) =>
+          (!probe || grant.grant_id === probe) && grant.approver === null &&
+          (grant.expires_at === null || stamp(grant.expires_at) > now));
+      console.log(safe ? `${self.enrollment_id}\t${safe.grant_id}` : "none");
     } catch {
       process.exit(2);
     }
   ' "$work/grants-$label.json" "${2:-}" "${3:-}" \
     >"$work/grants-$label.probe" 2>"$work/grants-$label.parse.err"
   status=$?
-  case $status in
-    0) return 0 ;;
-    1) printf 'no safe grant of the same service holder %s the run' "$label"; return 1 ;;
-    *) printf 'the holder self response is empty, malformed or missing required fields %s the run' "$label"; return 2 ;;
-  esac
+  if [ "$status" -eq 2 ]; then
+    printf 'the holder self response is empty, malformed or missing required fields %s the run' "$label"
+    return 2
+  fi
+  if [ "$status" -ne 0 ]; then
+    printf 'the holder self parser exited %s %s the run (output is not quoted)' "$status" "$label"
+    return 2
+  fi
+  # One newline-ended line and nothing after it; a line cut short or a second line is no result.
+  if ! { IFS= read -r parsed && ! IFS= read -r extra && [ -z "$extra" ]; } <"$work/grants-$label.probe"; then
+    parsed=''
+  fi
+  if [ "$parsed" = none ]; then
+    printf 'no safe grant of the same service holder %s the run' "$label"
+    return 1
+  fi
+  enrollment=${parsed%%"$tab"*}
+  grant=${parsed#*"$tab"}
+  case $enrollment in '' | "$parsed" | *[[:space:][:cntrl:]]*) enrollment='' ;; esac
+  case $grant in *[[:space:][:cntrl:]]*) grant='' ;; esac
+  if [ -z "$enrollment" ] || [ -z "$grant" ] || { [ -n "${2:-}" ] && [ "$enrollment$tab$grant" != "$2$tab${3:-}" ]; }; then
+    printf 'the holder self parser printed no valid result %s the run' "$label"
+    return 2
+  fi
 }
 
 # grants_read_before: retain the real holder and safe probe, never a person-facing grant list.

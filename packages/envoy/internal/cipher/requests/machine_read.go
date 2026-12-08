@@ -2923,7 +2923,6 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		if g.Enrollment.Operator != "" {
 			current.Operator = &g.Enrollment.Operator
 		}
-		s.sessionProjects = m.credentialsProjects(asked, current)
 		s.operator = m.operatorOf(current)
 		s.notOwn = record.CanonicalLogin(deref(s.operator)) != login
 		// The statement selected this row by the enrollment's recorded operator alone where login
@@ -2932,6 +2931,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		if s.notOwn && g.Enrollment.Operator == login && g.Approver != login && !slices.Contains(groups, g.Approver) {
 			continue
 		}
+		s.sessionProjects = m.credentialsProjects(asked, current)
 		// The row names the operator the revoke decides by (operatorOf), not the enrollment's
 		// record: a person's pod BROKER_POD_OPERATORS no longer maps names none, so the page
 		// offers Revoke only where the broker would take it.

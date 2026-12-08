@@ -1659,7 +1659,9 @@ limits_row() {
   fi
 }
 # grants_row: both driver PASS rows need two valid reads of the same safe service-holder grant.
-# Either driver FAIL stands even with no holder evidence or a public leg that did not run or end.
+# The second read is made only where the first retained a safe holder and probe, since no other
+# read can show the same holder. Either driver FAIL stands even with no holder evidence or a public
+# leg that did not run or end.
 grants_row() {
   local tsv="$results/outside-edge-grants.tsv" list_read revoke_read list_verdict revoke_verdict
   local want got control after_problem
@@ -1677,15 +1679,18 @@ grants_row() {
     esac
     return
   fi
-  after_problem=$(grants_read after "$grants_enrollment" "$grants_probe")
+  after_problem=''
   if [ -n "$grants_problem" ]; then
     control="no control: $grants_problem"
   elif [ -z "$grants_probe" ] || [ -z "$grants_enrollment" ]; then
     control='no control: no safe holder probe was given'
-  elif [ -n "$after_problem" ]; then
-    control="no control: $after_problem"
   else
-    control="the same service holder $grants_enrollment held safe grant $grants_probe before and after the run"
+    after_problem=$(grants_read after "$grants_enrollment" "$grants_probe")
+    if [ -n "$after_problem" ]; then
+      control="no control: $after_problem"
+    else
+      control="the same service holder $grants_enrollment held safe grant $grants_probe before and after the run"
+    fi
   fi
   case " $list_verdict $revoke_verdict " in
     *' FAIL '*) row grants "$want" "$got; $control" FAIL ;;

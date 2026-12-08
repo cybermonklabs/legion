@@ -454,7 +454,7 @@ secret, and asks no terminal. In this gate it does these steps:
    The adapter checks that `agent-secrets identity --source` starts with `key-dir:` and prints only `agent-secrets self --json`.
    It must not enroll or renew a session, request a secret, or create, revoke or extend a grant.
    The leg splits the command into whitespace-separated argv with globbing disabled, without eval or an implicit `bash -c`, as it does the other command adapters.
-   Bun parses the JSON; a missing parser, failed command, empty output, malformed JSON or missing required field is UNKNOWN.
+   Bun parses the JSON and prints one result line, `none` or the enrollment and grant ids; a missing parser, failed command, empty output, malformed JSON, missing required field, or a parser that exits nonzero or prints anything else is UNKNOWN.
    The response must have a nonempty `enrollment_id`, `kind` exactly `pod`, explicitly null top-level `operator`, and a live `grants[]` entry with a nonempty `grant_id`, explicitly null `approver`, and `expires_at` explicitly null (session lifetime) or a valid future RFC3339 timestamp.
    Missing fields are not null.
    The leg retains that enrollment and grant id, and sends the grant as the safe revoke probe: no person may end it at the broker, whatever Dispatch relays.
@@ -475,9 +475,10 @@ secret, and asks no terminal. In this gate it does these steps:
    as T5's removal above does. A step read `completed` or `skipped` before it was read running (the
    step ends at once when the driver kept no cookie), a run that ended first, or an hour with no such
    read is T5's UNKNOWN, and no removal is made.
-8. It waits for the run's end, downloads its artifacts `outside-edge-refusals`,
+8. It waits for the run's end and downloads its artifacts `outside-edge-refusals`,
    `outside-path-reach`, `outside-edge`, `outside-edge-grants`, `restricted-sweep` and
-   `outside-edge-t5`, and runs that same holder self command again.
+   `outside-edge-t5`.
+   Where the first read retained a safe holder and probe grant, it runs that same holder self command again; after a first read that did not, it makes no second read, since no other read shows the same holder.
    The response must still name the same enrollment and the same safe live grant; another eligible grant cannot replace it.
    A changed list order is fine if the original grant remains safe.
 
@@ -575,15 +576,15 @@ No output holds the link.
 
 The holder controls reject missing commands, failed commands on either read, empty or malformed responses, missing identity/operator/approver/expiry fields, named operators or approvers (including `anyone`), expired grants and empty grant lists.
 Changed enrollments, a missing original grant, or a grant becoming unsafe after the run cannot pass; reordering the same safe grant can.
-The tests observe both adapter calls and holder identities, not script text.
+The tests observe the adapter calls and holder identities, not script text; a failed first read is the only read.
 Either driver FAIL wins with or without holder evidence; absent artifacts, missing/unknown driver rows and the driver's own safety guard read UNKNOWN.
-The standalone preflight exercises exits 0, 1 and 2 without a full-member token, including a missing parser.
+The standalone preflight exercises exits 0, 1 and 2 without a full-member token, including a missing parser, a parser that exits 1 and a parser that exits 0 with no output.
 
-The other browser controls remain: an invite refused `403 BROWSER_SESSION_REQUIRED` starts no run; an already-listed unlisted address fails unlisted; an ineffective removal holds T5 at UNKNOWN; and `OUTSIDE_PUBLIC_COMMAND` starts no run.
+The browser gate's other controls: an invite refused `403 BROWSER_SESSION_REQUIRED` starts no run; an already-listed unlisted address fails unlisted; an ineffective removal holds T5 at UNKNOWN; and `OUTSIDE_PUBLIC_COMMAND` starts no run.
 A skipped window step makes no removal, a late cookie fails T5, a check's exit 1 fails its row and public, a missing `.code` reads UNKNOWN, and failed or absent limit rows cannot pass.
-Without the full member's cookie the independent sweep still uses the full-token helpers; it passes if the proxy accepts the token and otherwise reads UNKNOWN with the refusal.
-Without owner commands, owner acts still use the owner's browser session and pass; a different `Origin` is refused `403 ORIGIN_REFUSED`, and absent commands and cookie read UNKNOWN naming both.
-The no-input browser gate still reads every row UNKNOWN, the default-to-PASS copy still fails its control, and an invalid `OUTSIDE_GATE` still reads every row UNKNOWN.
+Without the full member's cookie the independent sweep uses the full-token helpers; it passes if the proxy accepts the token and otherwise reads UNKNOWN with the refusal.
+Without owner commands, owner acts use the owner's browser session and pass; a different `Origin` is refused `403 ORIGIN_REFUSED`, and absent commands and cookie read UNKNOWN naming both.
+The no-input browser gate reads every row UNKNOWN, the default-to-PASS copy fails its control, and an invalid `OUTSIDE_GATE` reads every row UNKNOWN.
 
 ## What the two legs do not prove
 
