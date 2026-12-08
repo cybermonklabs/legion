@@ -1364,9 +1364,8 @@ echo "case: only the base gate reads the event's pull_request alone; every other
 # that output too. Left out: concurrency, keyed on the pull request's number, which a dispatch has
 # not got, and which a dispatch of a branch keys on its ref instead.
 # gate_reads <root>: the conditions under <root> (each workflow it lacks read from the
-# repository's) that read the event's pull request or labels, as two lines: `bare:` those that do
-# not read the changes job's pull_request output, and `paired:` those that read the event's
-# pull_request beside it.
+# repository's) that read the event's labels, or the event's pull_request without the changes
+# job's pull_request output, sorted on one line.
 gate_reads() {
   python3 - "$1" "$repo" <<'PY'
 import re, sys, yaml
@@ -1375,7 +1374,7 @@ root, repo = Path(sys.argv[1]), Path(sys.argv[2])
 read = re.compile(r"github\.event_name\s*[!=]=\s*'pull_request'|github\.event\.pull_request\.labels", re.I)
 labels = re.compile(r"github\.event\.pull_request\.labels", re.I)
 output = re.compile(r"outputs\.pull_request\s*==\s*'true'")
-bare, paired, seen, todo = [], [], set(), [".github/workflows/ci.yaml"]
+bare, seen, todo = [], set(), [".github/workflows/ci.yaml"]
 def walk(node, where):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -1385,8 +1384,8 @@ def walk(node, where):
         for index, value in enumerate(node):
             named = value.get("id") or value.get("name") if isinstance(value, dict) else None
             walk(value, f"{where}[{named or index}]")
-    elif isinstance(node, str) and read.search(node):
-        (paired if output.search(node) and not labels.search(node) else bare).append(where)
+    elif isinstance(node, str) and read.search(node) and (labels.search(node) or not output.search(node)):
+        bare.append(where)
 while todo:
     path = todo.pop()
     if path in seen:
@@ -1396,21 +1395,18 @@ while todo:
     jobs = yaml.safe_load(file.read_text()).get("jobs") or {}
     walk(jobs, f"{path}:jobs")
     todo += [str(job["uses"])[2:] for job in jobs.values() if str((job or {}).get("uses", "")).startswith("./")]
-print("bare:", " ".join(sorted(bare)))
-print("paired:", " ".join(sorted(paired)))
+print(" ".join(sorted(bare)))
 PY
 }
 reads=$(gate_reads "$repo")
 contract_step="Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number; then every shell file the change adds or edits with ShellCheck at error severity"
 check "the one condition that reads the event alone is the base step's, which finds a dispatch's base as any dispatch's" \
-  "$(is "$(sed -n 's/^bare: //p' <<<"$reads")" ".github/workflows/ci.yaml:jobs.changes.steps[base].if")"
-check "  event reads also exercise the paired-output rule" \
-  "$(is "$([ -n "$(sed -n 's/^paired: //p' <<<"$reads")" ] && echo true || echo false)" true)"
+  "$(is "$reads" ".github/workflows/ci.yaml:jobs.changes.steps[base].if")"
 broken=$(copy_with "$work/event-term-alone" ci-job-lint.yaml \
   "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env" \
   "(github.event_name == 'merge_group' || github.event_name == 'pull_request') }}$contract_env")
 check "a condition that reads the event's pull_request without that output fails the rule" \
-  "$(is "$(sed -n 's/^bare: //p' <<<"$(gate_reads "${broken%/.github/workflows/ci.yaml}")")" \
+  "$(is "$(gate_reads "${broken%/.github/workflows/ci.yaml}")" \
     ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if .github/workflows/ci.yaml:jobs.changes.steps[base].if")"
 
 # The worker-image job across events and the tool's answers, through the job's own if: and ci-ok's

@@ -1197,6 +1197,16 @@ check "default list-only saves the reached subset and runs nothing" \
 run_action_step "$run" "$SUCCEEDED" 1 false failure true
 check "whole-unit ignores the saved partial list even when the download failed" \
   "$(is "$action_status/$ran" "0/$all_targets")"
+# whole-unit ignores changes: a changes that failed, which the default mode answers with the saved
+# list, and text that is no toJSON(needs.changes), which the default mode refuses, both run the
+# declared targets whatever the download gave.
+for changes in "$FAILED" failure; do
+  for download in failure skipped; do
+    run_action_step "$run" "$changes" 1 false "$download" true
+    check "whole-unit with changes $changes and download $download: exits 0 and runs both declared targets" \
+      "$(is "$action_status/$ran" "0/$all_targets")"
+  done
+done
 run_action_step "$run" "$SUCCEEDED" 1 true skipped true
 check "whole-unit list-only reports the complete expansion and runs nothing" \
   "$(is "$action_status/$labels/$ran" '0/["//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/record:record_test"]/')"
