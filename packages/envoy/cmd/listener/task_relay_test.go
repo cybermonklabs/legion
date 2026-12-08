@@ -83,7 +83,7 @@ func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duratio
 	config := consumers.harness.config
 	config.machineID = machineID
 	config.edge = edge
-	holdTaskRigBounds(consumers, &config, clk)
+	holdTaskRigBounds(t, consumers, &config, clk)
 	relays, err := startSessionRelays(consumers.deps.consumers, config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -1045,7 +1045,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		// when the row moves it.
 		fake := clocktest.New(time.Now())
 		config := rig.harness.config
-		holdTaskRigBounds(rig, &config, fake)
+		holdTaskRigBounds(t, rig, &config, fake)
 		relays, err := startSessionRelays(rig.deps.consumers, config)
 		if err != nil {
 			t.Fatalf("start the session relays: %v", err)
@@ -1314,18 +1314,23 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 	session.next(t).require(t, claim, legiontasks.OpPut, taskEpoch(t, js), revision, encodedTask(t, 9))
 }
 
-// holdTaskRigBounds sets the relays' configuration clock of a task rig and holds the bounds its
-// routes and relays arm, so none of them ends by itself on a loaded runner: the /v1 routes' own
-// budget (holdRouteBounds), and the bound of each claim read the task relay makes before it relays
-// a key (listenerClaimReadTimeout, on the configuration's clock). clk is the clocktest.Fake a row
-// moves, which holds those bounds while the row moves it less than they last. With none (nil) the
-// configuration takes a held clock whose timers are clock.Real's (holdDeliveryBounds), so the task
-// relay's interval and scheduled read still run in real time.
-func holdTaskRigBounds(rig *sessionConsumerRig, config *listenerDeliveryHandlerConfig, clk clock.Clock) {
+// holdTaskRigBounds holds the bounds a task rig's routes and relays arm, so none of them ends by
+// itself on a loaded runner: the /v1 routes' own budget (holdRouteBounds), and the delivery
+// configuration that the routes and the relays read, with its role forwarder and the claim read of
+// the task relay among its bounds (holdRigDeliveryBounds). config is the copy of the rig's harness
+// configuration that the session relays start under; it is made again from the held one, keeping
+// its machine and edge. clk is the clocktest.Fake a row moves, which the relays' configuration
+// takes in place of the held clock, and which holds the claim read's bound while the row moves it
+// less than that bound lasts. With none (nil) the relays keep the held clock, whose timers are
+// clock.Real's, so the task relay's interval and scheduled read still run in real time.
+func holdTaskRigBounds(t *testing.T, rig *sessionConsumerRig, config *listenerDeliveryHandlerConfig, clk clock.Clock) {
+	t.Helper()
 	holdRouteBounds(rig.deps)
-	if clk == nil {
-		holdDeliveryBounds(config)
-		return
+	holdRigDeliveryBounds(t, rig)
+	machineID, edge := config.machineID, config.edge
+	*config = rig.harness.config
+	config.machineID, config.edge = machineID, edge
+	if clk != nil {
+		config.clock = clk
 	}
-	config.clock = clk
 }
