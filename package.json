@@ -27,6 +27,7 @@
     "packages/pi-shared",
     "packages/claude-envoy",
     "packages/proof-editor",
+    "packages/design",
     "packages/dispatch",
     "packages/dispatch/e2e",
     "packages/test-fixtures",

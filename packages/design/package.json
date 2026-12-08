@@ -1,0 +1,36 @@
+{
+  "name": "@legion/design",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": true,
+  "exports": {},
+  "scripts": {
+    "test": "bun test --parallel=8 --timeout 60000 --preload ./tests/preload/register-dom.ts --preload ./tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline",
+    "typecheck": "tsc --noEmit -p .",
+    "lint": "bunx biome check --max-diagnostics=none ."
+  },
+  "peerDependencies": {
+    "@tanstack/react-table": "8.21.3",
+    "@tanstack/react-virtual": "3.14.26",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-router-dom": "^6"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^20.14.0",
+    "@legion/test-fixtures": "workspace:*",
+    "@playwright/test": "^1.64.1",
+    "@tanstack/react-table": "8.21.3",
+    "@tanstack/react-virtual": "3.14.26",
+    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "14.6.8",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-router-dom": "^6",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5",
+    "vite": "^5"
+  }
+}
