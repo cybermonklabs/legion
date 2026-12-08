@@ -13,7 +13,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -350,25 +349,6 @@ func TestPrioritiesRead(t *testing.T) {
 	if len(summary.WorkUnderNoPriority.ByProject) != 0 || len(summary.PriorityWorkParked.ByPriority) != 0 {
 		t.Fatalf("the summary groups %v and %v, want neither grouping",
 			summary.WorkUnderNoPriority.ByProject, summary.PriorityWorkParked.ByPriority)
-	}
-
-	// The reads above walk the issues, since no fill of priority_members has run on this store.
-	// Once it has run, a server reads the member issues from priority_members, which the writes
-	// above kept through its triggers (priorityMembersFilled), and answers each read byte for byte
-	// as the walk did.
-	targets := []string{"", "project=" + bulkFaultProject, "project=CORE", "summary=true"}
-	walked := make([][]byte, len(targets))
-	for index, query := range targets {
-		walked[index] = readPrioritiesBytes(t, handler, query)
-	}
-	fillPriorityMembers(t, database)
-	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
-	requirePriorityMembersRead(t, storedServer, true, true, "the filled store")
-	for index, query := range targets {
-		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
-			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
-				query, len(got), len(walked[index]), got, walked[index])
-		}
 	}
 
 	// A deployment that has written no priority: the empty list, the sentence saying why, and

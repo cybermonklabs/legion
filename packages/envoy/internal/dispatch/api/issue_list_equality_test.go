@@ -241,11 +241,11 @@ var main8d354c25PinnedListing string
 var main8d354c25PinnedPagedListing string
 
 // mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
-// /api/v1 texts, walked, stored or resolved), the oracle the listing's comparisons hold its
+// /api/v1 texts, walked or resolved), the oracle the listing's comparisons hold its
 // answers to (compareWithMergeBase).
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
-	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.resolved} {
 		switch sent {
 		case shapes.unpaged:
 			return main8d354c25Listing
@@ -257,7 +257,7 @@ func mainListingText(t *testing.T, sent string) string {
 			return main8d354c25PinnedPagedListing
 		}
 	}
-	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts")
+	t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts")
 	return ""
 }
 

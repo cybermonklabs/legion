@@ -14,8 +14,9 @@ body: |-
   coverage reports the available counts while the startup recount runs.
   Dispatch refuses `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, `DISPATCH_TEST_COVERAGE_FILL_FAILURES`
   and `DISPATCH_TEST_COVERAGE_FILL_BACKOFF` at boot.
-  The lease pool holds 32 connections (`store.LeasePoolSize`), so a server opens up to
-  123 connections to Postgres, and envoy-infra's `dispatchConnectionsPerPod` is 123.
+  The priority_members, priority_members fields, issue_resolved and search items fills leave the server.
+  The lease pool holds 31 connections (`store.LeasePoolSize`), so a server opens up to
+  122 connections to Postgres, and envoy-infra's `dispatchConnectionsPerPod` is 122.
 time: 2026-12-02T23:58:26Z
 custom:
     Issue: pr6883

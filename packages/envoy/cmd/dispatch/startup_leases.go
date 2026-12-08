@@ -43,11 +43,8 @@ func (startup *startupState) openLeasePool() {
 	//     own below, because no wake announces either: a death commits nothing.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
-	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
-	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
-	//     once overall under the lease search-items-fill, with no period, and which a process that
-	//     finds the lease held tries for again every five minutes until the fill's record reads
-	//     done.
+	//     as long as the process runs) and the task progress reconciliation (retrying, briefly,
+	//     rows another writer held).
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -77,9 +74,8 @@ func (startup *startupState) openLeasePool() {
 	//     statements whether or not anything is owed. The search items worker
 	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
 	//     eighth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time.
+	//     each of its batches takes one transaction-scoped advisory lock, so two processes'
+	//     workers write search_items one batch at a time.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -192,11 +188,6 @@ func (startup *startupState) reserveLeases() {
 	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
 	// here so that this process's count is the same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
-	// The search items fill (api.RunSearchItemsFill) holds its connection for one pass over
-	// every searchable item and gives it back once its record reads done. The worker beside it
-	// takes no lease: it writes through the shared pool, with batches serialised by their own
-	// transaction lock.
-	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")

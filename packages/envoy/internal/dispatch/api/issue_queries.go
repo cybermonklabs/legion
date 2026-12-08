@@ -105,22 +105,11 @@ func listingShapesOf(write func(pinned, paged bool) string) listingShapes {
 	return listingShapes{unpaged: write(false, false), pinned: write(true, false), paged: write(false, true), pinnedPaged: write(true, true)}
 }
 
-// listingTexts are the twelve texts one version's listing of the present picks from
-// (selectText): the four shapes walking, stored and resolved.
-//
-// Once the fill of priority_members has recorded itself done (server.priorityMembersFilled), a
-// listing of the present whose request names an `advances` key takes the filter's members and
-// each row's `advances` from that table, in the stored texts (server.listingSource). Until then,
-// at a cut, and for a request that names no `advances` key, it sends the walking texts, which walk
-// issues.parent_key. Once the fill of issue_resolved has recorded itself done too
-// (server.issueResolvedFilled), the listing that would send a stored text sends the resolved one
-// instead, which takes each row's repository, priority and component owner from issue_resolved
-// rather than from the walk up its chain (listingResolved). All three answer the same bytes:
-// TestAPriorityListAnswersAsTheMergeBaseAnswers holds the resolved texts to main's,
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill the stored ones, and
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill the walking ones.
+// listingTexts are the walking and resolved texts of one API version.
+// A present read with an advances filter reads priority_members and issue_resolved.
+// Other reads keep the walk. Projections hold no state at an as-of cut.
 type listingTexts struct {
-	walk, stored, resolved listingShapes
+	walk, resolved listingShapes
 }
 
 // listingTextsV1 are the texts listIssues picks from for a listing of the present, and
@@ -129,44 +118,30 @@ type listingTexts struct {
 var (
 	listingTextsV1 = listingTexts{
 		walk:     listingShapes{unpaged: listIssuesQuery, pinned: listPinnedIssuesQuery, paged: listIssuesPageQuery, pinnedPaged: listPinnedIssuesPageQuery},
-		stored:   listingShapesV1(listingStored),
 		resolved: listingShapesV1(listingResolved),
 	}
 	listingTextsV2 = listingTexts{
 		walk:     listingShapes{unpaged: listIssuesV2Query, pinned: listPinnedIssuesV2Query, paged: listIssuesV2PageQuery, pinnedPaged: listPinnedIssuesV2PageQuery},
-		stored:   listingShapesV2(listingStored),
 		resolved: listingShapesV2(listingResolved),
 	}
 )
 
-// selectText is the text a listing of the present sends from source, one of the three sources of
-// the present (listingSource): the shape pinned and paged pick, walking, stored or resolved. A
-// listing at a cut picks no text here, since it has texts of its own (listIssuesQueryAtCut).
+// selectText picks the requested shape from the walking or resolved texts.
+// A listing at a cut has texts of its own (listIssuesQueryAtCut).
 func (texts listingTexts) selectText(pinned, paged bool, source issueListingSource) string {
 	switch source {
-	case listingStored:
-		return texts.stored.pick(pinned, paged)
 	case listingResolved:
 		return texts.resolved.pick(pinned, paged)
 	}
 	return texts.walk.pick(pinned, paged)
 }
 
-// listingSource says which texts a listing of the present sends. The walking texts, unless the
-// request names an `advances` key (an id, `none` or `any`), the filter the stored members serve,
-// and the fill of priority_members is done (priorityMembersFilled): `own=true` alone names none,
-// and filters nothing, and a listing that names none keeps the walking text, which computes each
-// row's `advances` from the chain it already climbs: the stored text would scan priority_members
-// for the rows it lists, work that filters no row, and can make the generic plan read more. Of a
-// listing that takes the stored members, the resolved texts once the fill of issue_resolved is
-// done too (issueResolvedFilled), and the stored texts, which climb each row's chain for its
-// other values, until then.
+// listingSource uses projections for a present read that names an advances filter.
+// Without that filter, the walk computes advances from the chain it already climbs.
+// At a cut, the projections cannot answer because they hold only the present.
 func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueListingSource {
-	switch {
-	case !namesAdvances || !s.priorityMembersFilled(ctx):
+	if !namesAdvances || !readsPresentProjection(ctx) {
 		return listingWalk
-	case !s.issueResolvedFilled(ctx):
-		return listingStored
 	}
 	return listingResolved
 }
@@ -266,22 +241,14 @@ const (
 	// the filter (issueAdvancesFilterTerms) and up each row's chain for its ids
 	// (issueAdvancesTermsOn) and its other values (subjects_chain).
 	listingWalk issueListingSource = iota
-	// listingStored reads the filter and the ids from priority_members
-	// (issueAdvancesFilterTermsStored, issueAdvancesTermsStored), which holds the membership of the
-	// present alone, so no text reads it at a cut, and walks up each row's chain for its other
-	// values as listingWalk does.
-	listingStored
 	// listingAtCut walks as listingWalk does, for a read at a cut: it reads which priorities were
 	// live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the
 	// present state, reads no component member (issueComponentsTermsAtCutOn), and filters in one
 	// term (issueListFilteredAtCut).
 	listingAtCut
-	// listingResolved reads as listingStored does, and takes each row's component owner,
-	// repository and priority from issue_resolved (issueComponentsTermsResolved,
-	// listingValuesResolved), which the walks' own rules wrote, in place of the walk up its chain:
-	// the text climbs no listed row's chain, and only the priority filter keeps its own walk from
-	// its candidates (issuePriorityFilterTerms), as in every text. issue_resolved holds what each
-	// issue resolves now, so no text reads it at a cut either.
+	// listingResolved reads the filter and advances ids from priority_members, and each row's
+	// component owner, repository and priority from issue_resolved. Both hold only the present.
+	// Only the priority filter keeps its walk from the candidates (issuePriorityFilterTerms).
 	listingResolved
 )
 
@@ -308,8 +275,8 @@ var listingValuesWalked = listingValues{
 // refs.IssueRepoTerms' `owned` and `too_deep` and refs.IssuePriorityTerms' `priority` and
 // `source`, so the repository columns are refs' own rule over it (refs.IssueRepoColumnsOver) and
 // the priority columns read it as refs.IssuePriorityColumns reads the walk: a row the walk
-// resolves no priority for holds null in both, as the walk's left join reads, and an issue with no
-// stored row, which no write leaves once the fill is done, reads as one that resolves nothing.
+// resolves no priority for holds null in both, as the walk's left join reads. An issue with
+// no stored row reads as one that resolves nothing.
 var listingValuesResolved = listingValues{
 	priorityColumns: `res.priority, res.priority_source`,
 	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
@@ -355,9 +322,6 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	var filterTerms, advancesTerms, walk, valueTerms string
 	values, filtered := listingValuesWalked, issueListFiltered
 	switch source {
-	case listingStored:
-		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		walk, valueTerms = walked(issueComponentsTermsOn)
 	case listingResolved:
 		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
 		values, valueTerms = listingValuesResolved, issueComponentsTermsResolved

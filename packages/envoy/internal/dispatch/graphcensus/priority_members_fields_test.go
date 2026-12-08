@@ -6,31 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The issue fields priority_members stores on each row (migrations 20261206010100 to
-// 20261206010102): the triggers keep them in the transaction of each write, the fill writes them
-// into the rows stored before, and the census names a row whose fields are not its issue's.
-
-// firstPriorityMembersFieldsMigration is the first of the stored fields' three migrations,
-// 20261206010100 to 20261206010102.
-const firstPriorityMembersFieldsMigration = 20261206010100
-
-// priorityMembersFieldsFillWaitingLine is the line FillPriorityMembersFields logs once, when it
-// begins to wait for the transactions older than its migration: the text of the store package's
-// constant of the same name.
-const priorityMembersFieldsFillWaitingLine = "dispatch: the priority_members fields fill is waiting for transactions older than the migration"
+// 20261206010102): the triggers keep them in each write transaction, and the census names
+// a row whose fields differ from its issue's.
 
 // requireStoredFields stops the test unless issueKey has rows rows in priority_members and each
 // stores the issue's values as the issue holds them now (PriorityMemberFields), so a census that
@@ -263,152 +250,6 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 	}
 }
 
-// TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration seeds a database through the
-// membership's migrations and its fill but before the stored fields' (openBefore
-// 20261206010100), so every row of priority_members is one the recompute wrote without fields,
-// holds an older transaction with a transaction id open across the fields' migrations, and applies
-// them. The census then names every row: each holds its fields null. The fill
-// (FillPriorityMembersFields) waits for the older transaction, logging that it waits once, and its
-// record reads not done while it waits; once the transaction ends, it runs in batches of fewer
-// issues than the store holds while another connection moves the status of, claims, closes,
-// reparents and asserts on issues, and makes issues under a priority. Its record then reads done
-// and the census reads no difference.
-//
-// It stays serial: it reads the fill's log through the default logger, which a fill in another
-// test of this package would write to as well.
-//
-// Negative control: a FillPriorityMembersFields that skips its wait records itself done while the
-// older transaction is still open, and the test fails with
-// `PriorityMembersFieldsFillDone = true (<nil>) while a transaction older than the migration was still open, want false`.
-func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testing.T) {
-	// Not parallel: it reads the fill's log through the default logger (logtest.SetDefault), which a
-	// fill in another test of this package writes to as well.
-	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration")
-
-	seedPriorityProject(t, database, "FILF")
-	createPriorityNode(t, database, "filf-p1")
-	createPriorityNode(t, database, "filf-p2")
-	// 1,200 issues in trees four levels deep, a third of them in flight and a tenth of those
-	// claimed, and 60 relations: their rows take more than two batches of the fill below.
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, parent_key, status, claimed_by, claimed_at, created_by, rank)
-		select 'FILF-' || lpad(n::text, 4, '0'),
-		       'FILF',
-		       n,
-		       'Before the fields ' || n,
-		       case when n <= 100 then null else 'FILF-' || lpad(((n - 1) / 3)::text, 4, '0') end,
-		       case when n % 3 = 0 then 'in_progress' else 'todo' end,
-		       case when n % 30 = 0 then '{"kind":"user","id":"alice"}'::jsonb end,
-		       case when n % 30 = 0 then now() end,
-		       '{"kind":"user","id":"alice"}',
-		       lpad(n::text, 8, '0')
-		from generate_series(1, 1200) n
-	`); err != nil {
-		t.Fatalf("seed 1200 issues before the fields: %v", err)
-	}
-	for n := 1; n <= 60; n++ {
-		priority := "filf-p1"
-		if n%2 == 0 {
-			priority = "filf-p2"
-		}
-		writeAdvance(t, database, fmt.Sprintf("FILF-%04d", n), priority, true)
-	}
-	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the membership fill's migration_xid below every transaction: %v", err)
-	}
-	if _, err := database.FillPriorityMembers(ctx); err != nil {
-		t.Fatalf("fill the membership before the fields: %v", err)
-	}
-
-	oldTx := holdOlderTransaction(t, database)
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the fields' migrations: %v", err)
-	}
-	before, err := CensusPriorityMembers(ctx, database)
-	if err != nil {
-		t.Fatalf("census before the fill: %v", err)
-	}
-	var beforeLines bytes.Buffer
-	before.Write(&beforeLines)
-	t.Logf("before the fill:\n%s", beforeLines.String())
-	if before.OnlyInTable+before.OnlyInWalk != 0 || before.FieldsDiffering != before.TableCount || before.TableCount == 0 {
-		t.Fatalf("before the fill the census reads %d rows of %d whose fields differ and %d pairs that differ, want every row's fields and no pair:\n%s",
-			before.FieldsDiffering, before.TableCount, before.OnlyInTable+before.OnlyInWalk, beforeLines.String())
-	}
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) before the fill ran, want false", done, err)
-	}
-
-	fillResult, returned, returnedErr := startFillUntilWaiting(t, database.FillPriorityMembersFields, priorityMembersFieldsFillWaitingLine,
-		"the fields fill to reach its wait for the older transaction, or to return")
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) while a transaction older than the migration was still open, want false", done, err)
-	}
-	if returned {
-		t.Fatalf("FillPriorityMembersFields returned (%v) while a transaction older than the migration was still open", returnedErr)
-	}
-
-	if err := oldTx.Commit(ctx); err != nil {
-		t.Fatalf("end the transaction older than the migration: %v", err)
-	}
-	var writers sync.WaitGroup
-	writeErrs := make(chan error, 1)
-	writers.Add(1)
-	go func() {
-		defer writers.Done()
-		for i := range 25 {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				writeErrs <- fmt.Errorf("begin write %d: %w", i, err)
-				return
-			}
-			for _, write := range []struct {
-				sql  string
-				args []any
-			}{
-				{`update issues set status = 'needs_review' where key = $1`, []any{fmt.Sprintf("FILF-%04d", 100+i)}},
-				{`update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = $1`, []any{fmt.Sprintf("FILF-%04d", 300+i)}},
-				{`update issues set status = 'done', closed_at = now() where key = $1`, []any{fmt.Sprintf("FILF-%04d", 900+i)}},
-				{`update issues set parent_key = $1 where key = $2`, []any{fmt.Sprintf("FILF-%04d", 1+i%10), fmt.Sprintf("FILF-%04d", 700+i)}},
-				{`insert into issues (key, project_key, number, title, parent_key, status, created_by, rank)
-				  values ($1, 'FILF', $2, 'Made while the fill runs', $3, 'in_progress', '{"kind":"user","id":"alice"}', $4)`,
-					[]any{fmt.Sprintf("FILF-%04d", 2000+i), 2000 + i, fmt.Sprintf("FILF-%04d", 1+i%10), fmt.Sprintf("%08d", 2000+i)}},
-			} {
-				if _, err := tx.Exec(ctx, write.sql, write.args...); err != nil {
-					_ = tx.Rollback(ctx)
-					writeErrs <- fmt.Errorf("write %d: %w", i, err)
-					return
-				}
-			}
-			if err := prioritystore.Advance(ctx, tx, fmt.Sprintf("FILF-%04d", 61+i), "filf-p1", priorityMembersActor, time.Now().UTC()); err != nil {
-				_ = tx.Rollback(ctx)
-				writeErrs <- fmt.Errorf("assert %d: %w", i, err)
-				return
-			}
-			if err := tx.Commit(ctx); err != nil {
-				writeErrs <- fmt.Errorf("commit write %d: %w", i, err)
-				return
-			}
-		}
-		writeErrs <- nil
-	}()
-
-	if err := testwait.Receive(t, "FillPriorityMembersFields to finish", fillResult); err != nil {
-		t.Fatalf("FillPriorityMembersFields failed: %v", err)
-	}
-	writers.Wait()
-	if err := <-writeErrs; err != nil {
-		t.Fatalf("a write while the fill ran failed: %v", err)
-	}
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || !done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) after the fill, want true", done, err)
-	}
-	report := requirePriorityMembersEqual(t, database, "after the fields fill while writes went on")
-	t.Logf("after the fill: table=%d walk=%d fields_differing=%d", report.TableCount, report.WalkCount, report.FieldsDiffering)
-}
-
 // TestADeletedIssueLeavesNoRowOfPriorityMembers deletes two issues priority_members holds rows of,
 // one that states a priority itself and one that inherits it from its parent, and holds that
 // their rows are gone once each delete commits (issues_priority_members_delete, 20261206010101),
@@ -446,73 +287,4 @@ func TestADeletedIssueLeavesNoRowOfPriorityMembers(t *testing.T) {
 		t.Errorf("priority_members holds no row of %s, which no delete removed, after the deletes", parent)
 	}
 	requirePriorityMembersEqual(t, database, "after the deletes")
-}
-
-// rowsOfGoneIssues counts the rows of priority_members whose issue is gone.
-func rowsOfGoneIssues(t *testing.T, database *store.Store, stage string) int {
-	t.Helper()
-	var rows int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from priority_members m where not exists (select from issues i where i.key = m.issue_key)`).Scan(&rows); err != nil {
-		t.Fatalf("%s: count the rows of issues that are gone: %v", stage, err)
-	}
-	return rows
-}
-
-// TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers seeds a database through the
-// membership's migrations but before the stored fields' (openBefore 20261206010100), with a
-// priority stated on one issue, inherited by its child and stated on a third issue, and deletes the
-// child and the third issue there, before 20261206010101 creates the trigger that deletes a
-// deleted issue's rows: their two rows stay, as a deployment holds the rows of an issue deleted
-// before this release. It then applies the fields' migrations, and the census names the two rows
-// as rows the walk lacks. The fill of the fields (FillPriorityMembersFields) runs; its last batch
-// deletes every row whose issue is gone, so no such row is left, the census reads no difference,
-// and the issue that stays has its one row with its fields. The read over the stored fields counts
-// the table with no join to issues, so a row left would be counted under no status
-// (TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill in
-// internal/dispatch/api holds the read's answer to the walk's).
-//
-// Negative control: the fill without its last statement leaves both rows, and the test fails with
-// `2 rows of priority_members are of issues that are gone after the fill of the fields, want 0`.
-func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers")
-	seedPriorityProject(t, database, "GONE")
-	createPriorityNode(t, database, "gone-p")
-	kept := insertPriorityIssue(t, database, "GONE", 1, nil)
-	child := insertPriorityIssue(t, database, "GONE", 2, &kept)
-	stating := insertPriorityIssue(t, database, "GONE", 3, nil)
-	writeAdvance(t, database, kept, "gone-p", true)
-	writeAdvance(t, database, stating, "gone-p", true)
-	execIssues(t, database, "delete the child and the issue that states the priority", `delete from issues where key = any($1)`, []string{child, stating})
-	if gone := rowsOfGoneIssues(t, database, "before the fields' migrations"); gone != 2 {
-		t.Fatalf("%d rows of priority_members are of issues that are gone before the fields' migrations, want 2", gone)
-	}
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the fields' migrations: %v", err)
-	}
-	before, err := CensusPriorityMembers(ctx, database)
-	if err != nil {
-		t.Fatalf("census before the fill: %v", err)
-	}
-	if before.OnlyInTable != 2 || before.OnlyInWalk != 0 {
-		var lines bytes.Buffer
-		before.Write(&lines)
-		t.Fatalf("before the fill the census reads %d rows the walk lacks and %d the table lacks, want 2 and 0:\n%s",
-			before.OnlyInTable, before.OnlyInWalk, lines.String())
-	}
-
-	if _, err := database.FillPriorityMembersFields(ctx); err != nil {
-		t.Fatalf("FillPriorityMembersFields: %v", err)
-	}
-	if done, err := database.PriorityMembersFieldsFillDone(ctx); err != nil || !done {
-		t.Fatalf("PriorityMembersFieldsFillDone = %t (%v) after the fill, want true", done, err)
-	}
-	if gone := rowsOfGoneIssues(t, database, "after the fill"); gone != 0 {
-		t.Fatalf("%d rows of priority_members are of issues that are gone after the fill of the fields, want 0", gone)
-	}
-	requirePriorityMembersEqual(t, database, "after the fill of the fields")
-	requireStoredFields(t, database, kept, 1, "the issue that stays")
 }

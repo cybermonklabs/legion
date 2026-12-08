@@ -91,8 +91,7 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 // Every poll during the concurrent steps reads pg_blocking_pids in both directions.
 // A wait cycle, a deadlock (40P01), a final runner error, or a missing application or version
 // record fails the test. No verdict measures real time, and no wait has a bound of its own.
-// Both writes must commit their effects. FillPriorityMembersFields then runs and checks each
-// row's exact status, including the status move written before 20261206010101's trigger exists.
+// Both writes must commit their effects.
 //
 // Negative control: move 20261206010101's trigger into the columns migration 20261206010100.
 // The two-table check rejects this independently of scheduling.
@@ -324,18 +323,6 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		}
 		if !there {
 			t.Errorf("the rows the %s commits are not there (%s): its transaction did not commit", write.name, write.committed)
-		}
-	}
-	if _, err := db.FillPriorityMembersFields(ctx); err != nil {
-		t.Fatalf("fill the fields after the migrations: %v", err)
-	}
-	for _, want := range []struct{ key, status string }{{"PMFF-1", "in_progress"}, {"PMFF-2", "needs_review"}} {
-		var status *string
-		if err := db.Pool.QueryRow(ctx, `select status from priority_members where issue_key = $1`, want.key).Scan(&status); err != nil {
-			t.Fatalf("read the row of %s: %v", want.key, err)
-		}
-		if status == nil || *status != want.status {
-			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
 		}
 	}
 }

@@ -17,7 +17,7 @@ func (startup *startupState) startStoreLoops() {
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
-	searchItemsFillLeases, textTreeFillLeases := leases.searchItemsFill, leases.textTreeFill
+	textTreeFillLeases := leases.textTreeFill
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
 	// to embed needs no other wiring change and no person-run step to cover existing content.
@@ -55,41 +55,9 @@ func (startup *startupState) startStoreLoops() {
 			documentService.CloseDocumentSockets()
 		},
 	}).Run(store.WithTransactionTracking(ctx))
-	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
-	// the five keyword arms search, for the indexes a later release builds on the filled table;
-	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
-	// and stopping with ctx as they do.
-	//
-	// The worker runs in every process with no lease: every second it drains the queue the
-	// triggers fill inside each person's write, at once again while a batch is full, and each of
-	// its batches takes the one transaction lock the fill's batches take, so two processes'
-	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
+	// The worker drains the search items queue in every process. Each batch takes the
+	// transaction lock before reading, so workers write one batch at a time.
 	go api.RunSearchItemsWorker(ctx, database)
-	// The fill writes the row of every item stored before the triggers, once. Boot does not wait
-	// for a pass over every item: one process of a roll makes it under the lease search-items-fill
-	// while the other tries again every five minutes until the fill's record reads done
-	// (api/leased_fill.go). A database with no searchable item at 20261201082431 has that record
-	// done already, so there the fill costs one take of the lease and one read of the record.
-	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
-	// `advances` membership projection kept by deferred constraint triggers. The fill populates
-	// rows written before the triggers existed, once, in the background on the shared pool with no
-	// lease: each short batch serializes on the triggers' advisory transaction lock and the
-	// singleton cursor row, so processes booting together share the work and exit as soon as
-	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
-	go api.RunPriorityMembersFill(ctx, database)
-	// issue_resolved (migrations 20261205103100 to 20261205103102) stores what each issue resolves
-	// by its parent chain, kept by deferred constraint triggers on issues and issue_components. Its
-	// fill writes the row of every issue stored before the triggers existed, once, in the
-	// background on the shared pool with no lease, as priority_members' does and for the same
-	// reasons (api.RunIssueResolvedFill).
-	go api.RunIssueResolvedFill(ctx, database)
-	// The issue fields priority_members stores on each row (migrations 20261206010100 to
-	// 20261206010102) are filled the same way, by a fill with a progress row of its own, which
-	// writes the issue values onto the rows written before the recompute wrote them, in place; the priorities read takes the
-	// fields from the table once `priority_members_fields_fill.done` reads true
-	// (api.RunPriorityMembersFieldsFill).
-	go api.RunPriorityMembersFieldsFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

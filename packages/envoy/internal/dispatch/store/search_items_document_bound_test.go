@@ -18,9 +18,8 @@ import (
 // the arm onto the table.
 //
 // The markdown is the most distinct words whose vector fits under the limit on its own, so the
-// name's and the slug's lexemes take the vector of the two together past it. Both writers of the
-// table read the item through one source, so the worker's batch and the fill each make the row
-// here, and each must keep the whole vector.
+// name's and the slug's lexemes take the vector of the two together past it.
+// The worker must keep the whole markdown vector.
 //
 // Negative control: the precondition below asserts that the name and slug's vector and the
 // markdown's vector together raise 54000, so the document does stand at the limit; and the
@@ -93,10 +92,4 @@ func TestSearchTableKeepsADocumentsWholeVectorBesideItsName(t *testing.T) {
 
 	drainSearchItems(t, store)
 	missing("worker's batch")
-
-	restartSearchItemsFill(t, store)
-	if _, err := store.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill the search table: %v", err)
-	}
-	missing("fill")
 }

@@ -3,14 +3,14 @@ owner: issues
 class: backfill
 lifecycle: one-time
 retire: >-
-  The fill ends when production's issue_resolved_fill row reads done, which store.FillIssueResolved
-  sets after its last batch. Then a contract migration, naming the first legion-envoy release whose
-  boot neither runs that fill nor reads this row, drops the table, and the change that drops it
-  removes the fill's loop (api.RunIssueResolvedFill) and the listing's read of the row (api's
-  issueResolvedFilled).
+  issue_resolved_fill's loop left the server in dispatch://INFRA-7373. The first legion-envoy
+  release whose tag holds INFRA-7373's merge commit reads issue_resolved_fill nowhere;
+  dispatch://INFRA-7378's move that empties store then drops issue_resolved_fill under a
+  contract line naming that release.
 lifecycle_reason: >-
-  The boot's batched pass records the last issue key it filled, whether it finished, and the
-  transaction id after which no write can have missed the triggers of issue_resolved.
+  The boot pass filled the resolved values of issues stored before the issue_resolved triggers.
+  Production showed it done, with completed_at 2026-12-07 23:56:38Z
+  (dispatch://INFRA-7373/comment/9b31c67c-bbbf-45a2-95e7-2a57c571b3f5).
 as_of: refused-under-cut
 triggers: []
 functions: []

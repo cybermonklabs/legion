@@ -63,8 +63,8 @@ const (
 // events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields and
 // pair say where the form's statement takes its member issues' fields and their newest-event pair
 // from, priority_members or issues, as a write of them onto priority_members alone shows
-// (prioritiesReadSources). The seed ran both fills of priority_members, so this is the steady
-// state: the test fails where a form sends other than 2 statements in 2 round trips, where it
+// (prioritiesReadSources). The projections match their sources, so this is the steady
+// state. The test fails where a form sends other than 2 statements in 2 round trips, where it
 // probes an event, and where it takes a member issue's fields or its pair from anything but
 // priority_members.
 //
@@ -295,10 +295,9 @@ func (s prioritiesReadSourced) hold(t *testing.T, described string) {
 // it reads target, writes the value otherwise onto every row of priority_members of one member
 // issue and nowhere else, reads target again, writes the issue's own values back onto those rows,
 // and reads target a third time. A statement that takes the value from priority_members answers
-// otherwise after the write, and one that takes it from issues, as main's text does
-// (priorityReadIssuesQuery, prioritySummaryIssuesQuery), answers the same. The third read must
-// answer as the first, or a value moved that the probe did not write, and the test stops. The
-// member issue is the first by key, of the live priorities' rows, that the probes move: for the
+// otherwise after the write. A read that takes it from issues, as main's text does, answers
+// the same. The third read must answer as the first, or another value moved and the test stops.
+// The member issue is the first by key, of the live priorities' rows, that the probes move: for the
 // full read an open issue out of todo whose pair names its last_seq, for the summary an open issue
 // in backlog or icebox that states a live priority and inherits none. The probes run after the
 // form's readings and plans, and vacuum priority_members after them, so the readings after them

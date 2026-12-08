@@ -281,8 +281,6 @@ const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
 // lists above.
 const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
-const keptFillRecord =
-  "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptRetiredFillRecord =
   "the record of a one-time fill that left the server (dispatch://INFRA-7373): no server process reads it, and the reset leaves it as the migrations wrote it";
 const keptCoverageCounts =
@@ -309,10 +307,10 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptRetiredFillRecord,
-  search_items_fill: keptFillRecord,
-  priority_members_fill: keptFillRecord,
-  priority_members_fields_fill: keptFillRecord,
-  issue_resolved_fill: keptFillRecord,
+  search_items_fill: keptRetiredFillRecord,
+  priority_members_fill: keptRetiredFillRecord,
+  priority_members_fields_fill: keptRetiredFillRecord,
+  issue_resolved_fill: keptRetiredFillRecord,
   document_search_backfill:
     "the record of the document search fill, which left the server (dispatch://INFRA-7373) and which its migration inserts: no server process reads it, cmd/dispatch-seed alone marks it done, and the reset leaves it as the migrations wrote it",
   issue_sessions_fill: keptRetiredFillRecord,

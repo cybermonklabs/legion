@@ -85,12 +85,7 @@ type prioritiesReadServer struct {
 }
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
-// (withJITOff), and stops the test unless its connection does and runs plan's mode. The corpus ran
-// the fill of priority_members (buildPrioritiesReadCorpus), so the server reads the stored
-// membership: it reads the fill's record once and keeps the answer (priorityMembersFilled), which
-// a deployment's first read after it starts pays, and this reads it here, before the first counted
-// read, so every read counted and timed is the steady state's. It stops the test unless the server
-// reads the fill done.
+// (withJITOff), and stops the test unless its connection does and runs plan's mode.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -102,7 +97,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
@@ -111,7 +106,6 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
-	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
 	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
 }
 

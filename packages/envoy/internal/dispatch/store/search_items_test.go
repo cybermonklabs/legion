@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -12,11 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The actors the fixtures below write as.
@@ -167,17 +162,6 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 	return f
 }
 
-// restartSearchItemsFill empties search_items and its queue and sets the fill's record back to a
-// pass no batch has moved: a database whose items were stored before 20261201082432's triggers,
-// which is the database the fill exists for.
-func restartSearchItemsFill(t *testing.T, store *Store) {
-	t.Helper()
-	seedSearchItemsExec(t, store, "an empty search table", `delete from search_items`)
-	seedSearchItemsExec(t, store, "an empty queue", `delete from search_items_queue`)
-	seedSearchItemsExec(t, store, "a fill not begun",
-		`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
-}
-
 // searchItemsFillRecord is the fill's record: its cursor, whether it is done, and whether it
 // says when.
 func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, completed bool) {
@@ -324,9 +308,6 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 			t.Fatalf("the fill's record = (%q, %q, done %v, completed_at set %v), want done with completed_at and no cursor",
 				kind, id, done, completed)
 		}
-		if done, err := store.SearchItemsFillDone(ctx); err != nil || !done {
-			t.Fatalf("SearchItemsFillDone = %v, %v; want true", done, err)
-		}
 		seedSearchItemsProject(t, store)
 		issue := seedSearchItemsIssue(t, store, 1, "The first item")
 		var queued int
@@ -395,24 +376,13 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 	})
 }
 
-// The fill writes one row for every item each of the five arms searches, every column what the
-// design's source of its kind gives, and none for what no arm searches - the image, the session's
-// document, the direct message, the project document's first version - and then records itself
-// done with the time. The expectation is read from the live tables apart from the store's own
-// read (searchtest.ExpectedItemsQuery), and the names of four items are spelled out here as well.
-//
-// Negative control: a fill whose sources leave out a kind leaves that kind's items out; seen
-// failing with the ask source taken out of searchItemSources.
-func TestSearchTableFillFillsEveryItem(t *testing.T) {
+// The worker writes every searchable item with its source's values and no unsearched item.
+// The expectation reads the live tables apart from the worker's own sources.
+func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
-	restartSearchItemsFill(t, store)
-
-	if _, err := store.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill: %v", err)
-	}
+	drainSearchItems(t, store)
 	stored := storedSearchItems(t, store)
 	want := expectedSearchItems(t, store)
 	if len(want) != 10 {
@@ -448,9 +418,6 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
 		t.Errorf("the session document's comment holds project %q, want none", row[searchItemProjectKey])
 	}
-	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
-		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
-	}
 
 	t.Run("settling the document search fill leaves the queue empty", func(t *testing.T) {
 		drainSearchItems(t, store)
@@ -476,331 +443,6 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 			t.Errorf("settle without a progress record table: %v", err)
 		}
 	})
-}
-
-// searchItemsWalkBatch is the limit the tests that walk seedSearchItemsToWalk's items in several
-// batches hand fillSearchItemsBatch: two, a few items a batch.
-const searchItemsWalkBatch = 2
-
-// seedSearchItemsToWalk is the fixture with two more issues, so that a batch of
-// searchItemsWalkBatch leaves the issue kind part-walked, and the fixture's three comments let one
-// batch end inside the comment kind.
-func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
-	t.Helper()
-	f := seedSearchItems(t, store)
-	seedSearchItemsIssue(t, store, 2, "The second issue")
-	seedSearchItemsIssue(t, store, 3, "The third issue")
-	restartSearchItemsFill(t, store)
-	return f
-}
-
-// A fill a process stopped resumes from the key its last batch committed rather than from the
-// first key: interrupted after one batch, the cursor holds the last key that batch wrote, and
-// the pass that runs next never writes again what that batch wrote. The record stays not done
-// until the last kind, the message, is read to its end. And the pass that resumes begins with a
-// batch of one item, not with its most, as every pass does (nextSearchItemsFillBatch says why).
-//
-// Negative control: a fill that restarts from the first key writes the deleted row again. Seen
-// failing both ways it can restart: a pass that sets the cursor back to its start before its
-// first batch fails on the deleted row, and a batch that reads its kind from the first key
-// whatever the cursor says (afterQuery replaced by firstQuery) fails on the bound of batches
-// below, since such a fill never leaves the issue kind. A pass that begins at its most logs a
-// first batch of SearchItemsFillBatch and fails the began line's check; seen failing so.
-func TestSearchTableFillResumesFromItsKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the line the resumed fill logs as it begins.
-	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	seedSearchItemsToWalk(t, store)
-
-	if first, err := store.fillSearchItemsBatch(ctx, searchItemsWalkBatch); err != nil || first.finished {
-		t.Fatalf("the first batch = finished %v, %v; want a batch that leaves the pass running", first.finished, err)
-	}
-	kind, id, done, completed := searchItemsFillRecord(t, store)
-	if kind != "issue" || id != "SRCH-2" || done || completed {
-		t.Fatalf("after one batch of two the record reads (%q, %q, done %v, completed_at set %v), want (issue, SRCH-2) and not done",
-			kind, id, done, completed)
-	}
-	written := storedSearchItems(t, store)
-	if _, held := written[searchItemKey{"issue", "SRCH-1"}]; !held || len(written) != 2 {
-		t.Fatalf("the first batch wrote %v, want SRCH-1 and SRCH-2", written)
-	}
-	seedSearchItemsExec(t, store, "the removal of a row the first batch wrote",
-		`delete from search_items where kind = 'issue' and id = 'SRCH-1'`)
-
-	insideComments := false
-	for batch := 0; !insideComments; batch++ {
-		if batch == 50 {
-			t.Fatal("50 batches of two never reached the comment kind: the fill is not moving past its cursor")
-		}
-		if next, err := store.fillSearchItemsBatch(ctx, searchItemsWalkBatch); err != nil || next.finished {
-			t.Fatalf("batch %d = finished %v, %v; want a pass still running", batch+2, next.finished, err)
-		}
-		kind, id, done, completed = searchItemsFillRecord(t, store)
-		if done || completed {
-			t.Fatalf("the record reads done at (%q, %q), before the message kind was read", kind, id)
-		}
-		insideComments = kind == "comment" && id != ""
-	}
-
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	if _, err := store.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill to the end: %v", err)
-	}
-	if batch := loggedAttr(t, oneLine(t, records, searchItemsFillBeganLine), "batch").Int64(); batch != 1 {
-		t.Errorf("the resumed pass began with a batch of %d items, want 1", batch)
-	}
-	want := expectedSearchItems(t, store)
-	delete(want, searchItemKey{"issue", "SRCH-1"})
-	requireSearchItems(t, storedSearchItems(t, store), want)
-	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
-		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
-	}
-}
-
-// loggedLines is every record of the fill's log with this message, in the order they were
-// written. The test reads the records themselves rather than a rendering of them, so an
-// attribute it asserts on is the value the code logged and not a formatting of it.
-func loggedLines(records *logtest.Recorder, message string) []slog.Record {
-	var matched []slog.Record
-	for _, record := range records.Records() {
-		if record.Message == message {
-			matched = append(matched, record)
-		}
-	}
-	return matched
-}
-
-// oneLine reads the single log record for message, not a rendering of its attributes.
-func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
-	t.Helper()
-	matched := loggedLines(records, message)
-	if len(matched) != 1 {
-		t.Fatalf("the fill logged %d lines reading %q, want exactly one", len(matched), message)
-	}
-	return matched[0]
-}
-
-// loggedAttr reads an attribute as logged and fails if it is missing.
-func loggedAttr(t *testing.T, record slog.Record, key string) slog.Value {
-	t.Helper()
-	var found slog.Value
-	var ok bool
-	record.Attrs(func(attr slog.Attr) bool {
-		if attr.Key == key {
-			found, ok = attr.Value, true
-			return false
-		}
-		return true
-	})
-	if !ok {
-		t.Fatalf("the line %q carries no %s attribute", record.Message, key)
-	}
-	return found
-}
-
-// A write made while the fill runs is in the table once, holding its newest text, wherever it
-// stands from the fill's cursor: a change of an item the fill has passed, a new item behind the
-// cursor, which the fill will never read, and a change of an item ahead of it, which the fill and
-// the worker both write. The triggers queue each write, the worker writes it, and the shared lock
-// keeps either writer from landing an older read over a newer one.
-//
-// Negative control: a worker that takes the queue and writes nothing loses the change behind the
-// cursor and the new item; seen failing with the upsert in DrainSearchItemsQueue taken out.
-func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	f := seedSearchItemsToWalk(t, store)
-
-	if _, err := store.fillSearchItemsBatch(ctx, searchItemsWalkBatch); err != nil {
-		t.Fatalf("the first batch: %v", err)
-	}
-	if kind, id, _, _ := searchItemsFillRecord(t, store); kind != "issue" || id != "SRCH-2" {
-		t.Fatalf("after one batch the cursor is (%q, %q), want (issue, SRCH-2): past SRCH-1 and before SRCH-3", kind, id)
-	}
-	seedSearchItemsExec(t, store, "a change behind the cursor",
-		`update issues set title = 'Search table, renamed behind the fill' where key = 'SRCH-1'`)
-	behind := seedSearchItemsIssue(t, store, 10, "Written behind the fill")
-	if behind >= "SRCH-2" {
-		t.Fatalf("the new issue %s sorts after the cursor SRCH-2; the test needs one behind it", behind)
-	}
-	seedSearchItemsExec(t, store, "a change ahead of the cursor",
-		`update issues set title = 'The third issue, renamed ahead of the fill' where key = 'SRCH-3'`)
-	seedSearchItemsExec(t, store, "a change of a kind the fill has not reached",
-		`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, f.issueComment)
-	drainSearchItems(t, store)
-
-	if _, err := store.FillSearchItems(ctx); err != nil {
-		t.Fatalf("finish the fill: %v", err)
-	}
-	stored := storedSearchItems(t, store)
-	requireSearchItems(t, stored, expectedSearchItems(t, store))
-	for key, text := range map[searchItemKey]string{
-		{"issue", "SRCH-1"}:         "renamed behind the fill",
-		{"issue", behind}:           "Written behind the fill",
-		{"issue", "SRCH-3"}:         "renamed ahead of the fill",
-		{"comment", f.issueComment}: "edited",
-	} {
-		if !strings.Contains(stored[key][searchItemText], text) {
-			t.Errorf("%s %s holds the text %.200q, want its newest, holding %q", key.kind, key.id, stored[key][searchItemText], text)
-		}
-	}
-}
-
-// The fill sizes each batch by how long the batch before it held the search items lock
-// (nextSearchItemsFillBatch): a batch past SearchItemsFillBatchTarget sets the next to its size
-// scaled down by the target over the time it held, down to one item, a batch under half the
-// target doubles it, up to the pass's most, and a batch in between leaves it as it was. So a
-// pass, which starts at one item, climbs 2, 4, ... 128 and then SearchItemsFillBatch on fast
-// batches and no higher; a batch of SearchItemsFillBatch that held the lock 8 s, as the first
-// batch of issues of a dispatch-seed --scale 0.1 database did, is followed by one of 6 at once,
-// and slow batches after it bring the size to one item and no lower; and under a most of two the
-// size stays within two. A batch that moved the cursor to the next kind sets the next to one item
-// however fast it was, so each kind starts as a pass does.
-//
-// Negative control: a rule that halves the size after a long batch follows the 8 s batch with
-// one of 100 and fails that row and the one-second row; a rule that scales with no floor reaches
-// zero, a batch that reads nothing and never moves the cursor, and fails the 8 s row; a rule that
-// reads no kind boundary doubles the size after a fast batch that ended a kind and fails the two
-// rows of batches that each end one. Seen failing all three.
-func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
-	t.Parallel()
-	slow := SearchItemsFillBatchTarget + time.Millisecond
-	fast := SearchItemsFillBatchTarget/2 - time.Millisecond
-	for _, row := range []struct {
-		name       string
-		from, most int
-		held       time.Duration
-		newKind    bool
-		want       []int
-	}{
-		{"fast batches from one", 1, SearchItemsFillBatch, fast, false, []int{2, 4, 8, 16, 32, 64, 128, 200, 200}},
-		{"batches that held the lock 8 s from the most", SearchItemsFillBatch, SearchItemsFillBatch, 8 * time.Second, false, []int{6, 1, 1}},
-		{"batches that held the lock one second", 100, SearchItemsFillBatch, time.Second, false, []int{25, 6, 1, 1}},
-		{"batches that hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, false, []int{50, 50}},
-		{"batches that hold the lock for half the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget / 2, false, []int{50, 50}},
-		{"fast batches under a most of two", 1, 2, fast, false, []int{2, 2}},
-		{"slow batches under a most of two", 2, 2, slow, false, []int{1, 1}},
-		{"fast batches that each end a kind", 128, SearchItemsFillBatch, fast, true, []int{1, 1}},
-		{"batches that each end a kind and hold the lock for the target", 50, SearchItemsFillBatch, SearchItemsFillBatchTarget, true, []int{1, 1}},
-	} {
-		size := row.from
-		sizes := make([]int, 0, len(row.want))
-		for range row.want {
-			size = nextSearchItemsFillBatch(size, row.most, row.held, row.newKind)
-			sizes = append(sizes, size)
-		}
-		if fmt.Sprint(sizes) != fmt.Sprint(row.want) {
-			t.Errorf("%s: from %d, batches that held the lock for %s (a new kind after each: %v) are sized %v, want %v",
-				row.name, row.from, row.held, row.newKind, sizes, row.want)
-		}
-	}
-}
-
-// A fill batch answers how long it held the search items lock on the store's clock, from the
-// moment it had it to its commit, so a batch the clock ran past under the lock makes the next one
-// smaller. In both rows another transaction holds the cursor's row, which the batch reads
-// `for update` once it holds the shared lock, and the batch's answer is what the store's clock, a
-// clocktest.Fake, moved while it waited, and nothing of how long the machine took. Where the test
-// moves that clock past SearchItemsFillBatchTarget the batch answers exactly that move, which is
-// past the target, and the size it leaves the pass is SearchItemsFillBatch scaled down by the
-// target over that time: the most items that, at the batch's time per item, hold the lock for the
-// target at most. Where the test leaves the clock where it is the batch answers that it held the
-// lock for no time at all, although it waited real time under it, and the pass keeps its size.
-//
-// Negative control: a batch timed on the wall clock the time package reads, rather than on the
-// store's clock, answers the real wait, a few milliseconds and short of the target, and the first
-// row fails; seen failing so.
-func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
-	t.Parallel()
-	type batch struct {
-		held time.Duration
-		err  error
-	}
-	for _, row := range []struct {
-		name    string
-		advance time.Duration
-		check   func(t *testing.T, held time.Duration)
-	}{
-		{
-			"a batch that held the lock past the target shrinks the next",
-			SearchItemsFillBatchTarget + 50*time.Millisecond,
-			func(t *testing.T, held time.Duration) {
-				if want := SearchItemsFillBatchTarget + 50*time.Millisecond; held != want {
-					t.Errorf("the batch answers that it held the lock for %s, want %s, the one move the test made of the store's clock", held, want)
-				}
-				if held <= SearchItemsFillBatchTarget {
-					t.Fatalf("the batch answers that it held the lock for %s, after the store's clock moved more than %s under it", held, SearchItemsFillBatchTarget)
-				}
-				next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false)
-				budget := SearchItemsFillBatch * SearchItemsFillBatchTarget
-				if time.Duration(next)*held > budget || time.Duration(next+1)*held <= budget {
-					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
-						SearchItemsFillBatch, held, next, SearchItemsFillBatchTarget)
-				}
-			},
-		},
-		{
-			"a batch whose clock did not move keeps its size",
-			0,
-			func(t *testing.T, held time.Duration) {
-				if held != 0 {
-					t.Fatalf("the batch answers that it held the lock for %s, want none: it waited real time under the lock, which the store's clock does not count", held)
-				}
-				if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false); next != SearchItemsFillBatch {
-					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d, the size it had and the most a pass reads",
-						SearchItemsFillBatch, held, next, SearchItemsFillBatch)
-				}
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			store := openMigratedTestStore(t, latestVersion)
-			seedSearchItems(t, store)
-			restartSearchItemsFill(t, store)
-			// The clock the batch reads its held time off, set before the batch begins and moved,
-			// or left where it is, only by the row.
-			fake := clocktest.New(time.Unix(0, 0).UTC())
-			store.locking.Clock = fake
-
-			holder, err := store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the transaction that holds the cursor's row: %v", err)
-			}
-			defer holder.Rollback(ctx)
-			var holderPID int
-			if err := holder.QueryRow(ctx, `select pg_backend_pid() from search_items_fill for update`).Scan(&holderPID); err != nil {
-				t.Fatalf("hold the cursor's row: %v", err)
-			}
-			ran := make(chan batch, 1)
-			go func() {
-				result, err := store.fillSearchItemsBatch(ctx, SearchItemsFillBatch)
-				ran <- batch{result.held, err}
-			}()
-			testwait.Until(t, "the fill batch to wait on the cursor's row", func() (bool, bool) {
-				var waiting bool
-				if err := store.Pool.QueryRow(ctx, `
-					select exists (select 1 from pg_stat_activity
-					                where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`,
-					holderPID).Scan(&waiting); err != nil {
-					t.Fatalf("read whether the fill batch waits on the cursor's row: %v", err)
-				}
-				return waiting, waiting
-			})
-			fake.Advance(row.advance)
-			if err := holder.Commit(ctx); err != nil {
-				t.Fatalf("let the cursor's row go: %v", err)
-			}
-			got := testwait.Receive(t, "the fill batch to commit", ran)
-			if got.err != nil {
-				t.Fatalf("the fill batch: %v", got.err)
-			}
-			row.check(t, got.held)
-		})
-	}
 }
 
 // The table holds the values that change only with an item's text or never, and nothing a

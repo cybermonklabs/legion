@@ -2131,11 +2131,8 @@ What the two processes share, and what each keeps to itself:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself (Background loops, below).
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
-- The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) writes a row for every searchable item stored before migration `20261201082432`'s triggers.
-  It takes the lease with no period and tries again every five minutes if another process holds it, until the record in `search_items_fill` says it is done.
-
-- Twenty-four names are leased in all: the sixteen leased loops above, CI verify (`ci-verify`, taken only by a pass that lists a request to answer), the three durable take-over leases, the search items fill, the parent status fix, the merge window reconcile and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above).
-  With one connection per leased name, six for the three intakes' holds and two for the callers of the keyword fill's hold, 32 connections are reserved.
+- Twenty-three names are leased in all: the sixteen leased loops above, CI verify (`ci-verify`, taken only by a pass that lists a request to answer), the three durable take-over leases, the parent status fix, the merge window reconcile and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above).
+  With one connection per leased name, six for the three intakes' holds and two for the callers of the keyword fill's hold, 31 connections are reserved.
   Every caller reserves its connection by name at boot, and `store.LeaseCallers.Complete` refuses to serve unless the number of reservations matches `store.LeasePoolSize`.
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
@@ -2344,12 +2341,12 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 32 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 123 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 31 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 122 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 32 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 31 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), Legion facts, CI verify, the merge window reconcile and evaluator, the display tree fill and the boot's one-time parent status fix; the three intakes' holds (`duty.Hold`); and the keyword fill's hold and batches. Each caller that can hold a connection at the same time reserves one (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
@@ -2360,7 +2357,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 246, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 244, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -2573,9 +2570,6 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
-Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
-The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
-Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
@@ -2847,16 +2841,11 @@ The per-feature listeners (the delivery live hub, the event stream relay and the
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
-**The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
+**The search table's worker** (`api.RunSearchItemsWorker`, Search below) keeps `search_items` and has none of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
-Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
+Each batch takes `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)` before reading the live tables. Workers write one batch at a time, so an older read cannot overwrite a newer one.
 A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
-The fill runs once in the background at boot (Running more than one process, above): one process of a roll makes the pass under the lease `search-items-fill` while the other tries for the lease again every five minutes until the record reads done.
-It walks the five kinds in key order, each batch one transaction under the same lock, and keeps its place in the one row of `search_items_fill`, so a process stopped mid-pass leaves the next pass its cursor.
-A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
-It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
-A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
 Every process runs it, with an embedder or with none, once the server listens and the registry admits the process.
@@ -3146,6 +3135,8 @@ Version 8 is an empty file: that version was recorded from Go by the one-time co
 If the database predates the triggers that maintain session titles, document search, embedding project keys or search coverage, first run any release from `legion-envoy-v35.42.0` up to, but not including, the release that removes the four fills.
 Wait for all four fills to finish before upgrading to the release that removes them.
 If it predates the triggers that maintain `issue_sessions` (migration `20261204124951`), first run any release from `legion-envoy-v35.123.1` up to, but not including, the release that removes that fill, and wait for it to finish the same way.
+If it predates the triggers that maintain `search_items`, `priority_members`, its stored issue fields or `issue_resolved`, first run any release from `legion-envoy-v35.131.0` up to, but not including, the release that removes their fills.
+Wait for each affected fill to finish before upgrading.
 
 - `select count(*) from public.session_titles_backfill` returns `0`; the fill deletes its cursor row when no session sorts after its cursor.
 
@@ -3156,6 +3147,14 @@ If it predates the triggers that maintain `issue_sessions` (migration `202612041
 - `select done from public.embeddings_project_key_backfill` returns `t`.
 
 - `select done_at from public.search_coverage_filled` returns a timestamp.
+
+- `select done from public.search_items_fill` returns `t`.
+
+- `select done from public.priority_members_fill` returns `t`.
+
+- `select done from public.priority_members_fields_fill` returns `t`.
+
+- `select done from public.issue_resolved_fill` returns `t`.
 
 Search reads `document_search` without falling back to the original documents.
 
@@ -3884,7 +3883,7 @@ Migrations `20261203101732_priority_members`, `20261203101733_priority_members_t
 It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its relations, and it declares no foreign key, so the census sizes no other table for it.
 `20261203101732` creates the table, its index on `issue_key`, the functions `priority_members_lock` and `priority_members_recompute`, and two deferred constraint triggers on `issues`: after an insert with a parent, and after an update that changes `parent_key`.
 `20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert of an `advances` fact.
-`priority_members_recompute` is the table's one writer: each trigger calls it at the commit of the write that fired it, for the subtree of the issue the write names, and the boot fill below calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
+`priority_members_recompute` is the table's writer of membership rows. Each trigger calls it at commit for the subtree of the issue the write names; no Go code writes a membership row.
 It takes `priority_members_lock`, one advisory transaction lock, before it reads a source row, so two writes that each change what the other's recompute reads are recomputed one after the other, and it refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would not see a write committed while it waited for that lock.
 An event append's update of `issues` sets no `parent_key`, so it fires neither trigger; it fires `issues_priority_members_pair` (below).
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table.
@@ -3893,27 +3892,20 @@ The two tables' triggers are two migrations because a priority write locks `prio
 Every statement of the two trigger migrations is catalog-only, so the census exempts them from its table-size limit, and `20261203101734` locks only the table it creates (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
 Each census answers `0`.
 
-The fill, `store.FillPriorityMembers`, writes the membership of the issues and relations stored before the triggers existed; every process runs it in the background from boot (`api.RunPriorityMembersFill`), with no lease.
-Before its first batch it waits until every write transaction older than `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), so a write that began before a trigger existed is visible to it and none is missed.
-That wait counts the write transactions of every database on the Postgres server, not this database's alone, so a long write in another database on the same server holds the fill back until it ends.
-Each batch is one short transaction on the shared pool that takes `priority_members_lock`, then the progress row `for update`, recomputes the next 500 issues above the cursor in key order (`store.PriorityMembersBatch`), moves the cursor and commits; the batch that finds no issue left sets `done`, so two processes share the batches and each stops once `done` reads true.
-It logs `dispatch: the priority_members fill began` with its cursor and batch size, `dispatch: the priority_members fill is filling` every 30 s while it runs, and `dispatch: the priority_members fill finished` with its issues, batches and duration.
-A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
-A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
-
-Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Until then, and at a cut (`as_of`), they send the walking statements, and the two paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
-A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
+The one-time membership fill has left the server.
+Present reads of `GET /api/v1/priorities` and `GET /api/v2/priorities`, full and summary, take their member issues and stored fields from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery`).
+At an as-of cut they keep the walk because the projection holds only the present.
+`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` compares the present read with the frozen walk.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
-A rollback to the release before leaves the table, its functions, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+A rollback leaves the table, functions and triggers in place. The triggers keep the membership current whichever build writes.
 
 Migrations `20261205103100_issue_resolved`, `20261205103101_issue_resolved_components` and `20261205103102_issue_resolved_fill` store what each issue resolves by its parent chain, which every listing otherwise climbs for each row it lists: the repository walk's answer and whether it ran out of depth (`refs.IssueRepoTerms`), the priority walk's answer and the issue it comes from (`refs.IssuePriorityTerms`), and the key of the issue whose component attachment the issue takes (`api`'s `issueComponentsTerms`).
 `issue_resolved` holds one row for each issue, and keeps out of the row what a reader reads by key: the project's default repository, the owner's mode and reason, and its members.
 Its `issue_key` references `issues` with `on delete cascade`, so an issue's delete takes its row with it; the table is empty when the migration creates it, so the key validates no row.
 `20261205103100` creates the table, the function `issue_resolved_recompute`, and two deferred constraint triggers on `issues`: after an insert, which recomputes the new issue alone, and after an update that changes `parent_key`, `project_key`, `priority` or `repo`, which recomputes the issue and every issue up to 32 links below it.
 `20261205103101` creates the deferred constraint triggers on `issue_components`: after an insert or a delete, and after an update that moves a row to another issue, each recomputing the subtree of the issue the row is of; a write of a row's mode, reason or members moves no owner and fires none, and the issue write keeps to that: it updates an attachment row in place for an edit to `explicit` or `none` (`writeIssueComponents`), so only an edit to or from `inherit`, which adds or removes the row, recomputes the subtree.
-`issue_resolved_recompute` is the table's one writer, called by the triggers at the commit of the write that fired them and by the boot fill below; it climbs each issue's chain with the walks' own rules and their 32-link cap, and writes only the rows it changes.
+`issue_resolved_recompute` is the table's writer, called by the triggers at commit. It climbs each issue's chain with the walks' rules and their 32-link cap, and writes only rows it changes.
 It takes `priority_members_lock`, the advisory transaction lock `priority_members_recompute` takes, before it reads a source row: the two tables' triggers fire on the same writes in orders that differ between transactions, and two locks taken in two orders would let two writers deadlock where one lock cannot.
 It refuses to run under REPEATABLE READ or SERIALIZABLE, for the reason `priority_members_recompute` refuses.
 An event append's update of `issues` sets none of the four columns, so it fires none of the table's triggers.
@@ -3921,17 +3913,14 @@ Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits
 `20261205103102` creates `issue_resolved_fill`, the fill's one progress row, with `migration_xid` later than the commits of both trigger migrations.
 Each census answers `0`.
 
-The fill, `store.FillIssueResolved`, writes the row of every issue stored before the triggers existed; every process runs it in the background from boot (`api.RunIssueResolvedFill`), with no lease, as the fill of `priority_members` runs: it waits for every write transaction older than `migration_xid`, and each batch is one short transaction that takes `priority_members_lock`, then the progress row `for update`, recomputes the next 500 issues above the cursor (`store.IssueResolvedBatch`), moves the cursor and commits.
-It logs `dispatch: the issue_resolved fill began`, `dispatch: the issue_resolved fill is filling` every 30 s, `dispatch: the issue_resolved fill finished`, and, where it has to, `dispatch: the issue_resolved fill is waiting for transactions older than the migration` or `dispatch: the issue_resolved fill has nothing to do: every issue stored before this release has its row`.
-A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
-
-Once both fills' records read `done`, a listing of the present that names an `advances` key (`GET /api/v1/issues` and `GET /api/v2/issues`, unpaged or paged, pinned or not) sends the resolved text, which takes each row's repository, priority and component owner from `issue_resolved` and climbs no listed row's chain; only the priority filter keeps its own walk from its candidates (`issuePriorityFilterTerms`), as in every text (`listingResolved` in `internal/dispatch/api/issue_queries.go`).
-Until then it sends what the release before sends: the stored text once `priority_members`' fill is done, which walks each row's chain for its other values, else the walking text; a listing that names no `advances` key, and a listing at a cut (`as_of`), keep the walking texts, since the table holds the present alone.
-The texts answer the same bytes (`TestAPriorityListAnswersAsTheMergeBaseAnswers`, `TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill`, `TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns`).
-A process reads the record at its first such listing, again at most once a second while it reads not done, and keeps a done answer for its life.
+The one-time resolved-values fill has left the server.
+A present listing with an `advances` filter reads each row's repository, priority and component owner from `issue_resolved`.
+It climbs no listed row's chain; only the priority filter keeps its walk (`listingResolved` in `internal/dispatch/api/issue_queries.go`).
+Listings without that filter, and listings at an as-of cut, keep the walk.
+`TestAPriorityListAnswersAsTheMergeBaseAnswers` compares present listings with the frozen walk.
 `graphcensus.CensusIssueResolved` compares the table with the listing's walks (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census: issue_resolved REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
-A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+A rollback leaves the table, function and triggers in place. The triggers keep the resolved values current whichever build writes.
 
 Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
 The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
@@ -3964,12 +3953,10 @@ Each firing runs at the commit of the write, in the order of the writes, so the 
 The same migration creates the immediate twins of the four triggers `20261203101732` and `20261205103100` put on `issues`, and replaces `events_session_title` (`20261117100015`) by the same function that first takes `priority_members_lock` as its three triggers take it; `create or replace function` locks no table, so the migration still locks `issues` alone.
 The paragraphs of the lock below explain both.
 `20261206010102` creates `priority_members_fields_fill`, the fill's one progress row, with its own `migration_xid`.
-The fill, `store.FillPriorityMembersFields`, run from boot in the background by `api.RunPriorityMembersFieldsFill` with no lease, is the membership's fill (above) over its own record:
-it waits past `migration_xid`, then updates every issue's rows in place, in batches of 500 that take the lock exclusive, where they hold other values than the issue's, which writes the seven onto the rows stored before.
-Its last batch, in the transaction that records it done, deletes every row whose issue is gone: a row of an issue deleted before `20261206010101` created the delete trigger holds its values null, and the read over the stored values, which reads the table with no join to `issues`, would count it under no status (`TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers`, `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`).
-It logs `dispatch: the priority_members fields fill began`, `… is filling`, `… finished`, `… is waiting for transactions older than the migration` and `… has nothing to do: every row stored before this release has its issue's fields`.
-Once both fills' records read `done`, the full read and the summary take the seven from the table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
-until the fields' fill is done they send the read over `issues` that this release's predecessor sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`, `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
+The one-time stored-fields fill has left the server.
+Present full and summary reads take these fields from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery`).
+They probe `events_issue_key_seq_key` only when the stored pair does not name the issue's event of `last_seq`.
+Reads at an as-of cut keep the walk.
 `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too, printing `census: priority_members fields_differing=N` and each row that differs.
 Each census answers `0`; a rollback leaves the columns, the functions and the triggers, which keep the rows right whichever build writes.
 
@@ -3978,9 +3965,9 @@ An issue enters and leaves it as its status or close changes; an event append ch
 It is built `concurrently`, outside the runner's transaction, as `20261117100010` is, and its census answers `0`.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
-`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
+`priority_members_recompute` and `issue_resolved_recompute` take it exclusive. Two recomputes can read what the other writes, so they run one at a time.
 The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
-So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
+Appends that commit together do not wait for each other. Each waits only for a recompute, whose commit precedes the trigger's fresh read.
 The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
 `events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261206010101`; the paragraphs below say why).
 Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
@@ -6272,7 +6259,7 @@ A row holds the item's kind and id, its project, its issue, its author, its own 
 The name is an issue's key and title, joined by `store.SearchNameOfIssue`, or a document's name and slug, joined by `store.SearchNameOfDocument`, which leaves the name's extension out of the name and off the end of the slug and drops the slug's words where they are the name's; both put their words through `store.SearchNameWords`, which writes them in lower case and reads each `-`, `_` and `.` as a space, so `infra-controller.md` and `Infra_Controller` are the one name `infra controller`.
 It holds no issue status, no `updated_at` and nothing of who may see an item, so a change of either writes nothing to it.
 No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
-The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
+The one-time search items fill has left the server. The queue worker keeps the completed projection current.
 No route reads the table in this release: a later release builds its indexes on the filled table and moves the keyword arms onto it.
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:

@@ -146,10 +146,9 @@ func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
 
 // buildPrioritiesReadCorpus migrates the template databaseURL names with this tree's runner,
 // writes the corpus, fills the newest-event pair of the issues it wrote by COPY by running
-// 20261125144002's file as the runner applies it (fillNewestEventPairs), runs the fill of
-// priority_members (fillPriorityMembers), so the corpus stands as a deployment does once this
-// release has migrated it and its boot has filled it, settles it (settleSpeedCorpus) and reads
-// its counts into readCorpusBuilt. It closes its pool before it returns, as storetest.OpenFrom
+// 20261125144002's file as the runner applies it (fillNewestEventPairs), settles the corpus
+// (settleSpeedCorpus) and reads its counts into readCorpusBuilt. The triggers keep
+// priority_members current. It closes its pool before returning, as storetest.OpenFrom
 // requires of a template.
 func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	t.Helper()
@@ -205,7 +204,6 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	connection.Release()
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
-	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 	readCorpusBuilt = readCorpusCensusOf(t, database)
 	readCorpusBuilt.filled = owed
@@ -271,7 +269,6 @@ type readCorpusCensus struct {
 	filled                                                                                 int
 	unordered, lastSeqOff                                                                  int
 	stored, storedDiffering, fieldsDiffering                                               int
-	storedFilled, fieldsFilled                                                             bool
 	databaseBytes                                                                          int64
 	took                                                                                   time.Duration
 }
@@ -283,25 +280,23 @@ func (c readCorpusCensus) String() string {
 		"%d events, per issue median %d, mean %.2f, at most %d; "+
 		"issues %d heap pages and %d TOAST pages, %.0f bytes a row (pg_column_size), keys compared under %s; "+
 		"the fill wrote the newest-event pair of %d issues; %d issues whose events do not rise in created_at with seq, "+
-		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, its fill done %t, "+
-		"%d rows whose stored fields are not their issue's, the fill of its fields done %t; "+
+		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, "+
+		"%d rows whose stored fields are not their issue's; "+
 		"the database %.2f GiB (pg_database_size); written in %s",
 		c.issues, c.livePriorities, c.gonePriorities, c.advancing, c.stating, c.relations,
 		c.walkRows, c.deepest, c.pairs, c.largestPriority, c.smallestPriority,
 		c.parked, c.unplaced, c.backlogSeeds,
 		c.events, c.eventsMedian, c.eventsMean, c.eventsMost,
 		c.heapPages, c.toastPages, c.rowBytes, c.collation, c.filled,
-		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.storedFilled,
-		c.fieldsDiffering, c.fieldsFilled,
+		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.fieldsDiffering,
 		float64(c.databaseBytes)/(1<<30), c.took.Round(time.Second))
 }
 
 // hold stops the test where a count is not the one R1 names: a reading over a corpus that is not
 // production's shape is a reading of another corpus. Every count is held exactly but four: the
 // three widths are held as floors, for the reason their constants give, and the most events an
-// issue holds as a ceiling. The stored membership is held to the walk's pairs with no pair, and
-// no pair's `own`, differing, and its fill to done, so the read reads it, and the fields each row
-// stores to its issue's with no row differing, and their fill to done, so the read reads them. The
+// issue holds as a ceiling. The stored membership must match the walk's pairs and own flags.
+// Each row's stored fields must match its issue's. The
 // total events, the collation the keys are compared under and the database's size are read and
 // printed (String) and held to nothing.
 func (c readCorpusCensus) hold(t *testing.T) {
@@ -353,12 +348,6 @@ func (c readCorpusCensus) hold(t *testing.T) {
 	if c.eventsMost > readCorpusEventsMost {
 		faults = append(faults, fmt.Sprintf("an issue of %d events, want at most %d", c.eventsMost, readCorpusEventsMost))
 	}
-	if !c.storedFilled {
-		faults = append(faults, "the fill of priority_members not done, want done, so the read reads the stored membership")
-	}
-	if !c.fieldsFilled {
-		faults = append(faults, "the fill of the fields of priority_members not done, want done, so the read reads the stored fields")
-	}
 	if len(faults) > 0 {
 		t.Fatalf("the corpus holds %s: it is not production's shape", strings.Join(faults, "; "))
 	}
@@ -373,6 +362,12 @@ func (c readCorpusCensus) hold(t *testing.T) {
 // issue states the priority itself, in both directions (`walked` and `kept`). The widths are what
 // pg_class holds after the vacuum and what pg_column_size reads of each row, and the collation is
 // the database's own, which every comparison of two keys in the walk runs under.
+// priorityMembersFieldsDifferingCount compares the projection's stored fields with its issues.
+const priorityMembersFieldsDifferingCount = `select count(*) from priority_members m join issues i on i.key = m.issue_key
+        where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
+              is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
+                                i.last_seq, i.last_event_at, i.last_event_at_seq)`
+
 const readCorpusCensusQuery = `with recursive stated as (
 	select newest.from_id as key, newest.to_id as priority
 	from (
@@ -438,9 +433,7 @@ select (select count(*) from issues),
        (select count(*) from kept),
        (select count(*) from ((select * from walked except select * from kept)
                               union all (select * from kept except select * from walked)) differing),
-       (select done from priority_members_fill),
        (` + priorityMembersFieldsDifferingCount + `),
-       (select done from priority_members_fields_fill),
        pg_database_size(current_database())`
 
 func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
@@ -451,8 +444,8 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
 		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
-		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.storedFilled,
-		&c.fieldsDiffering, &c.fieldsFilled, &c.databaseBytes); err != nil {
+		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering,
+		&c.fieldsDiffering, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
 	return c

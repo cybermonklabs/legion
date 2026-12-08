@@ -49,8 +49,9 @@ import (
 func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	t.Parallel()
 	const (
-		site   = "docs/site/src/content/docs/dispatch/running-dispatch.md"
-		readme = "packages/envoy/cmd/dispatch/README.md"
+		site        = "docs/site/src/content/docs/dispatch/running-dispatch.md"
+		readme      = "packages/envoy/cmd/dispatch/README.md"
+		storeReadme = "packages/envoy/internal/dispatch/store/README.md"
 	)
 	number := docnumbers.Number
 	root := filepath.Join("..", "..", "..", "..", "..")
@@ -73,6 +74,8 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: LeasePoolSize, Says: "the lease pool's row of the pool table"},
 		{File: readme, Pattern: `Two processes at their ceiling hold ` + number,
 			Number: 2 * ConnectionsPerProcess, Says: "two processes at their ceiling"},
+		{File: storeReadme, Pattern: "`LeasePoolSize` is " + number + ` connections`,
+			Number: LeasePoolSize, Says: "the store README's lease pool size"},
 
 		// The rest of the pool table, each row stating the constant beside its name, and the
 		// site page's enumeration of the same pools in prose, where four of the counts are

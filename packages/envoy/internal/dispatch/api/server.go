@@ -635,7 +635,6 @@ type server struct {
 	serverEventState
 	serverLiveState
 	serverWriteState
-	serverPrioritiesState
 	serverResultsState
 	serverQuestionsState
 }

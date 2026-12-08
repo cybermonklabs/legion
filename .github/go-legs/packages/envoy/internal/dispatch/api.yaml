@@ -2658,6 +2658,7 @@
   - TestProjectDefaultAssigneeYieldsToEveryEarlierChainStep  # 1.2 s
   - TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes  # 0.7 s
   - TestProjectScopedSearchFindsItsCommentsPastMoreNearerWindowsThanTheArmTakes  # 1.4 s
+  - TestProjectionReadsKeepTheWalkAtACut
   - TestPutDeliverySettingsRejectsIncompleteInput  # 0.2 s
   - TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull  # 0.4 s
   - TestPutDeliverySettingsWritesSettings  # 0.4 s

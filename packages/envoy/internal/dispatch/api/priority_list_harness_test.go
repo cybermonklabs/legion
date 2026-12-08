@@ -22,24 +22,18 @@ import (
 // statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
-// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
-// listingStatements are the statement texts the issue listings of the present send: each
-// version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
-// priority_members (the stored texts, which the server sends once that fill is done, and only for
-// a request that names an `advances` key), and as read from priority_members and issue_resolved
-// (the resolved texts, which it sends in their place once the fill of issue_resolved is done too).
+// listingStatements are the present listing texts: each API version's four walking shapes
+// and four resolved shapes (listingTextsV1, listingTextsV2).
 var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements())
 
-// statements are texts' twelve texts, the four shapes of each source.
+// statements lists the four shapes of each source.
 func (texts listingTexts) statements() []string {
 	var all []string
-	for _, shapes := range []listingShapes{texts.walk, texts.stored, texts.resolved} {
+	for _, shapes := range []listingShapes{texts.walk, texts.resolved} {
 		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
 	}
 	return all

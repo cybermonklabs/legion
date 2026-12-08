@@ -127,9 +127,6 @@
   - TestSearchIndexesAPathologicalBodyInBoundedTime  # 7.4 s
   - TestSearchMigrationsLockOneTableAtATime  # 33.7 s (pod)
   - TestSearchTableFillCompleteFromTheMigration
-  - TestSearchTableFillKeepsWritesDuringTheFill
-  - TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong
-  - TestSearchTableFillSizesItsBatchesByTheirTime
   - TestSearchTableHoldsFixedValuesOnly
   - TestSearchTableKeepsADocumentsWholeVectorBesideItsName
   - TestSearchTableNormalizesNames
@@ -158,7 +155,6 @@
   - TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnce
   - TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead  # 13.9 s
   - TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer  # 18.0 s
-  - TestTheIssueResolvedFillLogsItsStartItsProgressAndItsFinish
   - TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders
   - TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues  # 4.0 s
   - TestTheItemBlockMigrationsOweEveryStoredItem  # 16.4 s
@@ -273,7 +269,6 @@
   - TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues  # 13.3 s
   - TestHealthyAnswersAcrossTheWideningOfTheVersionColumn  # 0.3 s
   - TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired  # 0.1 s
-  - TestIssueResolvedFillWaitsForTransactionsOlderThanTheMigration
   - TestIssueResolvedRecomputeRefusesAFixedSnapshot
   - TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits  # 4.4 s
   - TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites  # 5.1 s
@@ -315,7 +310,6 @@
   - TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces  # 1.9 s
   - TestPgSessionStoreAdvancesGenerationOnRevocation  # 1.8 s
   - TestPoolRefusesASecondConnectionInsideAnOpenCursor  # 0.0 s
-  - TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration
   - TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead  # 0.0 s
   - TestRecordingAGitHubReadAttemptNotifiesItsChannel  # 18.0 s
   - TestRetireKeepsASignInRecordedSinceTheRead  # 10.9 s
@@ -323,9 +317,8 @@
   - TestRoomAppendsIsAPoolOfItsOwnThatUseCounts  # 0.1 s
   - TestSearchItemsMigrationsTouchOnlyWhatTheyMustLock
   - TestSearchItemsQueueTriggersLockTheirTablesInOneOrder
-  - TestSearchTableFillFillsEveryItem
-  - TestSearchTableFillResumesFromItsKey
   - TestSearchTableReadsTextAsTodaysVectors
+  - TestSearchTableWorkerWritesEveryItem
   - TestSearchTextMigrationKeepsEveryRowShapesVector  # 14.0 s
   - TestSearchVectorRunsInAQueryPostgresWouldRunInParallel  # 0.3 s
   - TestStatementTimeoutSettingWritesWholeMilliseconds  # 0.2 s (87671021)
@@ -348,7 +341,6 @@
   - TestTheNewestEventFillNeverWaitsOnAHeldIssueRow  # 0.9 s
   - TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread
   - TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet  # 4.7 s
-  - TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish
   - TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders
   - TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem
   - TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild  # 23.4 s

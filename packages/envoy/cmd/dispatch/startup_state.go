@@ -131,7 +131,6 @@ type startupLeases struct {
 	deliveryReconcile    duty.Leases
 	maintenanceSweep     duty.Leases
 	registryPrune        duty.Leases
-	searchItemsFill      duty.Leases
 	textTreeFill         duty.Leases
 	parentStatusFix      duty.Leases
 	legionFacts          duty.Leases

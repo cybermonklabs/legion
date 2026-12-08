@@ -14,7 +14,6 @@ import (
 
 // How the corpus a priority's issue list is measured and compared over is built
 // (TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText).
 // It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
 //
@@ -497,10 +496,8 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
-	// Suspend the per-row triggers of priority_members and issue_resolved during bulk COPY so
-	// 17,646 issues and 1,034 tuples do not recompute row by row; re-enable immediately after and
-	// populate both via their batched boot fills (fillPriorityMembers, fillIssueResolved) so each
-	// projection matches its sources, as a deployment's stands once both fills are done.
+	// Suspend the per-row projection triggers during bulk COPY. Once the sources are stored,
+	// recompute each projection in one statement, then leave the triggers to keep it current.
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
@@ -523,8 +520,11 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
 		}
 	}
-	fillPriorityMembers(t, database)
-	fillIssueResolved(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		select public.priority_members_recompute(array_agg(key), false) from issues;
+		select public.issue_resolved_recompute(array_agg(key), false) from issues`); err != nil {
+		return fmt.Errorf("derive the corpus's projections: %w", err)
+	}
 
 	// Populate search tsvectors matching production's spread (avg 6,418 B, p50 3,136, p90 13,238,
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the

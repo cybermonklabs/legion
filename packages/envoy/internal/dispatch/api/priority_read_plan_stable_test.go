@@ -91,9 +91,9 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 }
 
 // TestThePrioritiesReadWalksIssuesOnceOnTheCorpus holds the walk over the members that the full
-// read's walking statement (priorityReadWalkQuery) takes, which the read sends until the fill of
-// priority_members has recorded itself done and at a cut: main's walk with its step taken through
-// the children term (priorityMemberWalk) seeded from the relations the statement reads itself,
+// read's walking statement (priorityReadWalkQuery) takes at an as-of cut: main's walk
+// with its step through the children term (priorityMemberWalk), seeded from the relations
+// the statement reads itself,
 // on the corpus of production's counts (seedPrioritiesReadCorpus), with no project named and with
 // the largest project named, under the generic plan a prepared statement settles on and under the
 // plan made for its values, each run at the planner's default settings:

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The appends TestAnAppendWaitsAtMostOneFillBatchWithThePairStored makes. Every run is
+// The appends TestTheStoredPairTriggerAppendCost makes. Every run is
 // appendCostWriters clients at once, each to issues no other client appends to.
 const (
 	// appendCostEnv is what a person sets to 1 to run the test, which takes minutes of wall clock.
@@ -39,14 +39,10 @@ const (
 	appendCostBusiestSpan    = 60 * time.Second
 	// appendCostSlow is the time above which an append is counted as slow in each kind's pooled arms.
 	appendCostSlow = 100 * time.Millisecond
-	// appendCostFills is how many fills of the fields each arm appends during, in alternate order.
-	appendCostFills = 5
 )
 
-// TestAnAppendWaitsAtMostOneFillBatchWithThePairStored holds what the trigger
-// issues_priority_members_pair (20261206010101), which writes each append's newest-event pair onto
-// its issue's rows of priority_members under priority_members_lock at the append's commit, does to
-// an append, and prints what it costs.
+// TestTheStoredPairTriggerAppendCost measures the append cost of issues_priority_members_pair,
+// which writes each append's newest-event pair onto its issue's priority_members rows.
 //
 // Each append is the one a production client makes, PATCH /api/v1/issues/{key} with a new title,
 // which appends the issue's issue.updated event through the broker (events/broker.go,
@@ -71,22 +67,12 @@ const (
 //   - concurrent5-without and concurrent5-with: the same at appendCostBusiestRate appends a second
 //     in all, for appendCostBusiestSpan each.
 //
-// It holds two things:
-//   - An append waits for at most one batch of the fill of the fields. The arms
-//     during-fill-without and during-fill-with append at appendCostRate while the fill
-//     (store.FillPriorityMembersFields), set back to its start, runs its batches back to back,
-//     each of which holds priority_members_lock for store.PriorityMembersBatch issues,
-//     appendCostFills fills for each arm in alternate order. The test reads each batch's time as
-//     the time between two moves of the fill's cursor, and an append's wait for a batch as the
-//     longest append of during-fill-with less the longest of during-fill-without, which ran
-//     beside the same fills without waiting for them, and fails where that wait is longer than the
-//     longest batch.
-//   - After the appends and the fills, the census of the corpus reads no pair held otherwise than
-//     the walk and no row whose stored values are not its issue's.
+// After the appends, the census must read no pair that differs from the walk and no row whose
+// stored values differ from its issue's.
 //
 // It runs when DISPATCH_APPEND_COST is 1 and skips otherwise: it takes minutes of wall clock,
 // which no ordinary run of this package should pay.
-func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
+func TestTheStoredPairTriggerAppendCost(t *testing.T) {
 	// Not parallel: it times appends against each other in wall-clock time, which the parallel
 	// tests' load on the same server would stretch unevenly.
 	if os.Getenv(appendCostEnv) != "1" {
@@ -127,44 +113,15 @@ func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
 	}
 	fmt.Printf("append-cost: serial p90 difference %.2f ms\n", readMilliseconds(printAppendCostPair("serial", "", serial)))
 
-	// The trigger holds priority_members_lock shared from its run to the end of its commit, so
-	// appends that commit at once do not wait on each other, but each waits behind a recompute or a
-	// fill batch that holds it exclusive, which a client alone does not show.
+	// The trigger holds priority_members_lock shared through commit, so appends can commit
+	// together. Concurrent clients measure the cost that one client does not show.
 	concurrentArms(t, database, appends, "concurrent", appendCostRate, appendCostSpan)
 	concurrentArms(t, database, appends, "concurrent5", appendCostBusiestRate, appendCostBusiestSpan)
 
-	during := map[bool][]time.Duration{}
-	var batches []time.Duration
-	for fill := range appendCostFills {
-		for _, with := range alternateArms(fill) {
-			setPairTrigger(t, database, with)
-			took, fillBatches := appendDuringFieldsFill(t, database, appends)
-			during[with] = append(during[with], took...)
-			if with {
-				batches = append(batches, fillBatches...)
-			}
-		}
-	}
-	printAppendCostPair("during-fill", "", during)
-	var total time.Duration
-	for _, batch := range batches {
-		total += batch
-	}
-	longest := slices.Max(batches)
-	waited := slices.Max(during[true]) - slices.Max(during[false])
-	fmt.Printf("append-cost: the %d fills of the fields with the trigger ran %d batches of at most %d issues, mean %.2f ms, longest %.2f ms; "+
-		"an append's longest wait for a batch (longest during-fill-with %.2f ms less longest during-fill-without %.2f ms) %.2f ms\n",
-		appendCostFills, len(batches), store.PriorityMembersBatch, readMilliseconds(total/time.Duration(len(batches))), readMilliseconds(longest),
-		readMilliseconds(slices.Max(during[true])), readMilliseconds(slices.Max(during[false])), readMilliseconds(waited))
-	if waited > longest {
-		t.Errorf("an append waited %.2f ms for the fill of the fields, longer than its longest batch, %.2f ms: it waited for more than one batch",
-			readMilliseconds(waited), readMilliseconds(longest))
-	}
-
 	census := readCorpusCensusOf(t, database)
-	if census.storedDiffering != 0 || census.fieldsDiffering != 0 || !census.fieldsFilled {
-		t.Errorf("after the appends and the fills, %d pairs are held otherwise than the walk and %d rows store values that are not their issue's, and the fill of the fields reads done %t; want 0, 0 and true",
-			census.storedDiffering, census.fieldsDiffering, census.fieldsFilled)
+	if census.storedDiffering != 0 || census.fieldsDiffering != 0 {
+		t.Errorf("after the appends, %d pairs differ from the walk and %d rows store values that differ from their issue's; want 0 and 0",
+			census.storedDiffering, census.fieldsDiffering)
 	}
 }
 
@@ -232,60 +189,6 @@ func (c *appendCostClients) atRate(t *testing.T, rate int, more func(time.Durati
 		t.Fatal("no append was made")
 	}
 	return took
-}
-
-// appendDuringFieldsFill sets the fill of the fields back to its start, runs it, and appends at
-// appendCostRate from its start to its end. It answers what each append took and each batch's
-// time, read as the time between two moves of the fill's cursor (the first from the fill's start,
-// the last to its end), polled every millisecond.
-func appendDuringFieldsFill(t *testing.T, database *store.Store, appends *appendCostClients) (took, batches []time.Duration) {
-	t.Helper()
-	ctx := context.Background()
-	resetFieldsFill(t, database)
-	var fillErr error
-	filled := make(chan struct{})
-	began := time.Now()
-	go func() {
-		_, fillErr = database.FillPriorityMembersFields(ctx)
-		close(filled)
-	}()
-	moves := make(chan []time.Time, 1)
-	go func() {
-		at := []time.Time{began}
-		last := ""
-		for {
-			select {
-			case <-filled:
-				moves <- at
-				return
-			default:
-			}
-			var cursor string
-			if err := database.Pool.QueryRow(ctx, `select cursor from priority_members_fields_fill`).Scan(&cursor); err == nil && cursor != last {
-				last = cursor
-				at = append(at, time.Now())
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	took = appends.atRate(t, appendCostRate, func(time.Duration) bool {
-		select {
-		case <-filled:
-			return false
-		default:
-			return true
-		}
-	})
-	<-filled
-	ended := time.Now()
-	if fillErr != nil {
-		t.Fatalf("the fill of the fields while appends went on: %v", fillErr)
-	}
-	at := append(<-moves, ended)
-	for i := 1; i < len(at); i++ {
-		batches = append(batches, at[i].Sub(at[i-1]))
-	}
-	return took, batches
 }
 
 // concurrentArms runs appendCostConcurrentRuns runs of kind's two arms at rate appends a second in

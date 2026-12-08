@@ -3,11 +3,14 @@ owner: search
 class: backfill
 lifecycle: one-time
 retire: >-
-  Drop under a contract migration after production records the fill complete and no live or
-  rollback release reads or writes this cursor.
+  search_items_fill's loop left the server in dispatch://INFRA-7373. The first legion-envoy
+  release whose tag holds INFRA-7373's merge commit reads search_items_fill nowhere;
+  dispatch://INFRA-7378's move that empties store then drops search_items_fill under a
+  contract line naming that release.
 lifecycle_reason: >-
-  The leased initial pass records which searchable item it last processed and whether it finished.
-  The queue worker does not use this row.
+  The leased boot pass filled the search rows of items stored before the queue triggers.
+  Production showed it done, with completed_at 2026-12-03 05:52:34Z
+  (dispatch://INFRA-7373/comment/9b31c67c-bbbf-45a2-95e7-2a57c571b3f5).
 as_of: refused-under-cut
 triggers: []
 functions: []

@@ -369,10 +369,9 @@ A row holds the item's project, issue, author, written time and the node that `r
 A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction, and nothing else; a message with no issue, which no arm searches, writes none.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more.
-The fill (`Store.FillSearchItems`) walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
-The migration records the fill done itself on a database that holds no searchable item.
-Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
-A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
+The one-time search items fill has left the server. Production recorded it done on 2026-12-03.
+Worker batches take one transaction-scoped advisory lock before reading. An older read cannot
+overwrite a newer read from another process.
 Nothing in this release reads the table: a later release builds its indexes on the filled table.
 
 ## Related-item records
@@ -443,9 +442,9 @@ Rows that cannot be written are logged.
 
 ## Lease pool
 
-`LeasePoolSize` is 32 connections, one per caller that can hold a connection while another does.
+`LeasePoolSize` is 31 connections, one per caller that can hold a connection while another does.
 These include the parent status fix (`parent-status-fix`), Legion facts (`legion-facts`) and merge window reconcile (`merge-window-reconcile`).
-The merge window evaluator (`merge-window`) and search items fill (`search-items-fill`) also reserve connections.
+The merge window evaluator (`merge-window`) also reserves a connection.
 Each of the three intakes reserves callers for its lease, hold statements and hold renewal.
 The keyword fill reserves callers for its own work and hold renewal.
 
