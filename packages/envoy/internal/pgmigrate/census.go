@@ -236,8 +236,10 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //   - each statement that runs code the census cannot read, once, naming the route and why
 //     (codeReader.follow): a call it cannot resolve, a native function of unknown effect, a body,
 //     a view's query or a rule's actions it cannot read, a relation it reads no definition of,
-//     and a stored expression, view or rule whose read another session's lock ends, but where it
-//     refuses the locked table itself;
+//     the input function a literal runs (an explicit coercion's type's, a written column's type's
+//     or, for an untyped literal elsewhere, every type's), or a type a pending create extension
+//     can create, and a stored expression, view or rule whose read another session's lock ends,
+//     but where it refuses the locked table itself;
 //   - a table the migration names above TableLimit, unless its statements only change the
 //     catalog or the transaction's own settings, or take a lock, and read no existing row
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement

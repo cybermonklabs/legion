@@ -16,6 +16,8 @@ import (
 // resolved under its path; its output names are still the census's names, not the body's aliases.
 // conditional says the statement runs in a DO block, in code, or below a view whose writes an
 // instead of trigger or a do instead rule takes over, so a table it reaches is Conditional.
+// definition says the scope is a definition Postgres stores, of which only the input functions of
+// its literals run now (definitionLiterals).
 type codeScope struct {
 	path        []string
 	runtimePath []string
@@ -23,6 +25,7 @@ type codeScope struct {
 	route       string
 	body        bool
 	conditional bool
+	definition  bool
 	line        int
 }
 
@@ -53,23 +56,29 @@ type codeViewVisit struct {
 	generation uint64
 }
 
+// codeFollower reads the code one statement runs. typed holds the literals whose column's type it
+// reads (columnLiterals), not as untyped ones, and literals the generations and paths it has read
+// an untyped literal under (literal).
 type codeFollower struct {
-	c      *codeReader
-	read   *censusReading
-	seen   map[codeVisit]bool
-	active map[codeVisit]uint64
-	writes map[codeWriteVisit]*writeSeen
-	views  map[codeViewVisit]bool
-	locked []lockedRoute
-	why    string
-	err    error
+	c        *codeReader
+	read     *censusReading
+	seen     map[codeVisit]bool
+	active   map[codeVisit]uint64
+	writes   map[codeWriteVisit]*writeSeen
+	views    map[codeViewVisit]bool
+	typed    map[*pg_query.A_Const]bool
+	literals map[string]bool
+	locked   []lockedRoute
+	why      string
+	err      error
 }
 
 // follow reads the code statement number runs into read: its routes, the refusal of the first
 // route it cannot read (unread), and each route whose code another session's lock kept it from
 // reading (locked), which Census refuses only where it does not refuse the table for that lock.
 func (c *codeReader) follow(s statement, number int, read *censusReading) error {
-	f := &codeFollower{c: c, read: read, seen: map[codeVisit]bool{}, active: map[codeVisit]uint64{}, writes: map[codeWriteVisit]*writeSeen{}, views: map[codeViewVisit]bool{}}
+	f := &codeFollower{c: c, read: read, seen: map[codeVisit]bool{}, active: map[codeVisit]uint64{}, writes: map[codeWriteVisit]*writeSeen{}, views: map[codeViewVisit]bool{},
+		typed: map[*pg_query.A_Const]bool{}, literals: map[string]bool{}}
 	f.node(s.tree, codeScope{route: fmt.Sprintf("statement %d", number)}, s.text)
 	if f.err != nil {
 		return f.err
@@ -104,9 +113,15 @@ func (f *codeFollower) path(s codeScope) []string {
 
 // message visits only expressions that run now. Definitions that store an expression for a later
 // write, read or call (a function, a trigger, a view, a rule, a policy, a domain, a table's
-// columns and constraints) are model updates, not calls. A write runs what writeCode gathers for
-// it, and a read of a view its query (fromList). Index definitions run their expressions now;
-// implicit operators and coercions absent from the raw parse tree are not followed.
+// columns and constraints) are model updates, not calls; of such a definition, only the input
+// functions of its literals run now, as Postgres reads them into constants (definitionLiterals). A
+// write runs what writeCode gathers for it, and a read of a view its query (fromList). Index
+// definitions run their expressions now. A literal runs the input function of the type Postgres
+// reads it as, and what that function reads and calls (typeInput): an explicit coercion's type
+// (coercion), the type of the column a write gives it (columnLiterals) and, for an untyped string
+// literal anywhere else, whose type the census does not resolve, every type's (literal), and a
+// null every type's that is not strict. Other implicit operators and coercions absent from the raw
+// parse tree are not followed.
 func (f *codeFollower) node(n *pg_query.Node, s codeScope, text string) {
 	if n == nil || f.err != nil {
 		return
@@ -144,12 +159,17 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 	if m == nil || !m.IsValid() || f.err != nil {
 		return
 	}
+	if s.definition {
+		f.definitionLiterals(m, s)
+		return
+	}
 	switch m.Interface().(type) {
 	case *pg_query.CreateFunctionStmt, *pg_query.AlterFunctionStmt, *pg_query.CreateTrigStmt,
 		*pg_query.DropStmt, *pg_query.RenameStmt, *pg_query.AlterObjectSchemaStmt,
 		*pg_query.CreateStmt, *pg_query.AlterTableStmt, *pg_query.DefineStmt, *pg_query.CreateCastStmt,
 		*pg_query.ViewStmt, *pg_query.RuleStmt, *pg_query.CreatePolicyStmt, *pg_query.AlterPolicyStmt,
-		*pg_query.CreateDomainStmt, *pg_query.AlterDomainStmt, *pg_query.CreateTableAsStmt:
+		*pg_query.CreateDomainStmt, *pg_query.AlterDomainStmt, *pg_query.CreateTableAsStmt,
+		*pg_query.CompositeTypeStmt, *pg_query.CreateEnumStmt, *pg_query.CreateRangeStmt, *pg_query.CreateExtensionStmt:
 		f.c.generation++
 	}
 	switch n := m.Interface().(type) {
@@ -158,6 +178,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.CreateFunctionStmt:
 		f.err = f.c.createFunction(n, text, f.path(s))
+		f.definition(s, functionLiterals(n)...)
 		return
 	case *pg_query.AlterFunctionStmt:
 		f.err = f.c.alterFunction(n, f.path(s))
@@ -192,6 +213,20 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		}
 	case *pg_query.TypeCast:
 		f.cast(n.GetTypeName(), s)
+		// The literal a coercion reads is the coercion's (coercion), not an untyped one.
+		if n.GetArg().GetAConst() == nil {
+			f.node(n.GetArg(), s, "")
+		}
+		return
+	case *pg_query.A_Const:
+		if n.GetIsnull() || n.GetSval() != nil && !f.typed[n] {
+			f.literal(s, n.GetIsnull())
+		}
+		return
+	case *pg_query.DefElem, *pg_query.TypeName:
+		// An option's value and a type's name and modifiers are words Postgres reads, not
+		// expressions it runs.
+		return
 	case *pg_query.DoStmt:
 		f.do(n, s)
 		return
@@ -199,22 +234,27 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.fromList(n.GetFromClause(), s)
 	case *pg_query.InsertStmt:
 		w := codeWrite{events: insertsRows, insert: insertColumnsOf(n)}
+		literals := insertLiterals(n)
 		if n.GetOnConflictClause().GetAction() == pg_query.OnConflictAction_ONCONFLICT_UPDATE {
 			w.events |= updatesRows
 			w.set, w.setDefaults = setColumns(n.GetOnConflictClause().GetTargetList())
+			literals = append(literals, setLiterals(n.GetOnConflictClause().GetTargetList())...)
 		}
-		f.write(n.GetRelation(), w, s)
+		f.childrenTyped(m, f.write(n.GetRelation(), w, literals, s), s)
+		return
 	case *pg_query.UpdateStmt:
 		w := codeWrite{events: updatesRows}
 		w.set, w.setDefaults = setColumns(n.GetTargetList())
-		f.write(n.GetRelation(), w, s)
+		typed := f.write(n.GetRelation(), w, setLiterals(n.GetTargetList()), s)
 		f.fromList(n.GetFromClause(), s)
+		f.childrenTyped(m, typed, s)
+		return
 	case *pg_query.DeleteStmt:
-		f.write(n.GetRelation(), codeWrite{events: deletesRows}, s)
+		f.write(n.GetRelation(), codeWrite{events: deletesRows}, nil, s)
 		f.fromList(n.GetUsingClause(), s)
 	case *pg_query.TruncateStmt:
 		for _, r := range n.GetRelations() {
-			f.write(r.GetRangeVar(), codeWrite{events: truncatesRows}, s)
+			f.write(r.GetRangeVar(), codeWrite{events: truncatesRows}, nil, s)
 		}
 	case *pg_query.MergeStmt:
 		// Each insert of a merge can leave out other columns, so every default can run.
@@ -233,7 +273,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 				w.events |= deletesRows
 			}
 		}
-		f.write(n.GetRelation(), w, s)
+		f.write(n.GetRelation(), w, nil, s)
 		f.fromList([]*pg_query.Node{n.GetSourceRelation()}, s)
 	case *pg_query.CopyStmt:
 		if n.GetIsFrom() {
@@ -241,7 +281,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 			for _, column := range n.GetAttlist() {
 				w.insert.listed = append(w.insert.listed, column.GetString_().GetSval())
 			}
-			f.write(n.GetRelation(), w, s)
+			f.write(n.GetRelation(), w, nil, s)
 		}
 	case *pg_query.RefreshMatViewStmt:
 		if !n.GetSkipData() {
@@ -250,6 +290,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.CreateTrigStmt:
 		f.createTrigger(n, s)
+		f.definition(s, n.GetWhenClause())
 		return
 	case *pg_query.DropStmt:
 		f.drop(n, s)
@@ -266,32 +307,58 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		if n.GetPartbound() != nil {
 			f.message(n.GetPartbound().ProtoReflect(), s, "")
 		}
+		f.definition(s, n.GetTableElts()...)
+		if n.GetPartspec() != nil {
+			definition := s
+			definition.definition = true
+			f.message(n.GetPartspec().ProtoReflect(), definition, "")
+		}
 		return
 	case *pg_query.AlterTableStmt:
 		f.alterTable(n, s)
 		return
 	case *pg_query.ViewStmt:
 		f.err = f.c.createView(n.GetView(), "v", n.GetReplace(), n.GetQuery(), f.path(s))
+		f.definition(s, n.GetQuery())
 		return
 	case *pg_query.RuleStmt:
 		f.err = f.c.createRule(n, f.path(s))
+		f.definition(s, append([]*pg_query.Node{n.GetWhereClause()}, n.GetActions()...)...)
 		return
 	case *pg_query.CreatePolicyStmt:
 		f.err = f.c.createPolicy(n, f.path(s))
+		f.definition(s, n.GetQual(), n.GetWithCheck())
 		return
 	case *pg_query.AlterPolicyStmt:
 		f.err = f.c.alterPolicy(n, f.path(s))
+		f.definition(s, n.GetQual(), n.GetWithCheck())
 		return
 	case *pg_query.CreateDomainStmt:
 		f.err = f.c.createDomain(n, f.path(s))
+		f.definition(s, n.GetConstraints()...)
 		return
 	case *pg_query.AlterDomainStmt:
 		f.alterDomain(n, s)
 		return
 	case *pg_query.DefineStmt:
-		if n.GetKind() == pg_query.ObjectType_OBJECT_OPERATOR {
+		switch n.GetKind() {
+		case pg_query.ObjectType_OBJECT_OPERATOR:
 			f.err = f.c.operator(n, f.path(s))
+		case pg_query.ObjectType_OBJECT_TYPE:
+			f.err = f.c.defineType(n, f.path(s))
 		}
+		return
+	case *pg_query.CompositeTypeStmt:
+		f.c.createComposite(n, f.path(s))
+		return
+	case *pg_query.CreateEnumStmt:
+		f.c.createEnum(n, f.path(s))
+		return
+	case *pg_query.CreateRangeStmt:
+		f.err = f.c.createRange(n, f.path(s))
+		return
+	case *pg_query.CreateExtensionStmt:
+		f.err = f.c.createExtension(n)
 		return
 	case *pg_query.CreateCastStmt:
 		path := f.path(s)
@@ -315,21 +382,31 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.CreateTableAsStmt:
 		f.createTableAs(n, s)
-		if !n.GetInto().GetSkipData() {
+		if n.GetInto().GetSkipData() {
+			f.definition(s, n.GetQuery())
+		} else {
 			f.node(n.GetQuery(), s, "")
 		}
 		return
 	case *pg_query.ExplainStmt:
+		analyze := false
 		for _, option := range n.GetOptions() {
 			d := option.GetDefElem()
 			if d.GetDefname() == "analyze" && (d.GetArg() == nil || d.GetArg().GetBoolean().GetBoolval() || d.GetArg().GetInteger().GetIval() != 0 || d.GetArg().GetString_().GetSval() == "true") {
-				f.node(n.GetQuery(), s, "")
+				analyze = true
 				break
 			}
+		}
+		// An explain without analyze plans its query, which reads its literals, and runs nothing.
+		if analyze {
+			f.node(n.GetQuery(), s, "")
+		} else {
+			f.definition(s, n.GetQuery())
 		}
 		return
 	case *pg_query.PrepareStmt:
 		f.c.prepared[n.GetName()] = n.GetQuery()
+		f.definition(s, n.GetQuery())
 		return
 	case *pg_query.ExecuteStmt:
 		if query := f.c.prepared[n.GetName()]; query != nil {
@@ -388,7 +465,7 @@ func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope
 	}
 	if len(found) > 1 {
 		for _, candidate := range found {
-			if !(candidate.native() || candidate.oid > 0 && candidate.oid < 16384 && !candidate.changed) {
+			if !candidate.judgedNative() {
 				f.refuse(route, "a call it cannot resolve to one body")
 				return
 			}
@@ -440,7 +517,7 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 		f.refuse(route, "a call it cannot resolve to one body")
 		return
 	}
-	if fn.native() || fn.oid > 0 && fn.oid < 16384 && !fn.changed {
+	if fn.judgedNative() {
 		why, err := f.c.nativeReason(fn)
 		if err != nil {
 			f.err = err
@@ -782,22 +859,27 @@ func (f *codeFollower) generated(v any, s codeScope) {
 	}
 }
 
-// write reads the code w, a statement's write of the relation r names, runs (writeCode).
-func (f *codeFollower) write(r *pg_query.RangeVar, w codeWrite, s codeScope) {
+// write reads the code w, a statement's write of the relation r names, runs (writeCode), after
+// what reading literals, the untyped literals it gives r's columns, runs (columnLiterals), which
+// Postgres reads as it plans the write; it answers the literals whose column's type it read.
+func (f *codeFollower) write(r *pg_query.RangeVar, w codeWrite, literals []columnLiteral, s codeScope) []*pg_query.A_Const {
 	if r == nil || w.events == 0 || f.err != nil {
-		return
+		return nil
 	}
 	path := f.path(s)
 	relation, err := f.c.relation(r.GetSchemaname(), r.GetRelname(), path)
 	if err != nil {
 		f.err = err
-		return
+		return nil
 	}
 	name := rangeName(r)
 	if s.body {
 		name = f.c.relationName(relation)
 	}
-	f.writeCode(relation, w, s.step(writeWords(w.events)+" "+name), s)
+	route := s.step(writeWords(w.events) + " " + name)
+	typed := f.columnLiterals(relation, literals, route, s)
+	f.writeCode(relation, w, route, s)
+	return typed
 }
 
 func triggerEvent(events int32, writes rowWrite) bool {
@@ -854,7 +936,8 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 // adds (addKeys), each in order; and the code its subcommands run now on the rows the table holds:
 // an added column's default and checks, an added check (but one not valid, which checks no row
 // the table holds), a check it validates, a type change's using expression and a generation
-// expression it sets. A default it sets is only stored, for later writes to run.
+// expression it sets. A default it sets, and a check not valid, are only stored, for later writes
+// to run, but for the literals Postgres reads as it stores them (definition).
 func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 	schema, name := n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname()
 	var r *codeRelation
@@ -896,12 +979,15 @@ func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
 		case pg_query.AlterTableType_AT_AddConstraint:
 			if k := a.GetDef().GetConstraint(); k.GetContype() != pg_query.ConstrType_CONSTR_CHECK || !k.GetSkipValidation() {
 				f.node(a.GetDef(), s, "")
+			} else {
+				f.definition(s, a.GetDef())
 			}
 		case pg_query.AlterTableType_AT_ValidateConstraint:
 			if r := relation(); r != nil {
 				f.validate(r, a.GetName(), s)
 			}
 		case pg_query.AlterTableType_AT_ColumnDefault:
+			f.definition(s, a.GetDef())
 		default:
 			f.node(a.GetDef(), s, "")
 		}
@@ -1008,7 +1094,8 @@ func (f *codeFollower) createTableAs(n *pg_query.CreateTableAsStmt, s codeScope)
 
 // alterDomain reads an alter domain into the model: a default set or dropped, a check added or
 // dropped. A check it adds is checked now against each value of the domain the database holds,
-// unless it is not valid, and so is a check it validates.
+// unless it is not valid, and so is a check it validates. A default it sets, and a check not
+// valid, are only stored, but for the literals Postgres reads as it stores them (definition).
 func (f *codeFollower) alterDomain(n *pg_query.AlterDomainStmt, s codeScope) {
 	path := f.path(s)
 	d, err := f.c.domainNamed(n.GetTypeName(), path)
@@ -1018,6 +1105,7 @@ func (f *codeFollower) alterDomain(n *pg_query.AlterDomainStmt, s codeScope) {
 	}
 	switch n.GetSubtype() {
 	case "T":
+		f.definition(s, n.GetDef())
 		if d != nil {
 			d.def = pendingExpr(n.GetDef(), path)
 		}
@@ -1025,6 +1113,8 @@ func (f *codeFollower) alterDomain(n *pg_query.AlterDomainStmt, s codeScope) {
 		k := n.GetDef().GetConstraint()
 		if !k.GetSkipValidation() {
 			f.node(n.GetDef(), s, "")
+		} else {
+			f.definition(s, n.GetDef())
 		}
 		if d != nil && k.GetContype() == pg_query.ConstrType_CONSTR_CHECK {
 			name := k.GetConname()
@@ -1119,6 +1209,10 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 			if d != nil {
 				d.dropped = true
 			}
+		}
+	case pg_query.ObjectType_OBJECT_TYPE:
+		for _, o := range n.GetObjects() {
+			f.c.dropType(o.GetTypeName().GetNames(), f.path(s))
 		}
 	case pg_query.ObjectType_OBJECT_OPERATOR:
 		for _, o := range n.GetObjects() {
@@ -1239,15 +1333,21 @@ func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 			}
 		}
 	case pg_query.ObjectType_OBJECT_DOMAIN, pg_query.ObjectType_OBJECT_TYPE:
-		f.moveDomain(n.GetObject().GetList().GetItems(), "", n.GetNewname(), s)
+		f.moveType(n.GetObject().GetList().GetItems(), "", n.GetNewname(), s)
 	}
 }
 
-// moveDomain renames the domain parts names, or moves it to schema, where it is one.
-func (f *codeFollower) moveDomain(parts []*pg_query.Node, schema, name string, s codeScope) {
-	d, err := f.c.domainNamed(parts, f.path(s))
-	if err != nil || d == nil {
+// moveType renames the domain or the type parts names, or moves it to schema: a domain here, and
+// any other type through codeReader.moveType.
+func (f *codeFollower) moveType(parts []*pg_query.Node, schema, name string, s codeScope) {
+	path := f.path(s)
+	d, err := f.c.domainNamed(parts, path)
+	if err != nil {
 		f.err = err
+		return
+	}
+	if d == nil {
+		f.err = f.c.moveType(parts, schema, name, path)
 		return
 	}
 	delete(f.c.domainNames, codeName(d.schema, d.name))
@@ -1266,7 +1366,7 @@ func (f *codeFollower) setSchema(n *pg_query.AlterObjectSchemaStmt, s codeScope)
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		f.moveRelation(n.GetRelation(), n.GetNewschema(), "", s)
 	case pg_query.ObjectType_OBJECT_DOMAIN, pg_query.ObjectType_OBJECT_TYPE:
-		f.moveDomain(n.GetObject().GetList().GetItems(), n.GetNewschema(), "", s)
+		f.moveType(n.GetObject().GetList().GetItems(), n.GetNewschema(), "", s)
 	}
 }
 func (f *codeFollower) moveRelation(n *pg_query.RangeVar, schema, name string, s codeScope) {
@@ -1339,11 +1439,19 @@ func (f *codeFollower) operator(parts []*pg_query.Node, s codeScope) {
 	}
 }
 
+// cast follows what an explicit coercion to the type n names runs: the type's input function and
+// what that reads and calls (coercion), then every cast function to the type, without types to
+// tell which one runs.
 func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 	path := f.path(s)
 	target, display, err := f.c.typeOf(n, path)
 	if err != nil {
 		f.err = err
+		return
+	}
+	route := s.step("casts to " + display)
+	f.coercion(n, path, display, route, true, s)
+	if f.err != nil {
 		return
 	}
 	if err = f.c.loadCasts(target); err != nil {
@@ -1368,7 +1476,6 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 			f.err = err
 			return
 		}
-		route := s.step("casts to " + display)
 		if fn == nil {
 			f.refuse(route, "a call it cannot resolve to one body")
 			continue

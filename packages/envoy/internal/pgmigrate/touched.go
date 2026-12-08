@@ -143,10 +143,17 @@ func (e *UnreadError) Error() string {
 //     across pending migrations, under their search paths. Operators and casts contribute every
 //     candidate function. Bodies that cannot be read, or natives with unknown effects, refuse the
 //     route. Index expressions stored for later writes and implicit operators and casts absent
-//     from the parse tree are not followed. The code a write runs includes the stored
-//     expressions of the rows it writes (defaults, generation expressions, checks, domain checks
-//     and row-level security policies), the actions of the rules of the relation it writes, and
-//     the queries of the views a statement reads (codeFollower.writeCode, viewQuery);
+//     from the parse tree, but a literal's input below, are not followed. The code a write runs
+//     includes the stored expressions of the rows it writes (defaults, generation expressions,
+//     checks, domain checks and row-level security policies), the actions of the rules of the
+//     relation it writes, and the queries of the views a statement reads
+//     (codeFollower.writeCode, viewQuery). A literal runs the input function of its type,
+//     followed as a call with what that function reads and calls (a domain's base type, an
+//     array's element type, a composite type's attributes, a range's subtype, canonical function
+//     and subtype comparison function, a multirange's range type): an explicit coercion's type,
+//     the type of the column a write gives it, and, for an untyped literal anywhere else, a
+//     definition Postgres stores among them, every type the catalog holds or a pending migration
+//     creates (codeFollower.typeInput, literal);
 //   - every base table of a view the migration writes, with the write's kind, through views over
 //     views, as a table the statement names (Via "a view"), Conditional only where an instead of
 //     trigger or a do instead rule takes the write over;

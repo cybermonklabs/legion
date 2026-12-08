@@ -37,6 +37,21 @@ type codeReader struct {
 	domains       map[uint32]*codeDomain
 	domainNames   map[string]*codeDomain
 	typeDomains   map[uint32][]uint32
+	// typeDefs holds, by schema and name, each type a pending statement creates, renames or moves
+	// but a domain (codeTypeDef); inputTypes what reading a literal of each catalog type the census
+	// has met runs (catalogInput), nil for an oid the catalog holds no type of.
+	typeDefs   map[string]*codeTypeDef
+	inputTypes map[uint32]*codeInputType
+	// literals are the functions an untyped literal can run (literalInputs): the catalog's, once
+	// literalsRead, and each pending type's, in the order the pending statements create them.
+	literals     []*codeLiteralInput
+	literalsRead bool
+	// extensions are the extensions a pending create extension creates that the catalog does not
+	// hold, whose types the census does not read.
+	extensions []string
+	// vectorMembers says, by oid, whether a function is an immutable member of vector 0.8.1, read
+	// once for each (nativeReason).
+	vectorMembers map[uint32]bool
 	prepared      map[string]*pg_query.Node
 	generation    uint64
 }
@@ -61,12 +76,22 @@ type codeFunction struct {
 	bodyStatements []statement
 	plpgsql        any
 	bodyWhy        string
+	// strict says Postgres does not call the function for a null argument (proisstrict), as it
+	// does not call a strict input function for a null literal.
+	strict bool
 }
 
 func (f *codeFunction) label() string {
 	return namePart(f.name) + "(" + strings.Join(f.argNames, ", ") + ")"
 }
-func (f *codeFunction) native() bool      { return f.language == "internal" || f.language == "c" }
+func (f *codeFunction) native() bool { return f.language == "internal" || f.language == "c" }
+
+// judgedNative says the census judges f by the native rule (nativeReason) rather than read its
+// body: a native, or a built-in no pending statement changed.
+func (f *codeFunction) judgedNative() bool {
+	return f.native() || f.oid > 0 && f.oid < 16384 && !f.changed
+}
+
 func (f *codeFunction) signature() string { return strings.Join(f.args, ",") }
 func (f *codeFunction) fits(n int) bool {
 	return n >= len(f.args)-f.defaults && (n <= len(f.args) || f.variadic)
@@ -77,8 +102,10 @@ func (f *codeFunction) fits(n int) bool {
 // (pending; kind "" for a name no statement the census read creates). writeCode is the one place
 // that gathers what a write of it runs: its triggers, rules, stored expressions (columns, checks,
 // policies), the base tables of a view, and the actions of the foreign keys that reference it.
+// rowType is the catalog's row type of a relation the catalog holds (pg_class.reltype), 0 for an
+// index or a relation a pending statement creates.
 type codeRelation struct {
-	oid                       uint32
+	oid, rowType              uint32
 	schema, name, kind        string
 	visible, pending, dropped bool
 	triggersRead, keysRead    bool
@@ -163,6 +190,7 @@ func newCodeReader(ctx context.Context, q Querier, schema *string) *codeReader {
 		casts: map[string][]*codeCast{}, castTargets: map[string]bool{},
 		types: map[string][]codeType{}, typeNames: map[string]bool{},
 		domains: map[uint32]*codeDomain{}, domainNames: map[string]*codeDomain{}, typeDomains: map[uint32][]uint32{},
+		typeDefs: map[string]*codeTypeDef{}, inputTypes: map[uint32]*codeInputType{}, vectorMembers: map[uint32]bool{},
 		deferred: map[string][]func() error{}}
 }
 
@@ -280,14 +308,15 @@ func nameParts(parts []*pg_query.Node) (schema, name string) {
 const codeFunctionColumns = `p.oid, n.nspname::text, p.proname::text, l.lanname::text,
 	p.provolatile::text, p.prokind::text, p.proargtypes::oid[],
 	array(select format_type(a, null) from unnest(p.proargtypes) a), p.pronargdefaults::int,
-	p.provariadic <> 0, coalesce(p.proconfig, '{}')`
+	p.provariadic <> 0, coalesce(p.proconfig, '{}'), p.proisstrict`
 const codeFunctionFrom = ` from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang `
 
-func scanCodeFunction(row pgx.Row) (*codeFunction, error) {
+// scanCodeFunction scans a row of codeFunctionColumns, then the row's further columns into extra.
+func scanCodeFunction(row pgx.Row, extra ...any) (*codeFunction, error) {
 	f := &codeFunction{}
 	var args []uint32
 	var config []string
-	err := row.Scan(&f.oid, &f.schema, &f.name, &f.language, &f.volatility, &f.kind, &args, &f.argNames, &f.defaults, &f.variadic, &config)
+	err := row.Scan(append([]any{&f.oid, &f.schema, &f.name, &f.language, &f.volatility, &f.kind, &args, &f.argNames, &f.defaults, &f.variadic, &config, &f.strict}, extra...)...)
 	for _, oid := range args {
 		f.args = append(f.args, "#"+strconv.FormatUint(uint64(oid), 10))
 	}
@@ -467,6 +496,8 @@ func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string,
 			f.language = strings.ToLower(d.GetArg().GetString_().GetSval())
 		case "volatility":
 			f.volatility = string(d.GetArg().GetString_().GetSval()[0])
+		case "strict":
+			f.strict = d.GetArg().GetBoolean().GetBoolval()
 		case "set":
 			if set := d.GetArg().GetVariableSetStmt(); set != nil && set.GetName() == "search_path" {
 				f.schemaPath = codeSetPath(set, path)
@@ -517,6 +548,8 @@ func (c *codeReader) alterFunction(n *pg_query.AlterFunctionStmt, path []string)
 			switch d.GetDefname() {
 			case "volatility":
 				f.volatility = string(d.GetArg().GetString_().GetSval()[0])
+			case "strict":
+				f.strict = d.GetArg().GetBoolean().GetBoolval()
 			case "set":
 				s := d.GetArg().GetVariableSetStmt()
 				if s.GetName() == "search_path" || s.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
@@ -562,13 +595,13 @@ func (c *codeReader) loadRelations(name string) error {
 	if c.relationNames[name] {
 		return nil
 	}
-	rows, err := c.q.Query(c.ctx, `select c.oid,n.nspname::text,c.relname::text,c.relkind::text,pg_table_is_visible(c.oid) from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relname=$1 order by n.nspname`, name)
+	rows, err := c.q.Query(c.ctx, `select c.oid,n.nspname::text,c.relname::text,c.relkind::text,pg_table_is_visible(c.oid),c.reltype from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relname=$1 order by n.nspname`, name)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		r := &codeRelation{}
-		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible); err != nil {
+		if err := rows.Scan(&r.oid, &r.schema, &r.name, &r.kind, &r.visible, &r.rowType); err != nil {
 			rows.Close()
 			return err
 		}
@@ -920,6 +953,8 @@ func (c *codeReader) loadCasts(target string) error {
 // rename or set schema gave it another implementation or name (replaced), since create or
 // replace keeps the oid and can name another C symbol or language. An alter of the built-in's
 // volatility or settings keeps the entry, as the implementation it describes is unchanged.
+// Whether a function is a member of vector 0.8.1 is read once for each function (vectorMembers),
+// so an untyped literal, which judges the input function of every type, reads it once a census.
 func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 	if f.oid > 0 && f.oid < 16384 && !f.changed && (f.volatility == "i" || f.volatility == "s") {
 		return "", nil
@@ -932,9 +967,12 @@ func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 		return "", nil
 	}
 	if f.oid >= 16384 && !f.changed && f.volatility == "i" {
-		var vector bool
-		if err := c.q.QueryRow(c.ctx, `select exists(select from pg_depend d join pg_extension e on e.oid=d.refobjid where d.classid='pg_proc'::regclass and d.objid=$1 and d.refclassid='pg_extension'::regclass and d.deptype='e' and e.extname='vector' and e.extversion='0.8.1')`, f.oid).Scan(&vector); err != nil {
-			return "", err
+		vector, read := c.vectorMembers[f.oid]
+		if !read {
+			if err := c.q.QueryRow(c.ctx, `select exists(select from pg_depend d join pg_extension e on e.oid=d.refobjid where d.classid='pg_proc'::regclass and d.objid=$1 and d.refclassid='pg_extension'::regclass and d.deptype='e' and e.extname='vector' and e.extversion='0.8.1')`, f.oid).Scan(&vector); err != nil {
+				return "", err
+			}
+			c.vectorMembers[f.oid] = vector
 		}
 		if vector {
 			return "", nil
