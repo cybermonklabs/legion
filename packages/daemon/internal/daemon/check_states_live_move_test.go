@@ -50,7 +50,7 @@ import (
 //     starts no worker, and the architect is told once, in the tester's notice, whose head is the
 //     tested head and whose waits_for is fence; within 10 seconds of the SIGCONT the issue goes to
 //     reviewing.
-//   - serial-less-completion: a group of three rows, check_states_live_serial_test.go.
+//   - serial-less-completion: a group of six rows, check_states_live_serial_test.go.
 
 // statesMoveCaseOrder is every case of the testing move, in the order a run makes them, after B1's
 // group. completion-before-event stops the broker every other case's events cross, and the group

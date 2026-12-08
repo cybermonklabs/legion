@@ -22,9 +22,10 @@ import (
 )
 
 // The case group serial-less-completion: a tester's completion of testing whose test record
-// carries no check states serial, as a record Dispatch wrote before it stored one, a completion
-// the release before recorded, sent again where it left the issue, and the way back of this
-// release's migrations. Each row runs on an issue of its own, in this order:
+// carries no check states serial, as a record Dispatch wrote before it stored one, refused before
+// and after the daemon holds the states that would move its issue, a completion the release before
+// recorded, sent again where it left the issue, and the way back of this release's migrations.
+// Each row runs on an issue of its own, in this order:
 //
 //   - refusal: on its first issue, the tester is the driver, registered over the daemon's routes on
 //     this release's plugin contract (statesPlayedTester), which posts the completion to the
@@ -44,6 +45,18 @@ import (
 //     tool relays that refusal with its remedy, the handoff's write again and then a completion
 //     (pane-refused); it records nothing (records-nothing); then the same rewrite, completion, wait
 //     and move follow.
+//   - state-ready-refusal: the tester is a real pane. Its pull request opens at H1, it records a
+//     pass of k1 and of k2 there, and the daemon holds the head's set, k1 and k2, and each state
+//     yes, from Dispatch's own state events (states-ready). It writes its test record, whose serial
+//     is set to null (null-serial), and its pane's real `legion` tool sends the completion naming
+//     it. The daemon answers it 409 CHECK_STATES_SERIAL_REQUIRED, naming that record, and the tool
+//     relays that refusal with its remedy, the handoff's write again and then a completion
+//     (refused). A completion the daemon took here would move the issue to reviewing on the states
+//     it holds, so an answer 200 fails the row at refused only once the run has waited up to 10
+//     seconds for that move and printed what it read: the answer, the phase GET /legion/v1/state
+//     shows and the daemon's record of a move to reviewing. For 10 seconds after the answer the
+//     issue stays in testing and the daemon starts no worker of it (stays-testing,
+//     starts-no-worker), and it records nothing (records-nothing).
 //   - resend: the tester is a real pane, its issue in testing. Its test record's serial is set to
 //     null (null-serial). The daemon's processed events hold the keys the release before's route
 //     gave the tester's completion of the issue naming that record, its pass and its fail (that
@@ -85,12 +98,13 @@ import (
 const statesSerialGroup = "serial-less-completion"
 
 // statesSerialRows is the rows of the group, in the order a run makes them.
-var statesSerialRows = []string{"refusal", "resend", "resend-after-pass", "resend-after-fail", "rollback"}
+var statesSerialRows = []string{"refusal", "state-ready-refusal", "resend", "resend-after-pass", "resend-after-fail", "rollback"}
 
 // statesSerialIssues is each issue of the group, by its row.
 var statesSerialIssues = []statesIssueSpec{
 	{row: "refusal", title: "A test record with no serial is refused and written again", document: statesVerification, tester: statesPlayedTester},
 	{row: "refusal", title: "The daemon refuses the tester's tool a test record with no serial", document: statesVerification, tester: statesPaneTester},
+	{row: "state-ready-refusal", title: "A test record with no serial is refused while the states would move its issue", document: statesVerification, tester: statesLatePaneTester},
 	{row: "resend", title: "A completion the release before recorded is not recorded again", document: statesVerification, tester: statesLatePaneTester},
 	{row: "resend-after-pass", title: "A completion the release before passed is not recorded again in reviewing", document: statesVerification, tester: statesLatePaneTester},
 	{row: "resend-after-fail", title: "A completion the release before failed is not recorded again in implementing", document: statesVerification, tester: statesLatePaneTester},
@@ -107,7 +121,7 @@ func (r *statesProof) serialLessCompletion() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesSerialGroup)
 	failed := len(r.failed)
-	rows := map[string]func(){"refusal": r.serialRefusal, "resend": r.serialResend,
+	rows := map[string]func(){"refusal": r.serialRefusal, "state-ready-refusal": r.serialStateReadyRefusal, "resend": r.serialResend,
 		"resend-after-pass": func() { r.serialResendAfter("pass") }, "resend-after-fail": func() { r.serialResendAfter("fail") },
 		"rollback": r.serialRollback}
 	// Each row's real pane runs only while the row does: the refusal row's from the boot, each later
@@ -340,6 +354,90 @@ func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) strin
 		r.t.Fatalf("read the completion key of %s: %v", issue.key, err)
 	}
 	return key
+}
+
+// serialStateReadyRefusal is the row state-ready-refusal (the group's comment): the daemon's
+// refusal of a new completion naming a test record with no serial while it holds the states that
+// would move the issue, sent from a real pane's `legion` tool, which relays it.
+func (r *statesProof) serialStateReadyRefusal() {
+	issue := r.issues["state-ready-refusal"][0]
+	r.readyTester(issue)
+	r.opened(issue)
+	r.record(issue, issue.session, "tester", statesResult{"k1", "pass"}, statesResult{"k2", "pass"})
+	var held record.HeadStates
+	r.until("states-ready", "the daemon to hold the set of "+issue.key+" at "+issue.h1()+", k1 and k2, and each state yes", statesWait, func() bool {
+		held = r.heldStates(issue, "states-ready")
+		return len(held.Checks) == 2 && slices.Contains(held.Checks, "k1") && slices.Contains(held.Checks, "k2") &&
+			held.States["k1"].State == "yes" && held.States["k2"].State == "yes"
+	})
+	r.note("read back: the daemon holds of %s at %s the set %v, k1 %s (Dispatch's event %d) and k2 %s (Dispatch's event %d)",
+		issue.key, issue.h1(), held.Checks, held.States["k1"].State, held.States["k1"].Seq, held.States["k2"].State, held.States["k2"].Seq)
+	r.writeTestRecord(issue)
+	r.nullSerial(issue)
+	token := r.token(issue.key, claim.RoleTester)
+	from := r.daemon.count()
+	result, _ := r.completeAnswer(issue, "Every check passes.")
+	line := r.answered(token, from, "refused")
+	got := r.phaseOf(issue, "refused")
+	if fmt.Sprint(line.Attrs["status"]) == strconv.Itoa(http.StatusOK) {
+		r.takenAndMoved(issue, line, from, got)
+	}
+	for _, said := range []string{"CHECK_STATES_SERIAL_REQUIRED", "write the test handoff again", "dispatch handoff-write --issue " + issue.key + " --phase test", "then complete again"} {
+		if !result.isError || !strings.Contains(result.text, said) {
+			r.fail("refused", "the tester's legion tool answered the completion of %s naming the test record with no serial (error %t): %q, want the daemon's refusal saying %q",
+				issue.key, result.isError, result.text, said)
+		}
+	}
+	if !answeredAs(line, http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED", issue.testRecord) {
+		r.fail("refused", "the daemon answered the pane's completion of %s %s, want 409 CHECK_STATES_SERIAL_REQUIRED naming %s", issue.key, answeredLine(line), issue.testRecord)
+	}
+	r.note("read back: the tool sent the completion, the daemon refused it (%s), and the tool relayed that refusal; GET /legion/v1/state shows %s in %s",
+		answeredLine(line), issue.key, got)
+	r.staysTesting(issue, time.Now(), "the refused completion of "+issue.key)
+	r.recordsNothing(issue)
+	r.noVerdictKey(issue)
+}
+
+// takenAndMoved fails the row state-ready-refusal at refused where the daemon answered 200 (line,
+// its answer) the completion of issue naming a test record with no serial, got being the phase GET
+// /legion/v1/state showed after that answer. The daemon holds the states that move the issue, so a
+// completion it took moves it, and an answer 200 alone does not show what the completion did:
+// before it fails, it reads on, up to statesWithin, until it has seen both GET /legion/v1/state
+// showing the issue in reviewing and the daemon's record of its move to reviewing after the daemon
+// log's line from (statesPhaseChanged), keeping each once seen. It prints the answer, the phase it
+// read last and that record, or that the daemon's log holds none, and the failure names all three.
+func (r *statesProof) takenAndMoved(issue *statesIssue, line loggedRecord, from int, got phase.Phase) {
+	r.t.Helper()
+	var moved *loggedRecord
+	seen := func() bool {
+		if got != phase.Reviewing {
+			if held, ok := r.d.state().Issues[issue.key]; ok {
+				got = held.Phase
+			}
+		}
+		if moved == nil {
+			moved = r.daemon.firstAfter(from, func(l loggedRecord) bool {
+				return l.Message == statesPhaseChanged && l.Attrs["issue"] == issue.key && l.Attrs["to"] == string(phase.Reviewing)
+			})
+		}
+		return got == phase.Reviewing && moved != nil
+	}
+	for deadline := time.Now().Add(statesWithin); !seen() && time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	r.note("read back: the daemon answered the completion of %s naming the test record %s with no serial: %s", issue.key, issue.testRecord, answeredLine(line))
+	r.note("read back: GET /legion/v1/state shows %s in %s", issue.key, got)
+	said := "missing"
+	if moved != nil {
+		said = fmt.Sprintf("%s issue=%v from=%v to=%v trigger=%v at %s", moved.Message, moved.Attrs["issue"], moved.Attrs["from"], moved.Attrs["to"],
+			moved.Attrs["trigger"], moved.at.UTC().Format(time.RFC3339Nano))
+		r.note("daemon: %s", said)
+	} else {
+		r.note("read back: the daemon's log holds no %q record of %s with to=%s after the completion, read for %s after its answer",
+			statesPhaseChanged, issue.key, phase.Reviewing, statesWithin)
+	}
+	r.fail("refused", "the daemon answered the completion of %s naming the test record with no serial with HTTP 200 (%s), want 409 CHECK_STATES_SERIAL_REQUIRED; GET /legion/v1/state shows %s in %s, and the daemon's %q record of its move to %s is %s",
+		issue.key, answeredLine(line), issue.key, got, statesPhaseChanged, phase.Reviewing, said)
 }
 
 // serialResend is the row resend (the group's comment).
