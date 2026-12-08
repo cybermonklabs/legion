@@ -202,6 +202,8 @@ type Store interface {
 	RecordGroup(ctx context.Context, g Group) (bool, error)
 	// LastGroup answers repo's newest recorded group, by PassAt, and false where none is.
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
+	// GroupAtOrBefore answers repo's newest group at or before at, and false where none is.
+	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (Group, bool, error)
 	// DayGroups answers repo's groups whose PassAt falls in day.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
