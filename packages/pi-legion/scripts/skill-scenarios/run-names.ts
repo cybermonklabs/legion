@@ -7,7 +7,12 @@
 //     prints runFields(<name>) as JSON, its case null for a name of a scenario of RUN_CASES that
 //     names none of its cases, or null for a name of no run. rig.sh's run_name refuses each name it
 //     would make that this reads as other fields than it meant.
-import { FAMILIES, OWNER_WALK_FORMS, OWNER_WALK_KINDS } from "./scored-runs-contracts";
+import {
+  FAMILIES,
+  OWNER_WALK_FORMS,
+  OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
+} from "./scored-runs-contracts";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
 export const BATCH_SCENARIOS = [
@@ -27,7 +32,7 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
 
 /** The scored scenarios (`rig.sh batch-scored`): score.ts scores each run of one alone (`score.ts
  * runs <runs dir> --run <name>`), through scored-runs.ts. */
-export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "controller-p0"];
+export const SCORED_SCENARIOS: readonly string[] = ["owner-walk", "separate-pod", "controller-p0"];
 
 /** Every case rig.sh's run_askgate has a prompt for (SKILL_SCENARIOS_ASKGATE_CASE). */
 export const ASKGATE_CASES = [
@@ -49,6 +54,7 @@ const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
+  "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
 };
 

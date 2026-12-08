@@ -83,7 +83,7 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 // document-level parser failure can.
 func insideAsk(at pmdoc.TextblockAt) bool {
 	for _, ancestor := range at.Ancestors {
-		if ancestor.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
 			return true
 		}
 	}
@@ -156,7 +156,7 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 		advice := "reject the suggestion, or delete the " + holder + " in the document"
 		if len(at.Ancestors[0].Children) > 1 {
 			advice = "reject the suggestion, since the rest of the " + holder + " cannot be written without this paragraph"
-			if _, err := pmdoc.DeleteBlock(before, blockID(at.Node)); err == nil {
+			if _, err := pmdoc.DeleteBlock(before, at.Node.ID()); err == nil {
 				advice = "reject the suggestion, or delete the paragraph in the document, which leaves the rest of the " + holder
 			}
 		}
@@ -226,8 +226,7 @@ func acceptSpliceRefusal(err error) error {
 // why, and what the person accepting can do, since they cannot move the code as the edit route's
 // refusal (refuseCodeThatReshapesItsBlock) advises. The block named is the typed block holding
 // the code when the document-level block that reads back otherwise is the one holding the code,
-// and otherwise that block, such as the list of a task item that a suggestion running out of the
-// code empties ahead of the item's nested list.
+// and otherwise that block.
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
 	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
 	if err != nil || reshaped == nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -90,8 +91,9 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // is no controller notice lane makes no JetStream API call and the publish it precedes waits on no
 // round trip of the count's. A publish on a controller notice lane reads that lane's role claim
 // from the role bucket stream's leader, once, within recipientLaneReadTimeout of ctx
-// (store.Registry.ReadLaneHolders), the read a filter built from a stored row makes for it; a read
-// that did not answer or failed leaves both counts out, as a cache that cannot be served does.
+// (store.Registry.ReadLaneHolders), the read a filter built from a stored row makes for it, on the
+// routes' clock (listenerDeps.clk); a read that did not answer or failed leaves both counts out, as
+// a cache that cannot be served does.
 func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string, jetStream bool) (recipients, connected *int) {
 	if !jetStream || !d.known.Opened() || d.registry.Servable() != nil {
 		return nil, nil
@@ -104,7 +106,7 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 	// A lane is a literal, so the lane the message is published on is the one lane whose holder
 	// can decide whether a topic matching it is kept; any other lane matches nothing here.
 	if _, lane := bus.ControllerNoticeRole(topic); lane {
-		readCtx, cancel := context.WithTimeout(ctx, sendRequestBound(recipientLaneReadTimeout))
+		readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(recipientLaneReadTimeout))
 		holders, err := d.registry.ReadLaneHolders(readCtx, []string{topic})
 		cancel()
 		if err != nil {
