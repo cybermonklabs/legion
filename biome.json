@@ -73,6 +73,7 @@
       "!packages/envoy/going/testdata/filtered-answers.json",
       "!packages/envoy/internal/cipherclient/testdata/gcloud-credential-case-distinct-headers.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
+      "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/internal/explaintest/testdata/**"
     ]
   },
