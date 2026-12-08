@@ -27,10 +27,9 @@ func (r phaseRowsRecords) Phases(context.Context, pgx.Tx, string) ([]record.Phas
 	return r.rows, nil
 }
 
-// Of a run with no plan rows, the missing pull request is told at the commit of the implementer's
-// row of no step (record.StepRowOf at no task), the one row such a run keeps for each role, and at
-// no commit another row of the role holds, whether that row comes before it or after it.
-func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
+// The upgraded default task's missing pull request is told at its own implementer step's commit,
+// not a different step's row or a stale row of no step, in either input order.
+func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "row-now-head")
@@ -38,17 +37,19 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{collector}, dispatchProject: "CAPTURE", log: quietLogger(),
 		records: phaseRowsRecords{Store: record.NewStore(), rows: []record.PhaseRow{
 			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"},
-			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, HandoffCommit: "row-now-head"},
-			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 2, HandoffCommit: "step-2-head"},
+			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "default", StepPlace: 2, HandoffCommit: "row-now-head"},
+			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, HandoffCommit: "no-step-head"},
 		}}}
-	// A run with no plan rows: the read judges the issue's own work on the issue's branch.
-	issue := record.Issue{Key: "CAPTURE-1", Project: "CAPTURE", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1}
-	w.tellMissing(context.Background(), issueRecords{issue: &issue, branch: claim.IssueBranch(issue.Key), judged: true}, nil)
+	recorded, err := issueRecord(context.Background(), pool, record.NewStore(), "CAPTURE-1", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.tellMissing(context.Background(), recorded, nil)
 	if len(collector.facts) != 1 {
 		t.Fatalf("the read applied %d facts, want one: %+v", len(collector.facts), collector.facts)
 	}
 	if missing, ok := collector.facts[0].(intake.PullRequestMissing); !ok || missing.HandoffCommit != "row-now-head" {
-		t.Fatalf("the read applied %+v, want the missing pull request told at row-now-head, the commit of the implementer's row now", collector.facts[0])
+		t.Fatalf("the read applied %+v, want the default task's missing pull request told at its own step's commit", collector.facts[0])
 	}
 }
 
@@ -65,9 +66,8 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
 // holds none, so no fact is applied and nobody is told that b's pull request is missing (its
-// control: `if false {` in place of `if recorded.planned {` in tellMissing in
-// internal/daemon/issue_reads.go, so the commit is read off the implementer's row of no step for
-// every run, under which neither read tells anything); and the start reading the task of the
+// control: pass an empty task and place to StepRowOf in tellMissing, under which neither read
+// tells anything); and the start reading the task of the
 // implementer's row now, a's, in b's place (its control: the read the start makes of each task
 // that handed off with no task named, `taskRead{issue: handedOff.Issue.Key}` in issuesInWorkflow
 // in internal/daemon/issue_reads.go, under which the start lists a's branch legion/CAPTURE-1 and

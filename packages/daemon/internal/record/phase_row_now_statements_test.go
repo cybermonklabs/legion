@@ -13,11 +13,11 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each statement that picks one role's row of an issue among many issues' rows answers from the
-// row RoleRowNow picks over the same rows (Phases) and runs (EntryRuns): the implementer's commit
-// of HandedOffWithoutOpenOrMergedPullRequest, and the reviewer's row of DeferredReviewRows and
-// HasDeferredReviewRows. That row is the row of the step whose run raised the role's highest entry
-// (rowNowOrder), and a phase worker's row holds no entry of its own (PutPhase), so the runs decide:
+// The deferred-review statements pick the row RoleRowNow picks over the same rows (Phases) and
+// runs (EntryRuns). The handed-off read instead picks the task's current implementer step, here
+// step 1, whose row also happens to be that role's row now. A row now is the row of the step whose
+// run raised the role's highest entry (rowNowOrder), and a phase worker's row holds no entry of
+// its own (PutPhase), so the runs decide:
 // the rows of one role are written where the row now is neither the first written nor the row of
 // the role's last place, and each role's last run moved it back to an earlier place than one it
 // ran before, so neither the table's order nor the step's place decides. A stuck review's wait on
@@ -114,15 +114,14 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 			now[want.issue] = row
 		}
 
-		implementer := now["LEGION-403"]
 		handedOff, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "LEGION")
 		must(t, err)
 		listed := make([]string, len(handedOff))
 		for i, issue := range handedOff {
 			listed[i] = issue.Issue.Key + " at " + issue.Commit
 		}
-		if want := []string{"LEGION-403 at " + implementer.HandoffCommit}; !slices.Equal(listed, want) {
-			t.Errorf("HandedOffWithoutOpenOrMergedPullRequest = %q, want %q: the commit of its implementer's row now", listed, want)
+		if want := []string{"LEGION-403 at step-1-head"}; !slices.Equal(listed, want) {
+			t.Errorf("HandedOffWithoutOpenOrMergedPullRequest = %q, want %q: the task's current implementer step", listed, want)
 		}
 
 		completedBy := at.Add(time.Hour)

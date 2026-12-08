@@ -810,11 +810,31 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if working != phase.Merging {
 		roles = append(roles, claim.RoleImplementer)
 	}
+	var runs []record.Run
+	if selected && len(roles) != 0 {
+		runs, err = e.store.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+	}
 	for _, role := range roles {
 		if role == claim.RoleArchitect {
 			continue
 		}
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
+		to := roleRecipient{issue: issue.Key, role: role, row: issue.Key}
+		if selected {
+			// A completed or stopped step has no open run. Resolve the recipient at this
+			// task's own place and generation, including a step whose entry was uncounted.
+			var run record.Run
+			if place, placed := scope.walk.runPlace(role); placed {
+				run, _ = record.RunOfStep(runs, issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+			}
+			to.worker, err = entryWorker(scope, role, run)
+			if err != nil {
+				return err
+			}
+		}
+		recipients = append(recipients, to)
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
