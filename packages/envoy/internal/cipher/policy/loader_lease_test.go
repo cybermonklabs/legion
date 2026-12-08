@@ -1470,7 +1470,9 @@ func TestAKilledClaimantIsTakenOverInItsPeriod(t *testing.T) {
 
 // TestAnExpiredClaimCannotPublish: the abandoned claimant resumes after the survivor's takeover.
 // Its late completion changes no published set, head, observation, period row, revision or audit
-// row, lists nothing more, and counts lost_claim. Control: accepting an expired attempt.
+// row, lists nothing more, and counts lost_claim. A takeover also changes the attempt's identity,
+// so expired_claim_nobody_replaced commits an attempt whose claim lapsed while the row still names
+// it, which only the claim's expiry refuses. Control: accepting an expired attempt.
 func TestAnExpiredClaimCannotPublish(t *testing.T) {
 	t.Parallel()
 	r := newLeaseRig(t)
@@ -1528,6 +1530,46 @@ func TestAnExpiredClaimCannotPublish(t *testing.T) {
 				t.Fatalf("the refused commit served the row %+v", row)
 			}
 			requireCounts(t, q.revisionRig, revisions, rows)
+		}
+	})
+	t.Run("expired_claim_nobody_replaced", func(t *testing.T) {
+		// A private row of the current period that still names the attempt, unserved, whose claim
+		// lapsed a second ago by PostgreSQL's clock, as a release at the attempt's deadline leaves
+		// it, and that no other attempt has replaced yet: the guarded commit refuses it on the
+		// expiry alone. The same commit, once the row's claim is live again, serves the period,
+		// so the refusal is the expiry's and no other part of the fixture's.
+		q := newLeaseRig(t)
+		q.replica(q.after())
+		head := q.head()
+		revisions, rows := q.counts()
+		attempt, claimant := uuid.NewString(), uuid.NewString()
+		q.exec(t, `insert into policy_loader_periods values ($1, $2, $3::uuid, $4::uuid, clock_timestamp() - interval '1 second', 1, null, false)
+			on conflict (period_seconds) do update set period_start=excluded.period_start, attempt_id=excluded.attempt_id,
+			claimant_id=excluded.claimant_id, claim_until=excluded.claim_until, attempt_number=1, retry_at=null, served=false`,
+			q.seconds(), q.start, attempt, claimant)
+		expired := q.row(t)
+		candidate := policyrev.Candidate{
+			Base: head.Revision, SnapshotDigest: head.SnapshotDigest, ProfileGeneration: head.ProfileGeneration,
+			ProfileFileDigest: head.ProfileFileDigest, ConfigurationDigest: head.ConfigurationDigest,
+			DescriptorVersion: head.DescriptorVersion, Snapshot: head.Snapshot, Full: true, Started: dbClock(t, q.st),
+			Claim: &policyrev.LoaderClaim{PeriodSeconds: q.seconds(), PeriodStart: q.start, AttemptID: attempt, ClaimantID: claimant, AttemptNumber: 1},
+		}
+		if _, err := q.st.CommitPolicyRevision(t.Context(), candidate); !errors.Is(err, policyrev.ErrClaimLost) {
+			t.Fatalf("a commit whose own attempt's claim lapsed, unreplaced, answered %v; want policyrev.ErrClaimLost", err)
+		}
+		if after := q.head(); after.ValidatedRevision != head.ValidatedRevision || !after.ValidatedAt.Equal(head.ValidatedAt) {
+			t.Fatalf("the expired attempt's commit moved the observation from %+v to %+v", head, after)
+		}
+		if row := q.row(t); row != expired {
+			t.Fatalf("the expired attempt's commit changed the row from %+v to %+v", expired, row)
+		}
+		requireCounts(t, q.revisionRig, revisions, rows)
+		q.exec(t, `update policy_loader_periods set claim_until=clock_timestamp() + interval '1 hour' where period_seconds=$1`, q.seconds())
+		if _, err := q.st.CommitPolicyRevision(t.Context(), candidate); err != nil {
+			t.Fatalf("the same commit with its claim live again answered %v; want it to serve the period", err)
+		}
+		if row := q.row(t); !row.Served || row.AttemptID != attempt {
+			t.Fatalf("the live claim's commit left the row %+v; want its attempt served", row)
 		}
 	})
 }
