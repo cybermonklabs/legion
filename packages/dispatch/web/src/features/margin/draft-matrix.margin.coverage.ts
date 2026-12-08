@@ -341,6 +341,10 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("useMarginSheet | - | form | (nextExpanded) ? …", { reason: REASONS[9] }),
   ...answers("useMarginSheet | - | form | if (!nextExpanded)", { reason: REASONS[9] }),
+  ...answers(
+    "useMarginSheet | - | form | if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined)",
+    { reason: REASONS[12] }
+  ),
   ...answers("useMarginSheet | - | form | (sheetThreadKey === undefined) ? …", {
     reason: REASONS[10],
   }),

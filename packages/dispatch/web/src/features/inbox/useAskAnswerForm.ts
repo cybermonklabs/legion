@@ -51,6 +51,7 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
+import { useFocusGrant } from "../issue-page/reader-acts";
 import { isViewer } from "../refs/actor";
 import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
@@ -240,6 +241,12 @@ export interface AskAnswerForm {
   readonly submitGuard: SubmitGuard;
   /** Whether the press that opened the change gives its focus to the newly drawn form. */
   readonly takeChangeFocus: () => boolean;
+  /** Whether Ask back instead takes the focus as it is drawn (`AskBody`'s `focusAskBackInstead`):
+   *  true once for the reader's own submit that offered the choice, and false once that landing
+   *  is spent or the reader acted again (`useFocusGrant`), so the choice the form keeps, drawn
+   *  again later - the ask closed and reopened elsewhere - takes none. The module doc of
+   *  `components/focus-place.ts` states the rule. */
+  readonly takeChoiceFocus: () => boolean;
   /** Whether the press that the kept refusal answers gives its focus to this form, whose root is
    *  the one given: true once, and only for this form or a form drawn in its place. */
   readonly takeFormRefusalFocus: (root: Element | null) => boolean;
@@ -371,6 +378,8 @@ export function useAskAnswerForm({
     changeFocus.current = undefined;
     return take?.() ?? false;
   }, []);
+  // The one landing the reader's submit grants Ask back instead (`takeChoiceFocus`).
+  const choiceFocus = useFocusGrant();
   // The reader's unsent answer - what they typed, a mention picked in it included - which
   // outlives this form: the ask's own Inbox row can leave under it (withdrawn, resolved, or
   // answered by somebody else), and the reading column then keeps the question with this text
@@ -772,6 +781,7 @@ export function useAskAnswerForm({
       selected.length === 0 &&
       isQuestionShapedAnswer(trimmedAnswer)
     ) {
+      choiceFocus.grant();
       setQuestionChoice(true);
       return;
     }
@@ -921,6 +931,7 @@ export function useAskAnswerForm({
     submitGuard,
     submit,
     takeChangeFocus,
+    takeChoiceFocus: choiceFocus.take,
     takeFormRefusalFocus: takeRefusalFocus,
     toggleOther,
     threadQuery,

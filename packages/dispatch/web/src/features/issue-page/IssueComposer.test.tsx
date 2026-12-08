@@ -1141,6 +1141,45 @@ test("a box mounted again over a refused reply retried keeps the reader's own li
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer", reply_to: "comment-3" });
 });
 
+// The box mounted again over a refused reply - the reader back at the issue, a reload, another
+// tab's page choice drawing the page anew - shows it aimed at its row with its draft and its
+// refusal, and takes no focus for it (`OutlineWriter.replyKept`): the Reply that put the caret in
+// the box has ended. The reader's next Reply puts the caret back. The module doc of
+// `components/focus-place.ts` states the rule.
+test("a box mounted again over a refused reply takes no focus, and the reader's next Reply does", async () => {
+  const user = userEvent.setup();
+  stub(
+    spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(400, { code: "INVALID_INPUT", error: "The reply was refused." })
+    )
+  );
+  // A view has no outline-opening landing. Keep its router entry and remount only the writer:
+  // drawing an entirely new outline here would legitimately focus its opening row.
+  const page = renderPage({ viewOn: true });
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() =>
+    expect(writeField(), "the reader's Reply put no caret in the box").toHaveFocus()
+  );
+  await user.paste("A reply for bob");
+  const written = writeField().value;
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
+  );
+
+  page.remountWriter();
+  await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
+  expect(writeField().value).toBe(written);
+  expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
+    document.body
+  );
+
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() =>
+    expect(writeField(), "the reader's next Reply put no caret in the box").toHaveFocus()
+  );
+});
+
 // The tester's finding through a box mounted again over a refused reply: what the reader writes
 // over the refusal is kept with the send, and so are the box's mentions as the box holds them
 // then. A reader who deletes the box's link after the refusal and writes the same link at the

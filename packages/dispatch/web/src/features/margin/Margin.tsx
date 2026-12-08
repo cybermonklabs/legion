@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { armOnPress } from "../../components/focus-place";
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -74,7 +75,7 @@ export function Margin({
   // Each new showing of a compose opens the rail; collapsing it while that compose is on
   // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
   // while a stored compose's return preserves the following's explicit reader close.
-  const { shownCompose } = useMargin();
+  const { grantComposeFocus, shownCompose } = useMargin();
   const handledCompose = useRef(shownCompose);
   useEffect(() => {
     if (shownCompose === handledCompose.current) return;
@@ -142,7 +143,13 @@ export function Margin({
           <button
             aria-label="Show margin"
             className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-            onClick={() => onCollapsedChange?.(false)}
+            onClick={(event) => {
+              armOnPress(event);
+              if (model.composer !== undefined) {
+                grantComposeFocus(model.composer.anchor.artifact);
+              }
+              onCollapsedChange?.(false);
+            }}
             type="button"
           >
             <span aria-hidden="true">‹</span>

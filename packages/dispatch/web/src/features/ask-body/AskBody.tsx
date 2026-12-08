@@ -282,6 +282,7 @@ export function AskBody({
     startChanging,
     submit,
     takeChangeFocus,
+    takeChoiceFocus,
     takeFormRefusalFocus,
     toggleOther,
     submitGuard,
@@ -334,18 +335,26 @@ export function AskBody({
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
-  // Ask back instead takes the focus as it is drawn, once: its callback is stable across renders,
-  // as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus
-  // back from Answer with it anyway while its answer is out, or from another card of the same ask
-  // whose box edits the shared draft. The choice leaves the page, and the button with it, once the
-  // form stops refusing after the clarification lands; a focus the button still holds then goes
-  // where the form's own hand-off puts it (`handOffFocus`), with the landing of the reader's own
-  // act where their question back took the button away (`askedBack`); the module doc of
+  // Ask back instead takes the focus as it is drawn, once, for the reader's own submit that
+  // offered the choice (`takeChoiceFocus`): the choice the form keeps, drawn again later - the ask
+  // closed and reopened elsewhere, whether or not the reader acted meanwhile - takes none. React
+  // attaches this ref twice to the same button under StrictMode, the same draw, which takes no
+  // second landing (`focusedChoice`). Its callback is stable across renders, as the form's
+  // callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus back from Answer
+  // with it anyway while its answer is out, or from another card of the same ask whose box edits
+  // the shared draft. The choice leaves the page, and the button with it, once the form stops
+  // refusing after the clarification lands; a focus the button still holds then goes where the
+  // form's own hand-off puts it (`handOffFocus`), with the landing of the reader's own act where
+  // their question back took the button away (`askedBack`); the module doc of
   // `components/focus-place.ts` states the rule.
+  const focusedChoice = useRef<HTMLButtonElement | null>(null);
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
-      button.focus();
+      if (focusedChoice.current === button || takeChoiceFocus()) {
+        focusedChoice.current = button;
+        button.focus();
+      }
       return () => {
         const form = formRef.current;
         if (form !== null && document.activeElement === button) {
@@ -353,7 +362,7 @@ export function AskBody({
         }
       };
     },
-    [askedBack, formRef]
+    [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where no card's coloured edge

@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
 } from "react";
 
@@ -37,6 +38,39 @@ export function abortOnReaderAct(then?: () => void): AbortController {
     );
   }
   return acts;
+}
+
+/** One focus landing a reader's own act grants (`useFocusGrant`): opened at the act, and taken at
+ *  most once. */
+export interface FocusGrant {
+  /** Opens the landing at the act, ending the one before; destination accepts its own opening stops. */
+  readonly grant: (destination?: (into: Node) => boolean) => void;
+  /** True once while the landing is open, which spends it; false after that. */
+  readonly take: () => boolean;
+}
+
+/**
+ * A focus landing that the reader's own act grants to what it draws: their submit that offers a
+ * choice, their compose. `useDelayedFocus` watches the source and the caller's opening stops,
+ * while `take` spends the landing once. See the module doc of `components/focus-place.ts`.
+ */
+export function useFocusGrant(): FocusGrant {
+  const granted = useRef<AbortController | undefined>(undefined);
+  const watch = useDelayedFocus();
+  return useMemo<FocusGrant>(
+    () => ({
+      grant: (destination) => {
+        granted.current = watch((into) => destination?.(into) === true);
+      },
+      take: () => {
+        const open = granted.current;
+        if (open === undefined || open.signal.aborted) return false;
+        open.abort();
+        return true;
+      },
+    }),
+    [watch]
+  );
 }
 
 /**

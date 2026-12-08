@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
+import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
@@ -23,6 +24,7 @@ import type {
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
+import { detailsDialogOpeningFocus, useFocusGrant } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 
@@ -256,6 +258,9 @@ interface MarginContextValue {
   focusBlock(blockId: string): void;
   focusItemForMark(markId: string): void;
   focusRequest: { markId: string; seq: number } | undefined;
+  /** Grants the kept composer's first autofocus for an explicit reader opening, without revealing
+   *  the compose or renewing an automatic arrival. */
+  grantComposeFocus(artifact: string): void;
   hoverItemForMark(markId: string | null): void;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
@@ -279,6 +284,8 @@ interface MarginContextValue {
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
   setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
   shownCompose: ShownCompose | undefined;
+  /** The last compose opening's one focus landing, kept apart from its stored draft. */
+  composeFocus: { readonly artifact: string; readonly take: () => boolean } | undefined;
   /** Takes back the registered document's layout while it is hidden and has no layout to report. */
   withdrawPlacements(): void;
 }
@@ -300,6 +307,7 @@ const MarginContext = createContext<MarginContextValue>({
   focusBlock: unavailableMargin,
   focusItemForMark: unavailableMargin,
   focusRequest: undefined,
+  grantComposeFocus: unavailableMargin,
   hoverItemForMark: unavailableMargin,
   hoveredItemId: undefined,
   hoveredMarkId: undefined,
@@ -315,6 +323,7 @@ const MarginContext = createContext<MarginContextValue>({
   setMarkItemIds: unavailableMargin,
   setMarkPlacements: unavailableMargin,
   shownCompose: undefined,
+  composeFocus: undefined,
   withdrawPlacements: unavailableMargin,
 });
 
@@ -395,12 +404,47 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
   // The composers on screen that hold a draft, by the name of the send that draft belongs to.
   const composers = useRef(new Map<string, ComposerBridge>());
+  const focusGrant = useFocusGrant();
+  const [composeFocus, setComposeFocus] = useState<MarginContextValue["composeFocus"]>();
+  const grantComposeFocus = useCallback(
+    (artifact: string) => {
+      let source = document.activeElement;
+      focusGrant.grant((into) => {
+        // Accept only the opening dialog and its initial stop, not later moves within it.
+        // See the module doc of components/focus-place.ts.
+        if (source !== null && !source.isConnected && !causedByReader(source)) return false;
+        if (!(into instanceof HTMLElement)) return false;
+        if (detailsDialogOpeningFocus(into)) {
+          source = into;
+          return true;
+        }
+        const sheet = into.closest<HTMLElement>('[data-margin-sheet][role="dialog"]');
+        const openingStop =
+          into.matches('[data-testid="details-close"]') ||
+          (sheet !== null && (into === sheet || into === firstFocusableIn(sheet, () => true)));
+        if (openingStop) source = into;
+        return openingStop;
+      });
+      setComposeFocus({
+        artifact,
+        take: () => {
+          // A loss can send no focus event. The reader's own removal still belongs to this open.
+          // See the module doc of components/focus-place.ts.
+          const lost =
+            source !== null && source !== document.body && focusLost() && !causedByReader(source);
+          return focusGrant.take() && !lost;
+        },
+      });
+    },
+    [focusGrant]
+  );
   const show = useCallback(
     (artifact: string, turnedAway: boolean, source: ShownCompose["source"]) => {
       sequence.current += 1;
+      grantComposeFocus(artifact);
       setShownCompose({ artifact, seq: sequence.current, source, turnedAway });
     },
-    []
+    [grantComposeFocus]
   );
   // Every change to a document's compose goes through here: the ref the callbacks read, and the
   // same map for the sheet to render. The number a compose opened under is kept past its Send,
@@ -756,12 +800,14 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       cancelCompose,
       clearBlockFilter,
       composeForMark,
+      composeFocus,
       composes,
       documentBridge,
       filterToBlock,
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,
@@ -785,6 +831,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeFocus,
       composeForMark,
       composes,
       documentBridge,
@@ -792,6 +839,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,

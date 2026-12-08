@@ -85,6 +85,9 @@ export interface OutlineWriter {
   // `statement` states for a refused send's target, its reply or its statement.
   /** The entry the line replies to; null while it replies to none. */
   readonly reply: ReplyTarget | null;
+  /** That reply is the one a held send kept, drawn again as the line mounted, with no aim of the
+   *  reader's since (`useHeldReplyTo`): the line's composer takes no focus for it. */
+  readonly replyKept: boolean;
   /** Sets the line to reply to `node` and puts the caret in it. An open question's Reply is a
    *  question back, which hands the turn to whoever asked it; an answered or resolved one's is a
    *  word under it that carries no turn, so a reader can answer the thread they are reading. */
@@ -289,7 +292,7 @@ export function OutlineWriterProvider({
 }): ReactNode {
   const sendKey = useMemo<MutationKey>(() => ["issue-composer", issueKey], [issueKey]);
   const store = useHeldSends();
-  const [reply, setReply] = useHeldReplyTo(sendKey);
+  const [reply, setReply, replyKept] = useHeldReplyTo(sendKey);
   const [kind, setKind] = useState<WriterKind>(() =>
     store.get(sendKey)?.request.kind === "ask" ? "ask" : "comment"
   );
@@ -539,6 +542,7 @@ export function OutlineWriterProvider({
       landing,
       pick,
       reply,
+      replyKept,
       replyTo,
       sendKey,
       setKind,
@@ -560,6 +564,7 @@ export function OutlineWriterProvider({
       landing,
       pick,
       reply,
+      replyKept,
       replyTo,
       sendKey,
       setReply,

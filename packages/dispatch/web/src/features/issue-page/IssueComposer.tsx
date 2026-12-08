@@ -539,6 +539,7 @@ function WriteLine({
       }
       outline={look}
       owner={owner}
+      replyKept={writer.replyKept}
       replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
       replyTo={reply}
     />

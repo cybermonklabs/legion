@@ -87,6 +87,7 @@ export function useMarginSheet(
     documentBridge,
     focusBlock,
     focusRequest,
+    grantComposeFocus,
     hoveredItemId,
     hoveredMarkId,
     markPlacements,
@@ -416,12 +417,15 @@ export function useMarginSheet(
   const toggleSheet = useCallback(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
+      if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
+        grantComposeFocus(visibleArtifactId);
+      }
       setExpandedOwnerId(nextExpanded ? ownerId : undefined);
       if (!nextExpanded) {
         closeThread();
       }
     },
-    [closeThread, ownerId, sheetExpanded]
+    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
   );
   // The composer's Close, Escape and Discard. The open compose ends unsaved; a refusal the store
   // holds for the document goes, its draft and its mark with it (`MarginProvider` takes the mark).
@@ -468,7 +472,13 @@ export function useMarginSheet(
   }, [cancelCompose, composeOffers, documentCompose, isClosed]);
   // Coming back to a document that holds a compose of the margin's shows it: the compose held for
   // the document, or the one still open for it, and a thread whose reply is held, opened as the
-  // reader left it. Once per arrival, once the document's threads are in. A send the reader
+  // reader left it. Once per arrival, once the document's threads are in. Both are the arrival's
+  // landings, which answer the reader's following or loading of the address only while they have
+  // not acted since (`answersArrival`): the compose is shown - the Comments tab, the compact
+  // sheet, the rail and Details opened for it - and the thread opened, whose reply takes the
+  // focus, only then. Threads that come in after the reader acted elsewhere leave both where they
+  // are, the compose mounted with its draft and its refusal, the reply held for its thread, and
+  // open nothing; the module doc of `components/focus-place.ts` states the rule. A send the reader
   // stopped waits aside for the newer compose that took its place (`marginComposeKeptKey`); with
   // no compose open for the document - the tree that set it aside has ended, as a sign-in after a
   // lapse ends it - it goes back under its compose's own name unchanged, at the words and under
@@ -494,13 +504,18 @@ export function useMarginSheet(
     if (pendingCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
       store.setAside(keptKey, sendKey);
     }
-    if (store.get(sendKey) !== undefined || pendingCompose !== undefined) {
+    // This relies on the margin's address watch (`addressActs`) ending at the reader's first act
+    // after they followed or loaded the address, as the landing's own focus move does; a watch
+    // narrowed to that focus move and to reopening a panel the reader closed keeps it.
+    const answersArrival = addressActs.current?.signal.aborted !== true;
+    if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
       revealCompose(visibleArtifactId);
     }
     const heldThread = [...heldReplyKeys].find((key) => threadsByKey.has(key));
-    if (heldThread !== undefined) selectMarginItem(heldThread);
+    if (answersArrival && heldThread !== undefined) selectMarginItem(heldThread);
     setArrivedOn(visibleArtifactId);
   }, [
+    addressActs,
     commentsPending,
     heldReplyKeys,
     pendingCompose,
@@ -786,7 +801,13 @@ export function useMarginSheet(
       toggle: toggleSheet,
     },
     tab: {
-      set: setTab,
+      // Only this reader-facing setter grants focus. Arrival and owner effects use setTab directly.
+      set: (next) => {
+        if (next === "comments" && tab !== next && visibleArtifactId !== undefined) {
+          grantComposeFocus(visibleArtifactId);
+        }
+        setTab(next);
+      },
       value: tab,
     },
   };
