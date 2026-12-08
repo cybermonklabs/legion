@@ -2465,6 +2465,130 @@
           "violates": "stackJoinAgreesWithTheModel"
         },
         {
+          "name": "reconcile-dequeues",
+          "patch": "tests/models/merge-window/faults/reconcile-dequeues.patch",
+          "violates": "windowNeverDequeuesAtCi"
+        },
+        {
+          "name": "lower-rank-holds-at-ci",
+          "patch": "tests/models/merge-window/faults/lower-rank-holds.patch",
+          "violates": "highestNeverHeldAtCi"
+        },
+        {
+          "name": "entry-collapses-race-at-ci",
+          "patch": "tests/models/merge-window/faults/entry-collapses-race.patch",
+          "violates": "noRaceInOneTransitionAtCi"
+        },
+        {
+          "name": "entry-never-queues",
+          "patch": "tests/models/merge-window/faults/entry-never-queues.patch",
+          "violates": "readyReachesQueue"
+        },
+        {
+          "name": "never-release-holder",
+          "patch": "tests/models/merge-window/faults/never-release-holder.patch",
+          "violates": "holderEventuallyReleased"
+        },
+        {
+          "name": "reconcile-dequeues-on-fixtures",
+          "patch": "tests/models/merge-window/faults/reconcile-dequeues.patch",
+          "violates": "windowNeverDequeuesOnFixtures",
+          "timeout": "1800s"
+        },
+        {
+          "name": "lower-rank-holds-on-fixtures",
+          "patch": "tests/models/merge-window/faults/lower-rank-holds.patch",
+          "violates": "highestNeverHeldOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "holdersHigherOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "Ignoring rank can name an unqueued holder that does not outrank the subject."
+            }
+          ]
+        },
+        {
+          "name": "entry-collapses-race-on-fixtures",
+          "patch": "tests/models/merge-window/faults/entry-collapses-race.patch",
+          "violates": "noRaceInOneTransitionOnFixtures",
+          "timeout": "1800s"
+        },
+        {
+          "name": "entry-never-queues-on-fixtures",
+          "patch": "tests/models/merge-window/faults/entry-never-queues.patch",
+          "violates": "readyReachesQueueOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "staleBecomesCurrent",
+              "stage": "exhaustive"
+            }
+          ]
+        },
+        {
+          "name": "never-release-holder-on-fixtures",
+          "patch": "tests/models/merge-window/faults/never-release-holder.patch",
+          "violates": "holderEventuallyReleasedOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "holdersReadyOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "Retaining a previous hold after refreshing the facts can keep a blocker whose required checks failed or whose request closed."
+            },
+            {
+              "property": "holdersHigherOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "Retaining a previous hold after the facts change can keep a blocker that no longer outranks the current subject."
+            },
+            {
+              "property": "holdersConflictOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "Retaining a previous hold after the base changes can keep a blocker whose directional conflict edge no longer exists."
+            },
+            {
+              "property": "highestNeverHeldOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "Retaining a previous hold after a blocker becomes unready can leave the now-highest ready request held."
+            },
+            {
+              "property": "staleBecomesCurrent",
+              "stage": "exhaustive"
+            }
+          ]
+        },
+        {
+          "name": "reconcile-dequeues-deep",
+          "patch": "tests/models/merge-window/faults/reconcile-dequeues.patch",
+          "violates": "windowNeverDequeuesDeep",
+          "timeout": "180s"
+        },
+        {
+          "name": "lower-rank-holds-deep",
+          "patch": "tests/models/merge-window/faults/lower-rank-holds.patch",
+          "violates": "highestNeverHeldDeep",
+          "timeout": "140s"
+        },
+        {
+          "name": "entry-collapses-race-deep",
+          "patch": "tests/models/merge-window/faults/entry-collapses-race.patch",
+          "violates": "noRaceInOneTransitionDeep",
+          "timeout": "180s"
+        },
+        {
+          "name": "entry-never-queues-deep",
+          "patch": "tests/models/merge-window/faults/entry-never-queues.patch",
+          "violates": "readyReachesQueueDeep",
+          "timeout": "4820s"
+        },
+        {
+          "name": "never-release-holder-deep",
+          "patch": "tests/models/merge-window/faults/never-release-holder.patch",
+          "violates": "holderEventuallyReleasedDeep",
+          "timeout": "4820s"
+        },
+        {
           "name": "no-cap",
           "patch": "tests/models/merge-window/faults/no-cap.patch",
           "violates": "capRespected",

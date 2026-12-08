@@ -658,6 +658,30 @@ module merge_window_test {
   run failedGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "failed")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-failed"))
   run timedOutGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "timed-out")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-timed-out"))
 
+  // The dequeue is applied to the final record, after the evaluator's intermediate record was built.
+  // The reconcile is a second window action, not the evaluator's dequeue branch.
+  run windowFinalEvaluateExitDetectedTest = init.then(enter(2, true))
+    .then(evaluateWith({ ...SOUND, dequeue: true }))
+    .then(inspect(not(windowNeverDequeues)))
+  run windowFinalReconcileExitDetectedTest = init.then(enter(2, false))
+    .then(reconcileWith({ ...SOUND, reconcileDequeue: true }))
+    .then(inspect(not(windowNeverDequeues)))
+
+  run windowExternalLandingAllowedTest = init.then(enter(2, true)).then(build)
+    .then(groupResult(0, "passed")).then(mergeGroup)
+    .then(inspect(and { state.queue == List(), windowNeverDequeues }))
+  run windowExternalEjectionAllowedTest = init.then(enter(2, true)).then(build)
+    .then(groupResult(0, "failed")).then(ejectGroup)
+    .then(inspect(and { state.queue == List(), windowNeverDequeues }))
+  run windowExternalPersonAllowedTest = init.then(enter(2, true)).then(removeByPerson(2, true))
+    .then(inspect(and { state.queue == List(), windowNeverDequeues }))
+  run windowExternalCloseAllowedTest = init.then(enter(2, true)).then(closePR(2, true))
+    .then(inspect(and { state.queue == List(), windowNeverDequeues }))
+  run windowExternalPushAllowedTest = init.then(enter(2, true)).then(push(2, false, false, 6, true))
+    .then(inspect(and { state.queue == List(), windowNeverDequeues }))
+  run windowApprovedTailAllowedTest = tailInit.then(configureCap(1)).then(removeTail)
+    .then(inspect(and { state.queue == List(1), windowNeverDequeues }))
+
   // ## Stacks
   //
   // The window's spec, stacks (R7), and plan-window:399-402 with Decisions 4 and 16:

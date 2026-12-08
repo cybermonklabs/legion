@@ -281,18 +281,21 @@ module merge_window {
   // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
   pure val CATALOG = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS).filter(e => e._1 != e._2))
   // The planted faults, each a change of one field at the evaluator's call and nowhere else
-  // (README, "Planted faults"). `SOUND` is the model's rule.
+  // for an evaluation fault, or at the corresponding reconcile or entry call for those actions.
+  // `SOUND` is the model's rule (README, "Planted faults"); properties never read an altered fault argument.
   type Faults = {
     ownPushOnly: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool, noQueueHold: bool,
     perMember: bool, perLayerRank: bool, noStacks: bool, topLayerOnly: bool, noInheritance: bool, sameStackAlias: bool,
     noCap: bool, capLowestFirst: bool, earlyGiveWay: bool,
     baseConflictReady: bool, carryAcrossResolution: bool,
+    reconcileDequeue: bool, lowerRankHolds: bool, neverReleaseHolder: bool, loseEntry: bool, approveAndEnter: bool,
   }
   pure val SOUND: Faults = {
     ownPushOnly: false, approvalOnly: false, unreadAsNone: false, ignoreConflicts: false, dequeue: false, noQueueHold: false,
     perMember: false, perLayerRank: false, noStacks: false, topLayerOnly: false, noInheritance: false, sameStackAlias: false,
     noCap: false, capLowestFirst: false, earlyGiveWay: false,
     baseConflictReady: false, carryAcrossResolution: false,
+    reconcileDequeue: false, lowerRankHolds: false, neverReleaseHolder: false, loseEntry: false, approveAndEnter: false,
   }
   // The window's spec, stacks (R7, version 19), and the native-stack inheritance
   // decision: a ready upper layer lends its rank
@@ -979,22 +982,44 @@ module merge_window {
     }
     val cx = ctxWith(input, faults)
     val verdicts = verdictsIn(input, cx, faults)
-    val posted = HEADS.mapBy(h =>
-      if (not(faults.ownPushOnly) or state.ownPush.exists(n => f.prs.get(n).head == h)) postAt(f, h, verdicts.get(h))
-      else state.posted.get(h))
+    val posted = HEADS.mapBy(h => {
+      val v = verdicts.get(h)
+      // Negative control: keep readiness, directional conflicts and stack exclusions, but ignore rank.
+      val judged = if (faults.lowerRankHolds) {
+        val members = v.members.keys().mapBy(n => {
+          val own = v.members.get(n)
+          val lower = PRS.filter(q => and {
+            q != n, holds(f.prs.get(q)), not(f.prs.get(q).queued), f.prs.get(q).head != h,
+            not(rankedAbove(cx, q, n)), f.conflicts.contains((h, f.prs.get(q).head)),
+            not(oneStack(f, cx.cs, n, q)), openAt(f, h).forall(m => not(stackMates(f, cx.cs, m, q))),
+          })
+          { ...own, kind: if (lower != Set()) "held" else own.kind, holders: own.holders.union(lower) }
+        })
+        { ...v, members: members, passes: v.passes and members.keys().forall(n => members.get(n).holders == Set()) }
+      } else v
+      // Negative control: refresh the snapshot but never replace a previously posted conflict hold.
+      val kept = state.posted.get(h)
+      val sticky = faults.neverReleaseHolder and kept.present and
+        kept.verdict.members.keys().exists(n => kept.verdict.members.get(n).holders != Set())
+      if (not(faults.ownPushOnly) or state.ownPush.exists(n => f.prs.get(n).head == h))
+        postAt(f, h, if (sticky) kept.verdict else judged)
+      else kept
+    })
     val held = heldMembers(posted)
     val freed = state.freed or state.wasHeld.exclude(held).size() > 0
-    val s = if (faults.dequeue) dropQueued(state, PRS, "window", "window") else { ...state, lastExit: emptyExit }
-    state' = {
-      ...s, posted: posted,
-      facts: { ...s.facts, unreadConflicts: f.unreadConflicts },
-      recorded: { ...f, prs: dequeued(f.prs, s.lastExit.members) },
+    val evaluated = {
+      ...state, posted: posted, lastExit: emptyExit,
+      facts: { ...state.facts, unreadConflicts: f.unreadConflicts }, recorded: f,
       pending: if (f.unreadConflicts.size() > 0) PRS else Set(), ownPush: Set(),
       // Once a held member is freed, the witness someFreed holds for good and the held members are no longer
       // needed, so they are dropped: a behavior's past holds no longer tell apart states that are otherwise equal.
       wasHeld: if (freed) Set() else state.wasHeld.union(held), freed: freed,
-      badWindowExit: state.badWindowExit or not(windowExitAllowed(state, s, false)),
-    },
+    }
+    val nextState = if (faults.dequeue) {
+      val removed = dropQueued(evaluated, PRS, "window", "window")
+      { ...removed, recorded: readQueueMembership(removed.facts, removed.recorded) }
+    } else evaluated
+    state' = watched(state, nextState, false),
   }
   // The window reconcile (plan-window:300-307) and the delivery reconcile's head pass (delivery/reconcile.go,
   // reconcilePullRequestHeads) read GitHub every 5 minutes, and Dispatch's own records with them. A read records
@@ -1005,10 +1030,16 @@ module merge_window {
       val p = f.prs.get(n)
       { ...p, unread: Set(), stackKnown: true, rank: { ...p.rank, known: true, unread: "" } }
     }) }
-  action reconcile: bool = all {
+  action reconcile = reconcileWith(SOUND)
+  action reconcileWith(faults: Faults): bool = all {
     state.recorded != state.facts or readGitHub(state.facts) != state.facts,
     val f = readGitHub(state.facts)
-    state' = { ...state, facts: f, recorded: f, pending: PRS, lastExit: emptyExit },
+    val observed = { ...state, facts: f, recorded: f, pending: PRS, lastExit: emptyExit }
+    val nextState = if (faults.reconcileDequeue) {
+      val removed = dropQueued(observed, PRS, "window", "window")
+      { ...removed, recorded: readQueueMembership(removed.facts, removed.recorded) }
+    } else observed
+    state' = watched(state, nextState, false),
   }
   def stale: bool = HEADS.exists(h => state.posted.get(h).present and state.posted.get(h).facts != state.facts)
   pure def current(s: State, h: int): bool = s.posted.get(h).present and s.posted.get(h).facts == s.facts
@@ -1043,26 +1074,35 @@ module merge_window {
   // GitHub adds every layer of the run to the queue in order ("Merging through a merge queue").
   // A delivered `enqueued` envelope wakes a successful whole-queue read. Admission and race classification
   // use the pre-entry snapshot, before that read; it cannot undo a race GitHub already admitted.
-  action enter(n: int, delivered: bool): bool = all {
+  action enter(n: int, delivered: bool): bool = enterWith(n, delivered, SOUND)
+  action enterWith(n: int, delivered: bool, faults: Faults): bool = all {
     admissible(n), lossAllowed(delivered),
-    val cx = ctxOf(state.facts)
+    // Negative control: collapse the approval that makes 2's passing post stale and its entry into one step.
+    val s = if (faults.approveAndEnter and PRS.contains(1) and n == 2 and budget("approve")) {
+      val f = { ...state.facts, prs: state.facts.prs.setBy(1, p => approved(p, p.head)) }
+      val r = { ...state.recorded, prs: state.recorded.prs.setBy(1, p => approved(p, p.head)) }
+      record(touched(state, "approve"), f, r, true)
+    } else state
+    val cx = ctxOf(s.facts)
     val chain = cx.cs.get(n)
     val layers = layersOf(chain.layers)
-    val entering = layers.filter(x => not(state.facts.prs.get(x).queued))
-    val verdicts = verdictsIn(state.facts, cx, SOUND)
-    val truth = layers.forall(x => verdicts.get(state.facts.prs.get(x).head).passes)
-    val f = { ...state.facts, prs: state.facts.prs.keys().mapBy(m =>
-      { ...state.facts.prs.get(m), queued: state.facts.prs.get(m).queued or entering.contains(m) }) }
-    val r = readQueueMembership(f, state.recorded)
+    val entering = layers.filter(x => not(s.facts.prs.get(x).queued))
+    val verdicts = verdictsIn(s.facts, cx, SOUND)
+    val truth = layers.forall(x => verdicts.get(s.facts.prs.get(x).head).passes)
+    // Negative control: acknowledge the entry and deliver its wakeup, but lose GitHub's queue write.
+    val f = { ...s.facts, prs: s.facts.prs.keys().mapBy(m =>
+      { ...s.facts.prs.get(m), queued: s.facts.prs.get(m).queued or (not(faults.loseEntry) and entering.contains(m)) }) }
+    val r = readQueueMembership(f, s.recorded)
     state' = {
-      ...record(state, f, r, delivered),
-      queue: state.queue.concat(chain.layers.select(x => entering.contains(x))), entered: true, lastExit: emptyExit,
+      ...record(s, f, r, delivered),
+      queue: if (faults.loseEntry) s.queue else s.queue.concat(chain.layers.select(x => entering.contains(x))),
+      entered: true, lastExit: emptyExit,
       // An entry ends the time the one tail removal may run: entries made under the cap never leave by it (R26).
       tailPending: false,
-      badEntry: state.badEntry or layers.exists(x => {
-        val h = state.facts.prs.get(x).head
-        current(state, h) and not(verdicts.get(h).passes) }),
-      raceEntry: state.raceEntry or not(truth),
+      badEntry: s.badEntry or layers.exists(x => {
+        val h = s.facts.prs.get(x).head
+        current(s, h) and not(verdicts.get(h).passes) }),
+      raceEntry: s.raceEntry or not(truth),
     },
   }
   // A merger's entry of request n, whose `enqueued` event is delivered or lost. Each request has its own fair entry.
@@ -1164,14 +1204,18 @@ module merge_window {
   // queues before and after it, whatever exit cause the step records.
   pure def windowExitAllowed(pre: State, post: State, tailStep: bool): bool =
     removedBy(pre, post) == Set() or and { tailStep, tailRemovalAllowed(pre), removedBy(pre, post) == tailBehindBuilds(pre) }
+  // Every window action passes its final assigned record through this one monitor.
+  // Environment and GitHub actions do not: their queue removals are not window steps.
+  pure def watched(pre: State, post: State, tailStep: bool): State =
+    { ...post, badWindowExit: pre.badWindowExit or not(windowExitAllowed(pre, post, tailStep)) }
   action removeTail: bool = all {
     tailRemovalAllowed(state),
     val removed = tailBehindBuilds(state)
     val s = { ...state, facts: { ...state.facts, prs: dequeued(state.facts.prs, removed) },
       queue: state.queue.select(n => not(removed.contains(n))),
       lastExit: { members: removed, cause: "window-tail", actor: "window" } }
-    state' = { ...record(s, s.facts, readQueueMembership(s.facts, state.recorded), true), tailPending: false,
-      badWindowExit: state.badWindowExit or not(windowExitAllowed(state, s, true)) },
+    val nextState = { ...record(s, s.facts, readQueueMembership(s.facts, state.recorded), true), tailPending: false }
+    state' = watched(state, nextState, true),
   }
   // The environment's actions, including the queue cap's setting, the read gap and the blocked_by facts.
   action environment: bool = {
