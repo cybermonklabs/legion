@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
   githubTokenMetadata,
   type MetadataRead,
   readMetadata,
+  signJwt,
   startFakeGitHubActions,
 } from "./fake-github-actions";
 
@@ -37,6 +38,11 @@ const OBSERVED =
 const PERSON = "probe@example.com";
 const PROJECT = "PROBE";
 const { PATH: SHELL_PATH = "", HOME: SHELL_HOME = "" } = process.env;
+const GIT_ISOLATION = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
 
 const ClaimsSchema = z
   .object({
@@ -229,10 +235,7 @@ export function claimChecks(options: ProofOptions, claims: RunClaims): Record<st
 /** A local signature with genuine-issuer claims. This function never starts an issuer. */
 export function forgeActionsToken(claims: RunClaims, kid: string): string {
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const input = [{ alg: "RS256", typ: "JWT", kid }, claims]
-    .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
-    .join(".");
-  return `${input}.${sign("sha256", Buffer.from(input), key.privateKey).toString("base64url")}`;
+  return signJwt(key.privateKey, claims, kid);
 }
 
 interface StoredIdentity {
@@ -350,9 +353,7 @@ async function confirmCheckout(checkout: string, commit: string): Promise<void> 
       env: {
         PATH: SHELL_PATH,
         HOME: SHELL_HOME,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_TERMINAL_PROMPT: "0",
+        ...GIT_ISOLATION,
         GIT_OPTIONAL_LOCKS: "0",
       },
       stdout: "pipe",
@@ -366,12 +367,15 @@ async function confirmCheckout(checkout: string, commit: string): Promise<void> 
     if (code !== 0) throw new Error("cannot confirm an immutable checkout");
     return output.trim();
   };
-  if ((await run(["rev-parse", "HEAD"])) !== commit)
-    throw new Error("checkout HEAD differs from its pinned commit");
-  if (realpathSync(await run(["rev-parse", "--show-toplevel"])) !== realpathSync(checkout))
+  const [head, root, status] = await Promise.all([
+    run(["rev-parse", "HEAD"]),
+    run(["rev-parse", "--show-toplevel"]),
+    run(["status", "--porcelain", "--untracked-files=all"]),
+  ]);
+  if (head !== commit) throw new Error("checkout HEAD differs from its pinned commit");
+  if (realpathSync(root) !== realpathSync(checkout))
     throw new Error("checkout must name the repository root");
-  if ((await run(["status", "--porcelain", "--untracked-files=all"])) !== "")
-    throw new Error("a pinned checkout contains working-copy changes");
+  if (status !== "") throw new Error("a pinned checkout contains working-copy changes");
 }
 
 async function runnerToken(
@@ -570,8 +574,10 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       realpathSync(path.resolve(import.meta.dir, "../../.."))
     )
       throw new Error();
-    await confirmCheckout(options.driverCheckout, options.driverCommit);
-    await confirmCheckout(options.candidateCheckout, options.candidateCommit);
+    await Promise.all([
+      confirmCheckout(options.driverCheckout, options.driverCommit),
+      confirmCheckout(options.candidateCheckout, options.candidateCommit),
+    ]);
     const {
       GITHUB_TOKEN: githubToken = "",
       ACTIONS_ID_TOKEN_REQUEST_URL: oidcUrl,
@@ -579,23 +585,18 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       TMPDIR,
     } = process.env;
     if (!TMPDIR || !path.isAbsolute(TMPDIR)) throw new Error();
+    const scratch = realpathSync(TMPDIR);
+    const resolvedOutput = path.join(
+      realpathSync(path.dirname(options.receipt)),
+      path.basename(options.receipt)
+    );
+    const outside = (root: string, target: string): boolean => {
+      const relative = path.relative(root, target);
+      return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+    };
     for (const checkout of [options.driverCheckout, options.candidateCheckout]) {
-      const relative = path.relative(realpathSync(checkout), realpathSync(TMPDIR));
-      if (
-        relative === "" ||
-        (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
-      )
-        throw new Error();
-      const resolvedOutput = path.join(
-        realpathSync(path.dirname(options.receipt)),
-        path.basename(options.receipt)
-      );
-      const output = path.relative(realpathSync(checkout), resolvedOutput);
-      if (
-        output === "" ||
-        (!output.startsWith(`..${path.sep}`) && output !== ".." && !path.isAbsolute(output))
-      )
-        throw new Error();
+      const root = realpathSync(checkout);
+      if (!outside(root, scratch) || !outside(root, resolvedOutput)) throw new Error();
     }
     receiptFile = openSync(options.receipt, "wx", 0o644);
     testDatabaseServer();
@@ -659,9 +660,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         TMPDIR: work,
         GOENV: "off",
         GOTOOLCHAIN: "local",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_TERMINAL_PROMPT: "0",
+        ...GIT_ISOLATION,
         GOCACHE: path.join(work, "go-build"),
         GOPATH: path.join(work, "go"),
         GOMODCACHE: path.join(work, "go", "pkg", "mod"),
@@ -676,8 +675,10 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       },
     });
     // The build must not change either source tree. A cached binary from another checkout is never selected.
-    await confirmCheckout(options.candidateCheckout, options.candidateCommit);
-    await confirmCheckout(options.driverCheckout, options.driverCommit);
+    await Promise.all([
+      confirmCheckout(options.candidateCheckout, options.candidateCommit),
+      confirmCheckout(options.driverCheckout, options.driverCommit),
+    ]);
     const asPerson = async (method: string, route: string, body: unknown): Promise<void> => {
       const response = await fetch(`${stack?.url}${route}`, {
         method,

@@ -8,7 +8,6 @@ import { SQL, type Subprocess } from "bun";
 import {
   awaitReady,
   buildGoBinaries,
-  ENVOY_MODULE,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
@@ -86,7 +85,6 @@ export interface DispatchStackOptions {
   readonly portChosen?: PortChosen;
 }
 
-const WEB_DIST = path.resolve(import.meta.dir, "../../dispatch/web/dist");
 // The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
 // comes first, so it is given twice the Envoy stack's budget; 20 lines of its log say why a boot
 // that never answered stopped.
@@ -124,14 +122,9 @@ export function testDatabaseServer(): string {
  */
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
   const work = options.work;
-  const module =
-    options.checkout === undefined
-      ? ENVOY_MODULE
-      : path.join(options.checkout, "packages", "envoy");
-  const webDist =
-    options.checkout === undefined
-      ? WEB_DIST
-      : path.join(options.checkout, "packages", "dispatch", "web", "dist");
+  const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
+  const module = path.join(root, "packages", "envoy");
+  const webDist = path.join(root, "packages", "dispatch", "web", "dist");
   // The server applies its migrations into this database at boot.
   const database = await ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
   let child: Subprocess | undefined;
@@ -144,7 +137,8 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         await stopProcess(stopping, "SIGINT");
       }
     } finally {
-      // Force-drop even when process teardown failed.
+      // Force-drop even when process teardown failed: a connection the run left behind must not
+      // keep the database on the shared test server.
       await database.drop();
     }
   };

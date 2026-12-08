@@ -262,7 +262,7 @@ The candidate may remain unmerged.
   Never give it a production database or a session-store URL.
 
 - Set `TMPDIR` to an absolute scratch directory outside both source checkouts.
-  Candidate binaries, logs, temporary keys, client state and Go build/module caches stay beneath a fresh directory there.
+  Candidate binaries, logs, client state and Go build/module caches stay beneath a fresh directory there.
   The receipt's parent directory must exist outside both checkouts.
   Its filename must not exist.
 
@@ -271,7 +271,8 @@ The candidate may remain unmerged.
   Keep `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` available to the driver.
   The helper requests a genuine token for its proof-only audience after the candidate build.
   It never changes the candidate's GitHub issuer or verifier.
-  Outbound HTTPS to GitHub's API and Actions issuer must work.
+  Outbound HTTPS to GitHub's API and Actions issuer must work, as must access to the Go module proxy and checksum database (`proxy.golang.org` and `sum.golang.org`, or the configured `GOPROXY` and `GOSUMDB`).
+  Each run builds with a fresh empty module cache, so its first build downloads the modules.
 
 - Configure checked ancestor `A` as nonsecret committed configuration, not an extra manual workflow input.
   `A` must contain the actual `.dispatch/spec` fixture whose check names job `reconcile`.
@@ -344,7 +345,8 @@ The existing `dispatch results --project ... --json` client must read that exact
 ### Metadata, receipts and cleanup
 
 The existing `startFakeGitHubActions` adapter has an API-only metadata mode.
-In that mode it has no OIDC discovery, signing-key or runner-token endpoint, and its token/file fixture setters refuse calls.
+In that mode it has no OIDC discovery, signing-key or runner-token endpoint.
+Its token, file, default-branch and comparison fixture setters all refuse calls.
 The driver forwards only read-only repository metadata to `https://api.github.com` with `GITHUB_TOKEN`.
 Default branch, comparison orientation, check runs, trees, blobs and workflow contents therefore reflect the requested real history.
 Its isolated App installation and installation-token answers are explicitly fixtures, not evidence of job identity.
@@ -379,7 +381,7 @@ It is not evidence of a genuine positive job.
 `--help` prints the complete interface without starting anything.
 
 These manual probes do not replace scheduled or ordinary-CI checks.
-Keep another workflow and a reusable job under `schedule` with `WORKFLOW_NOT_CI` in the real API test suite.
-Keep the ordinary direct-Actions wrong-commit refusal `COMMIT_NOT_THE_CHECK_RUNS` there too.
+The candidate's own ordinary-CI and API tests must keep the scheduled other-workflow and reusable-job refusals with `WORKFLOW_NOT_CI`.
+They must also keep the ordinary direct-Actions wrong-commit refusal `COMMIT_NOT_THE_CHECK_RUNS`.
 The broker-path wrong-commit refusal remains `COMMIT_NOT_THE_RUNS`.
 The ordinary CI ancestor-comparison fault control stays outside this manual helper.

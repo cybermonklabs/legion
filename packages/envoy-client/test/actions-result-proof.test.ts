@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { generateKeyPairSync, verify } from "node:crypto";
 import {
   claimChecks,
   forgeActionsToken,
@@ -140,13 +139,28 @@ describe("Actions result proof contract", () => {
         false
       );
       expect(claimChecks(configured, { ...claims, exp: 0 }).token_is_current).toBe(false);
-      expect(
-        Object.values(claimChecks(configured, claims)).every((value) => typeof value === "boolean")
-      ).toBe(true);
+      expect(Object.keys(claimChecks(configured, claims)).sort()).toEqual([
+        "audience_matches",
+        "check_run_id_present",
+        "checked_commit_is_older_input",
+        "event_is_manual",
+        "issuer_is_github",
+        "job_workflow_commit_present",
+        "job_workflow_matches_context",
+        "ref_matches_context",
+        "reporting_commit_matches",
+        "repository_matches",
+        "run_attempt_present",
+        "run_id_present",
+        "runner_environment_present",
+        "token_is_current",
+        "workflow_commit_present",
+        "workflow_matches_context",
+      ]);
     }
   });
 
-  test("the forged token keeps the genuine run claims and key id but has a foreign signature", () => {
+  test("the forged token keeps the genuine run claims and key id with a 256-byte signature", () => {
     const token = forgeActionsToken(baseClaims, "published-key-id");
     const [header, payload, signature] = token.split(".");
     expect(JSON.parse(Buffer.from(header ?? "", "base64url").toString("utf8"))).toEqual({
@@ -157,15 +171,7 @@ describe("Actions result proof contract", () => {
     expect(JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8"))).toEqual(
       baseClaims
     );
-    const other = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    expect(
-      verify(
-        "sha256",
-        Buffer.from(`${header}.${payload}`),
-        other.publicKey,
-        Buffer.from(signature ?? "", "base64url")
-      )
-    ).toBe(false);
+    expect(Buffer.from(signature ?? "", "base64url").length).toBe(256);
   });
 
   test("the existing client must preserve the failing subject and every reporting-run identity field", () => {

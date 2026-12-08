@@ -12,6 +12,8 @@ import { z } from "zod";
 //     (ACTIONS_ID_TOKEN_REQUEST_URL): GET /_actions/token?audience=…, under the bearer
 //     ACTIONS_ID_TOKEN_REQUEST_TOKEN names, which mints the claims of the run that bearer was
 //     added for, as GitHub mints a run's own;
+//   - GET /repos/{owner}/{repo}, the repository's default branch;
+//   - GET /repos/{owner}/{repo}/compare/{base}...{head}, with the requested comparison order;
 //   - GET /repos/{owner}/{repo}/check-runs/{id}, the one check run Dispatch reads by its id;
 //   - GET /repos/{owner}/{repo}/git/trees/{sha}:{dir} and GET .../git/blobs/{sha}, the reads of
 //     githubapp.Client.Dir and DirFiles;
@@ -19,7 +21,9 @@ import { z } from "zod";
 //     which Dispatch reads the run's workflow file to know which job makes the run's check run;
 //   - the App installation of a repository and the installation token Dispatch mints there.
 //
-// Every route answers what this process set and nothing else, as GitHub's 404 for the rest.
+// Fixture mode answers only what this process set, and returns GitHub's 404 for the rest.
+// Metadata mode has no issuer and forwards repository GETs to its read-only metadata source;
+// App installation and installation-token answers remain fixtures.
 
 /** The `iss` of a token GitHub's own hosts mint for an Actions run. */
 export const GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com";
@@ -84,7 +88,7 @@ export interface FakeGitHubActions {
   setDefaultBranch(repository: string, branch: string): void;
   /** GitHub's comparison status, with base and head in the request's order. */
   setCompare(repository: string, base: string, head: string, status: string): void;
-  /** Every metadata read actually answered. Credentials are never recorded. */
+  /** Holds every metadata read answered in API-only mode. Credentials are never recorded. */
   readonly reads: MetadataRead[];
   stop(): Promise<void>;
 }
@@ -108,6 +112,9 @@ export interface MetadataAnswer {
   readonly status: number;
   readonly answer: unknown;
   readonly source: "GITHUB_TOKEN" | "fixture";
+  /** Present only for the controlled check-run head replacement. */
+  readonly original_head_sha?: string;
+  readonly fixture_override?: "check-run-head";
 }
 
 /** A read-only source receives a repository API path and an Accept media type, never a bearer. */
@@ -116,9 +123,6 @@ export type GitHubMetadataSource = (route: string, accept: string) => Promise<Me
 export interface MetadataRead extends MetadataAnswer {
   readonly method: string;
   readonly route: string;
-  /** Present only for the controlled check-run head replacement. */
-  readonly original_head_sha?: string;
-  readonly fixture_override?: "check-run-head";
 }
 
 /** Keeps identity and content digests, not arbitrary upstream text, in public receipts. */
@@ -179,7 +183,6 @@ function metadataSummary(route: string, status: number, answer: unknown): unknow
     const object = value.object as { sha?: unknown; type?: unknown } | undefined;
     return { ref: value.ref, object: { sha: object?.sha, type: object?.type } };
   }
-  if (/\/git\/commits\//.test(route)) return keep(["sha"]);
   return keep(["default_branch"]);
 }
 
@@ -208,6 +211,7 @@ export function githubTokenMetadata(
       "the GitHub API URL must be HTTPS, or loopback HTTP, without credentials or query"
     );
   }
+  const apiBase = base.href.replace(/\/$/, "");
   return async (route, accept) => {
     if (!route.startsWith("/repos/") || route.includes("#")) {
       throw new Error("the GitHub metadata source accepts repository reads only");
@@ -215,7 +219,7 @@ export function githubTokenMetadata(
     if (token === "") throw new Error("GitHub metadata needs GITHUB_TOKEN");
     let response: Response;
     try {
-      response = await fetch(`${base.href.replace(/\/$/, "")}${route}`, {
+      response = await fetch(`${apiBase}${route}`, {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: accept,
@@ -242,10 +246,12 @@ export async function readMetadata(
   source: GitHubMetadataSource,
   reads: MetadataRead[],
   route: string,
-  accept = "application/vnd.github+json"
+  accept = "application/vnd.github+json",
+  override?: (result: MetadataAnswer) => MetadataAnswer
 ): Promise<MetadataAnswer> {
   try {
-    const result = await source(route, accept);
+    let result = await source(route, accept);
+    if (override !== undefined) result = override(result);
     reads.push({
       ...result,
       method: "GET",
@@ -265,9 +271,13 @@ export async function readMetadata(
   }
 }
 
-/** A JWT signed with RS256 by `key`, whose header names KEY_ID. */
-function signJwt(key: KeyObject, claims: Readonly<Record<string, unknown>>): string {
-  const input = [{ alg: "RS256", typ: "JWT", kid: KEY_ID }, claims]
+/** A JWT signed with RS256 by `key`, whose header names `kid` (KEY_ID by default). */
+export function signJwt(
+  key: KeyObject,
+  claims: Readonly<Record<string, unknown>>,
+  kid = KEY_ID
+): string {
+  const input = [{ alg: "RS256", typ: "JWT", kid }, claims]
     .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
     .join(".");
   return `${input}.${sign("sha256", Buffer.from(input), key).toString("base64url")}`;
@@ -280,15 +290,17 @@ function notFound(what: string): Response {
 
 /** Starts the stand-in on a loopback port the system picks; it serves once this returns. */
 export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): FakeGitHubActions {
-  const published =
-    options.metadata === undefined
-      ? generateKeyPairSync("rsa", { modulusLength: 2048 })
-      : undefined;
   // The API-only adapter holds no issuer signing key.
-  const forger =
+  const keys =
     options.metadata === undefined
-      ? generateKeyPairSync("rsa", { modulusLength: 2048 })
+      ? {
+          published: generateKeyPairSync("rsa", { modulusLength: 2048 }),
+          forger: generateKeyPairSync("rsa", { modulusLength: 2048 }),
+        }
       : undefined;
+  const fixtureOnly = (what: string): void => {
+    if (keys === undefined) throw new Error(`API-only metadata cannot ${what}`);
+  };
   const installations = new Map(Object.entries(options.installations ?? {}));
   const installationTokens = new Map(
     [...installations.values()].map((id) => [id, fixtureSecret("install")])
@@ -303,16 +315,17 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
   const defaultBranches = new Map<string, string>();
   const comparisons = new Map<string, string>();
   const reads: MetadataRead[] = [];
-  const fixtureAnswer = (request: Request, answer: unknown, status = 200): Response => {
-    const url = new URL(request.url);
-    const route = `${url.pathname}${url.search}`;
-    reads.push({
-      method: request.method,
-      route,
-      status,
-      source: "fixture",
-      answer: metadataSummary(route, status, answer),
-    });
+  const fixtureAnswer = (request: Request, url: URL, answer: unknown, status = 200): Response => {
+    if (options.metadata !== undefined) {
+      const route = `${url.pathname}${url.search}`;
+      reads.push({
+        method: request.method,
+        route,
+        status,
+        source: "fixture",
+        answer: metadataSummary(route, status, answer),
+      });
+    }
     return Response.json(answer, { status });
   };
 
@@ -325,7 +338,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
       const issuer = options.issuer ?? base;
 
       if (
-        published !== undefined &&
+        keys !== undefined &&
         request.method === "GET" &&
         url.pathname === "/.well-known/openid-configuration"
       ) {
@@ -337,11 +350,11 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           id_token_signing_alg_values_supported: ["RS256"],
         });
       }
-      if (published !== undefined && request.method === "GET" && url.pathname === "/keys") {
+      if (keys !== undefined && request.method === "GET" && url.pathname === "/keys") {
         return Response.json({
           keys: [
             {
-              ...published.publicKey.export({ format: "jwk" }),
+              ...keys.published.publicKey.export({ format: "jwk" }),
               kid: KEY_ID,
               alg: "RS256",
               use: "sig",
@@ -350,12 +363,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
         });
       }
 
-      if (
-        published !== undefined &&
-        forger !== undefined &&
-        request.method === "GET" &&
-        url.pathname === "/_actions/token"
-      ) {
+      if (keys !== undefined && request.method === "GET" && url.pathname === "/_actions/token") {
         const bearer = request.headers.get("Authorization")?.replace(/^Bearer /i, "") ?? "";
         const run = runs.get(bearer);
         if (run === undefined) {
@@ -393,7 +401,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           runner_environment: "github-hosted",
           check_run_id: String(run.checkRunId),
         };
-        const key = run.forged === true ? forger.privateKey : published.privateKey;
+        const key = run.forged === true ? keys.forger.privateKey : keys.published.privateKey;
         return Response.json({ count: 1, value: signJwt(key, claims) });
       }
 
@@ -402,7 +410,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
         const repository = `${installation[1]}/${installation[2]}`;
         const id = installations.get(repository);
         if (id === undefined) return notFound(`the App is not installed on ${repository}`);
-        return fixtureAnswer(request, {
+        return fixtureAnswer(request, url, {
           id,
           app_slug: "dispatch-local",
           account: { login: installation[1] },
@@ -413,6 +421,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
       if (request.method === "POST" && mint !== null) {
         return fixtureAnswer(
           request,
+          url,
           {
             token: installationTokens.get(Number(mint[1])),
             expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -439,48 +448,36 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
               rest
             )
           ) {
-            return fixtureAnswer(request, { message: "Unserved metadata route" }, 404);
+            return fixtureAnswer(request, url, { message: "Unserved metadata route" }, 404);
           }
           try {
-            const result = await options.metadata(
+            const result = await readMetadata(
+              options.metadata,
+              reads,
               route,
-              request.headers.get("Accept") ?? "application/vnd.github+json"
+              request.headers.get("Accept") ?? "application/vnd.github+json",
+              (result) => {
+                if (
+                  result.status === 200 &&
+                  options.checkRunHead !== undefined &&
+                  rest === `check-runs/${options.checkRunHead.id}`
+                ) {
+                  const genuine = z
+                    .object({ head_sha: z.string().regex(/^[0-9a-f]{40}$/) })
+                    .passthrough()
+                    .parse(result.answer);
+                  return {
+                    ...result,
+                    original_head_sha: genuine.head_sha,
+                    fixture_override: "check-run-head",
+                    answer: { ...genuine, head_sha: options.checkRunHead.sha },
+                  };
+                }
+                return result;
+              }
             );
-            const read: MetadataRead = {
-              ...result,
-              method: "GET",
-              route,
-              answer: metadataSummary(route, result.status, result.answer),
-            };
-            let answer = result.answer;
-            if (
-              result.status === 200 &&
-              options.checkRunHead !== undefined &&
-              rest === `check-runs/${options.checkRunHead.id}`
-            ) {
-              const genuine = z
-                .object({ head_sha: z.string().regex(/^[0-9a-f]{40}$/) })
-                .passthrough()
-                .parse(answer);
-              answer = { ...genuine, head_sha: options.checkRunHead.sha };
-              reads.push({
-                ...read,
-                original_head_sha: genuine.head_sha,
-                fixture_override: "check-run-head",
-                answer: metadataSummary(route, result.status, answer),
-              });
-            } else {
-              reads.push(read);
-            }
-            return Response.json(answer, { status: result.status });
+            return Response.json(result.answer, { status: result.status });
           } catch {
-            reads.push({
-              method: "GET",
-              route,
-              status: 502,
-              source: "GITHUB_TOKEN",
-              answer: { answered: false },
-            });
             return Response.json({ message: "Metadata source failed" }, { status: 502 });
           }
         }
@@ -488,14 +485,16 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           const branch = defaultBranches.get(repository);
           return branch === undefined
             ? notFound(repository)
-            : fixtureAnswer(request, { default_branch: branch });
+            : fixtureAnswer(request, url, { default_branch: branch });
         }
         const compare = rest.match(/^compare\/(.+)\.\.\.(.+)$/);
         if (compare !== null) {
           const status = comparisons.get(
             `${repository}@${decodeURIComponent(compare[1] ?? "")}...${decodeURIComponent(compare[2] ?? "")}`
           );
-          return status === undefined ? notFound("comparison") : fixtureAnswer(request, { status });
+          return status === undefined
+            ? notFound("comparison")
+            : fixtureAnswer(request, url, { status });
         }
 
         const checkRun = rest.match(/^check-runs\/(\d+)$/);
@@ -565,16 +564,14 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
     url,
     reads,
     addRun(run: ActionsRun): ActionsTokenRequest {
-      if (options.metadata !== undefined)
-        throw new Error("API-only metadata cannot mint Actions tokens");
+      fixtureOnly("mint Actions tokens");
       const requestToken = fixtureSecret("actions");
       runs.set(requestToken, run);
       checkRuns.set(`${run.repository}#${run.checkRunId}`, run);
       return { requestUrl: `${url}/_actions/token?api-version=2.0`, requestToken };
     },
     setFiles(repository, sha, dir, files): void {
-      if (options.metadata !== undefined)
-        throw new Error("API-only metadata cannot set fixture files");
+      fixtureOnly("set fixture files");
       const listing = new Map<string, string>();
       for (const [name, content] of Object.entries(files)) {
         const id = createHash("sha1").update(content).digest("hex");
@@ -584,18 +581,15 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
       trees.set(`${repository}@${sha}:${dir}`, listing);
     },
     setFile(repository, sha, path, content): void {
-      if (options.metadata !== undefined)
-        throw new Error("API-only metadata cannot set fixture files");
+      fixtureOnly("set fixture files");
       contents.set(`${repository}@${sha}:${path}`, content);
     },
     setDefaultBranch(repository, branch): void {
-      if (options.metadata !== undefined)
-        throw new Error("API-only metadata cannot set a fixture branch");
+      fixtureOnly("set a fixture branch");
       defaultBranches.set(repository, branch);
     },
     setCompare(repository, base, head, status): void {
-      if (options.metadata !== undefined)
-        throw new Error("API-only metadata cannot set a fixture compare");
+      fixtureOnly("set a fixture compare");
       comparisons.set(`${repository}@${base}...${head}`, status);
     },
     async stop(): Promise<void> {

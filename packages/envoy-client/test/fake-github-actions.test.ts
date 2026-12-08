@@ -152,6 +152,15 @@ describe("GitHub result metadata adapter", () => {
       expect(() => adapter.setFile(REPOSITORY, A, "probe.yaml", content)).toThrow(
         "cannot set fixture files"
       );
+      expect(() => adapter.setFiles(REPOSITORY, A, ".dispatch/spec", {})).toThrow(
+        "API-only metadata cannot set fixture files"
+      );
+      expect(() => adapter.setDefaultBranch(REPOSITORY, "main")).toThrow(
+        "API-only metadata cannot set a fixture branch"
+      );
+      expect(() => adapter.setCompare(REPOSITORY, B, A, "behind")).toThrow(
+        "API-only metadata cannot set a fixture compare"
+      );
       const served = adapter.reads.filter((read) => read.source === "GITHUB_TOKEN");
       expect(served.map((read) => read.route)).toEqual([...answers.keys()]);
       expect(served.find((read) => read.route === compare)?.answer).toMatchObject({
@@ -204,6 +213,39 @@ describe("GitHub result metadata adapter", () => {
       });
       expect(await untouched.json()).toEqual(original);
       expect(adapter.reads.at(-1)).not.toHaveProperty("fixture_override");
+    } finally {
+      await adapter.stop();
+    }
+  });
+
+  test("a malformed overridden check run records exactly one failed metadata read", async () => {
+    const adapter = startFakeGitHubActions({
+      installations: { [REPOSITORY]: 7 },
+      metadata: async () => ({
+        status: 200,
+        answer: { head_sha: "not-a-commit" },
+        source: "GITHUB_TOKEN",
+      }),
+      checkRunHead: { id: "42", sha: A },
+    });
+    try {
+      const token = await installationToken(adapter.url);
+      const before = adapter.reads.length;
+      const route = `/repos/${REPOSITORY}/check-runs/42`;
+      const response = await fetch(`${adapter.url}${route}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ message: "Metadata source failed" });
+      expect(adapter.reads.slice(before)).toEqual([
+        {
+          method: "GET",
+          route,
+          status: 502,
+          source: "GITHUB_TOKEN",
+          answer: { answered: false },
+        },
+      ]);
     } finally {
       await adapter.stop();
     }
@@ -286,6 +328,7 @@ describe("GitHub result metadata adapter", () => {
           })
         ).json()
       ).toEqual({ status: "ahead" });
+      expect(adapter.reads).toEqual([]);
     } finally {
       await adapter.stop();
     }
