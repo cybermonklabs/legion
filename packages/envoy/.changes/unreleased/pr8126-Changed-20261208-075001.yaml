@@ -6,8 +6,9 @@ body: |-
   The store-free build checks run in parallel. Each consumer still checks its build result,
   and both test harnesses wait for background builds before they remove the binaries.
   The sign-in renewal tests observe live renewals and detached-process restarts instead
-  of fixed lease spans. Pending-request checks exclude recent use, and the idle test
-  keeps its real-clock bound.
+  of fixed lease spans. The killed-renewer fixture waits for a fresh live renewal by the
+  same sole detached process before each kill, separate from its post-restart checks.
+  Pending-request checks exclude recent use, and the idle test keeps its real-clock bound.
   Key-set reads honor the API and exchange clocks and any earlier parent deadline.
   Their tests advance fake clocks while keeping the route bound armed. Request reserve
   and grant-expiry tests retain their checks with shorter fixtures, and unknown-key

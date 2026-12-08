@@ -423,11 +423,17 @@ func (r *renewalRig) killRenewer() int {
 		}
 		return len(pids) == 1
 	})
-	if err := syscall.Kill(pids[0], syscall.SIGKILL); err != nil {
+	r.killRenewerPID(pids[0])
+	return pids[0]
+}
+
+// killRenewerPID kills the selected renewer and waits until it is gone.
+func (r *renewalRig) killRenewerPID(pid int) {
+	r.t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		r.t.Fatal(err)
 	}
-	r.waitFor("the killed renewer to be gone", func() bool { return !slices.Contains(r.renewerPIDs(), pids[0]) })
-	return pids[0]
+	r.waitFor("the killed renewer to be gone", func() bool { return !slices.Contains(r.renewerPIDs(), pid) })
 }
 
 // killRenewerOncePending waits until the use command has recorded requestID as pending, kills
@@ -436,6 +442,9 @@ func (r *renewalRig) killRenewer() int {
 // and watchRenewer can start one while the enrollment stays live: no re-registration reaches
 // keepSignIn then. Of two restarts after two kills at least one is therefore the watch's. Count
 // only session leaders, not first-stage processes that may exit without starting a renewer.
+// Before each kill, wait for a fresh live renewal with the same sole detached pid before and
+// after it. A replacement must replenish the short lease before the next kill, not merely start.
+// These synchronizations do not count toward the caller's post-restart renewal checks.
 func (r *renewalRig) killRenewerOncePending(requestID string) int {
 	r.t.Helper()
 	r.waitFor("the use command to record request "+requestID+" as pending", func() bool {
@@ -444,7 +453,20 @@ func (r *renewalRig) killRenewerOncePending(requestID string) int {
 	})
 	var killed int
 	for restart := 1; restart <= 2; restart++ {
-		killed = r.killRenewer()
+		var pids []int
+		r.waitFor("one detached renewer of the sign-in", func() bool {
+			pids = r.renewerSessionLeaders()
+			if len(pids) != 1 && !r.enrollmentLive() {
+				r.t.Fatalf("enrollment %s ended while waiting for one detached renewer; renewers %v (renewer log %q)", r.enrollmentID, pids, r.renewerLog())
+			}
+			return len(pids) == 1
+		})
+		killed = pids[0]
+		r.waitRenewals(1)
+		if pids := r.renewerSessionLeaders(); len(pids) != 1 || pids[0] != killed {
+			r.t.Fatalf("renewers %v after the pre-kill renewal; want the same sole detached renewer %d (renewer log %q)", pids, killed, r.renewerLog())
+		}
+		r.killRenewerPID(killed)
 		r.waitFor(fmt.Sprintf("detached renewer restart %d of 2 after killing %d", restart, killed), func() bool {
 			if !r.enrollmentLive() {
 				r.t.Fatalf("enrollment %s ended while waiting for detached renewer restart %d of 2 after killing %d (renewer log %q)", r.enrollmentID, restart, killed, r.renewerLog())
