@@ -35,7 +35,7 @@ fixture() {
   local root="$work/$1"
   [[ ! -e $root ]] || { echo "duplicate fixture $1" >&2; return 1; }
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/install-tool" \
-    "$root/rules/conftest" "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest" "$root/bin"
+    "$root/rules/conftest" "$root/bin"
   ln -s "$script_dir/check-ci-tools.sh" "$root/.github/scripts/check-ci-tools.sh"
   ln -s "$script_dir/ci-tools-inputs.sh" "$root/.github/scripts/ci-tools-inputs.sh"
   ln -s "$script_dir/repo-paths.sh" "$root/.github/scripts/repo-paths.sh"
@@ -177,10 +177,10 @@ PY
     *) refuses "$root" "native nonstring scalar $value in digest_of" 'digest_of' ;;
   esac
 done
-for kind in duplicate nonstring multi list empty; do
-  root=$(fixture "yaml-$kind")
-  if [[ $kind == duplicate || $kind == nonstring || $kind == multi ]]; then
-    python3 - "$root/.github/ci-tools.yaml" <<'PY'
+# The baseline manifest as clean YAML, which the duplicate, nonstring and multi faults below each
+# start from: it passes here once, so each refusal below is its fault's.
+clean_root=$(fixture yaml-clean)
+python3 - "$clean_root/.github/ci-tools.yaml" <<'PY'
 import json, sys, yaml
 path = sys.argv[1]
 with open(path) as handle:
@@ -188,13 +188,18 @@ with open(path) as handle:
 with open(path, "w") as handle:
     yaml.safe_dump(doc, handle, sort_keys=False)
 PY
-    passes "$root" "$kind matching clean YAML control"
-    cp "$root/.github/ci-tools.yaml" "$root/clean.yaml"
+passes "$clean_root" "clean YAML control of the duplicate, nonstring and multi faults"
+clean_yaml="$clean_root/clean.yaml"
+cp "$clean_root/.github/ci-tools.yaml" "$clean_yaml"
+for kind in duplicate nonstring multi list empty; do
+  root=$(fixture "yaml-$kind")
+  if [[ $kind == duplicate || $kind == nonstring || $kind == multi ]]; then
+    cp "$clean_yaml" "$root/.github/ci-tools.yaml"
   fi
   case $kind in
     duplicate) printf 'registry: duplicate\n' >> "$root/.github/ci-tools.yaml" ;;
     nonstring) printf '7: value\n' >> "$root/.github/ci-tools.yaml" ;;
-    multi) { printf -- '---\n'; cat "$root/clean.yaml"; } >> "$root/.github/ci-tools.yaml" ;;
+    multi) { printf -- '---\n'; cat "$clean_yaml"; } >> "$root/.github/ci-tools.yaml" ;;
     list) printf -- '- registry\n- tools\n' > "$root/.github/ci-tools.yaml" ;;
     empty) : > "$root/.github/ci-tools.yaml" ;;
   esac
@@ -770,9 +775,9 @@ for kind in malformed zero namespace failed status-one-empty status-zero-denial 
   if [[ $kind == stderr || $kind == null-arrays ]]; then
     warm_installer "$root"
     run_installer "$root" "$root/bin/conftest" "$root/tools"
-    check 'successful policy stderr does not deny installation' "$(is "$status" 0)"
+    check "$kind valid report does not deny installation" "$(is "$status" 0)"
     [[ $kind != stderr ]] || check 'successful policy diagnostics stay on stderr' "$(holds "$err" 'successful engine diagnostic')"
-    check 'successful policy diagnostics leave assignments unchanged' "$(is "$out" "$(< "$root/expected")")"
+    check "$kind valid report leaves assignments unchanged" "$(is "$out" "$(< "$root/expected")")"
   elif [[ $kind == denial ]]; then
     installer_refuses "$root" "$root/bin/conftest" 'status 1 installer denial' 'release pairing denied'
     check 'status 1 installer denial is no evaluation failure' "$(is "$(holds "$err" 'evaluation failed')" false)"

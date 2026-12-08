@@ -96,7 +96,8 @@ deny contains problem(arm, "version", sprintf("the %s row's version is %s, but t
 }
 deny contains problem(arm, "version", sprintf("the %s row is missing, but the %s row requires version %s",[arm,base,version])) if {
 	row("quint-aarch64")
-	some base, arm in {"quint-evaluator":"quint-evaluator-aarch64"}
+	base := "quint-evaluator"
+	arm := "quint-evaluator-aarch64"
 	version := object.get(row(base),"version",null)
 	release(version)
 	not arm in names

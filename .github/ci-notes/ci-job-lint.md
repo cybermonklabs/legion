@@ -45,14 +45,13 @@ mise.lock holds the release tarball of each, with its URL and checksum, for linu
 Go stays pinned by packages/daemon/go.mod, for gofmt and the boundary check's package loads, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
 The preparation is install-mise with a `tools` list of the tools the lint tasks run: shellcheck, actionlint, conftest and jv on every lint run, and golangci-lint too under the condition of the ci:lint-go step, `inputs.changes-result != 'success' || inputs.go_notices == 'true'`, which the list repeats.
 ORAS stays pinned in mise.toml and mise.lock, and check:tool-pins and check:ci-tools read its pin and its entries, but no lint task runs it, so the lint job leaves it uninstalled.
-The action installs no tool the list leaves out and runs no install of the whole lock.
 The preparation runs each listed tool's first locked mise install, refuses checksum, extraction and local-write failures, and uses ci_tools_fetch for other failures.
 Fallback extraction uses each archive's actual layout and MISE_LOCKED=1 mise link, so it needs no release API call or lock rewrite.
 
 No task in the graph of ci:lint, ci:lint-go or check:fast installs or downloads anything, so a failed download is a failure of the preparation and never of a check.
 The lint job prepares mise and the tools its tasks run, node_modules, the Go caches and module dependencies for ci:lint-go, the Dispatch module mode, and the comparison base with its .gitattributes blob.
 Both mise steps set `MISE_TASK_CACHE=off`, so no task cache serves a stored verdict, `MISE_TASK_RUN_AUTO_INSTALL=false`, so `mise run` installs no missing tool, and `GIT_NO_LAZY_FETCH=1`, so Git fetches no missing object.
-So a task starts while a pin the preparation left out, ORAS's, is uninstalled: at mise 2026.12.4, `mise run check:tool-pins` then installs, downloads and runs nothing of ORAS and prints nothing about its pin, and with the setting at its default the same command tries to download ORAS's release tarball, as the selected-preparation cases of .github/scripts/ci-tools-proof.test.sh measure.
+So a task starts while a pin the preparation left out, ORAS's, is uninstalled: at mise 2026.12.4, `mise run check:tool-pins` then installs, downloads and runs nothing of ORAS, and with the setting at its default the same command tries to download ORAS's release tarball, as the selected-preparation cases of .github/scripts/ci-tools-proof.test.sh measure.
 Both also set MISE_AFFECTED_BASE, the base that check:census and check:shellcheck read, and the ci:lint-go step sets DISPATCH_MODULES_MODE, the mode of check:golangci-boundaries.
 Each task whose tool can fetch runs with that fetch off: check:gofmt and check:golangci-boundaries run Go with `GOTOOLCHAIN=local`, check:golangci-boundaries with `GOPROXY=off` too, and check:guide-line-breaks runs `bun --no-install`.
 

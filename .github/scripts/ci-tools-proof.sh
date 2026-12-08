@@ -119,8 +119,8 @@
 #   installed-bun <row> [--expect-refused <host>]
 #       The bun on this job's PATH, read against that row: the machine, what `bun --version`
 #       answers, the path `command -v bun` gives, the row's own version, and the digest check
-#       ci_tools_verify makes of that file against that row, which is the one digest reader of
-#       this repository, so the rig holds a binary to a row the way every action does.
+#       ci_tools_verify makes of that file against that row, the row-digest check every install
+#       of a fetched source makes, so the rig holds a binary to a row the way every action does.
 #       It refuses the job where the version is not the one .bun-version pins or the binary is
 #       not that row's bytes, and it is what the arm64 job's two halves are read by.
 #       It takes the bunx reading `installed-bunx` makes after the digest and before
@@ -1099,8 +1099,8 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as held:
 # packs under are the names the origin serves, so a `.tgz` goes to `tar -xO` and a `.whl` to
 # `unzip -p` exactly as an install's would.
 # What comes out is held to the row's digest with ci_tools_verify, as stage_member below holds
-# the member it takes out: ci_tools__hold behind that call is this repository's one digest
-# comparison, so this rig writes no second reading of what a match is.
+# the member it takes out: that is the row-digest check every install of a fetched source makes,
+# so this rig writes no second reading of what a match is.
 packed_back() {
   local row=$1 archive=$2 member=$3 what=$4 back report status=0
   back="$work/round-trip-$row"
@@ -1589,9 +1589,10 @@ refusals() {
 # It prints the machine, what `bun --version` answers, the path `command -v bun` gives, the
 # row's own version and digest, and what ci_tools_verify reads that file as, and it refuses the
 # job where the version is not the one .bun-version pins or the binary is not that row's bytes.
-# The digest reading is ci_tools_verify's and not one of this rig's own: that function is this
-# repository's one digest check, it writes the `ci-tools:` line that names what was held to the
-# row, and a second comparison here is a second rule that can disagree with it.
+# The digest reading is ci_tools_verify's and not one of this rig's own: that function is the
+# row-digest check every install of a fetched source makes, it writes the `ci-tools:` line that
+# names what was held to the row, and a second comparison here is a second rule that can
+# disagree with it.
 #
 # The row a reader wants is the one .github/actions/setup-bun chose from `uname -m`, and no step
 # can read that out of the action: a composite action's step outputs are its own. It is read

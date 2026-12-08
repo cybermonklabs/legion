@@ -156,10 +156,12 @@
 #   ci_tools_registry                     the package `registry:` names, printed, for the one
 #                                         line a run writes about which package it read.
 #   ci_tools_registry_url                 the registry API address of that package,
-#                                         <CI_TOOLS_GHCR_BASE>/v2/<its path>. It is the one
-#                                         owner of that address: ci_tools_blob_url, every URL
-#                                         .github/scripts/mirror-ci-tools.sh reads, and the
-#                                         reference its ORAS push names are built from it.
+#                                         <CI_TOOLS_GHCR_BASE>/v2/<its path>. The one builder
+#                                         of that address is ci_tools__registry_url, through
+#                                         ci_tools__ghcr: this function and ci_tools_blob_url
+#                                         both use it, and every URL
+#                                         .github/scripts/mirror-ci-tools.sh reads and the
+#                                         reference its ORAS push names are built from those two.
 #   ci_tools_registry_head <token>
 #                  <headers> <url> [arg…] the HTTP status of one HEAD of the package with <token>
 #                                         as its bearer, the answer's headers in <headers>. The
@@ -169,7 +171,8 @@
 #                                         tool-fallback job read the package with it.
 #   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
 #                                         one reader of such an answer this repository has, and
-#                                         ci_tools_ghcr_token below reads every token with it.
+#                                         ci_tools__ghcr_token, the token request behind
+#                                         ci_tools_ghcr_token below, reads every token with it.
 #   ci_tools_ghcr_token [<max_time>]      the anonymous `pull` token for the package `registry:`
 #                                         names, which every read of a copy carries: an
 #                                         install's, the tool-fallback job's and
@@ -761,8 +764,17 @@ ci_tools_ghcr_token() {
     ci_tools__error "ci_tools_ghcr_token takes an optional per-attempt bound, and this call gave $#"
     return 1
   fi
-  local max_time=${1:-60} base path registry url token_file token answer status=0
+  local registry
   ci_tools__registry registry || return 1
+  ci_tools__ghcr_token "$registry" "${1:-}"
+}
+
+# ci_tools__ghcr_token <registry> [<max_time>]: that token for the package <registry> names, as
+# ci_tools_ghcr_token above describes it. ci_tools__fetch_ghcr hands it the registry of the row
+# it fetches, which that row's read already holds, so a fetch of a copy reads the manifest's row
+# list no second time.
+ci_tools__ghcr_token() {
+  local registry=$1 max_time=${2:-60} base path url token_file token answer status=0
   ci_tools__ghcr "$registry" base path
   token_file=$(ci_tools__tempfile ghcr-token) || {
     printf 'this run could not make a temporary file for the pull token, which says nothing about any source\n'
@@ -906,12 +918,13 @@ ci_tools_registry_head() {
 # returns the write error itself where this run is what could not write the token or the blob.
 ci_tools__fetch_ghcr() {
   local row=$1 max_time=$3 file=$4
-  local url token answer location status=0
+  local url registry token answer location status=0
   url=$(ci_tools_blob_url "$row") || return 1
+  ci_tools__read registry "$row" registry || return 1
   # The token helper prints what went wrong in place of a token, and this is the caller that
   # reports it: the sentence belongs in the refusal this row's fetch builds, and its status
   # carries a write error of that request back unread.
-  token=$(ci_tools_ghcr_token "$max_time") || status=$?
+  token=$(ci_tools__ghcr_token "$registry" "$max_time") || status=$?
   if [ "$status" -ne 0 ]; then
     printf '%s\n' "$token"
     return "$status"

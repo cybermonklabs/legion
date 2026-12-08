@@ -645,15 +645,14 @@ PY
 # or in the run's HOME.
 no_canary() {
   local scan_status=0
-  grep -rF -e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "$BASIC" \
-    -- "$curl_arguments" "$oras_arguments" "$state" "$home" > /dev/null || scan_status=$?
+  local patterns=(-e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "$BASIC")
+  grep -rF "${patterns[@]}" -- "$curl_arguments" "$oras_arguments" "$state" "$home" > /dev/null || scan_status=$?
   if [ "$scan_status" -ne 1 ]; then
     echo false
     return 0
   fi
   scan_status=0
-  grep -F -e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "$BASIC" \
-    <<<"$out" > /dev/null || scan_status=$?
+  grep -F "${patterns[@]}" <<<"$out" > /dev/null || scan_status=$?
   [ "$scan_status" -eq 1 ] && echo true || echo false
 }
 

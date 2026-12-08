@@ -6,7 +6,9 @@
 # The roundtrip argument cases use a local copier stand-in, not a credentialed GHCR write.
 # The install-mise boundary cases require real mise on PATH and run its aqua backend against
 # loopback origins, with fresh data/cache/config directories. They execute the action's tool
-# step, not a copy of its classification. CI's existing tool preparation supplies mise.
+# step, not a copy of its classification. CI's existing tool preparation supplies mise, and
+# the Conftest and jv this file runs as well: it finds each by mise's offline, installed-only
+# lookup of its row's spec, so no step need put either on PATH.
 # The selected-preparation cases run the action's row step on a real `tools` value, the lint
 # workflow's own `tools:` expression among them, evaluated by .github/scripts/ci_router_outputs.py,
 # hand that step's outputs to the tool step, and start a real `mise run` of a lint task in this
@@ -614,8 +616,21 @@ with open(sys.argv[2], "w") as handle:
 PY
 printf '#!/bin/sh\nprintf unexpected-download > "%s"\nexit 99\n' "$pairing/downloaded" > "$pairing/bin/curl"
 chmod 755 "$pairing/bin/curl"
+# The installer's policy check runs the Conftest install-mise prepared for this machine's
+# conftest row, found as the steps that read a tool mise installed find theirs: the rig's
+# `mise-spec` of that row, then mise's offline, installed-only `mise where`, which refuses a
+# spec install-mise did not prepare rather than install it.
+conftest_row=conftest
+if [ "$(uname -m)" = aarch64 ]; then
+  conftest_row+=-aarch64
+fi
+if ! conftest_spec=$(CI_TOOLS_MANIFEST="" "$rig" mise-spec "$conftest_row") ||
+  ! conftest_dir=$(MISE_OFFLINE=1 mise where "$conftest_spec") || [ ! -x "$conftest_dir/conftest" ]; then
+  echo "FAIL: mise's installed lookup found no Conftest for the $conftest_row row's spec '$conftest_spec'; CI prepares it through .github/actions/install-mise with \`tools: rows\`" >&2
+  exit 1
+fi
 status=0
-CI_TOOLS_CONFTEST="$(command -v conftest)" PATH="$pairing/bin:$PATH" bash "$pairing/.github/actions/install-model-tools/install.sh" "$pairing/tools" \
+CI_TOOLS_CONFTEST="$conftest_dir/conftest" PATH="$pairing/bin:$PATH" bash "$pairing/.github/actions/install-model-tools/install.sh" "$pairing/tools" \
   > "$pairing/stdout" 2> "$pairing/stderr" || status=$?
 check "pairing mismatch exits nonzero" "$(is "$status" 1)"
 check "pairing refusal keeps stdout empty" "$(is "$([ -s "$pairing/stdout" ] && echo yes || echo no)" no)"
@@ -877,6 +892,7 @@ echo "case: the real mise aqua backend preserves the action's refusal and fallba
 status=0
 python3 - "$root" "$work/native-mise" <<'PY' || status=$?
 import base64
+import copy
 import hashlib
 import errno
 import http.server
@@ -905,14 +921,17 @@ if not mise:
 version = subprocess.check_output([mise, "--version"], text=True, timeout=10).strip()
 print(f"native mise: {mise}: {version}", flush=True)
 action = yaml.safe_load((root / ".github/actions/install-mise/action.yml").read_text())
-step = next(step["run"] for step in action["runs"]["steps"]
-            if step.get("name") == "Install the tools beside mise")
+tool_step = next(step for step in action["runs"]["steps"]
+                 if step.get("name") == "Install the tools beside mise")
 script = fixtures / "tools.sh"
-script.write_text(step)
+script.write_text(tool_step["run"])
 arm = os.uname().machine in ("aarch64", "arm64")
+suffix = "-aarch64" if arm else ""
+# The root manifest, parsed once and read by every block below; the block that changes a row
+# changes a deep copy of it.
+root_manifest = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())
 row_name = "actionlint-aarch64" if arm else "actionlint"
-row = next(row for row in yaml.safe_load((root / ".github/ci-tools.yaml").read_text())["tools"]
-           if row["name"] == row_name).copy()
+row = next(row for row in root_manifest["tools"] if row["name"] == row_name).copy()
 spec = f'aqua:rhysd/actionlint@{row["version"]}'
 platform = "linux-arm64" if arm else "linux-x64"
 native = Path(shutil.which("true")).read_bytes()
@@ -1496,7 +1515,7 @@ for name in cases:
             if evidence:
                 target = Path(evidence) / "mise-action" / name
                 target.mkdir(parents=True)
-                (target / "tools.sh").write_text(step)
+                (target / "tools.sh").write_text(tool_step["run"])
                 for path in case.iterdir():
                     if path.is_file():
                         (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
@@ -1516,13 +1535,9 @@ sys.path.insert(0, str(root / ".github/scripts"))
 from ci_router_outputs import Evaluator, interpolate, runs, text_of  # noqa: E402
 
 row_step = next(step for step in action["runs"]["steps"] if step.get("id") == "row")
-tool_step = next(step for step in action["runs"]["steps"]
-                 if step.get("name") == "Install the tools beside mise")
 row_script = fixtures / "row.sh"
 row_script.write_text(row_step["run"])
-selected_rows = {item["name"]: item for item in
-                 yaml.safe_load((root / ".github/ci-tools.yaml").read_text())["tools"]}
-selected_suffix = "-aarch64" if arm else ""
+selected_rows = {item["name"]: item for item in root_manifest["tools"]}
 # Where each release tarball keeps its executable: golangci-lint and ShellCheck in a directory of
 # their own, the other four at the archive root.
 members = {
@@ -1535,7 +1550,7 @@ members = {
 }
 selected = {}
 for tool in ("golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "jv"):
-    item = selected_rows[tool + selected_suffix]
+    item = selected_rows[tool + suffix]
     address = item["primary"].split("https://github.com/", 1)[1]
     repo = address.split("/releases/", 1)[0]
     archive_name = address.rsplit("/", 1)[1]
@@ -1554,7 +1569,7 @@ for tool in ("golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "j
                           spec=f'aqua:{repo}@{item["version"]}', path="/github/" + address,
                           payload=payload, digest=hashlib.sha256(payload).hexdigest())
 selected_manifest = yaml.safe_dump(dict(registry="ghcr.io/example/fixture/ci", tools=[
-    selected_rows["mise" + selected_suffix],
+    selected_rows["mise" + suffix],
     *(dict(selected_rows[fixture["row"]], digest=fixture["digest"], max_time=2)
       for fixture in selected.values())]))
 # The six pins the root mise.toml holds, ORAS's among them, locked to the fixtures' checksums.
@@ -1745,7 +1760,7 @@ def lint_startup(control):
         sentinel.mkdir()
         (sentinel / "oras").write_text("#!/bin/sh\nprintf 'oras-on-path %s\\n' \"$*\" >> \"$CI_TOOLS_TEST_CALLS\"\n")
         (sentinel / "oras").chmod(0o755)
-        startup_env = {key: value for key, value in env.items() if key.lower() not in ("http_proxy", "https_proxy")}
+        startup_env = dict(env)
         startup_env.update(lint_env, PATH=f"{sentinel}:{env['PATH']}",
                            MISE_URL_REPLACEMENTS=json.dumps({r"regex:^https://": base + "/"}),
                            HTTP_PROXY=base, HTTPS_PROXY=base, ALL_PROXY=base,
@@ -1925,10 +1940,8 @@ case = fixtures / "model-prerequisite-readback"
 case.mkdir()
 (case / ".github").mkdir()
 (case / "runner/ci-tools-proof").mkdir(parents=True)
-model_document = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())
-model_rows = {item["name"]: item.copy() for item in model_document["tools"]}
-model_suffix = "-aarch64" if arm else ""
-qname, ename, cname, jname = [tool + model_suffix for tool in
+model_rows = {item["name"]: item.copy() for item in root_manifest["tools"]}
+qname, ename, cname, jname = [tool + suffix for tool in
                              ("quint", "quint-evaluator", "conftest", "temurin-jre")]
 tools = case / "tools"
 qversion, eversion = model_rows[qname]["version"], model_rows[ename]["version"]
@@ -1955,7 +1968,7 @@ model_rows[qname]["digest"] = hashlib.sha256(quint.read_bytes()).hexdigest()
 for name, executable in ((qname, quint), (ename, evaluator)):
     (executable.parent / (".ci-tools-" + name)).write_text(model_rows[name]["digest"] + "\n")
 model_manifest = case / ".github/ci-tools.yaml"
-model_manifest.write_text(yaml.safe_dump(dict(registry=model_document["registry"],
+model_manifest.write_text(yaml.safe_dump(dict(registry=root_manifest["registry"],
     tools=[model_rows[name] for name in (qname, ename, cname, jname, "apalache")])))
 shutil.copyfile(root / "mise.lock", case / "mise.lock")
 env = dict(os.environ, CI_TOOLS_MANIFEST=str(model_manifest), RUNNER_TEMP=str(case / "runner"),
@@ -2014,34 +2027,41 @@ case.mkdir()
 for filename in ("ci-tools-proof.sh", "ci-tools.sh", "tool-fallback-installed-versions.sh",
                  "tool-fallback-final-state.sh", "release-push.sh"):
     (case / ".github/scripts" / filename).symlink_to(root / ".github/scripts" / filename)
-document = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())
+document = copy.deepcopy(root_manifest)
 rows = {item["name"]: item for item in document["tools"]}
-suffix = "-aarch64" if arm else ""
 home = case / "home"
 commands = home / ".local/bin"
 commands.mkdir(parents=True)
 (home / ".bun/bin").mkdir(parents=True)
 (case / "runner/ci-tools-proof").mkdir(parents=True)
 linked = {}
+# jv is the real one install-mise prepared for this machine's jv row, found by mise's offline,
+# installed-only lookup of that row's spec.
+jv_where = run_command(case, "where-jv", [mise, "where", selected["jv"]["spec"]],
+                       dict(os.environ, MISE_OFFLINE="1"), 10, separate_stderr=True)
+prepared_jv = Path(jv_where.stdout.strip()) / "jv"
+if jv_where.returncode != 0 or not os.access(prepared_jv, os.X_OK):
+    raise SystemExit(f"FAIL: mise's installed lookup found no jv for the {selected['jv']['row']} row's spec "
+                     f"'{selected['jv']['spec']}' ({jv_where.stderr.strip() or 'no jv at ' + str(prepared_jv)}); "
+                     "CI prepares it through .github/actions/install-mise with `tools: rows`")
 for tool in ("crane", "changie", "gotestsum", "jj", "helm", "golangci-lint", "shellcheck",
              "actionlint", "conftest", "oras", "jv"):
-    name = tool + suffix if tool not in ("helm", "jv") else tool
-    if tool == "jv":
-        name += suffix
+    name = tool if tool == "helm" else tool + suffix
     version_text = rows[name]["version"]
     directory = case / "prepared" / tool
     directory.mkdir(parents=True)
     executable = directory / tool
     if tool == "jv":
-        shutil.copyfile(shutil.which("jv"), executable)
+        shutil.copyfile(prepared_jv, executable)
     else:
         prefix = {"shellcheck": "version: ", "conftest": "Conftest: ", "oras": "Version: "}.get(tool, "")
         executable.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(prefix + version_text) + "\n")
     executable.chmod(0o755)
     (commands / tool).symlink_to(executable)
     linked[tool] = executable
-rows["jj" + suffix]["digest"] = hashlib.sha256(linked["jj"].read_bytes()).hexdigest()
-rows["jj"]["digest"] = hashlib.sha256(linked["jj"].read_bytes()).hexdigest()
+jj_digest = hashlib.sha256(linked["jj"].read_bytes()).hexdigest()
+rows["jj" + suffix]["digest"] = jj_digest
+rows["jj"]["digest"] = jj_digest
 (case / ".github/ci-tools.yaml").write_text(yaml.safe_dump(document))
 shutil.copyfile(root / "mise.lock", case / "mise.lock")
 (case / "mise.toml").write_text((root / "mise.toml").read_text() +
@@ -2073,10 +2093,7 @@ env.update(HOME=str(home), PATH=str(commands) + ":" + os.environ["PATH"],
            NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
 try:
     for tool in ("golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "jv"):
-        item = rows[tool + suffix]
-        repository = item["primary"].split("https://github.com/", 1)[1].split("/releases/", 1)[0]
-        tool_spec = f'aqua:{repository}@{item["version"]}'
-        result = run_command(case, "link-" + tool, [mise, "link", "--force", tool_spec,
+        result = run_command(case, "link-" + tool, [mise, "link", "--force", selected[tool]["spec"],
                              str(linked[tool].parent)], env, 10)
         assert result.returncode == 0, result.stdout
     (case / "setup-requests.json").write_text(json.dumps(observer_requests, indent=2) + "\n")

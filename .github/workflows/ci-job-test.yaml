@@ -212,8 +212,9 @@ jobs:
       # Conftest, and the fallback rig's runs real mise; each refuses to run without its tools.
       # install-mise prepares them as every other job prepares its tools, with mise.lock's
       # checksums and the rows' copies behind them. The steps before the first two harnesses
-      # put their tools on PATH; install-mise already puts mise itself there. The rig needs mise
-      # alone but gets the rows too: rule 23 of check-ci-filters.sh refuses a `with:` that reads
+      # put their tools on PATH; install-mise already puts mise itself there. The rig runs mise
+      # and finds the Conftest and jv it runs through mise's installed lookup of their rows, so it
+      # needs the rows too. Rule 23 of check-ci-filters.sh refuses a `with:` that reads
       # `matched-filters` (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), so
       # `tools` cannot follow which harness matched.
       - name: Install mise and the tools for the tool harnesses

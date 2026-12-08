@@ -39,7 +39,6 @@ description: >-
   The shared helper supplies the source and digest rules without another downloader.
   The tool step unpacks each verified archive using its actual layout.
   It registers fallback installs with `MISE_LOCKED=1 mise link`, without updating the lock.
-  It installs no tool but the rows the first step chose, and runs no install of the whole lock.
   The fallback also writes $GITHUB_PATH because the
   action adds mise's directory only where it installed mise itself.
 

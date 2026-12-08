@@ -83,6 +83,8 @@
 #      That is the one case that stays green, because the asset is down, the blob is absent, and
 #      nothing can be done.
 #      Each install keeps the single source it has today until a later run fills the copy.
+#      Where curl cannot write the asset (exit 23), the run refuses and pushes nothing: that is a
+#      local write failure, not an unavailable source.
 #      Where the row names a `mirror_member`, that member is taken out of the archive, and those
 #      are the bytes.
 #   3. It holds those bytes to the row's `digest` with `ci_tools_verify`, the check every
@@ -351,16 +353,14 @@ for name in $rows; do
   mkdir -p -- "$directory"
 
   if [ "$blob_status" = 200 ]; then
-    if [ "$tag_status" = 404 ]; then
-      # The blob is there and nothing names it. A package version nothing names is one a
-      # retention policy may take, and the tag is what keeps this blob. The bytes pushed are the
-      # package's own, read by their digest and held to the row's, so no upstream is read.
-      if ! ci_tools_fetch_fallback "$name" "$directory/$title"; then
-        error "$name: the package answered 200 for the blob sha256:$digest under no tag, and this run could not read that blob back as the bytes this row pins, as the refusal above says, so it repairs no tag and pushes nothing."
-        exit 1
-      fi
-      push "$name" "$directory" "$title" "$media" "$tag"
+    # The blob is there and nothing names it. A package version nothing names is one a
+    # retention policy may take, and the tag is what keeps this blob. The bytes pushed are the
+    # package's own, read by their digest and held to the row's, so no upstream is read.
+    if ! ci_tools_fetch_fallback "$name" "$directory/$title"; then
+      error "$name: the package answered 200 for the blob sha256:$digest under no tag, and this run could not read that blob back as the bytes this row pins, as the refusal above says, so it repairs no tag and pushes nothing."
+      exit 1
     fi
+    push "$name" "$directory" "$title" "$media" "$tag"
     echo "held $name sha256:$digest ($tag)"
     held=$((held + 1))
     continue
@@ -398,9 +398,9 @@ for name in $rows; do
     fi
     rm -f -- "$asset"
   fi
-  # The one digest check this repository has, the same call every install of this copy makes on
-  # what it fetched. It names the row and both digests; the URL that served the bytes is this
-  # script's to add, and so is what a mismatch means here: nothing is pushed.
+  # ci_tools_verify, the row-digest check every install of a fetched source makes. It names the
+  # row and both digests; the URL that served the bytes is this script's to add, and so is what
+  # a mismatch means here: nothing is pushed.
   primary=$(ci_tools_source_name "$name" primary)
   if ! ci_tools_verify "$name" "$bytes" "$primary"; then
     error "$name: $from served those bytes, and they are not the ones this row pins, so nothing is pushed."

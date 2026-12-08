@@ -208,11 +208,13 @@ the same binary and bytes remain with no new package installation.
 
 ## Measured preparation and unchanged limits
 
-A historical run before the model-action, single-source and models-consumer cases measured
-753 seconds wall time for x86_64 (742 seconds in its steps), and 184 seconds for arm64
+Historical run 47949075350 at bd3579e9 measured 753 seconds wall time for x86_64 job
+147090628770 (742 seconds in its steps), and 184 seconds for arm job 147090628752
 (180 seconds in its steps).
-Its formal-models setup-go and models build steps took 6 seconds each on arm64.
-Those measurements establish neither a comparison with the final tree nor results for the added cases.
+The same run's formal-models setup-go and models build steps took 6 seconds each on arm64
+(job 147088444297).
+That run predates the model-action, single-source and models-consumer cases, and its timings
+establish neither a comparison with the final tree nor results for those cases.
 
 The x86_64 model payloads total 380,479,030 bytes: Quint 135,268,632, evaluator 981,428,
 Apalache 192,038,403 and JRE 52,190,567.
@@ -575,7 +577,7 @@ step, unlike the elan steps, takes nothing away before it.
 
 The head's own .github/actions/install-mise with `tools: rows` installs all six row-backed tools:
 golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv.
-Lint uses a named selection that leaves ORAS uninstalled.
+Lint passes a `tools` list that leaves ORAS uninstalled.
 The action finds the mise install-jj put in place from
 its copy, so `jdx/mise-action` skips its download (`needsInstall` in its src/index.ts at the
 pin) and no attempt of its meets the fault. The tool step's own `mise install --locked` of each
