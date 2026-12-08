@@ -12,7 +12,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # cookie signing key, an Envoy token or a dashboard origin from other work.
 # Dispatch presents e2e/fake-listener-account-token as its identity at the fake
 # listener, which checks no bearer: a Dispatch with no identity refuses every
-# send for a role: route, and the rows mention roles.
+# send before it calls the listener.
 #
 # DATABASE_URL is the one required caller input. The harness has no fake
 # Postgres and e2e/seed.ts truncates the named database before every scenario,
