@@ -1,7 +1,6 @@
 /** @stack real each row sends a comment and reads the stored record back - the party set the server
  *  reads out of the body, its delivery rows and the frames the fake Envoy listener took - and the
  *  refusals are the server's own */
-import { SEARCH_DEBOUNCE_MS } from "../web/src/features/refs/useRefPicker";
 import { getSentMessages, plannerMention, plannerSession, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject, listComments } from "./api";
 import { pauseClock } from "./page-clock";
@@ -211,8 +210,8 @@ test("one party named twice delivers once, eleven are refused, and a person alon
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
     // front of it is written and reaches nobody - never refused for naming no recipient.
-    // Let the body and synchronous target chips update before pressing Send; stop only the
-    // delayed reference-pill redraw so its debounce removes the old pills during the press.
+    // Stop the clock before filling, then advance one browser second of the held press.
+    // The assertions prove the old pill is present after mouse.down and gone before mouse.up.
     await pauseClock(page);
     await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
     await expect(firstRolePill).toHaveCount(1);
@@ -220,7 +219,7 @@ test("one party named twice delivers once, eleven are refused, and a person alon
     await composer.getByRole("button", { exact: true, name: "Send" }).hover();
     await page.mouse.down();
     await expect(firstRolePill).toHaveCount(1);
-    await page.clock.runFor(SEARCH_DEBOUNCE_MS);
+    await page.clock.runFor(1_000);
     await expect(firstRolePill).toHaveCount(0);
     await page.mouse.up();
     await page.clock.resume();
