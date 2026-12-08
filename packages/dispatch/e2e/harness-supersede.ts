@@ -66,7 +66,7 @@ export function selectedSupersedeFixture(env: NodeJS.ProcessEnv): SupersedeFixtu
     [variables[0], manifest],
     [variables[1], builds],
     [variables[3], command],
-  ]) {
+  ] as const) {
     if (!isAbsolute(path)) throw new Error(`${variable} must name an absolute path.`);
   }
   if (history !== "before-l" && history !== "from-empty") {

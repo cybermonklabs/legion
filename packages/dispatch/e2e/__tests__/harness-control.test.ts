@@ -436,7 +436,9 @@ test(
       }),
     });
     try {
-      const before = await infoFrom(harness.env.DISPATCH_E2E_PORT, "a");
+      const proxyPort = harness.env.DISPATCH_E2E_PORT;
+      if (proxyPort === undefined) throw new Error("the harness reported no DISPATCH_E2E_PORT");
+      const before = await infoFrom(proxyPort, "a");
       const first = harness.stop();
       const second = harness.stop();
       const firstSettled = watch(first);

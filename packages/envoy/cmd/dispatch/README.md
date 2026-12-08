@@ -5132,6 +5132,7 @@ On a non-fresh database, the report names the file and its superseder (`pgmigrat
 ```text
 census: <file> is skipped, not pending: <superseding file> supersedes it, so the runner runs none of its text, it locks nothing and its census is not run
 ```
+
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
 Those tables are:

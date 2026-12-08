@@ -316,7 +316,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   return {
     env,
     firstExit: () => supervisor.firstExit(),
-    processControl,
+    ...(processControl === undefined ? {} : { processControl }),
     processes,
     stop,
   };

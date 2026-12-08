@@ -506,10 +506,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         }
         harness = await startHarness({
           env: own,
-          listeners: options.listeners,
-          firstDispatch: supersede?.firstDispatch,
-          onServing: supersede?.onServing,
-          logDir,
+          ...(options.listeners === undefined ? {} : { listeners: options.listeners }),
+          ...(supersede === undefined
+            ? {}
+            : { firstDispatch: supersede.firstDispatch, onServing: supersede.onServing }),
+          ...(logDir === undefined ? {} : { logDir }),
           signal: stopping.signal,
         });
         await supersede?.rebootAndFinalize(harness);
