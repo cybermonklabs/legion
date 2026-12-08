@@ -34,6 +34,20 @@ export function tellPanelsDialogOpens(dialog: HTMLElement): void {
   }
 }
 
+/** Whether `active` is in the open panel `panel`, or in a panel opened from inside it, and from
+ *  inside those (`inner`). */
+function focusInPanel(
+  panel: HTMLElement,
+  inner: ReadonlySet<HTMLElement>,
+  active: Element | null
+): boolean {
+  if (panel.contains(active)) return true;
+  for (const held of inner) {
+    if (held.contains(active)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether the focus on `active` is the dialog `dialog`'s own: on a control inside its element, or
  * in a panel that is the dialog's though it is portalled to the body, outside that element. Such
@@ -49,7 +63,7 @@ export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): bo
   if (dialog.contains(active)) return true;
   for (const [panel, { anchorRef, inner }] of openPanels) {
     if (!dialog.contains(anchorRef.current)) continue;
-    if (panel.contains(active) || [...inner].some((held) => held.contains(active))) return true;
+    if (focusInPanel(panel, inner, active)) return true;
   }
   return false;
 }
@@ -104,8 +118,7 @@ export function closeUnderDialogs(
     if (staysOpenUnder(panel, dialog)) return;
     stop();
     const active = document.activeElement;
-    if (panel.contains(active) || [...inner].some((held) => held.contains(active)))
-      anchorRef.current?.focus({ preventScroll: true });
+    if (focusInPanel(panel, inner, active)) anchorRef.current?.focus({ preventScroll: true });
     close();
   };
   openingHeard.add(hear);

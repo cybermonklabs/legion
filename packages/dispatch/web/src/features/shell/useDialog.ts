@@ -137,14 +137,17 @@ export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
   return false;
 }
 
-/** Layout phase, by a dialog (`container`, its `record`) opening with the focus already inside
- *  its element, before it adds its own record to the map, so every record found here is
- *  another dialog's. When the focus is in an open dialog inside `container` whose target is
- *  outside `container` - a dialog in a child component that opened in the same commit, whose
- *  layout effect ran first and took the focus - `record` takes that target over, and that dialog
- *  gives the focus back to `container` instead. Returns whether it did. The first such dialog is
+/** Layout phase, by a dialog (`container`, its `record`) opening with the focus already its own
+ *  (`dialogOwnsFocus`): inside its element, or in a panel of its own portalled outside it. It
+ *  runs before the dialog adds its own record to the map, so every record found here is another
+ *  dialog's. When the focus is in an open dialog inside `container` whose target is outside
+ *  `container` - a dialog in a child component that opened in the same commit, whose layout
+ *  effect ran first and took the focus - `record` takes that target over, and that dialog gives
+ *  the focus back to `container` instead. Returns whether it did. The first such dialog is
  *  enough: in a chain of dialogs opened in one commit, each has already taken over the target of
- *  the one inside it, so only the outermost of them still has a target outside `container`. */
+ *  the one inside it, so only the outermost of them still has a target outside `container`. A
+ *  focus in a panel of the dialog's own, outside `container`, is in no dialog inside it: nothing
+ *  is taken over, and it returns false. */
 function takeOverTargetOfInner(
   container: HTMLElement,
   active: Element | null,
