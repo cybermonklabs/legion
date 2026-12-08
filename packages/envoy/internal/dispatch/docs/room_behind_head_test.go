@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes serve one Postgres, and a room resident in one of them takes the
@@ -41,9 +43,27 @@ import (
 // closed and reloaded. The tests here drive each of those paths through two services on one
 // database, as production's two tasks are; none of them runs room sync, so a room catches up only
 // where a test or a settlement makes it.
+//
+// A test whose pair takes a reader - a connection (addConnection, which editAsConnectedPeer,
+// editAsBrowserPeer and so leaveTaskABehind and requireRoomStillWrites make) - crosses the
+// awareness relay's sends, each bounded by roomSyncSendTimeout on the service's clock
+// (relayClock), and that bound is a product timer that no test may end. Such a test runs its pair
+// on a clocktest fake (newProcessPairOnClock) that nothing moves past the bound while a send is in
+// flight: most never move it, and one that moves it to run a settlement moves it once each reader
+// it took has left, and only while the settlement's timer is the one timer due at or before the
+// move's target (settleOnFake). A connection the test registers on a room already loaded carries
+// no awareness and has the relay ask the other process for none (RoomActivated), so the relay has
+// no send in flight for it by then.
 
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {
+	t.Helper()
+	return roomHeldThrough(t, service, artifactID) != storedHead(t, service.store, artifactID)
+}
+
+// roomHeldThrough is the version service's room for artifactID holds every update through (its
+// cursor), failing the test when no room is resident or the resident room lists no cursor.
+func roomHeldThrough(t *testing.T, service *Service, artifactID string) int64 {
 	t.Helper()
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
@@ -53,7 +73,7 @@ func roomBehind(t *testing.T, service *Service, artifactID string) bool {
 	if cursor == nil {
 		t.Fatal("the resident room lists no cursor")
 	}
-	return cursor.heldThrough() != storedHead(t, service.store, artifactID)
+	return cursor.heldThrough()
 }
 
 // storedHead is the document's durable head, the version its stored history stands at.
@@ -104,6 +124,20 @@ func latestVersionOf(t *testing.T, database *store.Store, artifactID string) (ma
 	return markdown, cursor
 }
 
+// closeInstanceJoined makes closeRoom, a close of a room the test calls itself
+// (closeRoomBehindHead, closeReservedRoom), on a goroutine of its own and waits for it to return
+// through the shared wait (testwait.Returns), and answers what it answered. Such a close waits on
+// what the code under test holds - the room's Apply, which a caller inside the room holds off, its
+// peers' teardown and its persistence's flush - so one that never returns fails the test naming
+// it, where a close made on the test goroutine would hang the test binary to its timeout.
+func closeInstanceJoined(t *testing.T, closeRoom func() (bool, error)) (bool, error) {
+	t.Helper()
+	var closed bool
+	var err error
+	testwait.Returns(t, "the room's close to return", func() { closed, err = closeRoom() })
+	return closed, err
+}
+
 // requireRoomStillWrites fails unless service's room can still make a durable write: a browser's
 // edit on it reaches the store. The gate refuses the append of a room whose stored history was
 // replaced, so this shows a room left unable to write. A room that stood at the head before the
@@ -130,6 +164,26 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	}
 }
 
+// settleOnFake moves fake to armed, the deadline the test saw a settlement armed for
+// (AwaitArmedAt), which runs that settlement, and moves it only while that settlement's timer is
+// the one timer due at or before armed. The relay bounds each of its sends by roomSyncSendTimeout
+// on the service's clock, so a send in flight holds a timer on the fake due that bound after the
+// moment it armed it, and a move to or past that timer ends the send (see the top of this file).
+// With no other timer due at or before armed, no send whose bound the move reaches is in flight,
+// whatever moment it armed its bound at. Each reading and the move it decides are one hold of the
+// fake's lock (SetWhen), so no send arms its bound between the two. SetWhen hands the deadlines
+// earliest first, which makes their prefix due by armed (dueBy) every timer due at or before
+// armed. A send in flight is waited out, through the shared wait.
+func settleOnFake(t *testing.T, fake *clocktest.Fake, what string, armed time.Time) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to be the one timer due at or before %s, and the fake moved there", what, armed.Format(time.RFC3339Nano)), func() (string, bool) {
+		pending, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+			return armed, slices.EqualFunc(dueBy(pending, armed), []time.Time{armed}, time.Time.Equal)
+		})
+		return fmt.Sprintf("armed on the fake: %v", pending), moved
+	})
+}
+
 // A settlement from a room behind the head catches that room up under the document's lock it
 // holds, and the room stays: the same instance, not failed, at the head. The rows it applied are a
 // content change, which arms the settlement again, so this one writes no version and clears no
@@ -140,9 +194,15 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 // words would then be past no cursor any later settlement looks behind (corruptions 1 and 2 of the
 // two-process audit). Without the catch-up the refusal could only close the room, or count
 // failures against it until it failed.
+//
+// The pair's services run on a fake the test moves (newProcessPairOnClock): the settlement the test
+// arms runs once the fake reaches its settle delay, and the move returns once that settlement has.
+// Its readers, alice's connection on task A and bob's on task B, have left before the move, which
+// waits out any send of the relay's still in flight (settleOnFake; see the top of this file).
 func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pairClock := clocktest.New(time.Now())
+	pair := newProcessPairOnClock(t, nil, pairClock)
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	// Task A's room has an unversioned change of its own, so a settlement of it writes a version;
@@ -171,12 +231,13 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 		t.Fatalf("the document owes a settlement = %v (%v), want true", owed, err)
 	}
 
-	pair.taskA.settle = 20 * time.Millisecond
+	pair.taskA.settle = DefaultSettle
+	armed := pairClock.Now().Add(pair.taskA.settle)
 	pair.taskA.scheduleSettle(pair.artifactID)
-	waitFor(t, 30*time.Second, "the settlement the catch-up armed to settle the document", func() bool {
-		owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-		return err == nil && !owed
-	})
+	pairClock.AwaitArmedAt(t, "task A's settlement, a settle delay from its arming,", armed)
+	settleOnFake(t, pairClock, "task A's settlement", armed)
+	requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+		fmt.Sprintf("once the armed settlement ran (armed on the clock now: %v)", pairClock.Armed()))
 	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
 		t.Fatalf("latest version = %d after the armed settlement, want %d", now, versions+1)
 	}
@@ -204,14 +265,20 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 // and no load of the document follows to arm its settlement again: the timer that ran it was its
 // only arming. It stops short (errRoomReplaced), its rollback lets the close finish, and its retry
 // loads the room at the head and settles both processes' text.
+//
+// The pair's services run on a fake the test moves (newProcessPairOnClock): the arm and the retry
+// are each armed a settle delay on, and each runs when the test moves the fake there, the move
+// returning once the settlement has. Its reader, bob's connection on task B, has left before the
+// first move, and each move waits out any send of the relay's still in flight (settleOnFake; see
+// the top of this file).
 func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pairClock := clocktest.New(time.Now())
+	pair := newProcessPairOnClock(t, nil, pairClock)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 2, bob, "Bob's paragraph.\n")
 	versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	wait := roomWait(t)
 	var closed atomic.Bool
 	pair.taskA.afterSettleLock = func(artifactID string) {
 		if artifactID != pair.artifactID || !closed.CompareAndSwap(false, true) {
@@ -219,28 +286,33 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 		}
 		// The close runs on its own, as a close for the issue or the idle sweep does, and the
 		// hook waits for the room to leave the server: what the close does once it has, it may do
-		// under the document's lock this settlement holds.
+		// under the document's lock this settlement holds. The hook runs on the goroutine the
+		// fake runs the settlement timer's function on, so a give-up of its wait fails the test
+		// there with t.Error, not FailNow.
 		go func() { _ = pair.taskA.srv.CloseRoom(artifactID, true) }()
-		deadline := time.Now().Add(wait)
-		for pair.taskA.srv.GetDoc(artifactID) == room {
-			if time.Now().After(deadline) {
-				t.Error("task A's room was never closed")
-				return
-			}
-			time.Sleep(time.Millisecond)
+		if err := testwait.InHelper("afterSettleLock", "the close to take task A's room out of ygo's map", func() bool {
+			return pair.taskA.srv.GetDoc(artifactID) != room
+		}); err != nil {
+			t.Error(err)
 		}
 	}
 	// The hook stays in place, one-shot through the CAS, so nothing races the settlement that
 	// reads it. The delay is written once, before the settlement it arms.
-	pair.taskA.settle = 20 * time.Millisecond
+	pair.taskA.settle = DefaultSettle
+	armed := pairClock.Now().Add(pair.taskA.settle)
 	pair.taskA.scheduleSettle(pair.artifactID)
-	waitFor(t, wait, "the document whose room closed under its settlement's catch-up to settle", func() bool {
-		owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-		return err == nil && !owed
-	})
+	pairClock.AwaitArmedAt(t, "task A's settlement, a settle delay from its arming,", armed)
+	settleOnFake(t, pairClock, "task A's settlement", armed)
 	if !closed.Load() {
 		t.Fatal("no settlement reached its catch-up holding the document's lock")
 	}
+	// The settlement stopped short once the close took its room, and armed its retry a settle
+	// delay on.
+	retry := armed.Add(pair.taskA.settle)
+	pairClock.AwaitArmedAt(t, "the retry of the settlement that stopped short, on task A's clock,", retry)
+	settleOnFake(t, pairClock, "the retry of the settlement that stopped short", retry)
+	requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+		fmt.Sprintf("once its retry ran (armed on the clock now: %v)", pairClock.Armed()))
 	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
 		t.Fatalf("latest version = %d after the retried settlement, want %d", now, versions+1)
 	}
@@ -258,6 +330,12 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 // armed again - and once the work is done the document settles both processes' text at the head.
 // A shutdown's settlement catches its room up and settles it then and there, since nothing about
 // the room is left for the next process.
+//
+// Each row's pair runs on a fake the test moves (newProcessPairOnClock): the settlement that the
+// work's end, or the settlement's retry, arms a settle delay on runs once the test moves the fake
+// there, and the move returns once that settlement has. The row's reader, bob's connection on task
+// B, has left before the move, which waits out any send of the relay's still in flight
+// (settleOnFake; see the top of this file).
 func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *testing.T) {
 	t.Parallel()
 	for _, inFlight := range []struct {
@@ -298,12 +376,14 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 		}},
 	} {
 		t.Run(inFlight.name, func(t *testing.T) {
-			pair := newProcessPair(t)
+			t.Parallel()
+			pairClock := clocktest.New(time.Now())
+			pair := newProcessPairOnClock(t, nil, pairClock)
 			bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 			pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 			room := pair.taskA.srv.GetDoc(pair.artifactID)
-			pair.taskA.settle = 20 * time.Millisecond
+			pair.taskA.settle = DefaultSettle
 			end := inFlight.hold(t, pair)
 
 			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
@@ -321,11 +401,12 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 					t.Fatalf("task A's settlement wrote version %d with work in flight on its room", now)
 				}
 				end()
+				armed := pairClock.Now().Add(pair.taskA.settle)
+				pairClock.AwaitArmedAt(t, "task A's settlement, armed again a settle delay on,", armed)
+				settleOnFake(t, pairClock, "task A's settlement, armed again,", armed)
 			}
-			waitFor(t, 30*time.Second, "the document to settle", func() bool {
-				owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-				return err == nil && !owed
-			})
+			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+				fmt.Sprintf("once its work ended (armed on the clock now: %v)", pairClock.Armed()))
 			if markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID); !strings.Contains(markdown, "Bob's paragraph.") ||
 				cursor != storedHead(t, pair.database, pair.artifactID) {
 				t.Fatalf("the settled version = %q at cursor %d, want Bob's paragraph at the head %d",
@@ -356,6 +437,7 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 		}},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
+			t.Parallel()
 			pair := newProcessPair(t)
 			pair.replaceTaskAsHistory(t)
 			agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -401,10 +483,12 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 // The close of a replaced history closes the room instance it found on that history and no other:
 // once that instance has been replaced - a settlement's own reload, or any other close and load -
 // the room the document holds loaded at the head, and closing it by name would drop its browsers
-// for nothing and take a write opening on it with it.
+// for nothing and take a write opening on it with it. The pair runs on a fake clock nothing moves
+// (newProcessPairOnClock), since the write that shows the room still writes is a reader's
+// (requireRoomStillWrites; see the top of this file).
 func TestACloseOfAReplacedHistoryClosesOnlyTheRoomItChecked(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	pair.replaceTaskAsHistory(t)
 	stale := pair.taskA.srv.GetDoc(pair.artifactID)
 	if err := pair.taskA.Evict(context.Background(), pair.artifactID); err != nil {
@@ -415,7 +499,9 @@ func TestACloseOfAReplacedHistoryClosesOnlyTheRoomItChecked(t *testing.T) {
 	}
 	replacement := pair.taskA.srv.GetDoc(pair.artifactID)
 
-	closed, err := pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
+	closed, err := closeInstanceJoined(t, func() (bool, error) {
+		return pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
+	})
 	if err != nil || closed {
 		t.Fatalf("close the replaced room = %v, %v, want false and no error", closed, err)
 	}
@@ -432,6 +518,12 @@ func TestACloseOfAReplacedHistoryClosesOnlyTheRoomItChecked(t *testing.T) {
 // ygo looks the room up by name: ygo's CloseRoom then closed the replacement, dropping its
 // browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
 // write on it as reloading. The replacement stays open and writable, and the document settles.
+//
+// Each row's pair runs on a fake the test moves (newProcessPairOnClock): the settlement the write
+// on the replacement arms a settle delay on runs once the test moves the fake there, and the move
+// returns once that settlement has. The row takes no reader before the move, which waits out any
+// send of the relay's in flight all the same (settleOnFake); its one reader, the connection that
+// shows the room still writes (requireRoomStillWrites), comes after it (see the top of this file).
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -451,9 +543,11 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 		}},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
-			pair := newProcessPair(t)
+			t.Parallel()
+			pairClock := clocktest.New(time.Now())
+			pair := newProcessPairOnClock(t, nil, pairClock)
 			pair.replaceTaskAsHistory(t)
-			pair.taskA.settle = 20 * time.Millisecond
+			pair.taskA.settle = DefaultSettle
 			var replacement *crdt.Doc
 			var reached atomic.Bool
 			pair.taskA.afterRoomCloseReserved = func(room string) {
@@ -488,10 +582,11 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 			if _, err := joinedApplyOps(pair.taskA, pair.artifactID, insert, agent, nil); err != nil {
 				t.Fatalf("a write on the room that replaced the closed one: %v", err)
 			}
-			waitFor(t, 30*time.Second, "the document to settle on the room that replaced the closed one", func() bool {
-				owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-				return err == nil && !owed
-			})
+			armed := pairClock.Now().Add(pair.taskA.settle)
+			pairClock.AwaitArmedAt(t, "task A's settlement of the write on the room that replaced the closed one,", armed)
+			settleOnFake(t, pairClock, "task A's settlement of the write on the room that replaced the closed one", armed)
+			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+				fmt.Sprintf("once the settlement on the room that replaced the closed one ran (armed on the clock now: %v)", pairClock.Armed()))
 			markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
 			for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
 				if !strings.Contains(markdown, want) {
@@ -526,7 +621,9 @@ func TestACloseOfAReplacedRoomIsNotRefusedByItsClosedIssue(t *testing.T) {
 		t.Fatalf("close the document's issue: %v", err)
 	}
 
-	closed, err := pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
+	closed, err := closeInstanceJoined(t, func() (bool, error) {
+		return pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
+	})
 	if err != nil {
 		t.Fatalf("close the closed issue's replaced room: %v", err)
 	}
@@ -554,7 +651,9 @@ func TestACloseOfAReplacedRoomThatFailsLiftsItsReservation(t *testing.T) {
 		}
 	}
 
-	closed, err := pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
+	closed, err := closeInstanceJoined(t, func() (bool, error) {
+		return pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, stale)
+	})
 	pair.taskA.rebuilding.Delete(pair.artifactID)
 	if !reserved.Load() {
 		t.Fatal("the close never reserved task A's room")
@@ -622,7 +721,9 @@ func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T
 	state := pair.taskA.lockState(pair.artifactID)
 	state.liveWriter = nil
 	pair.taskA.unlockState(pair.artifactID, state)
-	closed, err := pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, live)
+	closed, err := closeInstanceJoined(t, func() (bool, error) {
+		return pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, live)
+	})
 	if err != nil {
 		t.Fatalf("close the room once its write has ended: %v", err)
 	}
@@ -646,21 +747,33 @@ func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *tes
 	mark := logs.Len()
 	live := pair.taskA.srv.GetDoc(pair.artifactID)
 	inside, leave := make(chan struct{}), make(chan struct{})
-	applied := make(chan error, 1)
+	// The Apply's answer is kept and its return closes returned, so the wait for it can be asked
+	// again: leaveRoom runs from the test and from its cleanup.
+	var appliedErr error
+	returned := make(chan struct{})
 	go func() {
-		applied <- pair.taskA.srv.Apply(withOwnerVerified(context.Background()), pair.artifactID, func(*crdt.Doc, func(func(*crdt.Transaction))) {
+		defer close(returned)
+		appliedErr = pair.taskA.srv.Apply(withOwnerVerified(context.Background()), pair.artifactID, func(*crdt.Doc, func(func(*crdt.Transaction))) {
 			close(inside)
 			<-leave
 		})
 	}()
-	<-inside
-	leaveRoom := sync.OnceFunc(func() {
-		close(leave)
-		if err := <-applied; err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-			t.Errorf("the Apply inside the room: %v", err)
-		}
-	})
+	// The leave and the report of the Apply's answer run once; the wait runs on every call,
+	// outside the once, so a give-up ends the test as any wait's does rather than panicking the
+	// binary from inside sync.OnceFunc. Registered before the wait for the Apply's body, so a test
+	// that gives up there still lets the Apply go before the services shut down.
+	var leaving, reported sync.Once
+	leaveRoom := func() {
+		leaving.Do(func() { close(leave) })
+		testwait.Receive(t, "the Apply inside the room to return once the test left it", returned)
+		reported.Do(func() {
+			if appliedErr != nil && !errors.Is(appliedErr, websocket.ErrNoChanges) {
+				t.Errorf("the Apply inside the room: %v", appliedErr)
+			}
+		})
+	}
 	testcleanup.Add(t, leaveRoom)
+	testwait.Receive(t, "the Apply to run its body inside the room", inside)
 
 	pair.taskA.catchUps.catchUp(context.Background(), pair.artifactID)
 	if pair.taskA.srv.GetDoc(pair.artifactID) != live {
@@ -680,7 +793,9 @@ func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *tes
 	}
 
 	leaveRoom()
-	closed, err := pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, live)
+	closed, err := closeInstanceJoined(t, func() (bool, error) {
+		return pair.taskA.closeRoomBehindHead(context.Background(), pair.artifactID, live)
+	})
 	if err != nil {
 		t.Fatalf("close the room once the caller has left it: %v", err)
 	}
@@ -715,11 +830,7 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 			pair.taskA.unlockState(pair.artifactID, state)
 			return func() {
 				release()
-				select {
-				case <-done:
-				case <-time.After(roomWait(t)):
-					t.Fatal("the failed room's eviction never finished")
-				}
+				testwait.Receive(t, "the failed room's eviction to finish", done)
 			}
 		}},
 		{"a settlement's reservation", func(t *testing.T, pair processPair, live *crdt.Doc) func() {
@@ -730,7 +841,9 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 				t.Fatal("the room could not be reserved, so nothing here is tested")
 			}
 			return func() {
-				if _, err := pair.taskA.closeReservedRoom(context.Background(), reservation); err != nil {
+				if _, err := closeInstanceJoined(t, func() (bool, error) {
+					return pair.taskA.closeReservedRoom(context.Background(), reservation)
+				}); err != nil {
 					t.Fatalf("make the reserved close: %v", err)
 				}
 			}
@@ -763,15 +876,12 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 					t.Fatal("the catch-up's close never reserved the room, so nothing here is tested")
 				}
 				release()
-				select {
-				case <-done:
-				case <-time.After(roomWait(t)):
-					t.Fatal("the failed room's eviction never finished")
-				}
+				testwait.Receive(t, "the failed room's eviction to finish", done)
 			}
 		}},
 	} {
 		t.Run(other.name, func(t *testing.T) {
+			t.Parallel()
 			pair := newProcessPair(t)
 			pair.replaceTaskAsHistory(t)
 			live := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -798,10 +908,13 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 // replaces the stored history under the replacement too, the catch-up finds the record reserved.
 // Taken as an answer, that left the replacement to a settlement the reservation's close re-arms,
 // which does nothing once the document's issue has closed, and so to its reader leaving and the
-// idle minute. The catch-up tries it again instead, and closes it once that close returns.
+// idle minute. The catch-up tries it again instead, and closes it once that close returns. The
+// pair runs on a fake clock nothing moves (newProcessPairOnClock): the reader that stays connected
+// has the replacement's load ask task B for its room's awareness (RoomActivated), a send whose
+// bound then never ends it (see the top of this file).
 func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	ctx := context.Background()
 	catchUps := pair.taskA.catchUps
 	now := time.Now()
@@ -840,7 +953,7 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 
 	// The reserving close returns, having closed nothing of its own, and the retry the catch-up
 	// armed closes the replacement.
-	if closed, err := pair.taskA.closeReservedRoom(ctx, reservation); err != nil || closed {
+	if closed, err := closeInstanceJoined(t, func() (bool, error) { return pair.taskA.closeReservedRoom(ctx, reservation) }); err != nil || closed {
 		t.Fatalf("the close reserved for the first instance = %v, %v, want false and no error", closed, err)
 	}
 	now = now.Add(catchUps.wakeIn())
@@ -860,10 +973,15 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 // document's room is loaded and left idle after it. Once the sweep has retired that sentinel, a
 // sweep pass has run with the held room idle for longer than the timeout as well, and it is still
 // the room the document holds when the close closes it.
+//
+// The close's hold is the test's own: the hook the close runs inside its Apply hands the test the
+// moment it holds the room and waits for the test to let it go, so the browser's departure, the
+// sentinel's load and every wait for what follows run on the test goroutine, each through the
+// shared wait, whose failure names the fact it waited for.
 func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	// ygo's sweeper reads the timeout when the first room starts it, so it is set before any room:
 	// a room idle for a second is retired at the next sweep, which then runs every second.
 	service.srv.RoomIdleTimeout = time.Second
@@ -878,47 +996,70 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 		defer state.mu.Unlock()
 		return len(state.connected)
 	}
-	waitFor(t, 10*time.Second, "the browser to join the document's room", func() bool {
-		return connected() == 1 && service.srv.GetDoc(artifactID) != nil
+	testwait.Until(t, "the browser to join the document's room", func() (string, bool) {
+		browsers, resident := connected(), service.srv.GetDoc(artifactID) != nil
+		return fmt.Sprintf("%d browsers connected, a room resident: %v", browsers, resident), browsers == 1 && resident
 	})
 	live := service.srv.GetDoc(artifactID)
 
-	const sweepBudget = 30 * time.Second
-	var holdErr error
-	var heldThrough bool
+	pinned, release := make(chan struct{}), make(chan struct{})
+	var held sync.Once
 	service.afterRoomClosePinned = func(room string) {
-		browser.Close()
-		// The service forgets the browser once ygo's teardown of it has returned, which is after
-		// that teardown stamped the room idle.
-		for deadline := time.Now().Add(10 * time.Second); connected() != 0; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				holdErr = errors.New("the browser's leaving was never torn down")
-				return
-			}
-		}
-		if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
-			holdErr = fmt.Errorf("load the sentinel document's room: %w", err)
+		if room != artifactID {
 			return
 		}
-		for deadline := time.Now().Add(sweepBudget); service.srv.GetDoc(sentinel) != nil; time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				holdErr = fmt.Errorf("the idle sweep did not retire the sentinel room within %v", sweepBudget)
-				return
-			}
+		held.Do(func() {
+			close(pinned)
+			<-release
+		})
+	}
+	// Registered after the service's shutdown, so it runs first: a test that fails while the
+	// close holds the room lets the close go before the shutdown waits for it.
+	letGo := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letGo)
+	type closeAnswer struct {
+		closed bool
+		err    error
+	}
+	answered := make(chan closeAnswer, 1)
+	go func() {
+		closed, err := service.closeRoomInstance(context.Background(), artifactID, live)
+		answered <- closeAnswer{closed: closed, err: err}
+	}()
+	testwait.Until(t, "the close to hold the room inside its Apply", func() (string, bool) {
+		select {
+		case <-pinned:
+			return "the close holds the room", true
+		case answer := <-answered:
+			t.Fatalf("the close answered (closed: %v, error: %v) without holding the room inside its Apply", answer.closed, answer.err)
+		default:
 		}
-		heldThrough = service.srv.GetDoc(room) == live
+		return "the close has not reached its hold", false
+	})
+
+	testwait.Returns(t, "the browser's reader to stop once it closed its socket", browser.Close)
+	// The service forgets the browser once ygo's teardown of it has returned, which is after
+	// that teardown stamped the room idle.
+	testwait.Until(t, "the service to forget the browser once ygo's teardown of it stamped the room idle", func() (int, bool) {
+		browsers := connected()
+		return browsers, browsers == 0
+	})
+	if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
+		t.Fatalf("load the sentinel document's room: %v", err)
 	}
-	closed, err := service.closeRoomInstance(context.Background(), artifactID, live)
-	if err != nil {
-		t.Fatalf("close the room: %v", err)
-	}
-	if holdErr != nil {
-		t.Fatal(holdErr)
+	testwait.Until(t, "ygo's idle sweep to retire the sentinel room", func() (string, bool) {
+		return "the sentinel's room still resident", service.srv.GetDoc(sentinel) == nil
+	})
+	heldThrough := service.srv.GetDoc(artifactID) == live
+	letGo()
+	answer := testwait.Receive(t, "the close to return once the test let go of the room", answered)
+	if answer.err != nil {
+		t.Fatalf("close the room: %v", answer.err)
 	}
 	if !heldThrough {
 		t.Fatal("the idle sweep retired the room while the close held it")
 	}
-	if !closed {
+	if !answer.closed {
 		t.Fatal("the close of the room it held closed nothing")
 	}
 	waitForNoLiveDocument(t, service, artifactID)
@@ -932,6 +1073,12 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 // for one that had ended, and the document stayed owed until the minute-old resumption came back
 // for it. The first row is the control, a write still open; the second is the take-over of a
 // settlement already running (settling).
+//
+// Each row's pair runs on a fake the test moves (newProcessPairOnClock): the write's end arms the
+// settlement it took over a settle delay on, which runs once the test moves the fake there, and
+// the move returns once that settlement has. The row's reader, bob's connection on task B, has left
+// before the move, which waits out any send of the relay's still in flight (settleOnFake; see the
+// top of this file).
 func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
@@ -959,11 +1106,13 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 		}},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			pair := newProcessPair(t)
+			t.Parallel()
+			pairClock := clocktest.New(time.Now())
+			pair := newProcessPairOnClock(t, nil, pairClock)
 			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
 			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 			stale := pair.taskA.srv.GetDoc(pair.artifactID)
-			pair.taskA.settle = 20 * time.Millisecond
+			pair.taskA.settle = DefaultSettle
 			var once sync.Once
 			var end func()
 			pair.taskA.afterSettleLock = func(room string) {
@@ -982,10 +1131,11 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 				}
 				end()
 			}
-			waitFor(t, 30*time.Second, "the settlement the write took over to settle the document", func() bool {
-				owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID)
-				return err == nil && !owed
-			})
+			armed := pairClock.Now().Add(pair.taskA.settle)
+			pairClock.AwaitArmedAt(t, "the settlement the write took over, armed a settle delay on as the write ended,", armed)
+			settleOnFake(t, pairClock, "the settlement the write took over", armed)
+			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+				fmt.Sprintf("once the settlement the write took over ran (armed on the clock now: %v)", pairClock.Armed()))
 			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 				t.Fatalf("task A's room failed: %v", err)
 			}
@@ -1004,23 +1154,29 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 // still registered until its callback returns, and settleLastPeer counts its settlement running
 // from the moment it takes the timer. Taking over only the timer it stopped, the write that changed
 // nothing armed nothing, and the document stayed owed until the minute-old resumption.
+//
+// The service runs on a fake clock with production's settle delay (newTestServiceOnFakeClock): the
+// settlement the write arms as it ends is due a settle delay from the moment the fake stands at
+// then, and runs once the test moves the fake there. The browser's admission has the awareness
+// relay send a query for its room (connectPeer), a send of the relay's bounded by
+// roomSyncSendTimeout on this same fake, which a move to or past that bound would end: each move
+// that runs a settlement waits that send out, and any other send of the relay's in flight
+// (settleOnFake; see the top of this file).
 func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, start := range []struct {
 		name string
-		// fire starts the settlement the write meets, its timer armed an hour out.
-		fire func(t *testing.T, service *Service, artifactID string, browser *docstest.Peer)
+		// byTimer starts the settlement the write meets by moving the fake to its timer's
+		// deadline, a nanosecond after the moment the fake stands at (settleOnFake); otherwise
+		// the browser's leaving starts it.
+		byTimer bool
 	}{
-		{"its timer fired", func(t *testing.T, service *Service, artifactID string, _ *docstest.Peer) {
-			service.scheduleSettle(artifactID)
-		}},
-		{"the last browser left", func(t *testing.T, _ *Service, _ string, browser *docstest.Peer) {
-			browser.Close()
-		}},
+		{"its timer fired", true},
+		{"the last browser left", false},
 	} {
 		t.Run(start.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			t.Parallel()
+			service, fake, artifactID := newTestServiceOnFakeClock(t)
 			seedServiceText(t, service, artifactID, "before")
 			server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 			testcleanup.Add(t, server.Close)
@@ -1035,12 +1191,13 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			}
 			versions := latestVersionNumber(t, service, artifactID)
 
-			// From here every settlement runs within 20 ms of being armed; the one armed now is
-			// the hour-long timer the edit armed. The hook opens a write as the settlement starts.
-			// The state lock the timer check takes orders the delay's write and the hook's before
-			// the settlement's goroutines read them: settleLastPeer takes that lock before it
-			// settles, and a timer armed after it runs after it, while a browser's leaving reaches
-			// the server only through its socket, which orders nothing.
+			// The fake has stood where the service started, so the one settlement armed now is the
+			// edit's, due a settle delay from there, and nothing runs it until the test moves the
+			// fake or the browser leaves. The hook opens a write as the settlement starts. The
+			// state lock the timer check takes orders the hook's write before the settlement's
+			// goroutines read it: settleLastPeer takes that lock before it settles, and the move
+			// that fires the timer starts its function after the check, while a browser's leaving
+			// reaches the server only through its socket, which orders nothing.
 			var once sync.Once
 			service.beforeSettleStart = func(room string) {
 				if room != artifactID {
@@ -1055,7 +1212,6 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 					service.finishLiveWrite(write)
 				})
 			}
-			service.settle = 20 * time.Millisecond
 			state := service.room(artifactID)
 			state.mu.Lock()
 			armed := service.isSettleTimerArmed(state.settle)
@@ -1063,8 +1219,21 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			if !armed {
 				t.Fatal("the edit armed no settlement, so no settlement starts for a write to take over")
 			}
+			due := fake.Now().Add(DefaultSettle)
+			// requireDueAt's move to a nanosecond short of due ends no relay send: the fake has not
+			// moved, so every send's bound is due or later (roomSyncSendTimeout is DefaultSettle).
+			requireDueAt(t, fake, "the edit's settlement", due)
 
-			start.fire(t, service, artifactID, browser)
+			if start.byTimer {
+				settleOnFake(t, fake, "the edit's settlement", due)
+			} else {
+				testwait.Returns(t, "the browser's reader to stop once it closed its socket", browser.Close)
+			}
+			// The write ended at the moment the fake stands at, the edit's settlement having
+			// started there, and arms the settlement it took over a settle delay on.
+			tookOver := fake.Now().Add(DefaultSettle)
+			fake.AwaitArmedAt(t, "the settlement the write took over, armed a settle delay on from the write's end,", tookOver)
+			settleOnFake(t, fake, "the settlement the write took over", tookOver)
 			waitFor(t, 10*time.Second, "the settlement the write took over to settle the document", func() bool {
 				owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 				return err == nil && !owed
@@ -1080,9 +1249,12 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 // which holds the other process's paragraph, at the head it records. Rendered from the room it
 // recorded text missing Bob's paragraph at a cursor saying it held it, so no later settlement saw
 // those words past that cursor (INFRA-218; corruption 1 of INFRA-66, on the version path).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
@@ -1106,9 +1278,12 @@ func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.
 // the gate admits from the room behind the head, records its author for the next version. Listed
 // from the room's in-flight credits, alice was listed on that version and again on the one holding
 // her stored edit.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and alice's on task A, cross the relay's sends (see the top of this file).
 func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
@@ -1147,9 +1322,12 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 // edit's append, admitted from the room behind the head, records its author for the next version.
 // Listed from the room's in-flight credits, alice was listed on the transaction's version and again
 // on the one holding her stored edit.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and alice's on task A, cross the relay's sends (see the top of this file).
 func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -1192,9 +1370,12 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 // reconciles on holds the block. Without the gate task A's stale tree holds no such block, and
 // reconcileAskBlocks retracts the ask and publishes its `ask.resolved` event, over a question
 // nobody answered (corruption 3 of the two-process audit).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAnOpenAskIsNotRetractedByASettlementFromARoomBehindTheHead(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -1236,9 +1417,12 @@ func askState(t *testing.T, database *store.Store, artifactID, blockID string) s
 // fork, which never held task B's paragraph: the replacement deletes what the fork held and the
 // paragraph survives the merge, so the stored document holds text the version does not
 // (corruption 6 of INFRA-66).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
@@ -1257,9 +1441,12 @@ func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 // cold path is what keeps the gate from answering 503 for a write this process can still make
 // correctly. The edit lands beside task B's paragraph, which the room it would otherwise have
 // forked never held (corruption 7 of INFRA-66: a write made over text its writer never saw).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
@@ -1279,9 +1466,13 @@ func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 // The load is where a room's cursor starts: the head its load read (keepInstance), including the
 // update the other process appended before it. A load that recorded anything else would leave
 // this room behind, refusing its derived writes until a catch-up.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and the one that shows task A's room still writes (requireRoomStillWrites),
+// cross the relay's sends (see the top of this file).
 func TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	// The room the seed left on task A would be the one behind the head; this test is about the
 	// load that replaces it.
@@ -1305,7 +1496,7 @@ func TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead(t *testing.T) {
 func TestARoomWritesAgainAfterItsOwnBrowserAppend(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -1318,7 +1509,7 @@ func TestARoomWritesAgainAfterItsOwnBrowserAppend(t *testing.T) {
 func TestARoomWritesAgainAfterACommittedWritePublishesIntoIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -1340,7 +1531,7 @@ func TestARoomWritesAgainAfterACommittedWritePublishesIntoIt(t *testing.T) {
 func TestARoomWritesAgainAfterItsSettlementAppendsARepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "A paragraph with no block id."))
@@ -1360,7 +1551,7 @@ func TestARoomWritesAgainAfterItsSettlementAppendsARepair(t *testing.T) {
 func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "A paragraph with no block id."))
@@ -1406,7 +1597,7 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	closeDocumentRoom(t, service, artifactID)
 	read := storedHead(t, service.store, artifactID)
@@ -1451,7 +1642,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -1498,7 +1689,7 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -1531,11 +1722,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	select {
-	case <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's append never committed, so no window opened")
-	}
+	testwait.Receive(t, "the browser's append to commit and hold the window open", committed)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
@@ -1564,7 +1751,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	// the confirmation that decision needs, or, having taken it without one, for its own append.
 	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", written)
 	releaseWindow()
-	if err := <-written; err != nil {
+	if err := testwait.Receive(t, "the write to return once the window was released", written); err != nil {
 		t.Fatalf("a mark projection made inside the window: %v", err)
 	}
 	if cold {
@@ -1591,7 +1778,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -1624,11 +1811,7 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Alpha paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's first edit: %v", err)
 	}
-	select {
-	case <-committed:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's append never committed, so no window opened")
-	}
+	testwait.Receive(t, "the browser's append to commit and hold the window open", committed)
 	if err := browserStyleWrite(service, artifactID, appendBlocks(t, "Bravo paragraph.\n"), make(chan struct{})); err != nil {
 		t.Fatalf("the browser's second edit: %v", err)
 	}
@@ -1813,9 +1996,12 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // content change and then measure the next browser update against that rendering: a browser's
 // margin note alone would count as a content change, credited to that browser's person and settled
 // as their edit.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehindWith(t, 1, bob, withoutTopLevelBlock("Second."))
@@ -1956,7 +2142,7 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	closeDocumentRoom(t, service, artifactID)
 
@@ -1974,13 +2160,13 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 		}
 		return load(ctx, room, doc)
 	}
+	// The load waits on release until the test lets it go; a test that fails before then lets it go
+	// in its cleanup, which runs before the service's shutdown.
+	letLoadGo := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letLoadGo)
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never reached the window it is held in")
-	}
+	testwait.Receive(t, "the room's load to reach the window it is held in", entered)
 
 	read := storedHead(t, service.store, artifactID)
 	ctx := context.Background()
@@ -2009,8 +2195,8 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 		t.Fatalf("the document's head is %d after the write, want %d: the load read %d", head, read+1, read)
 	}
 
-	close(release)
-	if err := <-loaded; err != nil {
+	letLoadGo()
+	if err := testwait.Receive(t, "the room's load to finish once the test let it go", loaded); err != nil {
 		t.Fatalf("load the room while the write committed: %v", err)
 	}
 	if roomBehind(t, service, artifactID) {
@@ -2052,9 +2238,9 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	// failingBrowserAppendStore fails nothing here; it is the hook that runs just before the
 	// backfill's append, inside the transaction that holds the document's advisory lock.
 	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -2064,24 +2250,25 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	recovered := make(chan error, 1)
 	// The room the backfill stamped fails while the stamp's transaction holds the document's
 	// lock. Its eviction cannot finish there: the compaction it ends with queues on that lock.
+	// The hook runs on the test goroutine, inside the backfill's transaction. A read of the lock
+	// waits that fails, and an eviction that finished under the lock, are reported with t.Errorf
+	// and let the backfill go on; a wait for the eviction to queue that gives up ends the test
+	// there (testwait.Until fails it with t.Fatalf, which the test goroutine may call).
 	failUnderTheStamp := func() {
 		read = storedHead(t, service.store, artifactID)
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
-		queued := false
-		for deadline := time.Now().Add(roomWait(t)); !queued && time.Now().Before(deadline); {
+		var inspectErr error
+		testwait.Until(t, "the failed room's eviction to queue on the document's advisory lock", func() (int, bool) {
 			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_lock(hashtext%")
 			if err != nil {
-				t.Errorf("inspect the document's lock waits: %v", err)
-				return
+				inspectErr = err
+				return 0, true
 			}
-			queued = waits > 0
-			if !queued {
-				time.Sleep(2 * time.Millisecond)
-			}
-		}
-		if !queued {
-			t.Error("the failed room's eviction never queued on the document's advisory lock")
+			return waits, waits > 0
+		})
+		if inspectErr != nil {
+			t.Errorf("inspect the document's lock waits: %v", inspectErr)
 			return
 		}
 		select {
@@ -2100,13 +2287,8 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	}
 
 	// The commit drops the lock, and the eviction the stamp held up finishes.
-	select {
-	case err := <-recovered:
-		if err != nil {
-			t.Fatalf("evict the room the backfill stamped: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the failed room was never evicted once the stamp had committed")
+	if err := testwait.Receive(t, "the failed room's eviction to finish once the stamp had committed", recovered); err != nil {
+		t.Fatalf("evict the room the backfill stamped: %v", err)
 	}
 	head := storedHead(t, service.store, artifactID)
 	if head != read+1 {
@@ -2135,9 +2317,13 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 // failed or replaced, and once its catch-up takes the other process's row in it stands at the head
 // with both edits. Recovery from behind used to be a refusal, a failure and a reload, and a room
 // refused, failed, reloaded and refused again was the loop the two-process reproduction fell into.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B, alice's on task A and the one that shows task A's room still writes
+// (requireRoomStillWrites), cross the relay's sends (see the top of this file).
 func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob writes on the other process.\n")
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
 	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{Kind: "user", ID: "alice"},
@@ -2212,28 +2398,31 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the document's lock: %v", err)
 	}
-	waitFor(t, roomWait(t), "alice's first keystroke to be stored", func() bool {
-		return strings.Contains(storedMarkdown(t, database, artifactID), "first keystroke")
+	testwait.Until(t, "alice's first keystroke to be stored", func() (string, bool) {
+		stored := storedMarkdown(t, database, artifactID)
+		return stored, strings.Contains(stored, "first keystroke")
 	})
 	if got := held.Load(); got != 1 {
 		t.Fatalf("%d appends were admitted on the folded history, want alice's first keystroke's alone", got)
 	}
 
-	waitFor(t, roomWait(t), "the room whose history was folded under it to be closed", func() bool {
-		return service.srv.GetDoc(artifactID) != room
+	testwait.Until(t, "the room whose history was folded under it to be closed", func() (string, bool) {
+		return "the room on the folded history still resident", service.srv.GetDoc(artifactID) != room
 	})
-	requireEnds(t, alice, "the room whose history was folded under it left alice's browser connected")
+	testwait.Receive(t, "the room whose history was folded under it to end alice's browser's socket", alice.Ended)
 	alice = connectWithScope(t, server.URL, artifactID, "alice", "read-write", "first keystroke\n")
 	// The reload reads the folded history whole, so the room stands at the head it loaded, and
 	// this browser's connect stores nothing to move that head on: the two meet. A room left on
 	// the folded history would never meet the head: no stored row at or below its cursor
 	// remains for a catch-up to read.
-	waitFor(t, roomWait(t), "the reloaded room to stand at the document's stored head", func() bool {
-		return !roomBehind(t, service, artifactID)
+	testwait.Until(t, "the reloaded room to stand at the document's stored head", func() (string, bool) {
+		cursor, head := roomHeldThrough(t, service, artifactID), storedHead(t, database, artifactID)
+		return fmt.Sprintf("the room holds every update through %d, the stored head is %d", cursor, head), cursor == head
 	})
 	typeOver(t, alice, "first keystroke", "second keystroke")
-	waitFor(t, roomWait(t), "alice's second keystroke to be stored", func() bool {
-		return strings.Contains(storedMarkdown(t, database, artifactID), "second keystroke")
+	testwait.Until(t, "alice's second keystroke to be stored", func() (string, bool) {
+		stored := storedMarkdown(t, database, artifactID)
+		return stored, strings.Contains(stored, "second keystroke")
 	})
 	if got := held.Load(); got != 1 {
 		t.Fatalf("%d appends were admitted on the folded history, want alice's first keystroke's alone: the second went that way too", got)

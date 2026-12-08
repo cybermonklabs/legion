@@ -8,18 +8,22 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -152,7 +156,7 @@ func copiedSourceStates(t *testing.T, service *Service, original string, asks ma
 func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	asks := copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, copiedAsksDocument)
@@ -243,7 +247,7 @@ func openAskBlocksOn(t *testing.T, service *Service, document string) string {
 func TestABlockAskingTheSameQuestionWithOtherOptionsUnderTheSameIDOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, original, ":::ask{#decision urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n")
 	settleCurrentGeneration(t, service, original)
 	second := createIssueDocument(t, service.store, 1, "# Second")
@@ -266,7 +270,7 @@ func TestABlockAskingTheSameQuestionWithOtherOptionsUnderTheSameIDOpensItsOwnAsk
 func TestABlockMovedFromADocumentWhoseAskSettlementRetractedOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	moved := ":::ask{#moved urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	seedServiceText(t, service, original, "Context\n\n"+moved)
 	settleCurrentGeneration(t, service, original)
@@ -296,7 +300,7 @@ func TestABlockMovedFromADocumentWhoseAskSettlementRetractedOpensItsOwnAsk(t *te
 func TestACopiedAskBlockRewordedOnTheCopyOpensAnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, strings.Replace(copiedAsksDocument, "Which region?", "Which regions?", 1))
@@ -311,7 +315,7 @@ func TestACopiedAskBlockRewordedOnTheCopyOpensAnAsk(t *testing.T) {
 func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	original := createProjectDocument(t, service.store, "# Original")
 	asks := copiedAskSource(t, service, original)
 	copied := createProjectDocument(t, service.store, "# Copy")
@@ -387,19 +391,82 @@ func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 	return documents
 }
 
-// requireOneOpenAskOn waits for the settlement a retraction arms on document: exactly one open ask
-// under blockID on the issue, on document. It waits as long as a room's own work may take
-// (roomWait), and fails naming the asks it read last.
+// newTestServiceOnFakeClock is newTestService on a fake clock (Deps.Clock) with production's
+// settle delay (DefaultSettle). The fake stands at the moment the service started until the test
+// moves it, so a settlement armed on the settle timer runs only once the test moves the fake a
+// settle delay past its arming, on the timer's goroutine, and the move returns once it has. The
+// service is shut down through the shared wait (docstest.Shutdown), since its drain budget runs on
+// the fake too.
+func newTestServiceOnFakeClock(t *testing.T) (*Service, *clocktest.Fake, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Now())
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Clock = DefaultSettle, fake
+	service := New(deps)
+	service.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	return service, fake, artifactID
+}
+
+// cutSourceArmingCopies cuts original down to its first keep blocks and settles it: that
+// settlement retracts the ask of each open block the cut took out and, once it commits, arms the
+// settlement of every copy it marked owed, a settle delay on. It requires the settlement of each
+// of copies armed, and answers the moment they are due. Before the cut it moves fake a settle
+// delay on from the moment it has stood at since newTestServiceOnFakeClock started the service,
+// which runs every settlement the test's writes have armed so far: each document's, which
+// settleCurrentGeneration has settled already. So a copy's settlement is armed for the moment it
+// answers only by the arming the retraction made, not by the one its own seed made, which that
+// move has run. The cut, a browser's edit (editLiveTree), arms original's own settlement for the
+// moment the copies' are due, as nothing moves fake between the cut and the retraction's commit,
+// so the wait counts that timer beside the copies'. That settlement finds nothing owed when it
+// runs: settleCurrentGeneration has settled the cut already, and that is the settlement whose
+// retraction armed the copies.
+func cutSourceArmingCopies(t *testing.T, service *Service, fake *clocktest.Fake, original string, keep int, copies ...string) time.Time {
+	t.Helper()
+	fake.Advance(DefaultSettle)
+	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:keep]
+		return tree
+	})
+	settleCurrentGeneration(t, service, original)
+	due := fake.Now().Add(DefaultSettle)
+	for _, copy := range copies {
+		state := service.room(copy)
+		state.mu.Lock()
+		armed := service.isSettleTimerArmed(state.settle)
+		state.mu.Unlock()
+		if !armed {
+			t.Fatalf("the retraction armed no settlement of the copy %s", copy)
+		}
+	}
+	fake.AwaitArmedCountAt(t, "the copies' settlements, which the retraction arms a settle delay on, and the source edit's own,", due, len(copies)+1)
+	return due
+}
+
+// cutSourceAndSettleCopies cuts original down to its first keep blocks, which arms the settlement
+// of each of copies (cutSourceArmingCopies), and moves fake to the moment they are due. That move
+// runs every settlement armed for that moment, each on its timer's goroutine, one after another in
+// the order they were armed, and returns once the last has.
+func cutSourceAndSettleCopies(t *testing.T, service *Service, fake *clocktest.Fake, original string, keep int, copies ...string) {
+	t.Helper()
+	fake.Set(cutSourceArmingCopies(t, service, fake, original, keep, copies...))
+}
+
+// requireOneOpenAskOn waits for what the settlement a retraction armed on document leaves once that
+// settlement has run (on a fake clock the test runs it with cutSourceAndSettleCopies): exactly
+// one open ask under blockID on the issue, on document. It fails naming the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
-	var open []string
-	if testwait.Holds(roomWait(t), 20*time.Millisecond, func() bool {
-		open = openAsksUnder(t, service, blockID)
-		return len(open) == 1 && open[0] == document
-	}) {
-		return
-	}
-	t.Fatalf("open asks under %s = %v, want one, on the copy %s", blockID, open, document)
+	testwait.Until(t, fmt.Sprintf("one open ask under %s, on the copy %s", blockID, document), func() ([]string, bool) {
+		open := openAsksUnder(t, service, blockID)
+		return open, len(open) == 1 && open[0] == document
+	})
 }
 
 // A block pasted into a second document and then cut from its first, the destination settling
@@ -407,7 +474,7 @@ func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document strin
 // which opens the block's own ask. The question is open in exactly one place throughout.
 func TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto(t *testing.T) {
 	t.Parallel()
-	service, original := newTestService(t)
+	service, fake, original := newTestServiceOnFakeClock(t)
 	moved := ":::ask{#moved urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	seedServiceText(t, service, original, "Context\n\n"+moved)
 	settleCurrentGeneration(t, service, original)
@@ -417,11 +484,7 @@ func TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto(t *testing.T
 	if count := asksOn(t, service, pasted); count != 0 {
 		t.Fatalf("the pasted block opened %d asks while its first document held it, want none", count)
 	}
-	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = tree.Children[:1]
-		return tree
-	})
-	settleCurrentGeneration(t, service, original)
+	cutSourceAndSettleCopies(t, service, fake, original, 1, pasted)
 	requireOneOpenAskOn(t, service, "moved", pasted)
 }
 
@@ -430,17 +493,13 @@ func TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto(t *testing.T
 // closed and not retracted, go on showing them and open none.
 func TestACopyOpensItsOwnAskWhenItsOpenSourceLeavesItsDocument(t *testing.T) {
 	t.Parallel()
-	service, original := newTestService(t)
+	service, fake, original := newTestServiceOnFakeClock(t)
 	asks := copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, copiedAsksDocument)
 	settleCurrentGeneration(t, service, copied)
 	requireCopiedStates(t, service, copied, copiedSourceStates(t, service, original, asks)...)
-	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = tree.Children[:3]
-		return tree
-	})
-	settleCurrentGeneration(t, service, original)
+	cutSourceAndSettleCopies(t, service, fake, original, 3, copied)
 	requireOneOpenAskOn(t, service, "copy-open", copied)
 	if count := asksOn(t, service, copied); count != 1 {
 		t.Fatalf("the copy holds %d asks, want only the open block's own", count)
@@ -454,7 +513,7 @@ func TestACopyOpensItsOwnAskWhenItsOpenSourceLeavesItsDocument(t *testing.T) {
 func TestACopyOfTwoMatchingAsksShowsTheEarlierAsked(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	block := func(question string) string {
 		return ":::ask{#tie urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 	}
@@ -488,7 +547,7 @@ func TestACopyOfTwoMatchingAsksShowsTheEarlierAsked(t *testing.T) {
 func TestACopyOfASourcesEarlierWordingShowsItsStateAndOpensNoAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	asks := copiedAskSource(t, service, original)
 	editLiveTree(t, service, original, replaceRun("Which region?", "Which regions?"))
 	settleCurrentGeneration(t, service, original)
@@ -543,8 +602,9 @@ func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t 
 	t.Parallel()
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
+			t.Parallel()
 			service, original := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, original)
 			source := blockAskOn(t, service, original, "ship")
@@ -635,8 +695,9 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 	for _, closing := range []string{"answered", "resolved"} {
 		for name, write := range writes {
 			t.Run(closing+"/"+name, func(t *testing.T) {
+				t.Parallel()
 				service, original := newTestServiceTo(t, logger)
-				service.settle = time.Hour
+				service.settle = stagedAhead
 				seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 				settleCurrentGeneration(t, service, original)
 				source := blockAskOn(t, service, original, "ship")
@@ -717,8 +778,9 @@ func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
+			t.Parallel()
 			service, original := newTestServiceTo(t, logger)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, original)
 			answer, opener := decidedShip(closing)
@@ -763,8 +825,9 @@ func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 	for _, closing := range []string{"answered", "resolved"} {
 		for _, restoration := range []string{"settlement", "boot"} {
 			t.Run(closing+"/"+restoration, func(t *testing.T) {
+				t.Parallel()
 				service, original := newTestService(t)
-				service.settle = time.Hour
+				service.settle = stagedAhead
 				seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 				settleCurrentGeneration(t, service, original)
 				answer, _ := decidedShip(closing)
@@ -830,8 +893,9 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 	ctx := context.Background()
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
+			t.Parallel()
 			service, original := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, original)
 			answer, opener := decidedShip(closing)
@@ -891,7 +955,7 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	service, original := newTestServiceTo(t, logger)
 	serveTwoBuilds(t, service.store)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	asks := copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, copiedAsksDocument)
@@ -956,7 +1020,7 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingShowsTheDecision(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, original)
 	source := blockAskOn(t, service, original, "ship")
@@ -997,7 +1061,7 @@ func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingS
 func TestACopyOfARestoredSourceRewordedAndAnsweredOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, original)
 	source := blockAskOn(t, service, original, "ship")
@@ -1208,10 +1272,19 @@ func pendingSettlements(t *testing.T, service *Service) int {
 // Three copies of one open ask whose block then leaves its document share one ask: retracting the
 // source settles every copy, the first to settle opens the block's own ask, and the other two are
 // copies of that ask and name it, never the retracted source, so the question waits in one place in
-// one person's Inbox. Which copy settles first is not fixed, so the test names none.
+// one person's Inbox. The copies are an issue's documents, so what orders their settlements is the
+// issue's owner lock, which each takes first (lockArtifactOwner); no copy lock does
+// (lockProjectCopies). The retraction arms the three copies' settlements (cutSourceArmingCopies),
+// and the test runs them itself, each on a goroutine of its own at the generation that arming left
+// (settleRoom), all three at once. Each is held past its reconciliation until the others have
+// reconciled too or wait on the owner lock: without the lock all three would read their copy
+// sources before any committed, and each would open an ask. The fake stays short of the moment the
+// armed timers are due, so none of them settles a copy again, and the source edit's own settlement,
+// armed for that moment too, never runs, which changes nothing: it would find nothing owed. Which
+// copy settles first is not fixed, so the test names none.
 func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	t.Parallel()
-	service, original := newTestService(t)
+	service, fake, original := newTestServiceOnFakeClock(t)
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	seedServiceText(t, service, original, "Context\n\n"+shared)
 	settleCurrentGeneration(t, service, original)
@@ -1226,29 +1299,31 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 		settleCurrentGeneration(t, service, copies[index])
 		requireCopiedStates(t, service, copies[index], `copied_from="`+source+`"`)
 	}
-	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = tree.Children[:1]
-		return tree
-	})
-	settleCurrentGeneration(t, service, original)
+	cutSourceArmingCopies(t, service, fake, original, 1, copies...)
 
-	var open []string
-	var shown map[string]string
-	pending := -1
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		open = openAsksUnder(t, service, "shared")
-		shown = map[string]string{}
-		for _, copy := range copies {
-			shown[copy] = asAgentReadsIt(t, service, copy)
-		}
-		pending = pendingSettlements(t, service)
-		if len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	reconciled := newSettlementBarrier(t, service, len(copies), ownerLockOrder)
+	service.afterSettleReconcile = reconciled.hook
+	settling := settleRoomsAtOnce(t, service, copies)
+	reconciled.open(t)
+	testwait.Returns(t, "the three copies' settlements to return once the barrier opened", settling.Wait)
+	service.afterSettleReconcile = nil
+	requireCopiesShareOneAsk(t, service, copies)
+}
+
+// requireCopiesShareOneAsk requires what the settlements of copies leave once each has returned:
+// one open ask under shared, on a copy that the other copies name (sharesOneAsk), and no
+// settlement pending. It fails naming what it read.
+func requireCopiesShareOneAsk(t *testing.T, service *Service, copies []string) {
+	t.Helper()
+	open := openAsksUnder(t, service, "shared")
+	shown := map[string]string{}
+	for _, copy := range copies {
+		shown[copy] = asAgentReadsIt(t, service, copy)
 	}
-	t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+	pending := pendingSettlements(t, service)
+	if len(open) != 1 || pending != 0 || !sharesOneAsk(t, service, copies, open[0], shown) {
+		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other copies name, none pending; copies:\n%v", open, pending, shown)
+	}
 }
 
 // sharesOneAsk reports whether opener, a copy holding the block's one open ask, is one of copies
@@ -1280,35 +1355,64 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 // copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
 const copyLockWait = "%" + projectCopiesLock + "%"
 
-// settlementBarrier is a settlement hook (afterSettleLock, afterSettleReconcile) that holds each
-// settlement calling it until all n have called it or wait on their project's copy lock
-// (lockProjectCopies). It runs on settlement's goroutine, so a failed read is reported with
-// t.Errorf and lets the settlement go on.
-func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
+// ownerLockWait is the LIKE pattern of a statement waiting on an owner lock: store.LockOwner's
+// statement names its result owner_lock.
+const ownerLockWait = "%as owner_lock%"
+
+// orderingLock is a lock that orders sibling settlements, so while a barrier holds the settlement
+// that took it the others wait on it: its name, for the barrier's reading, and the LIKE pattern of
+// the statement a settlement waiting on it runs (lockWaits).
+type orderingLock struct{ name, wait string }
+
+var (
+	// copyLockOrder orders the copy bookkeeping of a project's documents (lockProjectCopies).
+	copyLockOrder = orderingLock{name: "the project's copy lock", wait: copyLockWait}
+	// ownerLockOrder orders every settlement of an issue's documents, each of which takes it first
+	// (lockArtifactOwner).
+	ownerLockOrder = orderingLock{name: "the issue's owner lock", wait: ownerLockWait}
+)
+
+// settlementBarrier holds each settlement that calls its hook (afterSettleLock,
+// afterSettleReconcile) until the test opens it, which the test does once all n have called it or
+// wait on the lock that orders them (lock). The hook runs on settlement's goroutine, where no wait
+// may fail the test, so it holds the settlement and does nothing else: the wait for the n is the
+// test goroutine's (open), which fails naming what it read last. A settlement that calls the hook
+// once the barrier is open goes straight on. The hook also lets its settlement go once the shared
+// wait's context ends (testwait.Context), at the give-up or as the test ends, before the service's
+// shutdown, so a row that fails before it opens the barrier leaves no settlement held.
+type settlementBarrier struct {
+	service *Service
+	n       int
+	lock    orderingLock
+	arrived atomic.Int32
+	gate    chan struct{}
+	ended   <-chan struct{}
+}
+
+func newSettlementBarrier(t *testing.T, service *Service, n int, lock orderingLock) *settlementBarrier {
 	t.Helper()
-	var mu sync.Mutex
-	arrived := 0
-	return func(string) {
-		mu.Lock()
-		arrived++
-		mu.Unlock()
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
-			if err != nil {
-				t.Errorf("count the settlements waiting on the copy lock: %v", err)
-				return
-			}
-			mu.Lock()
-			reached := arrived
-			mu.Unlock()
-			if reached+waiting >= n {
-				return
-			}
-			time.Sleep(2 * time.Millisecond)
-		}
-		t.Errorf("settlements never all reached the barrier or the copy lock")
+	return &settlementBarrier{service: service, n: n, lock: lock, gate: make(chan struct{}), ended: testwait.Context(t).Done()}
+}
+
+// hook is the settlement hook: it counts the settlement in and holds it until the barrier opens.
+func (b *settlementBarrier) hook(string) {
+	b.arrived.Add(1)
+	select {
+	case <-b.gate:
+	case <-b.ended:
 	}
+}
+
+// open waits until each of the n settlements has called the hook or waits on the barrier's lock,
+// then lets every settlement it holds go on.
+func (b *settlementBarrier) open(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d settlements to reach the barrier or wait on %s", b.n, b.lock.name), func() (string, bool) {
+		waiting := lockWaits(t, context.Background(), b.service.store, b.lock.wait)
+		reached := int(b.arrived.Load())
+		return fmt.Sprintf("%d at the barrier, %d waiting on %s", reached, waiting, b.lock.name), reached+waiting >= b.n
+	})
+	close(b.gate)
 }
 
 // roomGeneration is document's room generation once its live updates are durable, the generation a
@@ -1337,6 +1441,22 @@ func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	return state.roomGeneration
 }
 
+// settleRoomsAtOnce starts a settlement of each of rooms on a goroutine of its own, at the
+// generation its live updates left (roomGeneration, read before any starts), and returns the group
+// the goroutines count in. The caller installs its settlement hooks first, which hold them.
+func settleRoomsAtOnce(t *testing.T, service *Service, rooms []string) *sync.WaitGroup {
+	t.Helper()
+	generations := make([]uint64, len(rooms))
+	for index, room := range rooms {
+		generations[index] = roomGeneration(t, service, room)
+	}
+	settling := new(sync.WaitGroup)
+	for index, room := range rooms {
+		settling.Go(func() { service.settleRoom(room, generations[index]) })
+	}
+	return settling
+}
+
 // Three copies of one open ask on a project's documents, settling at once after settlement retracts
 // the ask, open one ask between them. A project document's owner row is the document itself, so no
 // row orders its siblings' settlements; the project's copy lock does. Each settlement is held past
@@ -1346,7 +1466,7 @@ func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	original := createProjectDocument(t, service.store, "# Original")
 	seedServiceText(t, service, original, "Context\n\n"+shared)
@@ -1371,28 +1491,16 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 		t.Fatalf("pending settlements after the retraction = %d, want the three copies'", pending)
 	}
 
-	generations := make([]uint64, len(copies))
-	for index, copy := range copies {
-		generations[index] = roomGeneration(t, service, copy)
-	}
-	service.afterSettleLock = settlementBarrier(t, service, len(copies))
-	service.afterSettleReconcile = settlementBarrier(t, service, len(copies))
-	var settling sync.WaitGroup
-	for index, copy := range copies {
-		settling.Go(func() { service.settleRoom(copy, generations[index]) })
-	}
-	settling.Wait()
+	locked := newSettlementBarrier(t, service, len(copies), copyLockOrder)
+	reconciled := newSettlementBarrier(t, service, len(copies), copyLockOrder)
+	service.afterSettleLock = locked.hook
+	service.afterSettleReconcile = reconciled.hook
+	settling := settleRoomsAtOnce(t, service, copies)
+	locked.open(t)
+	reconciled.open(t)
+	testwait.Returns(t, "the three copies' settlements to return once the barriers opened (a deadlock on the project's copy lock never does)", settling.Wait)
 	service.afterSettleLock, service.afterSettleReconcile = nil, nil
-
-	open := openAsksUnder(t, service, "shared")
-	shown := map[string]string{}
-	for _, copy := range copies {
-		shown[copy] = asAgentReadsIt(t, service, copy)
-	}
-	pending := pendingSettlements(t, service)
-	if len(open) != 1 || pending != 0 || !sharesOneAsk(t, service, copies, open[0], shown) {
-		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
-	}
+	requireCopiesShareOneAsk(t, service, copies)
 }
 
 // A copy settling while its source is answered: the answer runs in the answer route's order (the
@@ -1407,9 +1515,8 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	service.settle = stagedAhead
+	ctx := testwait.Context(t)
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	original := createProjectDocument(t, service.store, "# Original")
 	seedServiceText(t, service, original, "Context\n\n"+shared)
@@ -1428,20 +1535,16 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	generation := roomGeneration(t, service, copied)
 
 	settled := make(chan error, 1)
-	if err := answerSource(ctx, service, original, source, func() {
+	if err := answerSource(ctx, service, original, source, func() error {
 		go func() {
 			service.settleRoom(copied, generation)
 			settled <- nil
 		}()
-		waitForLockWait(t, ctx, service.store, "%delete from doc_settlements_pending%", settled)
+		return queuedOnLock(service.store, "%delete from doc_settlements_pending%", settled)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-settled:
-	case <-ctx.Done():
-		t.Fatal("the copy's settlement never finished")
-	}
+	testwait.Receive(t, "the copy's settlement to finish", settled)
 	state := service.room(copied)
 	state.mu.Lock()
 	failures := state.settleFailures
@@ -1462,7 +1565,7 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 
 // answerSource answers source, the ask of the block shared on the project document original, as
 // closeSource does, with eu-west-1. between runs right after SettleCopiesOf.
-func answerSource(ctx context.Context, service *Service, original string, source model.Ask, between func()) error {
+func answerSource(ctx context.Context, service *Service, original string, source model.Ask, between func() error) error {
 	region := "eu-west-1"
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, Text: &region, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)}
 	return closeSource(ctx, service, original, "shared", source, &answer, between)
@@ -1481,16 +1584,29 @@ func answerSource(ctx context.Context, service *Service, original string, source
 // between, when set, runs while the write phase stands right after those rows, holding the copy
 // lock and the copies' pending rows: the batch waits there on a gate lock this helper holds
 // (closeSourceGate) until between has returned, so the statements after the rows run only then.
-// It returns its error rather than failing the test, so it can run off the test's goroutine.
-func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func()) error {
+// It returns its error rather than failing the test, so it can run off the test's goroutine. Once
+// the commit runs beside between, every path opens the gate and takes the commit's result before
+// this returns: between reports its failure as its error, which this returns, rather than ending
+// the test, and the waits here return theirs at the shared wait's give-up (testwait.InHelper,
+// testwait.ReceiveInHelper). From then on the transaction is the committing goroutine's, which
+// ends it once the commit returns, so not even a return at the give-up, with the commit still
+// running, rolls it back under the commit.
+func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func() error) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin closing the source: %w", err)
 	}
-	defer tx.Rollback(context.Background())
 	closing, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
+	// The transaction and its ledger are this function's to end, by discarding the ledger and then
+	// rolling back, until it hands them to the goroutine that commits them beside between (handedOver).
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			ledger.Discard()
+			_ = tx.Rollback(context.Background())
+		}
+	}()
 	owner, _, err := lockArtifactOwner(ctx, tx, original)
 	if err != nil {
 		return fmt.Errorf("lock the source's owner: %w", err)
@@ -1568,39 +1684,52 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 		return nil
 	}
 	committed := make(chan error, 1)
-	go func() { committed <- ledger.Commit(ctx) }()
+	handedOver = true
+	go func() {
+		err := ledger.Commit(ctx)
+		ledger.Discard()
+		_ = tx.Rollback(context.Background())
+		committed <- err
+	}()
 	reached := func() error {
-		for {
-			waiting, err := storetest.CountLockWaits(ctx, service.store, "%close_source_gate%")
-			if err != nil {
-				return err
-			}
-			if waiting > 0 {
-				return nil
-			}
+		var failure error
+		if err := testwait.InHelper("closeSource", "the close's write phase to reach the gate", func() bool {
 			select {
 			case err := <-committed:
 				committed <- err
-				return fmt.Errorf("the close committed (%v) before its write phase reached the gate", err)
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(2 * time.Millisecond):
+				failure = fmt.Errorf("the close committed (%v) before its write phase reached the gate", err)
+				return true
+			default:
 			}
+			waiting, err := storetest.CountLockWaits(ctx, service.store, "%close_source_gate%")
+			if err != nil {
+				failure = err
+				return true
+			}
+			return waiting > 0
+		}); err != nil {
+			return err
 		}
+		return failure
 	}
-	// Whatever happens here, the gate opens and the commit returns before this does, so nothing
-	// rolls the transaction back under the commit.
+	// Whatever happens here, the gate opens before this returns, and the commit's result is taken
+	// before it too, except at the shared wait's give-up (testwait.ReceiveInHelper).
 	reachErr := reached()
+	var betweenErr error
 	if reachErr == nil {
-		between()
+		betweenErr = between()
 	}
 	openErr := openGate()
-	commitErr := <-committed
+	commitErr, receiveErr := testwait.ReceiveInHelper("closeSource", "the close's commit to return once its gate opened", committed)
 	switch {
 	case reachErr != nil:
 		return reachErr
+	case betweenErr != nil:
+		return betweenErr
 	case openErr != nil:
 		return fmt.Errorf("open the gate: %w", openErr)
+	case receiveErr != nil:
+		return receiveErr
 	case commitErr != nil:
 		return fmt.Errorf("commit closing the source: %w", commitErr)
 	}
@@ -1609,6 +1738,33 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 
 // closeSourceGate is the advisory lock closeSource's write phase waits on while between runs.
 const closeSourceGate int64 = 0x434C4F5345474154
+
+// queuedOnLock waits until a statement matching like waits on a lock, for closeSource's between,
+// which may not end the test: the close's commit is running beside it, and closeSource opens its
+// gate and takes the commit's result only once between has returned, so between hands its failure
+// back for closeSource to return then. The failure is the waiting operation's result, when
+// returned yields it before any such statement waits; a failed read of the lock waits; or the
+// shared wait's give-up (testwait.InHelper).
+func queuedOnLock(database *store.Store, like string, returned <-chan error) error {
+	var failure error
+	if err := testwait.InHelper("closeSource's between", "a statement matching "+like+" to wait on a lock", func() bool {
+		select {
+		case err := <-returned:
+			failure = fmt.Errorf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
+			return true
+		default:
+		}
+		waiting, err := storetest.CountLockWaits(context.Background(), database, like)
+		if err != nil {
+			failure = fmt.Errorf("count the statements waiting on a lock matching %s: %w", like, err)
+			return true
+		}
+		return waiting > 0
+	}); err != nil {
+		return err
+	}
+	return failure
+}
 
 // A copy settling while its source is answered, with the copy's block still in it, so both take the
 // project's copy lock (the copy's settlement to read its source, the answer to mark the copy owed),
@@ -1624,10 +1780,10 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	t.Parallel()
 	for _, order := range []string{"answer first", "settlement first"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
 			service, _ := newTestService(t)
-			service.settle = time.Hour
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+			service.settle = stagedAhead
+			ctx := testwait.Context(t)
 			shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 			original := createProjectDocument(t, service.store, "# Original")
 			seedServiceText(t, service, original, "Context\n\n"+shared)
@@ -1655,13 +1811,13 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			case "answer first":
 				// The answer holds the copy lock and the copy's pending row while the copy's settlement
 				// waits on the lock, then appends its event and commits.
-				if err := answerSource(ctx, service, original, source, func() {
+				if err := answerSource(ctx, service, original, source, func() error {
 					go settle()
-					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+					return queuedOnLock(service.store, copyLockWait, settled)
 				}); err != nil {
 					t.Fatal(err)
 				}
-				awaitDone(t, ctx, "the copy's settlement", settled)
+				awaitDone(t, "the copy's settlement", settled)
 				// The answer's commit armed the copy's settlement again (scheduleSettle), which moves
 				// the room's generation, so the settlement it held off, which read the source as the
 				// answer left it, stops at its supersession check or versions the copy first, and
@@ -1669,26 +1825,42 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				settleCurrentGeneration(t, service, copied)
 			case "settlement first":
 				// The copy's settlement holds the copy lock, reconciled, while the answer waits on it.
+				// The hook counts each settlement of the copy that reaches it and holds the first
+				// alone; a row that fails while it is held lets it go in its cleanup, which runs
+				// before the service's shutdown. Once the first has returned and the hook is taken
+				// out, the count must be one: a second settlement of the copy that reached the hook
+				// while it was installed fails the row.
 				reconciled, proceed := make(chan struct{}), make(chan struct{})
+				letSettlementGo := sync.OnceFunc(func() { close(proceed) })
+				testcleanup.Add(t, letSettlementGo)
+				var reconciles atomic.Int32
 				service.afterSettleReconcile = func(room string) {
-					if room == copied {
+					if room == copied && reconciles.Add(1) == 1 {
 						close(reconciled)
 						<-proceed
 					}
 				}
 				go settle()
-				select {
-				case <-reconciled:
-				case <-ctx.Done():
-					t.Fatal("the copy's settlement never reconciled")
-				}
+				testwait.Until(t, "the copy's settlement to reconcile", func() (bool, bool) {
+					select {
+					case <-reconciled:
+						return true, true
+					case <-settled:
+						t.Fatal("the copy's settlement returned without reconciling")
+					default:
+					}
+					return false, false
+				})
 				answered := make(chan error, 1)
 				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
 				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
-				close(proceed)
-				awaitDone(t, ctx, "the copy's settlement", settled)
+				letSettlementGo()
+				awaitDone(t, "the copy's settlement", settled)
 				service.afterSettleReconcile = nil
-				awaitDone(t, ctx, "the answer", answered)
+				if n := reconciles.Load(); n != 1 {
+					t.Fatalf("%d settlements of the copy reached the reconcile hook while it was installed, want the one it held", n)
+				}
+				awaitDone(t, "the answer", answered)
 				// The settlement read the source before the answer, and the copy owes the settlement
 				// the answer marked. The copy shows the answer to an agent at once, read from the
 				// source's node, before that settlement writes the kept state into the copy's bytes.
@@ -1722,17 +1894,11 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	}
 }
 
-// awaitDone waits for what, which sends its result on done, failing the test on an error or when
-// ctx ends first.
-func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error) {
+// awaitDone waits for what, which sends its result on done, failing the test on an error.
+func awaitDone(t *testing.T, what string, done <-chan error) {
 	t.Helper()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	case <-ctx.Done():
-		t.Fatalf("%s never finished", what)
+	if err := testwait.Receive(t, what+" to finish", done); err != nil {
+		t.Fatalf("%s: %v", what, err)
 	}
 }
 
@@ -1754,7 +1920,7 @@ func copyOwed(t *testing.T, service *Service, document string) int {
 func TestACopyNamesTheEarliestAskedMatchThoughALaterAskAsksItsWordingNow(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	block := func(question string) string {
 		return ":::ask{#tie urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 	}

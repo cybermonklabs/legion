@@ -73,13 +73,13 @@ func newProcessPairExpiringOnClock(t *testing.T, logger *slog.Logger, serviceClo
 	return pair
 }
 
-// roomQueryTestWait gives each process what is left of the shared wait at each query.
-// The room query takes a duration, not an absolute deadline. Production's roomQueryWait
-// is a latency budget: on a loaded machine an answer can take longer to cross Postgres twice.
-// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget itself. With -timeout 0,
-// use the largest duration the query's timer can take.
+// roomQueryTestWait is what is left of the shared wait, read at each ask (roomQueries.waitEach): a
+// query asked late in a test waits no longer than the test has left. Under -timeout 0 it is the
+// largest duration the query's timer can take. On a pair's fake clock the query's timer is armed
+// at the fake's now plus this duration, a cap that nothing moves the fake past (settleOnFake
+// moves it only while no other timer is due before its target): such a query ends with its
+// answers, or on its context at the shared give-up.
 func roomQueryTestWait(t *testing.T) time.Duration {
-	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return max(time.Until(end), time.Nanosecond)
 	}
@@ -87,7 +87,12 @@ func roomQueryTestWait(t *testing.T) time.Duration {
 }
 
 // newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
-// leaves task A holding no room of its own: where the room-query tests start.
+// leaves task A holding no room of its own: where the room-query tests start. Each process's
+// queries wait for the other's answers for what is left of the shared wait when each is asked
+// (roomQueryTestWait), not production's roomQueryWait: what the tests over the pair check is what
+// an answer holds and what a write does with it, and on a loaded machine an answer can take
+// longer than that latency budget to cross Postgres twice.
+// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
 	return newSeededProcessPairTo(t, markdown, nil)
