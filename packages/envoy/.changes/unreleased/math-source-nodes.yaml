@@ -5,7 +5,8 @@ body: |-
   Creation remains staged until schema 17; ordinary Markdown keeps the previous grammar and drawing.
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
-  A rebuild from a version stamped at or above renderer version 100, the fixed first version of a renderer that creates math, keeps its formulas, and a rebuild from any other version, a newer renderer's below 100 among them, reads its dollars as text.
+  Rebuilds keep formulas only in versions stamped at or above renderer version 100, the first math-creating renderer version.
+  Every other version reads its dollars as text, whether or not the reading build creates math.
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.
@@ -24,3 +25,4 @@ body: |-
   Line folding preserves closed verb content even when earlier unclosed verbs reserve every available delimiter.
   Both writers protect formula boundaries from later braces while preserving live typed source and following comment positions.
   The structural exchange (`dispatch-exchange-v1`) carries both math nodes: a display formula's source is its envelope's body byte for byte, and a header `math` key, written only where the document holds a formula, has every inline body written and read with math, so a formula reads back as one and a text dollar as text; a document holding no formula is exchanged in the same bytes, with no `math` key.
+  An exchange with no `math` key reads its inline dollars as text on every build, including a build that creates math.

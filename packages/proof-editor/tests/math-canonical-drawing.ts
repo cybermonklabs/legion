@@ -17,8 +17,10 @@ export function drawn(target: HTMLElement, source: string): string | null {
  *   KaTeX draws two spaces and the canonical form one;
  * - `commentControlWords`: a control word before a comment in a text group whose next line starts
  *   with whitespace, where KaTeX draws a space and the canonical form none;
- * - `verbDollars`: a dollar inside a verb gains a visible backslash, so Markdown can hold it;
- * - `splits`: a verb split into several adds only the wrappers of each more verb to the HTML.
+ * - `verbDollars`: a dollar inside a verb that no held `\text{` group of the written form holds
+ *   gains a visible backslash, so Markdown can hold it;
+ * - `splits`: a verb of the source split into several, whose parts hold its content in order,
+ *   adds only the wrappers of each more verb to the HTML.
  */
 export type DrawingException = "commentSpaces" | "commentControlWords" | "verbDollars" | "splits";
 
@@ -64,19 +66,39 @@ function katexTokens(source: string): KatexToken[] {
   return tokens;
 }
 
-// KaTeX's functions that read their argument in text mode (functions/text.ts, functions/hbox.ts).
-const textFunctions: Record<string, true> = {
-  "\\text": true,
-  "\\textrm": true,
-  "\\textsf": true,
-  "\\texttt": true,
-  "\\textnormal": true,
-  "\\textbf": true,
-  "\\textmd": true,
-  "\\textit": true,
-  "\\textup": true,
-  "\\emph": true,
-  "\\hbox": true,
+// The arguments KaTeX 0.16.47 reads in text mode, by position, of each function and macro that has
+// one: true where the argument opens a text group, false where it opens none (a colour, a size or
+// math). The functions are those whose argTypes entry is "text" or "hbox" (functions/text.ts,
+// hbox.ts, enclose.ts, raisebox.ts, genfrac.ts and environment.ts); the macros are those of
+// macros.ts that put an argument in a text function: \llap, \rlap and \clap wrap it in \textrm,
+// and \underbar in \text. \boxed is \fbox{$\displaystyle{#1}$}, so its argument is math inside
+// the box's text. \tag puts its argument in \text too, but draws only in display mode. Any other
+// function's brace group is read in the mode around it.
+const textArguments: Record<string, boolean[]> = {
+  "\\text": [true],
+  "\\textrm": [true],
+  "\\textsf": [true],
+  "\\texttt": [true],
+  "\\textnormal": [true],
+  "\\textbf": [true],
+  "\\textmd": [true],
+  "\\textit": [true],
+  "\\textup": [true],
+  "\\emph": [true],
+  "\\hbox": [true],
+  "\\fbox": [true],
+  "\\angl": [true],
+  "\\colorbox": [false, true],
+  "\\fcolorbox": [false, false, true],
+  "\\raisebox": [false, true],
+  "\\genfrac": [false, false, false, true, false, false],
+  "\\begin": [true],
+  "\\end": [true],
+  "\\llap": [true],
+  "\\rlap": [true],
+  "\\clap": [true],
+  "\\underbar": [true],
+  "\\boxed": [false],
 };
 
 /**
@@ -90,9 +112,14 @@ function withTexComments(
   tokens: KatexToken[],
   exceptions: Set<DrawingException>
 ): string {
-  // The open groups, innermost last: whether KaTeX reads each in text mode, and its closing token.
-  const groups = [{ text: false, close: "" }];
-  let opensText = false;
+  // The open groups, innermost last: whether KaTeX reads each in text mode, its closing token,
+  // and the arguments its function still reads once it closes.
+  const groups: { text: boolean; close: string; rest: boolean[] }[] = [
+    { text: false, close: "", rest: [] },
+  ];
+  // The arguments the function before still reads (textArguments), each of which may follow
+  // whitespace and comments.
+  let args: boolean[] = [];
   let before: KatexToken | undefined;
   let commented = false;
   let read = "";
@@ -119,50 +146,161 @@ function withTexComments(
     }
     commented = false;
     before = token;
-    if (token.kind === "symbol") {
-      if (token.text === group.close && groups.length > 1) groups.pop();
-      else if (token.text === "{") groups.push({ text: opensText || group.text, close: "}" });
-      else if (group.text && (token.text === "$" || token.text === "\\(")) {
-        groups.push({ text: false, close: token.text === "$" ? "$" : "\\)" });
-      }
-    }
-    // A text function's argument may follow whitespace and comments.
-    if (token.kind !== "space") {
-      opensText = token.kind === "controlWord" && textFunctions[token.text] === true;
+    if (token.kind === "space") continue;
+    const symbol = token.kind === "symbol" ? token.text : "";
+    if (symbol === group.close && groups.length > 1) {
+      groups.pop();
+      args = group.rest;
+    } else if (symbol === "{") {
+      groups.push({ text: args[0] ?? group.text, close: "}", rest: args.slice(1) });
+      args = [];
+    } else if (group.text && (symbol === "$" || symbol === "\\(")) {
+      groups.push({ text: false, close: symbol === "$" ? "$" : "\\)", rest: [] });
+      args = [];
+    } else if (token.kind === "controlWord" && textArguments[token.text] !== undefined) {
+      args = textArguments[token.text];
+    } else if (args.length > 0) {
+      // Any other token is a whole argument.
+      args = args.slice(1);
     }
   }
   return read + source.slice(written);
 }
 
-/** `canonical` with only the dollars that gained a backslash inside a verb taken back. */
+/**
+ * Where each held `\text{` group of `text` starts and ends, in UTF-16 units, as Pandoc 3.9 reads
+ * inline math (`mathInlineWith` and its `inBalancedBraces`, src/Text/Pandoc/Parsing/Math.hs of
+ * jgm/pandoc at tag 3.9). Outside a held group a backslash and the code point after it are read as
+ * one, so `\text{` opens a group only at a backslash that starts such a pair; the group is held
+ * where its braces balance, and is then read whole. Inside it the code point after a backslash
+ * counts no brace and, where it is a backslash, escapes the next one too, so a run of backslashes
+ * and the code point after it count none. Pandoc knows neither verbs nor comments, so neither hides
+ * a brace here. It shares nothing with the editor's own reading (src/math.ts), which it checks.
+ */
+function heldTextGroups(text: string): [number, number][] {
+  const groups: [number, number][] = [];
+  for (let at = 0; at < text.length; at++) {
+    if (text.charCodeAt(at) !== 92) continue;
+    let end = -1;
+    if (text.startsWith("text{", at + 1)) {
+      let depth = 0;
+      let escaped = false;
+      for (let unit = at + 5; unit < text.length && end < 0; unit++) {
+        const code = text.charCodeAt(unit);
+        if (code === 92) escaped = true;
+        else if (escaped) escaped = false;
+        else if (code === 123) depth++;
+        else if (code === 125 && --depth === 0) end = unit + 1;
+      }
+    }
+    if (end < 0) {
+      at++;
+    } else {
+      groups.push([at, end]);
+      at = end - 1;
+    }
+  }
+  return groups;
+}
+
+/** A verb of a canonical form: from its `\verb` to its closing delimiter, and its content. */
+interface CanonicalVerb {
+  start: number;
+  end: number;
+  content: string;
+}
+
+/**
+ * `canonical` with only the dollars that gained a backslash inside a verb taken back, and its
+ * verbs as they then stand: each dollar of a verb that the source leaves bare and that no held
+ * `\text{` group of the written form holds. That form's groups are read on it (heldTextGroups),
+ * since it is what is stored and read back: where a verb's new delimiter leaves a bare brace that
+ * closes a group the source held, the dollars after that brace stand outside it.
+ */
 function withBareVerbDollars(
   canonical: string,
   canonicalTokens: KatexToken[],
   sourceTokens: KatexToken[]
-): string {
-  const escaped: boolean[] = [];
+): { text: string; verbs: CanonicalVerb[] } {
+  // Whether each dollar of the source's verbs, in order, is bare there.
+  const bare: boolean[] = [];
   for (const verb of sourceTokens) {
     if (verb.kind !== "verb") continue;
-    for (const dollar of verb.text.matchAll(/(\\*)\$/g)) escaped.push(dollar[1].length % 2 === 1);
+    for (const dollar of verb.text.matchAll(/(\\*)\$/g)) bare.push(dollar[1].length % 2 === 0);
   }
+  const held = heldTextGroups(canonical);
+  let group = 0;
   let index = 0;
-  let bare = "";
+  let text = "";
   let written = 0;
+  const verbs: CanonicalVerb[] = [];
   for (const verb of canonicalTokens) {
     if (verb.kind !== "verb") continue;
     // A verb's closing delimiter is one unit, right after its content.
     const contentEnd = verb.end - 1;
-    bare += canonical.slice(written, contentEnd - verb.text.length);
-    bare += verb.text.replace(/(\\*)\$/g, (dollar, run: string) =>
-      escaped[index++] === false && run.length % 2 === 1 ? `${run.slice(1)}$` : dollar
-    );
+    const contentStart = contentEnd - verb.text.length;
+    const start = text.length + verb.start - written;
+    text += canonical.slice(written, contentStart);
+    const content = verb.text.replace(/(\\*)\$/g, (dollar, run: string, offset: number) => {
+      const at = contentStart + offset + run.length;
+      while (group < held.length && held[group][1] <= at) group++;
+      const inGroup = group < held.length && held[group][0] <= at;
+      const undone = bare[index++] === true && !inGroup && run.length % 2 === 1;
+      return undone ? `${run.slice(1)}$` : dollar;
+    });
+    text += content;
+    verbs.push({ start, end: text.length + 1, content });
     written = contentEnd;
   }
-  return index === escaped.length ? bare + canonical.slice(written) : canonical;
+  if (index === bare.length) return { text: text + canonical.slice(written), verbs };
+  return {
+    text: canonical,
+    verbs: canonicalTokens
+      .filter(({ kind }) => kind === "verb")
+      .map((verb) => ({ start: verb.start, end: verb.end, content: verb.text })),
+  };
+}
+
+/**
+ * `bare` with each run of its verbs that splits a verb of the source written as that verb again,
+ * or undefined where its verbs, in order, are not one run for each verb of the source: a run's
+ * parts stand next to each other, none of them is empty, and together they hold that verb's
+ * content.
+ */
+function withJoinedVerbs(
+  source: string,
+  sourceVerbs: KatexToken[],
+  bare: { text: string; verbs: CanonicalVerb[] }
+): string | undefined {
+  let joined = "";
+  let written = 0;
+  let next = 0;
+  for (const verb of sourceVerbs) {
+    const first = next;
+    let at = 0;
+    do {
+      const part = bare.verbs[next];
+      if (part === undefined || (next > first && part.start !== bare.verbs[next - 1].end)) {
+        return undefined;
+      }
+      if ((part.content === "" && verb.text !== "") || !verb.text.startsWith(part.content, at)) {
+        return undefined;
+      }
+      at += part.content.length;
+      next++;
+    } while (at < verb.text.length);
+    if (next - first > 1) {
+      joined += bare.text.slice(written, bare.verbs[first].start);
+      joined += source.slice(verb.start, verb.end);
+      written = bare.verbs[next - 1].end;
+    }
+  }
+  return next === bare.verbs.length ? joined + bare.text.slice(written) : undefined;
 }
 
 // Where one verb's HTML ends and the next one's begins: the `mord text` span of a verb closes
-// right after its last `texttt` span, and the next one opens before its first.
+// right after its last `texttt` span, and the next one opens before its first. `\texttt` draws the
+// same spans, so withJoinedVerbs first holds each split to a verb of the source.
 const verbSeam = /(?<=<\/span>)<\/span><span class="mord text">(?=<span class="mord texttt)/;
 
 /**
@@ -204,7 +342,9 @@ function splitsOnly(before: string, after: string, splits: number): boolean {
  * source's, `before`, or null where they do not. Each exception that applies is undone before the
  * drawings are compared, so a drawing that two exceptions explain together is accepted: the first
  * two in the source (withTexComments), the third in the canonical form (withBareVerbDollars), and
- * the fourth in the comparison (splitsOnly). Splits apply inside and outside a table cell.
+ * the fourth in the comparison, where the canonical form with each split joined again draws as
+ * the source (withJoinedVerbs) and the split drawing adds only verb seams (splitsOnly). Splits
+ * apply inside and outside a table cell.
  */
 export function drawingException(
   source: string,
@@ -215,18 +355,21 @@ export function drawingException(
 ): DrawingException[] | null {
   const exceptions = new Set<DrawingException>();
   const sourceTokens = katexTokens(source);
-  const canonicalTokens = katexTokens(canonical);
   const read = withTexComments(source, sourceTokens, exceptions);
-  const bare = withBareVerbDollars(canonical, canonicalTokens, sourceTokens);
-  if (bare !== canonical) exceptions.add("verbDollars");
-  const splits =
-    canonicalTokens.filter(({ kind }) => kind === "verb").length -
-    sourceTokens.filter(({ kind }) => kind === "verb").length;
+  const bare = withBareVerbDollars(canonical, katexTokens(canonical), sourceTokens);
+  if (bare.text !== canonical) exceptions.add("verbDollars");
+  const sourceVerbs = sourceTokens.filter(({ kind }) => kind === "verb");
+  const splits = bare.verbs.length - sourceVerbs.length;
   if (splits > 0) exceptions.add("splits");
   if (exceptions.size === 0) return null;
   const expected = read === source ? before : draw(read);
-  const drawing = bare === canonical ? after : draw(bare);
-  if (expected === null || drawing === null) return null;
+  if (expected === null) return null;
+  if (splits > 0) {
+    const joined = withJoinedVerbs(source, sourceVerbs, bare);
+    if (joined === undefined || (joined !== read && draw(joined) !== expected)) return null;
+  }
+  const drawing = bare.text === canonical ? after : draw(bare.text);
+  if (drawing === null) return null;
   const same = splits > 0 ? splitsOnly(expected, drawing, splits) : drawing === expected;
   return same ? [...exceptions] : null;
 }

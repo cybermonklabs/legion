@@ -195,6 +195,14 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"\\text{%c\nx}", false, "\\text{x}"},
 		{"\\text{%\n}", false, "\\text{}"},
 		{"\\text{a %c\n b}", false, "\\text{a  b}"},
+		// The same comments in arguments KaTeX reads in text mode beside `\text`'s: `\fbox`'s,
+		// `\colorbox`'s second, `\fcolorbox`'s third, `\raisebox`'s second and `\underbar`'s.
+		{"\\fbox{a %c\n b}", false, "\\fbox{a  b}"},
+		{"\\colorbox{red}{a %c\n b}", false, "\\colorbox{red}{a  b}"},
+		{"\\fcolorbox{red}{blue}{a %c\n b}", false, "\\fcolorbox{red}{blue}{a  b}"},
+		{"\\raisebox{1pt}{a %c\n b}", false, "\\raisebox{1pt}{a  b}"},
+		{"\\underbar{a %c\n b}", false, "\\underbar{a  b}"},
+		{"\\fbox{\\LaTeX%c\n b}", false, "\\fbox{\\LaTeX b}"},
 		// The first and the third exception together: a comment's line ending in a text group
 		// with a line ending before the comment and a space after it, and a dollar in a verb.
 		{"%c\nb\\text{\\\\verb*\n%}\\/%\n \\verb{${\\\\}\\verb*\r:/\r\\verb b ", false, `b\text{\\verb* \verb|\$|\\}\verb*|:/|\verb|b|`},

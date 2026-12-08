@@ -321,6 +321,36 @@
       "canonical": "\\text{a  b}"
     },
     {
+      "source": "\\fbox{a %c\n b}",
+      "cell": false,
+      "canonical": "\\fbox{a  b}"
+    },
+    {
+      "source": "\\colorbox{red}{a %c\n b}",
+      "cell": false,
+      "canonical": "\\colorbox{red}{a  b}"
+    },
+    {
+      "source": "\\fcolorbox{red}{blue}{a %c\n b}",
+      "cell": false,
+      "canonical": "\\fcolorbox{red}{blue}{a  b}"
+    },
+    {
+      "source": "\\raisebox{1pt}{a %c\n b}",
+      "cell": false,
+      "canonical": "\\raisebox{1pt}{a  b}"
+    },
+    {
+      "source": "\\underbar{a %c\n b}",
+      "cell": false,
+      "canonical": "\\underbar{a  b}"
+    },
+    {
+      "source": "\\fbox{\\LaTeX%c\n b}",
+      "cell": false,
+      "canonical": "\\fbox{\\LaTeX b}"
+    },
+    {
       "source": "%c\nb\\text{\\\\verb*\n%}\\/%\n \\verb{${\\\\}\\verb*\r:/\r\\verb b ",
       "cell": false,
       "canonical": "b\\text{\\\\verb* \\verb|\\$|\\\\}\\verb*|:/|\\verb|b|"

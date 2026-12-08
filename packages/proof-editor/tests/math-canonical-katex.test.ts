@@ -5,12 +5,68 @@ import { withDomWindow } from "./dom-window";
 import { type DrawingException, drawingException, drawn } from "./math-canonical-drawing";
 import { mathCanonicalData, mathLargeCanonicalRows, mathPropertyRows } from "./math-testdata";
 
-// A shared row of each of the first three exceptions, which must still draw otherwise, in a cell
-// and out of one, and which its own rule alone explains.
-const namedExceptions: [string, DrawingException][] = [
-  ["\\text{a %c\n b}", "commentSpaces"],
-  ["\\text{\\LaTeX%c\n b}", "commentControlWords"],
-  ["\\verb|$|", "verbDollars"],
+// Shared rows that must still draw otherwise, in a cell and out of one, each with the exceptions
+// whose rules alone explain it: each of the first three, the first two in each argument KaTeX
+// reads in text mode beside `\text`'s, and the first and the third together.
+const namedExceptions: [string, DrawingException[]][] = [
+  ["\\text{a %c\n b}", ["commentSpaces"]],
+  ["\\text{\\LaTeX%c\n b}", ["commentControlWords"]],
+  ["\\verb|$|", ["verbDollars"]],
+  ["\\fbox{a %c\n b}", ["commentSpaces"]],
+  ["\\colorbox{red}{a %c\n b}", ["commentSpaces"]],
+  ["\\fcolorbox{red}{blue}{a %c\n b}", ["commentSpaces"]],
+  ["\\raisebox{1pt}{a %c\n b}", ["commentSpaces"]],
+  ["\\underbar{a %c\n b}", ["commentSpaces"]],
+  ["\\fbox{\\LaTeX%c\n b}", ["commentControlWords"]],
+  [
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: `\verb{${` is a verb whose delimiter is `{`, not a template.
+    "%c\nb\\text{\\\\verb*\n%}\\/%\n \\verb{${\\\\}\\verb*\r:/\r\\verb b ",
+    ["commentSpaces", "verbDollars"],
+  ],
+];
+
+// Wrong canonical forms the classifier must refuse, as (source, wrong canonical form, why it is
+// wrong), grouped by the exception that explains the source's right canonical form. Each wrong
+// form draws, and draws otherwise than its source beside a difference that exception explains, so
+// only the exception's rule refuses it.
+// biome-ignore format: each row stays on one line, so the table reads row by row.
+const wrongForms: [string, string, string][] = [
+  // `\text{a %c\n b}` is `\text{a  b}`: commentSpaces.
+  ["\\text{a %c\n b}", "\\text{a  c}", "a letter after the comment changed"],
+  ["\\text{a %c\n b}", "\\text{a  }", "the letter after the comment dropped"],
+  ["\\text{a %c\n b}", "\\text{ab}", "the space TeX draws dropped"],
+  ["\\fbox{a %c\n b}", "\\fbox{a  c}", "a letter after the comment changed in a box"],
+  ["\\colorbox{red}{a %c\n b}", "\\colorbox{blue}{a  b}", "the colour argument changed"],
+  ["\\fcolorbox{red}{blue}{a %c\n b}", "\\fcolorbox{red}{blue}{ab}", "the space TeX draws dropped"],
+  ["\\raisebox{1pt}{a %c\n b}", "\\raisebox{2pt}{a  b}", "the size argument changed"],
+  ["\\underbar{a %c\n b}", "\\underbar{a  }", "the letter after the comment dropped"],
+  ["\\text{a %c\n b\\verb|$|}", "\\text{a  b\\verb|\\$|}", "a backslash in a verb a held group holds"],
+  ["\\text{a %c\n b}\\texttt{ab}\\verb|cd|", "\\text{a  b}\\texttt{a}\\verb|b|\\verb|cd|", "a split outside a verb"],
+  // `\text{\LaTeX%c\n b}` is `\text{\LaTeX b}`: commentControlWords.
+  ["\\text{\\LaTeX%c\n b}", "\\text{\\LaTeX c}", "a letter after the comment changed"],
+  ["\\text{\\LaTeX%c\n b}", "\\text{\\LaTeX}", "the letter after the comment dropped"],
+  ["\\text{\\LaTeX%c\n b}", "\\text{\\TeX b}", "the control word before the comment changed"],
+  ["\\fbox{\\LaTeX%c\n b}", "\\fbox{\\LaTeX c}", "a letter after the comment changed in a box"],
+  ["\\text{\\LaTeX%c\n b\\verb|$|}", "\\text{\\LaTeX b\\verb|\\$|}", "a backslash in a verb a held group holds"],
+  ["\\text{\\LaTeX%c\n b}\\texttt{ab}\\verb|cd|", "\\text{\\LaTeX b}\\texttt{a}\\verb|b|\\verb|cd|", "a split outside a verb"],
+  // `\verb|$|` is `\verb|\$|`: verbDollars.
+  ["\\verb|$|a", "\\verb|\\$|b", "a letter after the verb changed"],
+  ["\\verb|a$|", "\\verb|\\$|", "the verb's letter dropped"],
+  ["\\verb|a$|", "\\verb|\\a\\$|", "a backslash before the verb's letter"],
+  ["\\text{if $x$}\\verb|$|", "\\text{if \\$x\\$}\\verb|\\$|", "dollars outside a verb in a held group escaped"],
+  ["\\text{\\verb|$|}\\verb|$|", "\\text{\\verb|\\$|}\\verb|\\$|", "a backslash in a verb a held group holds"],
+  ["\\texttt{ab}\\verb|$|", "\\texttt{a}\\verb|b|\\verb|\\$|", "a split outside a verb"],
+  // `\verb!a\|b!` is `\verb!a\!\verb!|b!` in a cell: splits.
+  ["\\verb!a\\|b!x", "\\verb!a\\!\\verb!|b!y", "a letter after the verb changed"],
+  ["x\\verb!a\\|b!", "\\verb!a\\!\\verb!|b!", "the letter before the verb dropped"],
+  ["\\verb!a\\|b!", "\\verb!\\a\\!\\verb!|b!", "a backslash before the verb's letter"],
+  ["\\verb!a\\|b!", "\\verb!a\\!\\verb!|!", "a split that loses the verb's last letter"],
+  ["\\verb!a\\|b!", "\\verb!|b!\\verb!a\\!", "a split that reorders the verb's parts"],
+  ["\\verb|ab|\\verb|cd|", "\\verb|a|\\verb|bc|\\verb|d|", "a split that merges two verbs"],
+  ["\\text{\\verb|$|}\\verb!a\\|b!", "\\text{\\verb|\\$|}\\verb!a\\!\\verb!|b!", "a backslash in a verb a held group holds"],
+  ["\\texttt{ab}\\verb|cd|", "\\texttt{a}\\verb|b|\\verb|cd|", "a split outside a verb"],
+  ["\\verb|ab|\\texttt{cd}", "\\verb|ab|\\verb|c|\\texttt{d}", "a split outside a verb"],
+  ["\\fbox{\\texttt{ab}\\verb|cd|}", "\\fbox{\\texttt{a}\\verb|b|\\verb|cd|}", "a split outside a verb in a box"],
 ];
 
 /** Whether `source` is one closed `\verb` whose content holds each code point once. */
@@ -103,12 +159,12 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       warn.mockRestore();
     }
     expect([...failures]).toEqual([]);
-    for (const [source, exception] of namedExceptions) {
+    for (const [source, exceptions] of namedExceptions) {
       for (const cell of [false, true]) {
         expect([source, cell, explained.get(JSON.stringify([source, cell]))]).toEqual([
           source,
           cell,
-          [exception],
+          exceptions,
         ]);
       }
     }
@@ -120,6 +176,43 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     console.info(
       `KaTeX canonical exceptions by rule: ${JSON.stringify(counts)}, of which large rows split out of a cell: ${outOfCellSplits}`
     );
+  });
+});
+
+test("the classifier refuses each wrong canonical form beside the difference an exception explains", async () => {
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (source: string) => drawn(target, source);
+    const failures: string[] = [];
+    for (const [source, wrong, why] of wrongForms) {
+      const name = `${JSON.stringify(source)} as ${JSON.stringify(wrong)} (${why})`;
+      const before = draw(source);
+      const after = draw(wrong);
+      if (before === null || after === null) failures.push(`${name}: a KaTeX error`);
+      else if (after === before) failures.push(`${name}: drawn as the source`);
+      else {
+        const exceptions = drawingException(source, wrong, before, after, draw);
+        if (exceptions !== null) failures.push(`${name}: accepted as ${exceptions.join(", ")}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+});
+
+// A new verb delimiter can expose a brace that closes the written form's held group before a
+// dollar. That dollar gains a backslash under the verb-dollar exception, unlike a dollar that
+// remains inside a held group.
+test("the classifier reads a source's held groups on it and a written form's on that form", async () => {
+  const source = "\\text{\\text{b}\\verb\\}$b;b+=\\b}";
+  const written = "\\text{\\text{b}\\verb|}\\$b;b+=|b}";
+  expect(canonicalInlineSource(source)).toBe(written);
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (text: string) => drawn(target, text);
+    const before = draw(source);
+    const after = draw(written);
+    expect([before === null, after === null, after === before]).toEqual([false, false, false]);
+    expect(drawingException(source, written, before ?? "", after, draw)).toEqual(["verbDollars"]);
   });
 });
 
