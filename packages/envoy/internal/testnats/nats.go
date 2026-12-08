@@ -306,23 +306,50 @@ func accountsConfig(n int) string {
 	return config.String()
 }
 
-// deleteStreams deletes every stream in the account uri names, as its test ends.
+// deleteStreams deletes every stream in the account uri names, as its test ends. The listing and
+// each delete are sent once, on one context whose deadline is the end of the test's waits on a
+// server's own fact (Context, testDeadline): nats.go gives a JetStream request whose context has no
+// deadline 5 s of its own (jetstream.go:461 and js.go:303 in v1.55.0), and at a load of 1,100 to
+// 1,460 on 288 CPUs the shared server answered cmd/listener's deletes of KV_envoy_sessions and
+// KV_envoy_interests later than that, so the cleanup failed two tests that had passed. The client
+// is a jetstream one, since its StreamNames reports a listing that failed (Err, jetstream.go:1127-1173
+// in v1.55.0), where the legacy context's gives only a channel and drops the lister's error
+// (jsm.go:1760-1785): a listing that fails fails the test, as a delete does, rather than leaving
+// every stream of the account in place with nothing said. A request the deadline cuts off fails the
+// test naming that end ("no answer by <end>, short of the test's deadline"), so the failure says
+// what the cleanup waited for and not only that a context ran out. The server answers a delete
+// before goroutines of its own remove the stream's files and, after the account's last stream, the
+// account's directories (filestore.go:12246 and stream.go:8927-8931 in nats-server v2.15.1); no
+// step here waits for them, since nothing creates a stream in that account again (URL).
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
 	conn := Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
+	js, err := jetstream.New(conn, RequestTimeout(t))
 	if err != nil {
 		t.Errorf("open JetStream to delete the test's streams: %v", err)
 		return
 	}
+	ctx := Context(t)
+	end, _ := ctx.Deadline()
+	unanswered := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("no answer by %s, short of the test's deadline: %w", end.Format(time.RFC3339Nano), err)
+		}
+		return err
+	}
+	names := js.StreamNames(ctx)
 	var streams []string
-	for name := range js.StreamNames() {
+	for name := range names.Name() {
 		streams = append(streams, name)
 	}
+	if err := names.Err(); err != nil {
+		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
+		return
+	}
 	for _, name := range streams {
-		if err := js.DeleteStream(name); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
-			t.Errorf("delete the test's stream %s: %v", name, err)
+		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
 		}
 	}
 }
