@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -110,22 +111,27 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
-	"check_results.check_results_check":                        testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_commit_sha_check":             testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
-	"check_results.check_results_excluded_check":               testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_failed_check":                 testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_skipped_check":                testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_verdict_check":                testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"comment_deliveries.comment_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
-	"comment_mentions.comment_mentions_delivery_check":         testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
-	"deploys.deploys_commit_sha_check":                         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
-	"deploys.deploys_program_check":                            testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
-	"deploys.deploys_config_fingerprint_check":                 testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
-	"deploys.deploys_generation_check":                         testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
-	"deploys.deploys_image_digest_check":                       testedIn("api.deployImageDigest", "api.TestTheCheckRowsAgreeWithDeployInput"),
-	"github_read_attempts.github_read_attempts_cause_fits":     testedBy("githubreads.Cause", causeLengthRows),
-	"handoffs.handoffs_phase_check":                            testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
-	"issues.issues_priority_check":                             testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
+	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
+	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
+	"deploys.deploys_commit_sha_check":                     testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"deploys.deploys_program_check":                        testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
+	"deploys.deploys_config_fingerprint_check":             testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
+	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
+	"deploys.deploys_image_digest_check":                   testedIn("api.deployImageDigest", "api.TestTheCheckRowsAgreeWithDeployInput"),
+	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
+	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
+	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
+	"message_deliveries.message_deliveries_command_outcome_check": {
+		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
+		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
+		clauseReason: "answerMessageDelivery allows an omitted outcome, checks acceptance inline, and writes command_outcome_at with now(); no Go predicate checks stored timestamp coherence",
+	},
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
@@ -385,6 +391,40 @@ func resultRoleRows() []storetest.CheckRow {
 	return append(issueRoleRows(), storetest.CheckRow{
 		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsRole(""), Clause: &accepted,
 	})
+}
+
+func commandOutcomeRows() []storetest.CheckRow {
+	outcomes := []model.SessionAnswerCommandOutcome{
+		model.SessionAnswerCommandRan, model.SessionAnswerCommandRefused, model.SessionAnswerCommandNotSent,
+		model.SessionAnswerCommandNotKnown, "", "unknown",
+		model.SessionAnswerCommandOutcome(strings.ToUpper(string(model.SessionAnswerCommandRan))),
+		model.SessionAnswerCommandOutcome(string(model.SessionAnswerCommandRan) + "\n"),
+	}
+	at := time.Unix(0, 0).UTC()
+	rows := make([]storetest.CheckRow, 0, 4*(len(outcomes)+1))
+	for _, outcomeAt := range []any{nil, at} {
+		for _, acceptedAt := range []any{nil, at} {
+			acceptsNull := outcomeAt == nil
+			rows = append(rows, storetest.CheckRow{
+				Name:   fmt.Sprintf("null outcome_at=%t accepted_at=%t", outcomeAt != nil, acceptedAt != nil),
+				Values: map[string]any{"command_outcome": nil, "command_outcome_at": outcomeAt, "accepted_at": acceptedAt},
+				Go:     true, Clause: &acceptsNull,
+			})
+			for _, outcome := range outcomes {
+				row := storetest.CheckRow{
+					Name:   fmt.Sprintf("%q outcome_at=%t accepted_at=%t", outcome, outcomeAt != nil, acceptedAt != nil),
+					Values: map[string]any{"command_outcome": string(outcome), "command_outcome_at": outcomeAt, "accepted_at": acceptedAt},
+					Go:     outcome.Terminal(),
+				}
+				if outcomeAt == nil || acceptedAt == nil {
+					refused := false
+					row.Clause = &refused
+				}
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
 }
 
 func groupNameRows() []storetest.CheckRow {
