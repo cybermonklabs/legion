@@ -248,12 +248,13 @@ runs:
             echo "::error::install-mise: $row: mise could not extract the archive it downloaded for $spec, in its words: $said; this step reads no copy" >&2
             exit 1
           fi
-          # A local filesystem error, in the words mise prints for it: `failed create_dir_all`
-          # (captured with a file where mise's download directory goes), and the system's own
-          # words for a full disk, a read-only file system and a denied permission. Another
-          # source cannot mend this runner's own filesystem, as ci_tools_fetch stops on curl's
-          # exit 23 for the same reason.
-          if said=$(grep -E 'failed create_dir_all|No space left on device|Read-only file system|Permission denied' "$words" | tail -n 1); then
+          # Directory creation names its operation: `failed create_dir_all`, captured with a
+          # file where the download directory goes. A partial-download write under a 256 KiB
+          # file-size limit instead reports the bare EFBIG error (mise 2026.12.4). Match that
+          # whole native install error for this spec, not generic remote or system words.
+          # These measured local failures stop here, as ci_tools_fetch stops on curl exit 23.
+          if said=$(grep -F 'failed create_dir_all' "$words" | tail -n 1) ||
+            said=$(grep -Fx -- "mise ERROR Failed to install $spec: File too large (os error 27)" "$words" | tail -n 1); then
             rm -f -- "$words"
             echo "::error::install-mise: $row: mise stopped on a local filesystem error while it installed $spec, in its words: $said; this step reads no copy" >&2
             exit 1

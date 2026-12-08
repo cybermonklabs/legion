@@ -4,6 +4,10 @@
 # Without that variable only the named before-merge registry case is skipped; a supplied
 # missing, empty or wrong binary fails. CI's test job supplies none and proves no registry run.
 # The roundtrip argument cases use a local copier stand-in, not a credentialed GHCR write.
+# The install-mise boundary cases require real mise on PATH and run its aqua backend against
+# loopback origins, with fresh data/cache/config directories. They execute the action's tool
+# step, not a copy of its classification. CI's existing tool preparation supplies mise.
+# CI_TOOLS_TEST_EVIDENCE_DIR retains their commands, output, request logs and fixture pins.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -831,4 +835,277 @@ run_seed neither
 check "exits 0" "$(is "$status" 0)"
 check "the seeded jj is executable under ~/.local/share/mise" "$(executable "$home/.local/share/mise/$seeded")"
 
-summary "ci-tools-proof.sh installation reports, seed-mise-jj, registry refusals and roundtrip arguments $registry_summary"
+# ---------------------------------------------------------------- native mise action boundary
+#
+# The fixture archive contains the host's native `true` executable under the tool's name, not
+# release bytes. A passing fixture proves this action's install/fallback boundary, not a release
+# installation, and writes no matrix record. Only curl's retry wait is shortened, by the same
+# delegating stand-in the fetch helper's harness uses; mise is never replaced.
+echo "case: the real mise aqua backend preserves the action's refusal and fallback boundary"
+status=0
+python3 - "$root" "$work/native-mise" <<'PY' || status=$?
+import base64
+import hashlib
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import random
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.parse
+
+import yaml
+
+root, fixtures = map(Path, sys.argv[1:])
+fixtures.mkdir()
+mise = shutil.which("mise")
+if not mise:
+    raise SystemExit("FAIL: real mise is required on PATH; CI prepares it through install-mise")
+version = subprocess.check_output([mise, "--version"], text=True).strip()
+print(f"native mise: {mise}: {version}", flush=True)
+action = yaml.safe_load((root / ".github/actions/install-mise/action.yml").read_text())
+step = next(step["run"] for step in action["runs"]["steps"]
+            if step.get("name") == "Install the tools beside mise")
+script = fixtures / "tools.sh"
+script.write_text(step)
+arm = os.uname().machine in ("aarch64", "arm64")
+row_name = "actionlint-aarch64" if arm else "actionlint"
+row = next(row for row in yaml.safe_load((root / ".github/ci-tools.yaml").read_text())["tools"]
+           if row["name"] == row_name).copy()
+spec = f'aqua:rhysd/actionlint@{row["version"]}'
+platform = "linux-arm64" if arm else "linux-x64"
+native = Path(shutil.which("true")).read_bytes()
+packed = io.BytesIO()
+with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+    member = tarfile.TarInfo("actionlint")
+    member.size, member.mode = len(native), 0o755
+    archive.addfile(member, io.BytesIO(native))
+good = packed.getvalue()
+packed = io.BytesIO()
+with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+    for filename, body, mode in (("actionlint", native, 0o755),
+                                 ("padding", random.Random(0).randbytes(1024 * 1024), 0o644)):
+        member = tarfile.TarInfo(filename)
+        member.size, member.mode = len(body), mode
+        archive.addfile(member, io.BytesIO(body))
+large = packed.getvalue()
+file_limit = 256 * 1024
+
+bin_dir = fixtures / "bin"
+bin_dir.mkdir()
+curl = bin_dir / "curl"
+curl.write_text("#!/bin/sh\nexec " + shlex.quote(shutil.which("curl")) +
+                ' "$@" --retry-max-time 1\n')
+curl.chmod(0o755)
+evidence = os.environ.get("CI_TOOLS_TEST_EVIDENCE_DIR")
+
+def credential_forms(credentials):
+    forms = set()
+    for credential in credentials:
+        raw = credential.encode()
+        forms.update((raw, base64.b64encode(raw), base64.urlsafe_b64encode(raw),
+                      base64.b64encode(raw).rstrip(b"="),
+                      base64.urlsafe_b64encode(raw).rstrip(b"="),
+                      urllib.parse.quote(credential, safe="").encode(),
+                      raw.hex().encode(), raw.hex().upper().encode()))
+    return forms
+
+def redact_fixture(data, credentials):
+    for value in sorted(credential_forms(credentials), key=len, reverse=True):
+        data = data.replace(value, b"<fixture-bearer>")
+    return data
+
+for name in ("healthy", "checksum", "archive", "local-write", "partial-write", "outage", "unknown"):
+    print(f"case: native mise action {name}", flush=True)
+    case = fixtures / name
+    case.mkdir()
+    payload = b"checksum-valid but not a gzip archive\n" if name == "archive" else good
+    if name == "partial-write":
+        payload = large
+    digest = hashlib.sha256(payload).hexdigest()
+    requests = []
+    credentials = set()
+    (case / "requests.json").write_text("[]\n")
+
+    class Origin(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            path = urllib.parse.urlsplit(self.path).path
+            code, body = 404, b"Permission denied by the remote origin\n"
+            if path.startswith("/github/") and name != "outage":
+                code, body = 200, payload if name != "checksum" else b"not the locked bytes\n"
+            elif path == "/ghcr/token":
+                code, body = 200, b'{"token":"fixture-anonymous-pull"}'
+            elif path == f"/ghcr/v2/example/fixture/ci/blobs/sha256:{digest}":
+                code, body = 200, payload
+            if path == "/ghcr/token" and code == 200:
+                credentials.add(json.loads(body)["token"])
+            request = dict(method="GET", path=path, status=code, bytes=len(body),
+                           user_agent=self.headers.get("User-Agent", ""),
+                           authorization_present=bool(self.headers.get("Authorization")),
+                           fixture_bearer_match=any(
+                               self.headers.get("Authorization") == "Bearer " + value
+                               for value in credentials))
+            requests.append(request)
+            (case / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                if name == "partial-write":
+                    # Hold the response open until mise has actually written a prefix. Its
+                    # next write then crosses the child's limit, without filling any disk.
+                    self.wfile.write(body[:file_limit])
+                    self.wfile.flush()
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        for path in (case / "cache").rglob("*"):
+                            if path.is_file() and path.stat().st_size == file_limit:
+                                if path.read_bytes() == body[:file_limit]:
+                                    request.update(partial_file=str(path), partial_bytes=file_limit)
+                                    break
+                        if "partial_bytes" in request:
+                            break
+                        time.sleep(0.01)
+                    (case / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")
+                    self.wfile.write(body[file_limit:])
+                else:
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    fixture_row = dict(row, digest=digest, max_time=2)
+    manifest = case / "ci-tools.yaml"
+    manifest.write_text(yaml.safe_dump(dict(registry="ghcr.io/example/fixture/ci",
+                                           tools=[fixture_row])))
+    # Baked Aqua metadata and locked URLs require no registry or release-list download.
+    # The unknown-failure control omits the URL and must keep the existing fallback.
+    (case / "mise.toml").write_text(
+        f'[tools]\n"aqua:rhysd/actionlint" = "{row["version"]}"\n'
+        '[settings]\nregistry_floating = false\n'
+        '[settings.aqua]\nbaked_registry = true\nregistries = []\n')
+    locked = (f'[[tools."aqua:rhysd/actionlint"]]\nversion = "{row["version"]}"\n'
+              'backend = "aqua:rhysd/actionlint"\n')
+    if name != "unknown":
+        locked += (f'[tools."aqua:rhysd/actionlint"."platforms.{platform}"]\n'
+                   f'checksum = "sha256:{digest}"\nurl = "{row["primary"]}"\n')
+    (case / "mise.lock").write_text(locked)
+    (case / "runner").mkdir()
+    (case / "home").mkdir()
+    if name == "local-write":
+        downloads = case / "data/downloads"
+        downloads.mkdir(parents=True)
+        (downloads / "aqua-rhysd-actionlint").write_text("a file blocks directory creation\n")
+    env = dict(PATH=f'{bin_dir}:{os.environ["PATH"]}', HOME=str(case / "home"), CI="true",
+               TMPDIR=str(case / "runner"), RUNNER_TEMP=str(case / "runner"),
+               GITHUB_ACTION_PATH=str(root / ".github/actions/install-mise"),
+               TOOLS="rows", TOOL_ROWS=row_name, CI_TOOLS_MANIFEST=str(manifest),
+               CI_TOOLS_GITHUB_BASE=base + "/github", CI_TOOLS_GHCR_BASE=base + "/ghcr",
+               MISE_DATA_DIR=str(case / "data"), MISE_CACHE_DIR=str(case / "cache"),
+               MISE_CONFIG_DIR=str(case / "config"), MISE_STATE_DIR=str(case / "state"),
+               MISE_TRUSTED_CONFIG_PATHS=str(case), MISE_YES="1", MISE_COLOR="0",
+               MISE_URL_REPLACEMENTS=json.dumps({
+                   r"regex:^https://github\.com/": base + "/github/",
+                   r"regex:^https://api\.github\.com/": "http://127.0.0.1:9/",
+                   r"regex:^https://mise-versions\.jdx\.dev/": base + "/versions/"}),
+               http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9",
+               HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
+               no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
+    lock_before = (case / "mise.lock").read_bytes()
+    (case / "mise.lock.before").write_bytes(lock_before)
+    try:
+        # The trace records the native install command and its pipeline status without a mise
+        # wrapper. This environment contains no real credential.
+        with (case / "trace.log").open("w") as trace:
+            env["BASH_XTRACEFD"] = str(trace.fileno())
+            command = ["bash", "-x", str(script)]
+            if name == "partial-write":
+                # Bash's file-size units are KiB; the observed prefix below holds this limit
+                # to its actual byte count. Ignoring XFSZ makes mise report the write's errno.
+                command = ["bash", "-c",
+                           'trap "" XFSZ && ulimit -f "$1" && shift && exec "$@"',
+                           "partial-write", str(file_limit // 1024), *command]
+            result = subprocess.run(command, cwd=case, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    pass_fds=(trace.fileno(),), timeout=45)
+        env.pop("BASH_XTRACEFD")
+        result.stdout = redact_fixture(result.stdout.encode(), credentials).decode()
+        (case / "output.log").write_text(result.stdout)
+        (case / "result.json").write_text(json.dumps(
+            dict(command=command, native_command=[mise, "install", "--locked", spec],
+                 mise_version=version, exit=result.returncode, sha256=digest,
+                 file_size_limit=file_limit if name == "partial-write" else None), indent=2) + "\n")
+        where = subprocess.run([mise, "where", spec], cwd=case, env=env, text=True,
+                               capture_output=True, timeout=10)
+        (case / "where.log").write_text(where.stdout + where.stderr)
+        assert (case / "mise.lock").read_bytes() == lock_before, "the action changed mise.lock"
+        copies = [request for request in requests if request["path"].startswith("/ghcr/")]
+        primary = [request for request in requests if request["path"].startswith("/github/")]
+        if name == "healthy":
+            assert len(primary) == 1, requests
+            native_agent = primary[0]["user_agent"]
+        refused = name in ("checksum", "archive", "local-write", "partial-write")
+        assert result.returncode == (1 if refused else 0), result.stdout
+        if refused:
+            assert where.returncode != 0, "refused bytes left an installed tool"
+            assert not copies, f"a refusal read the copy: {copies}"
+            if name == "local-write":
+                assert not requests, f"the local fault reached a source: {requests}"
+            else:
+                assert primary and all(r["user_agent"] == native_agent for r in primary), requests
+                if name in ("checksum", "archive"):
+                    assert len(primary) == 1, f"the action re-fetched refused bytes: {requests}"
+                if name == "partial-write":
+                    assert any(r.get("partial_bytes") == file_limit for r in primary), requests
+        else:
+            assert where.returncode == 0, where.stderr
+            installed = Path(where.stdout.strip()) / "actionlint"
+            assert installed.read_bytes() == native, "installed bytes differ from the fixture"
+            subprocess.run([str(installed)], check=True, timeout=5)
+            if name == "outage":
+                assert any(r["status"] == 404 and r["path"].startswith("/github/")
+                           for r in requests), requests
+                assert any("/blobs/" in r["path"] for r in copies), requests
+            else:
+                assert not copies, requests
+            if name == "unknown":
+                assert primary and all(r["user_agent"] != native_agent for r in primary), requests
+        (case / "installed.json").write_text(json.dumps(
+            dict(where_exit=where.returncode, path=where.stdout.strip(),
+                 sha256=hashlib.sha256(native).hexdigest() if where.returncode == 0 else None),
+            indent=2) + "\n")
+        print(f"  PASS: {name}: action exit={result.returncode}; copy read={bool(copies)}; "
+              f"installed={where.returncode == 0}", flush=True)
+        print("  source requests: " + json.dumps(requests, sort_keys=True), flush=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        if evidence:
+            target = Path(evidence) / "mise-action" / name
+            target.mkdir(parents=True)
+            for path in case.iterdir():
+                if path.is_file():
+                    (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
+            matched = any(value in path.read_bytes() for path in target.iterdir()
+                          for value in credential_forms(credentials))
+            (target / "credential-scan.json").write_text(
+                json.dumps(dict(credential_match=matched)) + "\n")
+            assert not matched, "a fixture credential reached retained evidence"
+PY
+check "the native aqua action refusal and fallback cases pass" "$(is "$status" 0)"
+
+summary "ci-tools-proof.sh installation reports, native mise action boundaries, seed-mise-jj, registry refusals and roundtrip arguments $registry_summary"

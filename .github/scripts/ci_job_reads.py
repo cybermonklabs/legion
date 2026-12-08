@@ -2951,7 +2951,7 @@ COPY_STEP = "Copy every image the package does not hold"
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 TOOL_ROUNDTRIP_STEP = "Prove an owned tool layer through the registry and both consumers"
-TEST_TOOLS_INSTALL_STEP = "Install ORAS, jv and Conftest for the tool copy filler's and the tool manifest check's harnesses"
+TEST_TOOLS_INSTALL_STEP = "Install mise and the tools for the tool harnesses"
 MODELS_BUILD = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.

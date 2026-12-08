@@ -246,14 +246,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools.test.sh .github/scripts/ci-tools.test.sh
 
-      # The filler's harness pushes with a real ORAS 1.4.0, and the manifest check's runs its gate's
-      # real jv and Conftest; each takes its tools from PATH and refuses to run without them.
-      # install-mise prepares the three as every other job prepares its tools, with mise.lock's
-      # checksums and the rows' copies behind them, and the step before each harness puts the
-      # directories mise installed them in on PATH for it. Each carries its harness's own gate, and
-      # the install the gates of both.
-      - name: Install ORAS, jv and Conftest for the tool copy filler's and the tool manifest check's harnesses
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"') || contains(inputs.matched-filters, '"check_ci_tools_test"')
+      # The filler's harness pushes with a real ORAS, the manifest check's runs real jv and
+      # Conftest, and the fallback rig's runs real mise; each refuses to run without its tools.
+      # install-mise prepares them as every other job prepares its tools, with mise.lock's
+      # checksums and the rows' copies behind them. The steps before the first two harnesses
+      # put their tools on PATH; install-mise already puts mise itself there.
+      - name: Install mise and the tools for the tool harnesses
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"') || contains(inputs.matched-filters, '"check_ci_tools_test"') || contains(inputs.matched-filters, '"ci_tools_proof_test"')
         uses: ./.github/actions/install-mise
         with:
           tools: rows
