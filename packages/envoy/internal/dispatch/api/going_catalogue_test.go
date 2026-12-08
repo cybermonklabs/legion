@@ -76,6 +76,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
@@ -87,6 +88,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/approve",
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/definitions",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,

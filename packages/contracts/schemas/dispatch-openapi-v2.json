@@ -5577,6 +5577,116 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/asks/{id}/rewrites": {
+      "post": {
+        "description": "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?} as every ask read carries it: rewriting while the rewrite runs. One rewrite of an ask runs at a time: a request while one runs starts none (started false) and gets that run's result. The rewrite reads Dispatch's record and, where the session that asked it is running or unresponsive and its host advertises btw, its answer to one side question Dispatch sends it as a message on its own conversation, waited for at most 60 s. A rewrite that changes an option's label, their number or order, the choice, a short first line, a `Ref: ` line, a picture line, a link or a decision block's option line is not applied, nor one written over a wording the asking agent changed meanwhile; the ask then stays as it was, and ask.rewrite_failed carries why. An applied rewrite keeps each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the agent's answer was read; ask.rewriting, ask.edited and ask.rewrite_failed reach no session as a card. Each request is recorded rewrite_requested. A question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, an id no ask has 404 NOT_FOUND; it needs the person scope, and with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
+        "operationId": "postApiV2AsksByIdRewrites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskRewriteAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "ASK_KIND_FIXED": 409,
+          "ASK_NOT_OPEN": 409,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "REWRITE_NO_MODEL": 503,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TEST_MODEL_REFUSED": 400,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/asks/{id}/state": {
       "put": {
         "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: a reference inside code names nobody, a named person is not told, and nothing the text names refuses the answer; an approve-only token's answer names nobody. state: resolved or retracted closes it without an answer, for any caller, a bearer naming its session in actor. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
@@ -8431,6 +8541,215 @@
           "INVALID_UTF8": 400,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/definitions": {
+      "post": {
+        "description": "Define words a person selected {ask_id?, document?, version?, words}: the words are in the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file or an image or an agent conversation's upload, words that name no words, a version outside 1 to 2147483647, or a version with an ask that is no decision block's; at most 20 selections of 500 characters each). version is the version of the document the page draws, a whole number from 1 to 2147483647 (the largest version number the store holds), set where it draws a past one; with a decision block's ask_id, the block's question and options are read at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. Answers 201 at once with the definition read from Dispatch's record, of every selection: {id, person, ask_id, artifact_id, version, words, inputs, definitions, failure?, agent, calls, created_at}, definitions each {words, meaning, links} and failure why the model gave none. The selections the ask's own text holds also send the session that asked it one side question, what it means by those words, when Envoy reads that session live and its host advertises btw. That text is the ask's question and options, and a rewrite's original question and options, each as stored and as shown, a dispatch:// reference also as the card draws it (an issue's as its key), each run of white space read as one space; a decision block's is the block's own question and options, never the rest of its document. A selection that text does not hold gets the record's definition alone, and a Define none of whose selections it holds sends no side question. The side question is a frame from Dispatch whose message id is the definition's id, with no message row and no event; its answer comes within 60 s to POST /api/v1/messages/{id}/reply and GET /definitions/{id} reads it in agent {state: none, waiting, answered or unanswered, session?, question?, answer?, answered_at?, until?}. The definition changes nothing in the record, appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET /words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
+        "operationId": "postApiV2Definitions",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefineInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Definition"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_NOT_FOUND": 404,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DEFINE_NO_MODEL": 503,
+          "DEFINITION_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TEST_MODEL_REFUSED": 400,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401,
+          "VERSION_NOT_FOUND": 404
+        },
+        "x-write-scope": "session"
+      }
+    },
+    "/api/v2/definitions/{id}": {
+      "get": {
+        "description": "One of the caller's own definitions (POST /definitions), the asking session's answer with it once it came. Another person's, or none, is 404 DEFINITION_NOT_FOUND. It needs the person scope.",
+        "operationId": "getApiV2DefinitionsById",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Definition"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DEFINITION_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "QUERY_KEY_UNKNOWN": 400,
@@ -16683,6 +17002,119 @@
         }
       }
     },
+    "/api/v2/me/definitions": {
+      "get": {
+        "description": "The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; no other person's. It needs the person scope.",
+        "operationId": "getApiV2MeDefinitions",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfDefinitionRead"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 50,
+          "max_limit": 200,
+          "min_limit": 1
+        },
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/me/marks": {
       "get": {
         "description": "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names none), by kind in that order and then by id. A mark is the caller's own state on one object, a field that is null left out: issue (id an issue key), pinned_items the markers of the issue's pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; document (id a document); thread (id an ask, or the root of a comment or an issue message thread), a row only for a thread the caller wrote in; message (id the root of a direct conversation); ask snoozed_until. An agent mark is listed for the sessions the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the caller wrote in; a mark of any other kind once the caller has written it. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
@@ -24108,6 +24540,122 @@
           "UNAUTHORIZED": 401
         }
       }
+    },
+    "/api/v2/words": {
+      "get": {
+        "description": "The words one person asked about, the person reader names by their login, one page of them: {items, total, limit, offset}, items limit words (1 to 200, default 50) from offset, the most recently asked first, and total how many words the person asked about. Each word is {word, times, last}, listed once as the person last wrote it, however its case differs, with how many of their records name it and when they last asked. A record is a Define use of theirs (POST /definitions). A query that names no reader is 400 INVALID_QUERY. Any agent's token reads any reader's words, and a person signed in at a browser their own: another person's are 403 READER_WORDS_FORBIDDEN.",
+        "operationId": "getApiV2Words",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "reader",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfReaderWord"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 50,
+          "max_limit": 200,
+          "min_limit": 1
+        },
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READER_WORDS_FORBIDDEN": 403,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
     }
   },
   "components": {
@@ -27427,6 +27975,26 @@
         ],
         "type": "object"
       },
+      "AskRewriteAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "rewrite": {
+            "$ref": "#/components/schemas/TextRewrite"
+          },
+          "started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ask_id",
+          "started",
+          "rewrite"
+        ],
+        "type": "object"
+      },
       "AskThread": {
         "additionalProperties": false,
         "properties": {
@@ -27693,6 +28261,9 @@
           "revision": {
             "type": "integer"
           },
+          "rewrite": {
+            "$ref": "#/components/schemas/TextRewrite"
+          },
           "scope_artifact_id": {
             "type": "string"
           },
@@ -27919,6 +28490,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "rewrite": {
+            "$ref": "#/components/schemas/TextRewrite"
           },
           "scope_artifact_id": {
             "type": "string"
@@ -28153,6 +28727,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "rewrite": {
+            "$ref": "#/components/schemas/TextRewrite"
           },
           "scope_artifact_id": {
             "type": "string"
@@ -31762,6 +32339,179 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "DefineInput": {
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "document": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "words"
+        ],
+        "type": "object"
+      },
+      "Definition": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/DefinitionAgent"
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ask_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewerCall"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/DefinitionMeaning"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "failure": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "person": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "person",
+          "ask_id",
+          "artifact_id",
+          "version",
+          "words",
+          "inputs",
+          "definitions",
+          "agent",
+          "calls",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "DefinitionAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "DefinitionMeaning": {
+        "additionalProperties": false,
+        "properties": {
+          "links": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "meaning": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "words",
+          "meaning",
+          "links"
+        ],
         "type": "object"
       },
       "DeliveryComponent": {
@@ -40429,6 +41179,36 @@
         ],
         "type": "object"
       },
+      "PageOfDefinitionRead": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Definition"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "PageOfDeploy": {
         "additionalProperties": false,
         "properties": {
@@ -40975,6 +41755,36 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/ProjectV2"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "PageOfReaderWord": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReaderWord"
             },
             "type": [
               "array",
@@ -42788,6 +43598,27 @@
         ],
         "type": "object"
       },
+      "ReaderWord": {
+        "additionalProperties": false,
+        "properties": {
+          "last": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "times": {
+            "type": "integer"
+          },
+          "word": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "times",
+          "last"
+        ],
+        "type": "object"
+      },
       "RebuildArtifactInput": {
         "properties": {
           "markdown": {
@@ -43699,6 +44530,48 @@
         },
         "required": [
           "reason"
+        ],
+        "type": "object"
+      },
+      "ReviewerCall": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "cache_read_tokens": {
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "type": "integer"
+          },
+          "deployment": {
+            "type": "string"
+          },
+          "fault": {
+            "type": "string"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "served": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "deployment",
+          "served",
+          "input_tokens",
+          "output_tokens",
+          "cache_write_tokens",
+          "cache_read_tokens"
         ],
         "type": "object"
       },
@@ -46143,6 +47016,58 @@
         ],
         "type": "object"
       },
+      "TextRewrite": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "original": {
+            "$ref": "#/components/schemas/TextWording"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "by",
+          "at",
+          "original"
+        ],
+        "type": "object"
+      },
+      "TextWording": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "multiple": {
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/AskOption"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
       "ThreadMarkV2Input": {
         "properties": {
           "dismissed": {
@@ -46650,6 +47575,10 @@
       "DECISIONS_ARE_NODES": 409,
       "DECISION_BLOCK_IN_BODY": 400,
       "DECISION_CHANGED": 409,
+      "DEFINE_NO_MODEL": 503,
+      "DEFINITION_ANSWER_LATE": 409,
+      "DEFINITION_INPUT": 400,
+      "DEFINITION_NOT_FOUND": 404,
       "DELETE_CONTENDED": 409,
       "DELIVERY_NOT_CONFIGURED": 404,
       "DELIVERY_NOT_FOUND": 404,
@@ -46837,6 +47766,7 @@
       "QUEUED_ON_BUS": 404,
       "RANK_INPUT": 400,
       "RATE_LIMITED": 503,
+      "READER_WORDS_FORBIDDEN": 403,
       "READ_ONLY_TOKEN": 403,
       "REASON_REQUIRED": 400,
       "RECORD_ID_INPUT": 400,
@@ -46858,6 +47788,7 @@
       "RETRACTION_FORBIDDEN": 403,
       "RETRACTION_INPUT": 400,
       "REVIEW_VERSION_MOVED": 409,
+      "REWRITE_NO_MODEL": 503,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "ROLE_HOLDER_NOT_PROVEN": 403,
       "ROUTE_CHANGED": 409,
@@ -46917,6 +47848,7 @@
       "TARGET_SPANS_BLOCKS": 400,
       "TEST_HOOKS_OFF": 404,
       "TEST_HOOK_FAILED": 500,
+      "TEST_MODEL_REFUSED": 400,
       "THREAD_FORBIDDEN": 403,
       "THREAD_ID_INPUT": 400,
       "THREAD_NOT_FOUND": 404,
