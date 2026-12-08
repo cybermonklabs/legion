@@ -208,7 +208,7 @@ const countedIssueStatements = [
   `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
     values ('${countedIssue}', 'RCNT', 1, 'The count a reset leaves to the worker', 'todo', 1,
             '{"kind":"system","id":"e2e-seed"}', 'U')`,
-  "delete from backlink_mark_takes",
+  "delete from backlink_mark_queue",
   "delete from backlink_issue_marks",
   "delete from backlink_count_claims",
   "delete from issue_backlink_counts",

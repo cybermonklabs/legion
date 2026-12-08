@@ -21,14 +21,22 @@ import (
 // reads leaves a raw mark in its own transaction (backlink_marks.go); a worker in each process
 // turns the marks into debts of its own definition, counts each issue it owes again with the
 // statement the issue read counts with (backlinkCountSQL), and stores the counts, so a read can
-// answer a stored count where it would otherwise count. It works in two passes, each its own
+// answer a stored count where it would otherwise count. It works in three passes, each its own
 // transaction:
 //
-//   - the take pass reads raw marks this definition has not taken, turns each into issue marks
-//     of the definition - a node a mark names into a mark of each issue the node's links reach,
-//     read in the take's own snapshot, which holds the mark's write - and records the raw marks
-//     taken by the definition, all at one commit, so a worker that stops before it leaves every
-//     raw mark to the next one, and one that stops after it leaves each debt as an issue mark;
+//   - the distribution moves the committed raw marks out of the inbox, backlink_marks, into the
+//     queue of every registered definition, backlink_mark_queue, in one statement under the lock
+//     registration takes (backlinkDefinitionsLock), so a definition registered later needs none
+//     of them: its fill counts after them. A mark is pending while its row is there, and no id
+//     is compared with another, so a write whose mark has a lower id and commits later stays in
+//     the inbox until the next distribution moves it;
+//   - the take pass reads the definition's own pending rows of the queue, turns each into issue
+//     marks of the definition - a node a mark names into a mark of each issue the node's links
+//     reach, read in the take's own snapshot, which holds the mark's write - and deletes those
+//     rows, all at one commit, so a worker that stops before it leaves every row to the next one,
+//     and one that stops after it leaves each debt as an issue mark. It reads no other
+//     definition's rows, so a definition retained with no worker (backlinkRetireAfter) costs a
+//     live definition's take nothing;
 //   - the count pass, for one issue, claims the issue's row of backlink_count_claims, which every
 //     definition shares, so no two workers count one issue at once; checks the catalog still
 //     reads as the definition was registered over; reads the definition's issue marks of the
@@ -61,22 +69,26 @@ const (
 // no signal (a count in another process that found its part set stored, or the sweep's compare).
 const BacklinkFallbackTick = 5 * time.Second
 
-// backlinkTakeBatch is how many raw marks one take pass takes at most, and backlinkCountBatch how
-// many owed issues one pass lists to count, the oldest debts first.
+// backlinkTakeBatch is how many raw marks one distribution moves and one take pass takes at most,
+// and backlinkCountBatch how many owed issues one pass lists to count, the oldest debts first.
 const (
 	backlinkTakeBatch  = 500
 	backlinkCountBatch = 500
 )
 
-// backlinkDefinitionsLock is the transaction advisory lock registration and collection share, so
-// a definition registered after a collection needs none of the raw marks that collection deleted,
-// and a collection after a registration keeps every raw mark the new definition has not taken.
+// backlinkDefinitionsLock is the transaction advisory lock registration and distribution share,
+// each as its transaction's first statement: a definition registered after a distribution needs
+// none of the raw marks that distribution moved, whose writes committed before its registration
+// and so before its fill's snapshots, and a distribution after a registration moves each raw mark
+// into the new definition's queue too.
 const backlinkDefinitionsLock = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-backlink-definitions'), 0)`
 
 // backlinkRetireAfter is how long a definition stays registered with no process of it seen
-// (seen_at): collection then retires it with its rows. A live process refreshes seen_at whatever
-// its worker does, so a quiet or stopped worker never retires its definition; a process of a
-// retired definition that starts again registers it again and fills it.
+// (seen_at): a distribution then retires it with its rows. A live process refreshes seen_at
+// whatever its worker does, so a quiet or stopped worker never retires its definition; a process
+// of a retired definition that starts again registers it again and fills it. Until then its
+// queue keeps every raw mark distributed since it stopped, so a process of it that returns within
+// that time counts them; a live definition's passes read none of them.
 const backlinkRetireAfter = `interval '7 days'`
 
 // ErrBacklinkCatalogMoved is a count pass refused because the catalog no longer reads as the
@@ -140,10 +152,10 @@ const (
 	backlinkCountAfterCount          backlinkPoint = "count-after-count"
 	backlinkCountAfterStoreAndDelete backlinkPoint = "count-after-store-and-delete"
 	backlinkCountAfterCommit         backlinkPoint = "count-after-commit"
-	// backlinkCollectBeforeCommit is a collection's, after it deleted the raw marks every
-	// definition took, and retired the definitions no process was seen of, before its commit,
-	// with the lock registration takes held.
-	backlinkCollectBeforeCommit backlinkPoint = "collect-before-commit"
+	// backlinkDistributeBeforeCommit is a distribution's, after it retired the definitions no
+	// process was seen of and moved the raw marks into every registered definition's queue,
+	// before its commit, with the lock registration takes held.
+	backlinkDistributeBeforeCommit backlinkPoint = "distribute-before-commit"
 	// backlinkFillRanked is the fill's, once it has read the issues it counts, in their order.
 	backlinkFillRanked backlinkPoint = "fill-ranked"
 )
@@ -173,10 +185,9 @@ type BacklinkPass struct {
 	More bool
 }
 
-// RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under each
-// definition the process holds, it first collects the raw marks every definition has taken that a
-// pass stopped before collecting, and then passes at once, again at once after a pass that may
-// have left more, and again at each of these:
+// RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under the
+// definition the process holds, it passes at once, again at once after a pass that may have left
+// more, and again at each of these:
 //
 //   - a signal of wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the hub also signals
 //     after each LISTEN);
@@ -189,13 +200,12 @@ type BacklinkPass struct {
 //     commit, so the loop passes once for each and never spins;
 //   - every BacklinkFallbackTick.
 //
-// While the process holds no definition (BacklinkIdentity.Current) it takes and counts nothing. A
-// failed collection or pass is logged and tried again at the next wake, registration or tick.
+// While the process holds no definition (BacklinkIdentity.Current) it moves, takes and counts
+// nothing. A failed pass is logged and tried again at the next wake, registration or tick.
 func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-chan struct{}) {
 	ticker := time.NewTicker(BacklinkFallbackTick)
 	defer ticker.Stop()
 	var worker *BacklinkWorker
-	collected := false
 	for {
 		// A registration or a commit before this point is one the reads below see.
 		identity.marksRegistered.clear()
@@ -204,31 +214,19 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 		var released <-chan struct{}
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
-				worker, collected = identity.worker(definition), false
+				worker = identity.worker(definition)
 			}
-			if !collected {
-				if err := worker.collectTaken(ctx); err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					worker.logger().Error("dispatch: collect the backlink marks every definition took", "definition", worker.Definition, "error", err)
-				} else {
-					collected = true
-				}
+			pass, err := worker.Pass(ctx)
+			if ctx.Err() != nil {
+				return
 			}
-			if collected {
-				pass, err := worker.Pass(ctx)
-				if ctx.Err() != nil {
-					return
-				}
-				switch {
-				case err != nil:
-					worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
-				case pass.More:
-					continue
-				case pass.Skipped > 0:
-					released = identity.released
-				}
+			switch {
+			case err != nil:
+				worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
+			case pass.More:
+				continue
+			case pass.Skipped > 0:
+				released = identity.released
 			}
 		}
 		select {
@@ -242,20 +240,27 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 	}
 }
 
-// Pass takes every raw mark the worker's definition has not taken, a batch per transaction, and
-// then counts each issue the definition owes a count, the oldest debt first, up to a batch of
-// them, one count pass each.
+// Pass moves every committed raw mark out of the inbox into the queue of every registered
+// definition, a batch per distribution, then takes every pending raw mark of the worker's own
+// definition, a batch per take pass, and then counts each issue the definition owes a count, the
+// oldest debt first, up to a batch of them, one count pass each.
 func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	var pass BacklinkPass
+	for {
+		moved, err := w.distribute(ctx)
+		if err != nil {
+			return pass, err
+		}
+		if moved < backlinkTakeBatch {
+			break
+		}
+	}
 	for {
 		taken, err := w.take(ctx)
 		if err != nil {
 			return pass, err
 		}
 		pass.Taken += len(taken)
-		if err := w.collect(ctx, taken); err != nil {
-			return pass, err
-		}
 		if len(taken) < backlinkTakeBatch {
 			break
 		}
@@ -286,11 +291,13 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	return pass, nil
 }
 
-// take is one take pass: at most backlinkTakeBatch raw marks the definition has not taken, each
-// locked so no other worker takes it in the same moment, turned into the definition's issue marks
-// in the same snapshot, and recorded as taken by it, at one commit. It answers the ids it took,
-// none when another worker's commit refused it (the marks are that worker's, or taken again by a
-// later pass).
+// take is one take pass: at most backlinkTakeBatch of the definition's own pending raw marks,
+// the lowest ids first, each row locked so no other worker of the definition takes it in the same
+// moment, turned into the definition's issue marks in the same snapshot, and deleted from the
+// definition's queue, at one commit. It reads no other definition's rows. A row a distribution
+// committed is in the take's snapshot only after that distribution read the mark, so the mark's
+// write is in the snapshot the expansion reads. It answers the ids it took, none when another
+// worker's commit refused it (the rows are that worker's, or taken again by a later pass).
 func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -298,10 +305,10 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	}
 	defer tx.Rollback(context.Background())
 	rows, err := tx.Query(ctx, `
-		select m.id from public.backlink_marks m
-		where not exists (select 1 from public.backlink_mark_takes t where t.definition_id = $1 and t.mark_id = m.id)
-		order by m.id limit $2
-		for update of m skip locked
+		select q.mark_id from public.backlink_mark_queue q
+		where q.definition_id = $1
+		order by q.mark_id limit $2
+		for update of q skip locked
 	`, w.Definition, backlinkTakeBatch)
 	if err != nil {
 		return takeRefused(fmt.Errorf("read the backlink marks to take: %w", err))
@@ -323,9 +330,9 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into public.backlink_mark_takes (definition_id, mark_id) select $1, pg_catalog.unnest($2::bigint[])
+		delete from public.backlink_mark_queue where definition_id = $1 and mark_id = any($2::bigint[])
 	`, w.Definition, ids); err != nil {
-		return takeRefused(fmt.Errorf("record the backlink marks definition %s took: %w", w.Definition, err))
+		return takeRefused(fmt.Errorf("delete the backlink marks definition %s took: %w", w.Definition, err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return takeRefused(fmt.Errorf("take backlink marks: %w", err))
@@ -336,68 +343,65 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	return ids, nil
 }
 
-// collect deletes, of the raw marks ids, each every registered definition has taken, under the
-// lock registration takes: no definition needs it any more. Its takes go with it (on delete
-// cascade). It retires first each definition no process was seen of for backlinkRetireAfter
-// (retireBacklinkDefinitions).
-func (w *BacklinkWorker) collect(ctx context.Context, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return w.collectWhere(ctx, `m.id = any($1::bigint[])`, ids)
-}
+// backlinkDistributeSQL moves at most $1 committed raw marks, the lowest ids first, out of the
+// inbox into the queue of every registered definition, unexpanded, and answers how many it moved.
+// The delete and the insert are one statement, so a mark is in the inbox or in every queue, never
+// in both and never in neither; a mark moved while no definition is registered is deleted, since a
+// definition registered later fills after it. In READ COMMITTED the statement's snapshot is taken
+// after the lock it runs under is granted, so it reads every definition whose registration
+// committed before.
+const backlinkDistributeSQL = `
+	with moved as (
+		delete from public.backlink_marks m
+		where m.id in (select id from public.backlink_marks order by id limit $1)
+		returning m.id, m.at, m.issues, m.nodes
+	), queued as (
+		insert into public.backlink_mark_queue (definition_id, mark_id, at, issues, nodes)
+		select d.id, m.id, m.at, m.issues, m.nodes
+		from moved m cross join public.backlink_count_definitions d
+		returning 1
+	)
+	select (select pg_catalog.count(*) from moved)`
 
-// collectTaken is collect over every raw mark the definition has taken, for the marks a pass
-// that stopped after its take's commit left uncollected.
-func (w *BacklinkWorker) collectTaken(ctx context.Context) error {
-	return w.collectWhere(ctx, `m.id in (select t.mark_id from public.backlink_mark_takes t where t.definition_id = $1)`, w.Definition)
-}
-
-// collectWhere is one collection, of the raw marks which names (SQL over the mark m, with arg as
-// its $1), in a transaction of its own under the lock registration takes. Where it retired a
-// definition, it collects every raw mark every definition left registered has taken, since the
-// marks only the retired one had not taken are no other's to collect.
-func (w *BacklinkWorker) collectWhere(ctx context.Context, which string, arg any) error {
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{})
+// distribute is one distribution, in a READ COMMITTED transaction of its own whose first
+// statement takes the lock registration takes (backlinkDefinitionsLock): it retires each
+// definition no process was seen of for backlinkRetireAfter (retireBacklinkDefinitions), then
+// moves at most backlinkTakeBatch raw marks into the queue of every definition left registered
+// (backlinkDistributeSQL), at one commit. A stop before the commit leaves every raw mark in the
+// inbox and no queue row of it. It answers how many raw marks it moved.
+func (w *BacklinkWorker) distribute(ctx context.Context) (int, error) {
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("collect backlink marks: %w", err)
+		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
 	defer tx.Rollback(context.Background())
 	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
-		return fmt.Errorf("collect backlink marks: %w", err)
+		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
 	retired, err := retireBacklinkDefinitions(ctx, tx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	args := []any{arg}
-	if len(retired) > 0 {
-		which, args = "true", nil
+	var moved int
+	if err := tx.QueryRow(ctx, backlinkDistributeSQL, backlinkTakeBatch).Scan(&moved); err != nil {
+		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		delete from public.backlink_marks m
-		where `+which+`
-		and not exists (select 1 from public.backlink_count_definitions d
-			where not exists (select 1 from public.backlink_mark_takes t where t.definition_id = d.id and t.mark_id = m.id))
-	`, args...); err != nil {
-		return fmt.Errorf("collect backlink marks: %w", err)
-	}
-	if err := w.reach(ctx, backlinkCollectBeforeCommit, tx, ""); err != nil {
-		return err
+	if err := w.reach(ctx, backlinkDistributeBeforeCommit, tx, ""); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("collect backlink marks: %w", err)
+		return 0, fmt.Errorf("distribute backlink marks: %w", err)
 	}
 	if len(retired) > 0 {
 		w.logger().Info("dispatch: backlink count definitions retired", "process", w.Process, "definitions", strings.Join(retired, ","))
 	}
-	return nil
+	return moved, nil
 }
 
 // retireBacklinkDefinitions retires, in tx, which holds the lock registration takes, each
 // definition no process was seen of (seen_at) for backlinkRetireAfter, with its rows: its row of
-// backlink_count_definitions, and with it its takes and its report rows (on delete cascade), its
-// stored counts and its issue marks. It answers the ids it retired.
+// backlink_count_definitions, and with it its queue rows and its report rows (on delete cascade),
+// its stored counts and its issue marks. It answers the ids it retired.
 func retireBacklinkDefinitions(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	rows, err := tx.Query(ctx, `
 		delete from public.backlink_count_definitions where seen_at < pg_catalog.now() - `+backlinkRetireAfter+` returning id
@@ -739,7 +743,7 @@ func backlinkCountAs(ctx context.Context, tx pgx.Tx, build *backlinkBuild, issue
 }
 
 // backlinkRetry says err is a refusal a later pass meets no more: a commit after the pass's
-// snapshot (40001), a deadlock (40P01), or another worker's take of the same raw marks (23505).
+// snapshot (40001), a deadlock (40P01), or a key a concurrent commit wrote first (23505).
 func backlinkRetry(err error) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
@@ -761,9 +765,10 @@ func takeRefused(err error) ([]int64, error) {
 	return nil, err
 }
 
-// backlinkExpansionSQL is the take pass's expansion of the raw marks $2 into issue marks of the
-// definition $1: each issue a mark names, and each issue a node it names links into, read from
-// the relations the count reads by the node, at the mark's time. A node pair reaches:
+// backlinkExpansionSQL is the take pass's expansion of the raw marks $2 of definition $1's queue
+// into issue marks of the definition: each issue a mark names, and each issue a node it names
+// links into, read from the relations the count reads by the node, at the mark's time. It reads
+// no other definition's queue rows. A node pair reaches:
 //
 //   - the refs its source writes, by (from_kind, from_id), an artifact's by its id, which refs
 //     names it by (artifact-id), and through its ref_key (artifact);
@@ -802,7 +807,8 @@ var backlinkExpansionSQL = func() string {
 	}
 	return `
 		with taken as (
-			select m.id, m.at, m.issues, m.nodes from public.backlink_marks m where m.id = any($2::bigint[])
+			select q.mark_id as id, q.at, q.issues, q.nodes from public.backlink_mark_queue q
+			where q.definition_id = $1 and q.mark_id = any($2::bigint[])
 		), named (mark_id, at, issue) as (
 			select t.id, t.at, i.issue from taken t cross join pg_catalog.unnest(t.issues) i (issue)
 			union all

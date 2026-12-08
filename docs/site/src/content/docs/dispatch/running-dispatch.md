@@ -800,12 +800,15 @@ two servers never count one issue at once, since each count takes that issue's o
   of the report, the age twice, as the server computes it (`worker_age_ms`) and as a fixed SQL
   query of the marks reads it in the same snapshot (`query_age_ms`), which agree within a
   millisecond, and the two counts. A report deletes its definition's rows that are more than two
-  hours old. It also moves the definition's `seen_at` to now, so Collection, below, never removes
-  a definition while a server of it runs, even with its worker stopped or with nothing to count.
-- **Collection.** A mark is deleted once every registered definition has taken it. A definition
-  that no server has reported for seven days, such as an older version's after a roll, is
-  removed with its counts, and the marks only it still needed are deleted. A server of that
-  version that starts again registers it again and fills it.
+  hours old. It also moves the definition's `seen_at` to now, so Distribution, below, never
+  removes a definition while a server of it runs, even with its worker stopped or with nothing to
+  count.
+- **Distribution.** Each pass of the mark loop first moves each new mark into a queue of every
+  registered definition, and each definition's server then takes only its own queue, so a
+  definition no server runs costs the others nothing. A definition that no server has reported
+  for seven days, such as an older version's after a roll, is removed with its counts and its
+  queue. A server of that version that starts again within those days counts the marks its queue
+  kept; one that starts later registers it again and fills it.
 - **The sweep.** Once each day (UTC), under one lease across the servers: a server sweeps as it
   starts and every 24 hours after, unless a server has swept that day already. The sweep finds a
   mark that was lost after its write committed. It compares every stored count of every issue,

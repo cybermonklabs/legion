@@ -694,8 +694,8 @@ func TestTwoReportersInOneMinuteBothRecord(t *testing.T) {
 // worker does, so a quiet or stopped worker never retires its definition and its stored counts are
 // answered": two definitions whose last sight was more than seven days ago, their workers quiet
 // since their fills, one of them held by a process whose reporter reports a minute; at another
-// definition's next collection the reported definition keeps its row and its stored counts, which
-// the stored read answers, while the definition no process reported is retired.
+// definition's next distribution the reported definition keeps its row and its stored counts,
+// which the stored read answers, while the definition no process reported is retired.
 func TestQuietDefinitionStillServes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -707,7 +707,7 @@ func TestQuietDefinitionStillServes(t *testing.T) {
 	unreported := newBacklinkProcess(t, database, "backlink-unreported", backlinkTestBuild("definition-unreported"))
 	unreported.fill(t, database)
 	unreportedDefinition := unreported.current(t).ID
-	collecting := filledBacklinkWorker(t, database, "definition-collecting")
+	distributing := filledBacklinkWorker(t, database, "definition-distributing")
 	if tag, err := database.Pool.Exec(ctx, `
 		update backlink_count_definitions set seen_at = now() - interval '8 days' where id = any($1::text[])
 	`, []string{definition, unreportedDefinition}); err != nil || tag.RowsAffected() != 2 {
@@ -725,9 +725,9 @@ func TestQuietDefinitionStillServes(t *testing.T) {
 		t.Error("after its process's report the quiet definition's seen_at is more than a minute old, want the report's moment")
 	}
 	citeFromTheComment(t, database, seed, "ACME-5")
-	settleBacklinks(t, database, collecting)
+	settleBacklinks(t, database, distributing)
 	if rows := definitionRows(t, database.Pool, unreportedDefinition); rows["backlink_count_definitions"] != 0 {
-		t.Errorf("the definition no process reported for eight days was not retired at the next collection: %v", rows)
+		t.Errorf("the definition no process reported for eight days was not retired at the next distribution: %v", rows)
 	}
 	if rows := definitionRows(t, database.Pool, definition); rows["backlink_count_definitions"] != 1 || rows["issue_backlink_counts"] == 0 {
 		t.Errorf("the quiet definition its process reported keeps the rows %v, want its row and its stored counts", rows)

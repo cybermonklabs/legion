@@ -100,9 +100,10 @@ func newBacklinkWorker(t *testing.T, database *store.Store, name string) *Backli
 		Logger: slog.New(slog.DiscardHandler), build: definition.build}
 }
 
-// markIDsAbove is the id of every raw mark above after that q sees, in order. A write's marks are
-// the ones above the newest before it, which is no count of them: collection deletes the marks
-// every definition took, so the newest left can stand below the ids the table has handed out.
+// markIDsAbove is the id of every raw mark above after that q sees in the inbox, in order: a
+// write's marks are the ones above the newest before it, until a distribution moves them out. It
+// is no count of the marks written, since a distribution empties the inbox, so the newest left can
+// stand below the ids the table has handed out.
 func markIDsAbove(t *testing.T, q Queryer, after int64) []int64 {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select id from backlink_marks where id > $1 order by id`, after)
@@ -116,8 +117,8 @@ func markIDsAbove(t *testing.T, q Queryer, after int64) []int64 {
 	return ids
 }
 
-// backlinkOwed is what definition still owes, read through q: the raw marks it has not taken and
-// its issue marks (refstest.BacklinkOwed).
+// backlinkOwed is what definition still owes, read through q: the raw marks it has not taken, in
+// the inbox or in its own queue, and its issue marks (refstest.BacklinkOwed).
 func backlinkOwed(t *testing.T, q Queryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	return refstest.BacklinkOwed(t, q, definition)
@@ -146,21 +147,35 @@ func settleBacklinks(t *testing.T, database *store.Store, workers ...*BacklinkWo
 	return total
 }
 
-// takeBacklinks runs worker's take passes until no raw mark is left for it, collecting each
-// batch, and counts nothing.
+// errBacklinkTaken is the fault takeBacklinks stops a pass with once its take has committed.
+var errBacklinkTaken = errors.New("the check stopped the pass after its take")
+
+// takeBacklinks runs worker's passes, each stopped by a fault once its take has committed and
+// before it counts, until worker's definition has no raw mark it has not taken: every raw mark is
+// moved into its queue and turned into its issue marks, and nothing is counted. The worker's own
+// point hook, where it has one, is told of each point first, and is the worker's again after.
 func takeBacklinks(t *testing.T, worker *BacklinkWorker) {
 	t.Helper()
 	ctx := context.Background()
+	hook := worker.at
+	defer func() { worker.at = hook }()
+	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
+		if hook != nil {
+			if err := hook(ctx, point, tx, issue); err != nil {
+				return err
+			}
+		}
+		if point == backlinkTakeAfterCommit {
+			return errBacklinkTaken
+		}
+		return nil
+	}
 	for {
-		taken, err := worker.take(ctx)
-		if err != nil {
-			t.Fatalf("take the marks of definition %s: %v", worker.Definition, err)
-		}
-		if err := worker.collect(ctx, taken); err != nil {
-			t.Fatalf("collect the marks of definition %s: %v", worker.Definition, err)
-		}
-		if len(taken) == 0 {
+		if untaken, _ := backlinkOwed(t, worker.Pool, worker.Definition); untaken == 0 {
 			return
+		}
+		if _, err := worker.Pass(ctx); !errors.Is(err, errBacklinkTaken) {
+			t.Fatalf("take the marks of definition %s: its pass answered %v, want it stopped after its take", worker.Definition, err)
 		}
 	}
 }
@@ -849,18 +864,18 @@ func TestCommitBetweenPublicAndPrivateCount(t *testing.T) {
 
 // TestWorkerStopsAtEachPoint runs Verification's crash case: after a write into ACME-2, a worker
 // is stopped by a fault at one point of a pass, and then a new worker of the same definition
-// completes. Stopped in a take before its commit, the raw mark is untaken by the definition and
-// no issue mark of it exists; after the commit, the mark is taken and its debt is the
-// definition's issue mark of ACME-2. Stopped in a count before its commit, after its count or
-// after it stored and deleted, every issue mark it read remains, and a second connection sees
-// neither the new counts nor the deletions, there and after the stop; after the commit it sees
-// both. In each, once the new worker completes, every stored count is Q, and on ACME-2, which the
-// seed's node reserved for alice cites, the first part is Q(NULL), alice's part Q(alice) − Q(NULL)
-// and alice's stored read Q(alice).
+// completes. Stopped in a distribution before its commit, or in a take before its commit, the raw
+// mark is untaken by the definition and no issue mark of it exists; after the take's commit, the
+// mark is taken and its debt is the definition's issue mark of ACME-2. Stopped in a count before
+// its commit, after its count or after it stored and deleted, every issue mark it read remains,
+// and a second connection sees neither the new counts nor the deletions, there and after the stop;
+// after the commit it sees both. In each, once the new worker completes, every stored count is Q,
+// and on ACME-2, which the seed's node reserved for alice cites, the first part is Q(NULL),
+// alice's part Q(alice) − Q(NULL) and alice's stored read Q(alice).
 func TestWorkerStopsAtEachPoint(t *testing.T) {
 	t.Parallel()
 	for _, point := range []backlinkPoint{
-		backlinkTakeAfterMarkRead, backlinkTakeAfterExpansion, backlinkTakeAfterCommit,
+		backlinkDistributeBeforeCommit, backlinkTakeAfterMarkRead, backlinkTakeAfterExpansion, backlinkTakeAfterCommit,
 		backlinkCountAfterCount, backlinkCountAfterStoreAndDelete, backlinkCountAfterCommit,
 	} {
 		t.Run(string(point), func(t *testing.T) {
@@ -883,14 +898,11 @@ func TestWorkerStopsAtEachPoint(t *testing.T) {
 				}
 				return n
 			}
+			// taken says the definition owes the write's raw mark no more: it is neither in the
+			// inbox nor among the definition's own rows of the queue.
 			taken := func() bool {
-				var held bool
-				if err := database.Pool.QueryRow(ctx, `
-					select exists (select 1 from backlink_mark_takes where definition_id = $1 and mark_id = $2)
-				`, first.Definition, written[0]).Scan(&held); err != nil {
-					t.Fatalf("read whether the mark is taken: %v", err)
-				}
-				return held
+				marks := markIDsAbove(t, database.Pool, written[0]-1)
+				return (len(marks) == 0 || marks[0] != written[0]) && definitionMarkRows(t, database.Pool, first.Definition, written[0]) == 0
 			}
 			// unseen holds a second connection to the state before the count's commit: the
 			// parts as they stood before the write, and the issue mark there.
@@ -928,12 +940,12 @@ func TestWorkerStopsAtEachPoint(t *testing.T) {
 				t.Fatalf("the pass never reached %s", point)
 			}
 			switch point {
-			case backlinkTakeAfterMarkRead, backlinkTakeAfterExpansion:
+			case backlinkDistributeBeforeCommit, backlinkTakeAfterMarkRead, backlinkTakeAfterExpansion:
 				if taken() {
-					t.Error("the take stopped before its commit left the raw mark taken")
+					t.Errorf("the pass stopped at %s, before its take's commit, left the raw mark taken", point)
 				}
 				if _, n := backlinkOwed(t, database.Pool, first.Definition); n != 0 {
-					t.Errorf("the take stopped before its commit left %d issue marks", n)
+					t.Errorf("the pass stopped at %s, before its take's commit, left %d issue marks", point, n)
 				}
 			case backlinkTakeAfterCommit:
 				if !taken() {

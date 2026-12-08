@@ -225,8 +225,8 @@ func (b *backlinkBuild) part() map[string]any {
 // owed under.
 type BacklinkDefinition struct {
 	// ID is the definition's identity, the sha256 of both parts in 64 lower-case hex digits: the id
-	// of its row of backlink_count_definitions, which its counts, its issue marks and its takes
-	// name.
+	// of its row of backlink_count_definitions, which its counts, its issue marks and its queue
+	// rows name.
 	ID string
 	// Build is the sha256 of the build's part alone (build_hash), and Catalog the catalog's part,
 	// backlink_count_fingerprint_of over the build's lists as the catalog read when the definition
@@ -313,11 +313,12 @@ func (b *backlinkBuild) unverifiable(catalog backlinkCatalog) []string {
 }
 
 // registerBacklinkDefinition registers build's definition over the catalog as it reads now, in a
-// transaction of its own under the lock collection takes (backlinkDefinitionsLock): the
+// transaction of its own under the lock distribution takes (backlinkDefinitionsLock): the
 // definition's row with both identity parts and its catalog row stamp, or, for one registered
-// already, its seen_at and stamp refreshed. So no raw mark the definition has not taken is
-// collected from then on, and a prior collection deleted only marks the definition's fill counts
-// after. The fingerprint and stamp come from one observation, even if DDL commits before the write.
+// already, its seen_at and stamp refreshed. So every distribution from then on moves each raw
+// mark into the definition's queue too, and a prior distribution moved only marks whose writes
+// committed before the registration, which the definition's fill counts after. The fingerprint and
+// stamp come from one observation, even if DDL commits before the write.
 // While the installed definition of a listed view or function is not the build's own
 // (backlinkBuild.unverifiable), it registers nothing and answers those objects.
 func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *backlinkBuild) (BacklinkDefinition, []string, error) {
@@ -442,7 +443,7 @@ func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
 // the build's own, the process holds no definition, and it logs `dispatch: backlink count
 // definition unverifiable` once for each object and installed definition it sees. Otherwise it
 // registers the build's definition over that catalog where the process holds none, holds one over
-// another fingerprint, or holds one whose row is gone (retired by collection, or deleted by a
+// another fingerprint, or holds one whose row is gone (retired by a distribution, or deleted by a
 // test's reset), logs `dispatch: backlink count definition registered`, and wakes the mark loop
 // and the fill at once, without waiting for either, so both start under the definition then
 // rather than at their next BacklinkFallbackTick. An unchanged fingerprint refreshes a moved G2

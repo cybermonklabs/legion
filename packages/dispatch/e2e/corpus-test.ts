@@ -236,14 +236,18 @@ export async function readStoredCounts(
   return JSON.parse(raw || "{}") as Record<string, CorpusStoredStatus>;
 }
 
-/** The backlink count work the server has still to do: each mark no count definition has taken
- *  yet, each issue a taken mark still leaves to count, a fill of the newest definition that has
- *  not ended, whether it has started or not, and a sweep of it that has started and not ended. It
- *  reads 0 once that work is quiet. A fill that has not started is work too: the server starts it
- *  once it registers the definition, and until the fill ends an issue may hold no stored count. */
+/** The backlink count work the server has still to do: each raw mark no distribution has moved
+ *  into the definitions' queues yet, each mark the newest definition holds in its queue and has
+ *  not taken, each issue a taken mark still leaves to count, a fill of the newest definition that
+ *  has not ended, whether it has started or not, and a sweep of it that has started and not ended.
+ *  It reads 0 once that work is quiet. A fill that has not started is work too: the server starts
+ *  it once it registers the definition, and until the fill ends an issue may hold no stored count. */
 export const COUNT_WORK_SQL = `select
-  (select count(*) from public.backlink_marks m
-    where not exists (select 1 from public.backlink_mark_takes t where t.mark_id = m.id))
+  (select count(*) from public.backlink_marks)
+  + (select count(*) from public.backlink_mark_queue q
+    where q.definition_id = (
+      select d.id from public.backlink_count_definitions d order by d.registered_at desc limit 1
+    ))
   + (select count(*) from public.backlink_issue_marks)
   + (select count(*) from (
       select * from public.backlink_count_definitions order by registered_at desc limit 1

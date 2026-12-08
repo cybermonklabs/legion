@@ -70,15 +70,17 @@ const backlinkReportsKept = `interval '2 hours'`
 var backlinkQueueAgeSQL string
 
 // backlinkOldestUntakenSQL and backlinkOldestIssueMarkSQL are the two statements of the report's
-// (a): the oldest at, read with no lock, of the raw marks definition $1 has not taken and of its
-// issue marks, null where there is none, each with how many there are.
+// (a): the oldest at, read with no lock, of the raw marks definition $1 has not taken, those of the
+// shared inbox that no distribution has moved yet and those pending in its own queue, and of its
+// issue marks, null where there is none, each with how many there are. Neither reads another
+// definition's queue rows.
 const (
 	backlinkOldestUntakenSQL = `
-		select (select m.at from public.backlink_marks m
-				where not exists (select 1 from public.backlink_mark_takes t where t.definition_id = $1 and t.mark_id = m.id)
-				order by m.at limit 1),
-			(select pg_catalog.count(*) from public.backlink_marks m
-				where not exists (select 1 from public.backlink_mark_takes t where t.definition_id = $1 and t.mark_id = m.id))`
+		select least(
+				(select m.at from public.backlink_marks m order by m.at limit 1),
+				(select q.at from public.backlink_mark_queue q where q.definition_id = $1 order by q.at limit 1)),
+			(select pg_catalog.count(*) from public.backlink_marks)
+				+ (select pg_catalog.count(*) from public.backlink_mark_queue q where q.definition_id = $1)`
 	backlinkOldestIssueMarkSQL = `
 		select (select i.at from public.backlink_issue_marks i where i.definition_id = $1 order by i.at limit 1),
 			(select pg_catalog.count(*) from public.backlink_issue_marks i where i.definition_id = $1)`

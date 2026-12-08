@@ -51,13 +51,14 @@ func BacklinkCount(t testing.TB, q Queryer, key string, credential any) int {
 	return count
 }
 
-// BacklinkOwed is what definition still owes, read through q: the raw marks it has not taken and
-// its issue marks.
+// BacklinkOwed is what definition still owes, read through q: the raw marks it has not taken,
+// those no distribution has moved out of the shared inbox yet and those pending in its own queue,
+// and its issue marks.
 func BacklinkOwed(t testing.TB, q storedQueryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
-		select (select count(*) from backlink_marks m
-		        where not exists (select 1 from backlink_mark_takes t where t.definition_id = $1 and t.mark_id = m.id)),
+		select (select count(*) from backlink_marks)
+		         + (select count(*) from backlink_mark_queue where definition_id = $1),
 		       (select count(*) from backlink_issue_marks where definition_id = $1)
 	`, definition).Scan(&untaken, &issueMarks); err != nil {
 		t.Fatalf("read what definition %s owes: %v", definition, err)

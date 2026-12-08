@@ -148,9 +148,9 @@ func (startup *startupState) openLeasePool() {
 	//     (runRateReading: the own calls it reports are this process's, and its lines name the
 	//     process), the backlink count's identity timer (it keeps this process's own definition,
 	//     which its worker counts and its reads answer under; each registration is an upsert under
-	//     the advisory lock collection takes) and the backlink count's report (each process reports
-	//     its own queue and its own sight of its definition, so two pods write two lines a minute,
-	//     which the queue-age alert reads as two samples).
+	//     the advisory lock distribution takes) and the backlink count's report (each process
+	//     reports its own queue and its own sight of its definition, so two pods write two lines a
+	//     minute, which the queue-age alert reads as two samples).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and

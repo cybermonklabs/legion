@@ -18,16 +18,20 @@
 --     outside that identity: the read compares it first, without deparsing definitions, and falls
 --     back to the full fingerprint where it differs. Registration and the identity timer refresh
 --     it from the same observation as the full fingerprint.
---   - backlink_marks, the raw marks: one row per write statement that changed what the count
---     reads, with the relation, the operation, the issues the changed rows name (issues, sorted
---     and distinct) and the other nodes they name (nodes, a jsonb array of [kind, id] pairs, so a
---     pair stays a pair, sorted and distinct). Only the triggers and the two functions below
---     write it.
---   - backlink_mark_takes, one row per raw mark a definition took: its worker has turned the mark
---     into issue marks of its own. Its index on mark_id serves the delete of a raw mark, which
---     cascades to the mark's takes, since the primary key leads with the definition.
+--   - backlink_marks, the raw marks, an inbox: one row per write statement that changed what the
+--     count reads, with the relation, the operation, the issues the changed rows name (issues,
+--     sorted and distinct) and the other nodes they name (nodes, a jsonb array of [kind, id]
+--     pairs, so a pair stays a pair, sorted and distinct). Only the triggers and the two functions
+--     below write it.
+--   - backlink_mark_queue, each definition's pending raw marks, one row per (definition, raw
+--     mark), with the mark's at, issues and nodes as it was written, so each definition expands
+--     them with its own build. A worker moves each committed raw mark out of the inbox into the
+--     queue of every registered definition in one statement, under the lock registration takes,
+--     and each definition's worker deletes its own rows in the transaction that writes its issue
+--     marks of them. Its primary key serves that worker's read of its own rows, and its index on
+--     (definition_id, at) the report's oldest mark of one definition.
 --   - backlink_issue_marks, one definition's debt for one issue, one row per (issue, raw mark),
---     made when it takes the raw mark; at is the raw mark's.
+--     made when it takes the raw mark from its queue; at is the raw mark's.
 --   - backlink_count_claims, one row per issue, shared by every definition: the row a worker
 --     locks while it counts the issue, so two workers, of one definition or of two, never count
 --     one issue at once.
@@ -43,7 +47,7 @@
 -- it.
 --
 -- The raw marks' vacuum settings are search_coverage_deltas' (20261124011834): the workers
--- delete each mark once every definition took it, so the table's dead rows grow while its live
+-- delete each mark as soon as they distribute it, so the table's dead rows grow while its live
 -- rows stay near zero, and with autovacuum_vacuum_scale_factor = 0 it is vacuumed after every
 -- 10,000 dead rows, whatever its size. Its analyze and insert settings are its own (the comment
 -- on the table).
@@ -190,13 +194,16 @@ create table public.backlink_marks (
   autovacuum_analyze_scale_factor = 0
 );
 
-create table public.backlink_mark_takes (
+create table public.backlink_mark_queue (
   definition_id text not null references public.backlink_count_definitions (id) on delete cascade,
-  mark_id bigint not null references public.backlink_marks (id) on delete cascade,
+  mark_id bigint not null,
+  at timestamptz not null,
+  issues text[] not null,
+  nodes jsonb not null,
   primary key (definition_id, mark_id)
 );
 
-create index backlink_mark_takes_mark_id on public.backlink_mark_takes (mark_id);
+create index backlink_mark_queue_definition_at on public.backlink_mark_queue (definition_id, at);
 
 create table public.backlink_issue_marks (
   definition_id text not null,
