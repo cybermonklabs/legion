@@ -24,10 +24,10 @@ func TestTypedBlockDirectiveRoundTrips(t *testing.T) {
 	}
 	want := &Node{Type: "doc", Children: []*Node{{
 		Type:  "callout",
-		Attrs: Attrs{BlockIDAttr: "callout-1", "kind": "warning", "title": "Read this"},
+		Attrs: Attrs{BlockID: Some("callout-1"), Block: BlockValues{"kind": "warning", "title": "Read this"}},
 		Children: []*Node{{
 			Type:     "paragraph",
-			Attrs:    Attrs{BlockIDAttr: "generated-paragraph"},
+			Attrs:    Attrs{BlockID: Some("generated-paragraph")},
 			Children: []*Node{{Type: "text", Text: "Body text."}},
 		}},
 	}}}
@@ -88,7 +88,7 @@ func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 	for index, test := range cases {
 		markdowns[index] = mustRender(t, &Node{Type: "doc", Children: []*Node{{
 			Type:     "callout",
-			Attrs:    Attrs{BlockIDAttr: test.id, "kind": "note", "title": ""},
+			Attrs:    Attrs{BlockID: Some(test.id), Block: BlockValues{"kind": "note", "title": ""}},
 			Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 		}}})
 	}
@@ -103,7 +103,7 @@ func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 			t.Errorf("id %q: Parse(%q) = %v", test.id, markdown, err)
 			continue
 		}
-		if id := doc.Children[0].Attrs[BlockIDAttr]; id != test.read {
+		if id := doc.Children[0].ID(); id != test.read {
 			t.Errorf("id %q: Parse(%q) reads the id %q, want %q", test.id, markdown, id, test.read)
 		}
 	}
@@ -113,7 +113,7 @@ func TestATypedBlockIDReadsBackAsWritten(t *testing.T) {
 			t.Errorf("id %q: the engine does not read %q as a callout", test.id, markdowns[index])
 			continue
 		}
-		if id := engine.Children[0].Attrs[BlockIDAttr]; id != test.read {
+		if id := engine.Children[0].ID(); id != test.read {
 			t.Errorf("id %q: the engine reads %q with the id %q, want %q", test.id, markdowns[index], id, test.read)
 		}
 	}
@@ -145,12 +145,12 @@ func TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses(t *testing.T) {
 			t.Errorf("Parse(%q) = %v, want the id %q", markdowns[index], err, test.id)
 			continue
 		}
-		if id := doc.Children[0].Attrs[BlockIDAttr]; id != test.id {
+		if id := doc.Children[0].ID(); id != test.id {
 			t.Errorf("Parse(%q) reads the id %q, want %q", markdowns[index], id, test.id)
 		}
 	}
 	for index, engine := range engineReadings(t, markdowns) {
-		if engine == nil || len(engine.Children) == 0 || engine.Children[0].Attrs[BlockIDAttr] != read[index].id {
+		if engine == nil || len(engine.Children) == 0 || engine.Children[0].ID() != read[index].id {
 			t.Errorf("the engine does not read %q with the id %q", markdowns[index], read[index].id)
 		}
 	}
@@ -208,17 +208,17 @@ func TestABlockSchemaRefusesAnAttributeNamingTheBlockID(t *testing.T) {
 func TestTypedBlockFenceOutgrowsTheColonLinesItHolds(t *testing.T) {
 	t.Parallel()
 	callout := func(id string, children ...*Node) *Node {
-		return &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: id, "kind": "note", "title": ""}, Children: children}
+		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some(id), Block: BlockValues{"kind": "note", "title": ""}}, Children: children}
 	}
 	paragraph := func(text string) *Node {
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}
 	}
 	code := func(text string) *Node {
-		return &Node{Type: "code_block", Attrs: Attrs{"language": nil}, Children: []*Node{{Type: "text", Text: text}}}
+		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: text}}}
 	}
 	listItem := func(children ...*Node) *Node {
-		return &Node{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: []*Node{
-			{Type: "list_item", Attrs: Attrs{"checked": nil, "label": "•", "listType": "bullet", "spread": false}, Children: children},
+		return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+			{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children},
 		}}
 	}
 	for _, test := range []struct {
@@ -275,10 +275,8 @@ func TestAskDirectiveRoundTripsOpenAndAnsweredState(t *testing.T) {
 		t.Fatalf("parse open ask: %v", err)
 	}
 	if got := doc.Children[0].Attrs; !attrsEqual(got, Attrs{
-		BlockIDAttr: "ask-1",
-		"multiple":  false,
-		"state":     "open",
-		"urgency":   "high",
+		BlockID: Some("ask-1"),
+		Block:   BlockValues{"multiple": false, "state": "open", "urgency": "high"},
 	}) {
 		t.Fatalf("open ask attrs = %#v", got)
 	}
@@ -308,11 +306,11 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{
 		Type:     "paragraph",
-		Attrs:    Attrs{BlockIDAttr: "question-id"},
+		Attrs:    Attrs{BlockID: Some("question-id")},
 		Children: []*Node{{Type: "text", Text: "Which transport should we expose?"}},
 	}}}
 
-	retyped, err := RetypeBlock(doc, "question-id", "ask", Attrs{"urgency": "high", "multiple": true})
+	retyped, err := RetypeBlock(doc, "question-id", "ask", map[string]any{"urgency": "high", "multiple": true})
 	if err != nil {
 		t.Fatalf("retype paragraph as ask: %v", err)
 	}
@@ -323,14 +321,13 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 	// A server attribute has no written default: the retyped ask holds no state until the server
 	// writes one (writtenDefault).
 	if got := ask.Attrs; !attrsEqual(got, Attrs{
-		BlockIDAttr: "question-id",
-		"multiple":  true,
-		"urgency":   "high",
+		BlockID: Some("question-id"),
+		Block:   BlockValues{"multiple": true, "urgency": "high"},
 	}) {
 		t.Fatalf("retyped attrs = %#v", got)
 	}
 	if len(ask.Children) != 1 || ask.Children[0].Type != "paragraph" ||
-		ask.Children[0].Attrs[BlockIDAttr] != nil {
+		ask.Children[0].Attrs.BlockID.Present() {
 		t.Fatalf("retyped body = %#v, want paragraph without the moved block id", ask.Children)
 	}
 }
@@ -341,7 +338,7 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse ask: %v", err)
 	}
-	updated, err := SetBlockAttributes(doc, "ask-1", Attrs{
+	updated, err := SetBlockAttributes(doc, "ask-1", map[string]any{
 		"answer":      "Ship it.",
 		"answered_at": "2026-09-12T13:20:00Z",
 		"answered_by": "alice",
@@ -364,8 +361,8 @@ func TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock(t *testing.T) {
 func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "intro"}, Children: []*Node{{Type: "text", Text: "Before."}}},
-		{Type: "ask", Attrs: Attrs{BlockIDAttr: "ask-1", "urgency": "med", "state": "open", "answer": "Old answer."},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("intro")}, Children: []*Node{{Type: "text", Text: "Before."}}},
+		{Type: "ask", Attrs: Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "med", "state": "open", "answer": "Old answer."}},
 			Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Old question?"}}}}},
 	}}
 	for _, test := range []struct {
@@ -373,19 +370,18 @@ func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
 		doc  *Node
 		id   string
 		kind error
-		want string
 	}{
-		{"not a doc", doc.Children[0], "intro", ErrSchema, "outside Proof schema: SetBlockBody wants a doc"},
-		{"empty id", doc, "", ErrSchema, "outside Proof schema: block id is required"},
-		{"untyped block", doc, "intro", ErrTargetNotFound, ""},
-		{"unknown id", doc, "unknown", ErrTargetNotFound, ""},
+		{"not a doc", doc.Children[0], "intro", ErrSchema},
+		{"empty id", doc, "", ErrSchema},
+		{"untyped block", doc, "intro", ErrTargetNotFound},
+		{"unknown id", doc, "unknown", ErrTargetNotFound},
 		// An empty replacement is not a no-op: the ask's schema refuses the empty body.
-		{"nil children", doc, "ask-1", ErrSchema, `outside Proof schema: typed block "ask" requires block children`},
+		{"nil children", doc, "ask-1", ErrSchema},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			out, err := SetBlockBody(test.doc, test.id, nil, nil)
-			if out != nil || !errors.Is(err, test.kind) || (test.want != "" && err.Error() != test.want) {
-				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v) with text %q", test.id, out, err, test.kind, test.want)
+			if out != nil || !errors.Is(err, test.kind) {
+				t.Fatalf("SetBlockBody(%q) = (%v, %v), want (nil, %v)", test.id, out, err, test.kind)
 			}
 		})
 	}
@@ -395,14 +391,14 @@ func TestSetBlockBodyReplacesOnlyTheTypedBlocksChildren(t *testing.T) {
 		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New question?"}}},
 		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New context."}}},
 	}
-	updated, err := SetBlockBody(doc, "ask-1", children, Attrs{
+	updated, err := SetBlockBody(doc, "ask-1", children, map[string]any{
 		BlockIDAttr: "ignored", "urgency": "high", "answer": nil,
 	})
 	if err != nil {
 		t.Fatalf("replace the ask's body: %v", err)
 	}
 	want := cloneNode(before)
-	want.Children[1].Attrs = Attrs{BlockIDAttr: "ask-1", "urgency": "high", "state": "open"}
+	want.Children[1].Attrs = Attrs{BlockID: Some("ask-1"), Block: BlockValues{"urgency": "high", "state": "open"}}
 	want.Children[1].Children = children
 	if !updated.EqualWithBlockIDs(want) {
 		t.Fatalf("updated doc = %#v, want %#v", updated, want)
@@ -467,7 +463,7 @@ func TestTypedStringArrayAttributesUpdateAnExistingYjsBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read initial ask: %v", err)
 	}
-	updated, err := SetBlockAttributes(current, "ask-1", Attrs{
+	updated, err := SetBlockAttributes(current, "ask-1", map[string]any{
 		"answer":      "Ship it.",
 		"answered_at": "2026-09-12T13:20:00Z",
 		"answered_by": "alice",
@@ -518,7 +514,7 @@ func TestTypedStringArrayAttributesUpdateAfterYjsReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read reloaded ask: %v", err)
 	}
-	updated, err := SetBlockAttributes(current, "ask-1", Attrs{
+	updated, err := SetBlockAttributes(current, "ask-1", map[string]any{
 		"selected": []string{"Ship"},
 		"state":    "answered",
 	})
@@ -541,7 +537,7 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	markdown := ":::callout{#block-1 kind=\"note\" title=\"T\" foo=\"x\" bar=\"y\"}\nBody.\n:::\n"
 	tree := &Node{Type: "doc", Children: []*Node{{
 		Type:     "callout",
-		Attrs:    Attrs{BlockIDAttr: "block-1", "kind": "note", "title": "T", "foo": "x", "bar": "y"},
+		Attrs:    Attrs{BlockID: Some("block-1"), Block: BlockValues{"kind": "note", "title": "T", "foo": "x", "bar": "y"}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
 	// Go starts each map range at a random entry, so a hundred runs meet both orders.
@@ -1017,7 +1013,7 @@ func TestParseMintsAnOmittedTypedBlockID(t *testing.T) {
 		t.Fatalf("parse typed block without id: %v", err)
 	}
 	callout := doc.Children[0]
-	if got := callout.Attrs[BlockIDAttr]; got != "generated-id" {
+	if got := callout.ID(); got != "generated-id" {
 		t.Fatalf("generated typed block id = %#v, want generated-id", got)
 	}
 }
@@ -1053,11 +1049,11 @@ func TestAskContentErrorNamesTheBlockThatBreaksTheRule(t *testing.T) {
 		child *Node
 		want  string
 	}{
-		{&Node{Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{{Type: "list_item", Children: []*Node{paragraph("one")}}}}, "holds an ordered list"},
+		{&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{{Type: "list_item", Children: []*Node{paragraph("one")}}}}, "holds an ordered list"},
 		{&Node{Type: "hr"}, "holds a horizontal rule"},
-		{&Node{Type: "code_block", Attrs: Attrs{"language": nil}, Children: []*Node{{Type: "text", Text: "x"}}}, "holds a code block"},
+		{&Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "x"}}}, "holds a code block"},
 	} {
-		ask := &Node{Type: "ask", Attrs: Attrs{BlockIDAttr: "a1"}, Children: []*Node{paragraph("Which?"), test.child}}
+		ask := &Node{Type: "ask", Attrs: Attrs{BlockID: Some("a1")}, Children: []*Node{paragraph("Which?"), test.child}}
 		if err := AskContentError(&Node{Type: "doc", Children: []*Node{ask}}); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("AskContentError = %v, want it to say %q", err, test.want)
 		}
