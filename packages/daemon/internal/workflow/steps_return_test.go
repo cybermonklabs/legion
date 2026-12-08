@@ -41,10 +41,16 @@ func returnEngine() *Engine {
 // whose steps are words (stepsPlanRows), waiting at no act.
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
+	seedPlanSteps(t, pool, key, generation, stepsPlanRows(key, generation, words...))
+}
+
+// seedPlanSteps writes version 2 of key's owner plan for its run generation — one task a, waiting at
+// no act, whose steps are the ones given.
+func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep) {
+	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-	steps := stepsPlanRows(key, generation, words...)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
@@ -416,8 +422,9 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 // tested, with no verdict, naming step returnTo of the task as the one the task returns to (0
 // names none), with handoff as its handoff record. The check states at headOne decide its step:
 // a test that wants it failed applies the failed state first (testedAs).
-func testerCompletion(key string, returnTo int, handoff string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: "test-claim", Summary: "the widget does not render",
+func testerCompletion(t *testing.T, key string, returnTo int, handoff string) intake.HandoffComplete {
+	t.Helper()
+	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: wakeTokenOf(t, key, claim.RoleTester), Summary: "the widget does not render",
 		Commit: headOne, HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo, StatesSerial: new(int64(0))}
 }
 
@@ -491,7 +498,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 
 		// The tester's record is version 4 of the issue's test handoff: a number the planner's task
 		// carries only where it names that record, as the check below shows.
-		fail := testerCompletion(root.Key, 1, "test-1")
+		fail := testerCompletion(t, root.Key, 1, "test-1")
 		fail.HandoffVersion = 4
 		if result := applyFacts(t, pool, engine)("fail-1", fail); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
@@ -566,12 +573,12 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 			before := standingOf(t, pool, engine, root.Key, true)
 			apply := applyFacts(t, pool, engine)
 
-			assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", testerCompletion(root.Key, tc.returnTo, "test-1")), before)
+			assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", testerCompletion(t, root.Key, tc.returnTo, "test-1")), before)
 
 			// The refusal moved nothing and left its handoff record unused, so the tester reports
 			// again with the same record, naming no step, which is a new key, and that report
 			// returns to the implementer, the step of the type implementation before it.
-			if result := apply("fail-again", testerCompletion(root.Key, 0, "test-1")); result.Refusal != nil {
+			if result := apply("fail-again", testerCompletion(t, root.Key, 0, "test-1")); result.Refusal != nil {
 				t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -586,9 +593,9 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		before := standingOf(t, pool, engine, root.Key, false)
 		apply := applyFacts(t, pool, engine)
 
-		assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", testerCompletion(root.Key, 1, "test-1")), before)
+		assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", testerCompletion(t, root.Key, 1, "test-1")), before)
 
-		if result := apply("fail-again", testerCompletion(root.Key, 0, "test-1")); result.Refusal != nil {
+		if result := apply("fail-again", testerCompletion(t, root.Key, 0, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
 		}
 		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing || got.Hold != nil {
@@ -626,7 +633,7 @@ func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		if result := applyFacts(t, pool, engine)("test-1", testerCompletion(root.Key, returnTo, "test-1")); result.Refusal != nil {
+		if result := applyFacts(t, pool, engine)("test-1", testerCompletion(t, root.Key, returnTo, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's completion naming returnTo %d was refused: %+v", returnTo, result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -670,7 +677,7 @@ func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-		if result := applyFacts(t, pool, engine)("test-2", testerCompletion(root.Key, 0, "test-2")); result.Refusal != nil {
+		if result := applyFacts(t, pool, engine)("test-2", testerCompletion(t, root.Key, 0, "test-2")); result.Refusal != nil {
 			t.Fatalf("the tester's next completion, naming none, was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -779,9 +786,9 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	before := standingOf(t, pool, engine, root.Key, true)
 
-	assertRefusedReturnTo(t, pool, engine, root.Key, apply("late fail", testerCompletion(root.Key, 1, "test-1")), before)
+	assertRefusedReturnTo(t, pool, engine, root.Key, apply("late fail", testerCompletion(t, root.Key, 1, "test-1")), before)
 
-	if result := apply("late fail again", testerCompletion(root.Key, 0, "test-1")); result.Refusal != nil {
+	if result := apply("late fail again", testerCompletion(t, root.Key, 0, "test-1")); result.Refusal != nil {
 		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})

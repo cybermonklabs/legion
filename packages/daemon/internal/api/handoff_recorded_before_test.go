@@ -107,7 +107,9 @@ func recordsNothingOf(t *testing.T, h *harness, facts *factRecorder, key, stored
 //     moved back to implementing a pass on;
 //   - a fail nine passes back, which the lookup reaches past its first read of eight passes;
 //   - a pass taken behind its row's entry at the recorded head, the tester's claim still on the
-//     entry before, the issue in reviewing, where the entry fence answers HANDOFF_NOT_CURRENT_PHASE.
+//     entry before, the issue in reviewing, where the entry fence answers HANDOFF_NOT_CURRENT_PHASE;
+//   - a keyed agent's pass, sent by the claim whose agent is implementer but whose role is tester,
+//     under the old key's literal tester@implementer identity, with its task in reviewing.
 //
 // The answer names the phase and the pass of the key that release stored. No fact is applied, the
 // completion hook is told nothing, no key of this release's is stored, the tester's row and the
@@ -126,6 +128,8 @@ func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecordedWhereverIts
 		// stored is the key the release before stored, from the record's id.
 		stored   func(id string) string
 		returnTo *int
+		// keyed uses the tester step's agent claim rather than the role's own claim.
+		keyed bool
 		// behind puts the tester's row on entry 2 and its claim on entry 1.
 		behind bool
 		// says is the phase and the pass the answer names.
@@ -157,18 +161,33 @@ func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecordedWhereverIts
 			name: "a pass taken behind its row's entry, the issue in reviewing", standing: recordedBeforeStanding{at: phase.Reviewing}, behind: true,
 			stored: func(id string) string { return ":testing:0:" + id + ":pass" }, says: "phase testing (pass 0 through it)",
 		},
+		{
+			name:     "a keyed agent's pass, the task in reviewing",
+			standing: recordedBeforeStanding{at: phase.Reviewing, task: "a", place: 2}, keyed: true,
+			stored: func(id string) string { return ":testing:a:0:" + id + ":pass" }, says: "phase testing of task a (pass 0 through it)",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 301+n)
 			seedStanding(t, h, key, tc.standing)
 			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			who := "tester"
+			if tc.keyed {
+				token, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tester = liveClaimOnRole(t, h, key, token, claim.RoleTester)
+				who = "tester@implementer"
+			}
 			written := tester.writeUnserialedTestHandoff(1)
+			original := h.handoffs.handoffs[written]
 			row := releaseBeforeRow(key, tester.token, tc.standing.task, written)
 			if tc.behind {
 				row.Entry, row.EntryTask = 2, "test "+key
 				takeTask(t, h, tester.token, "outbox:77-"+key, "test "+key, 1, 1)
 			}
-			stored := "handoff:" + key + ":1:1:1:tester" + tc.stored(written)
+			stored := "handoff:" + key + ":1:1:1:" + who + tc.stored(written)
 			leftBefore(t, h, row, stored)
 			before := phaseRowOf(t, h, key, claim.RoleTester)
 
@@ -177,6 +196,9 @@ func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecordedWhereverIts
 				http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
 				"the tester completion of "+tc.says+" naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
 			recordsNothingOf(t, h, facts, key, stored, before, tc.standing.at)
+			if after := h.handoffs.handoffs[written]; after.CheckStatesSerial != nil || !reflect.DeepEqual(after, original) {
+				t.Fatalf("the resent completion changed the serial-less test record: before %+v, after %+v", original, after)
+			}
 		})
 	}
 }
@@ -224,6 +246,12 @@ func TestAResentCompletionTakesNoOtherCompletionsKeyOfTheReleaseBefore(t *testin
 		{
 			name: "a key of another run", standing: reviewing,
 			stored: func(key, id string) string { return "handoff:" + key + ":1:1:2:tester:testing:0:" + id + ":pass" },
+		},
+		{
+			name: "a key of another claim of the tester role", standing: reviewing,
+			stored: func(key, id string) string {
+				return "handoff:" + key + ":1:1:1:tester@implementer:testing:0:" + id + ":pass"
+			},
 		},
 		{
 			name: "a key of another task", standing: recordedBeforeStanding{at: phase.Implementing, pass: 2, task: "a", place: 1},

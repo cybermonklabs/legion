@@ -602,7 +602,7 @@ function showWhole(element: HTMLElement, clips: Map<Element, boolean>, onlyCut: 
 /** Lands the first of `candidates`, in their order, that the reader can see now (`inSightNow`)
  *  and that takes the focus (`land`): a component's hand-off lands so (`useFocusPlace`,
  *  `walkBackInRegion`). Answers whether one took it. */
-function landFirstInSight(candidates: readonly HTMLElement[]): boolean {
+export function landFirstInSight(candidates: readonly HTMLElement[]): boolean {
   // One read of each box's style for the whole hand-off (`clippingBoxes`).
   const clips = new Map<Element, boolean>();
   return candidates.some(

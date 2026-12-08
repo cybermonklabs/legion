@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "experiment",
+    srcs = [
+        "experiment.go",
+        "launch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/experiment",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "experiment_test",
+    srcs = [
+        "experiment_test.go",
+        "launch_test.go",
+    ],
+    embed = [":experiment"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+    ],
+)

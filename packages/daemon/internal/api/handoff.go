@@ -206,7 +206,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Claim, req.CheckOpenedAt)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -334,6 +334,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
+	// A completion from a claim that does not work its role's step is refused on the row the
+	// position read, before this route records the pull request GitHub shows
+	// (implementationPullRequest): it writes nothing. The workflow judges the rule again.
+	if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, position.stepClaim); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads. A tester's
@@ -403,6 +410,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// return step changes the action the workflow can take. A completion naming none keeps the
 	// key it had before returnTo existed.
 	//
+	// Who completed is in the key by its role, and by its claim's agent where that is not the role
+	// (completionWho): two claims of one issue can hold one role (record.WorkerClaim), and the same
+	// report from each is a fact of its own, so the workflow's refusal of the one recorded under the
+	// key (HANDOFF_NOT_THE_STEPS_WORKER) never answers the other's completion as its duplicate. A
+	// role's own claim keeps the key it had.
+	//
 	// The release before ended a tester's key with the verdict the tester sent, pass or fail, where
 	// this release leaves the segment empty, and put the return step after it as this release does.
 	// That route keyed the completion where the issue stood when it read it, and its pass then
@@ -413,13 +426,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// issue could have stood at when that release keyed it. A plugin below the testing completion
 	// contract still sends a verdict, and no verdict decides the move. A completion found so is one
 	// that release recorded. Every part of the key but the position and the verdict is this call's:
-	// the generations, the run, the task, the record and the return step, so a completion of another
-	// run, task or return step finds none of them.
+	// the generations, the run, who completed, the task, the record and the return step, so a
+	// completion of another run, claim, task or return step finds none of them.
 	reported, received := req.Commit, "at commit "+req.Commit
 	if recordBacked {
 		reported, received = req.HandoffID, fmt.Sprintf("naming handoff record %s (%s version %d)", req.HandoffID, word, req.HandoffVersion)
 	}
-	key := completionKey{issue: grant.Issue, tree: treeGeneration, generation: issue.Generation, serving: serving, role: grant.Role,
+	key := completionKey{issue: grant.Issue, tree: treeGeneration, generation: issue.Generation, serving: serving, who: completionWho(grant),
 		task: position.task, reported: reported, returnTo: req.ReturnTo}
 	eventID := key.at(issue.Phase, pass, "")
 	returnTo := 0
@@ -525,6 +538,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	return
 }
 
+// completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
+// role, and `@<agent>` after it where the grant's claim is an agent of another name than the role,
+// a numbered agent on that role's step (record.WorkerClaim).
+func completionWho(grant credential.Grant) string {
+	who := string(grant.Role)
+	if _, agent, ok := grant.Claim.Cut(); ok && string(agent) != string(grant.Role) {
+		who += "@" + string(agent)
+	}
+	return who
+}
+
 func testedHeadRequired(issue string) string {
 	return fmt.Sprintf("the tester's completion of %s names no commit, and the testing move reads Dispatch's check states at the head the tester tested, "+
 		"which only its test record names: write a new `test` handoff whose body names under `head` the 40-character lower-case commit you tested "+
@@ -547,26 +571,27 @@ func alreadyReceived(role claim.Role, at phase.Phase, task string, pass int, rec
 
 // completionKey is a phase completion's key but for where the issue stands and the verdict
 // segment (answerCompletion): the issue, its tree's run and its own, the run the completion is
-// attributed to, the role, the completing task ("" for an issue with no plan rows), what the
-// completion reported (the handoff record a file-backed phase names, or the commit), and the step
-// it names to return to, nil for none.
+// attributed to, who completed (completionWho: the role, with the claim's agent where that is not
+// the role), the completing task ("" for an issue with no plan rows), what the completion reported
+// (the handoff record a file-backed phase names, or the commit), and the step it names to return
+// to, nil for none.
 type completionKey struct {
 	issue                     string
 	tree, generation, serving uint64
-	role                      claim.Role
+	who                       string
 	task, reported            string
 	returnTo                  *int
 }
 
 // at is the key of the completion while its issue stands at phase p, pass pass through it, with
 // verdict as the verdict segment, "" for this release's own key:
-// handoff:<issue>:<tree>:<generation>:<serving>:<role>:<phase>:[<task>:]<pass>:<reported>:<verdict>[:<returnTo>].
+// handoff:<issue>:<tree>:<generation>:<serving>:<who>:<phase>:[<task>:]<pass>:<reported>:<verdict>[:<returnTo>].
 func (k completionKey) at(p phase.Phase, pass int, verdict string) string {
 	task := ""
 	if k.task != "" {
 		task = k.task + ":"
 	}
-	id := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s%d:%s:%s", k.issue, k.tree, k.generation, k.serving, k.role, p, task, pass, k.reported, verdict)
+	id := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s%d:%s:%s", k.issue, k.tree, k.generation, k.serving, k.who, p, task, pass, k.reported, verdict)
 	if k.returnTo != nil {
 		id += fmt.Sprintf(":%d", *k.returnTo)
 	}

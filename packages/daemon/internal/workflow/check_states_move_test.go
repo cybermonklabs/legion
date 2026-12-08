@@ -450,7 +450,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 					assertPhase(t, pool, p)
 					applyStates(t, pool, engine, "LEGION-208", statesRepo, headOne, 1, tc.states...)
 					if result, err := intake.ApplyFact(context.Background(), pool, "api", "tested", intake.HandoffComplete{
-						Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested",
+						Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested",
 						Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(len(tc.states))),
 					}, engine, admissionStub{}); err != nil || result.Refusal != nil {
 						t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)

@@ -17,8 +17,10 @@ const checkStatesSeqVersion = 20261207134403
 // issues.check_states_seq, and that of 20261207134402_check_states, which drops check_states and
 // check_state_sets, each with its own version row: the cursor's runs with the check states'
 // whenever that one runs. A test that walks the ways back of every migration above an older one
-// down to that one runs them first of all, before the way back of
-// 20261207001429_production_check_of_each_merge, since the ways back of a rollback run newest first.
+// down to that one runs these after the testing move's three (runTheTestingMoveWaysBack), then
+// the claim-token releases' three (runTheClaimTokenWaysBack), then
+// 20261207001429_production_check_of_each_merge's: the newest to reach main first, regardless of
+// migration stamps, the general rule of docs/kubernetes.md.
 func runTheCheckStatesWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	for _, version := range []int{checkStatesSeqVersion, checkStatesVersion} {

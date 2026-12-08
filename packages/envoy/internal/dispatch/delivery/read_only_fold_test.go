@@ -118,6 +118,7 @@ var processHolds = map[string][]string{
 // the WITH list of its pairs (headsAttributedTerms) and then headsAttributedQuery exactly, so
 // every rename rule of the read enters through its WITH terms.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
+	t.Parallel()
 	source := parsePackageSource(t)
 
 	keeping := source.keepingTypes()
@@ -221,6 +222,7 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 		}
 		for _, history := range foldHistories() {
 			t.Run(history.name, func(t *testing.T) {
+				t.Parallel()
 				pool, ctx, attributor, answers := foldSetup(t, history.steps)
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
@@ -625,9 +627,11 @@ func (q foldQuestion) String() string {
 // exact case of their repository leaves it true in "two answers of one request in two cases of
 // one name".
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
+	t.Parallel()
 	wants := foldStoredAtWants()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx, attributor, answers := foldSetup(t, history.steps)
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
 				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+

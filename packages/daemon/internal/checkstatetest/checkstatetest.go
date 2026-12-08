@@ -6,11 +6,11 @@
 // live consumer's envelope decoder and the boot catch-up both call). Apply and ApplyTested send
 // the decoded facts through intake.ApplyFact rather than writing directly to the store.
 //
-// It is an ordinary package rather than a _test.go file so the tests of api, daemon and workflow
-// can share it; Go cannot share test-only code across packages.
+// It is an ordinary package rather than a _test.go file so the tests of admit, api, daemon and
+// workflow can share it; Go cannot share test-only code across packages.
 package checkstatetest
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json ReadFixture reads each state event the api, daemon and workflow tests apply, the payload Envoy's golden writes
+//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json ReadFixture reads each state event the admit, api, daemon and workflow tests apply, the payload Envoy's golden writes
 
 import (
 	"context"
@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Fixture is the shared fixture of check.state_changed: the event's type and actor, and its
@@ -54,14 +56,16 @@ func ReadFixture(t testing.TB) Fixture {
 // into. The file is found from this file's own compiled path, not from the working directory: `go
 // test` runs a package's tests in its own directory, but a live proof's driver, the daemon
 // package's test binary, runs from wherever its script started it
-// (scripts/e2e/lib/live-daemon-proof.sh).
+// (scripts/e2e/lib/live-daemon-proof.sh). Under Bazel the compiled path is the file's from the
+// workspace root, so it is read in the test's runfiles tree (testcheckout.Runfile), where this
+// library's data puts the fixture.
 func readDispatchEvents(t testing.TB, name string, into any) {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatalf("locate the source of checkstatetest, from which %s is found", name)
 	}
-	encoded, err := os.ReadFile(filepath.Join(filepath.Dir(source), "..", "..", "..", "contracts", "fixtures", "dispatch-events", name))
+	encoded, err := os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "..", "..", "contracts", "fixtures", "dispatch-events", name))
 	if err != nil {
 		t.Fatalf("read the Dispatch events fixture %s: %v", name, err)
 	}

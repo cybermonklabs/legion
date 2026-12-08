@@ -21,7 +21,8 @@ const stepHead = "0123456789abcdef0123456789abcdef01234567"
 // test on a refusal.
 func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+	token := wakeTokenOf(t, key, role)
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
 	if role == claim.RoleTester && handoffRecord != "" {
 		fact.StatesSerial = new(int64(0))
@@ -173,7 +174,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			}
 			testedAs(t, pool, engine, root.Key, tc.commit, true)
 			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: claim.Token(string(claim.RoleTester) + "-claim"), Summary: "checked", Commit: tc.commit, Entry: entry,
+				Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: tc.commit, Entry: entry,
 				HandoffRecord: "test-2", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
