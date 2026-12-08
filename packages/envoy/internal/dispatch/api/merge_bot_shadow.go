@@ -325,9 +325,16 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if hasGroup {
 			base := bases[fetched.HeadSHA]
 			switch {
-			case base == "":
+			case base == "" || group.BaseSHA == "":
+				actual, proposed := "base unknown", "base unknown"
+				if base != "" {
+					actual = "base " + base
+				}
+				if group.BaseSHA != "" {
+					proposed = "base " + group.BaseSHA
+				}
 				run.Differences = append(run.Differences, mergeBotShadowDifferenceV2{
-					Kind: "unknown", GitHub: "base unknown", Bot: "base " + group.BaseSHA, Reason: "fact_not_read",
+					Kind: "unknown", GitHub: actual, Bot: proposed, Reason: "fact_not_read",
 				})
 			case base != group.BaseSHA:
 				run.Differences = append(run.Differences, mergeBotShadowDifferenceV2{
