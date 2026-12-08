@@ -3757,6 +3757,9 @@ a role of the same account: a statement that allows `kms:Decrypt` to the executi
 `aws:PrincipalArn` matching the name prefix the role is made with, since `aws:NatsService` and
 `aws:WebhookListener` add a random suffix to it; or, for those two, name an `executionRoleArn` that
 can decrypt. The same holds for an `existingDatabase`'s or `existingDatabaseServer`'s master secret.
+With `permissionsBoundaryArn` set, the boundary must allow `kms:Decrypt` too, since a boundary limits
+what a key policy grants the role; and a secret in another account needs a named `executionRoleArn`
+whose own policy allows the key, which a role the component makes does not carry.
 
 ### Names
 
