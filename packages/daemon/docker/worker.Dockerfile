@@ -979,7 +979,7 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
 ARG PGDG_KEY_SHA256
 # timescale/pg_textsearch v1.5.1: the commit its annotated tag points to, and the default_version
-# production's Cloud SQL offered on 2026-12-08.
+# production's Cloud SQL offers.
 # .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 # hold this commit as a literal. Update all three together when the version changes.
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
