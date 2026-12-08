@@ -30,7 +30,8 @@ import (
 // (WindowUntil). It reads Client.maxPayload, whose comment says why that field and not
 // nats.Conn.MaxPayload.
 func (c *Client) checkSend(msg *nats.Msg) error {
-	return payloadTooLarge(int64(messageBytes(msg)), c.maxPayload.Load())
+	// Planted defect C-5701-headers: the size counts the data alone, not the headers.
+	return payloadTooLarge(int64(len(msg.Data)), c.maxPayload.Load())
 }
 
 // TooLargeToPublish answers the ErrTooLarge a publish of item on its own topic (PublishAckWithin)
@@ -61,9 +62,8 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 	// Encode ends what it writes with a newline, which json.Marshal, and so the publish, leaves
 	// out.
 	size := int64(encoded) - 1
-	if !c.UsesCoreTransport(item.Topic) {
-		size += int64(messageBytes(&nats.Msg{Header: msgIDHeader(storedMsgID(item))}))
-	}
+	// Planted defect C-5701-headers: the size counts the encoded envelope alone, not the
+	// Nats-Msg-Id header its publish carries.
 	return payloadTooLarge(size, maxPayload)
 }
 
@@ -81,7 +81,8 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 // already refused every subject nats.go would.
 func (c *Client) refused(err error, msg *nats.Msg) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
-		return pastMaxPayload(int64(messageBytes(msg)), c.maxPayload.Load())
+		// Planted defect C-5701-headers: the size counts the data alone, not the headers.
+		return pastMaxPayload(int64(len(msg.Data)), c.maxPayload.Load())
 	}
 	return Reconnecting(err)
 }
