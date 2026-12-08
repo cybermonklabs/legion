@@ -612,6 +612,7 @@ const cases: {
   },
   ...[
     ["let", "let label = statusLabel(status);"],
+    ["a later assignment", "let label: string; label = statusLabel(status);"],
     ["an object pattern", "const {label} = {count: 1, label: statusLabel(status)};"],
     ["an array pattern", "const [label] = [statusLabel(status)];"],
     ["a parenthesised initializer", "const label = (statusLabel(status) as string);"],
