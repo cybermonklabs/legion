@@ -140,12 +140,15 @@ export async function seedProject(): Promise<void> {
 export async function seedSurface(
   surface: Surface,
   {
+    askerTitle,
     multiple = false,
     options = OPTIONS,
     question = QUESTION,
     title = "Flip audit",
     urgency = "high",
   }: {
+    /** A title stamped on these tester writes, without listing the session as live. */
+    askerTitle?: string;
     multiple?: boolean;
     options?: readonly AskOption[];
     question?: string;
@@ -153,12 +156,19 @@ export async function seedSurface(
     urgency?: string;
   } = {}
 ): Promise<Seeded> {
+  const asker =
+    askerTitle === undefined
+      ? asTester
+      : {
+          ...asTester,
+          actor: { ...tester, origin: { ...tester.origin, session_title: askerTitle } },
+        };
   // Every seed's spec is the one fixture, so a row's second issue is a near copy of its first,
   // which the create's near-copy gate would refuse without `force`.
   if (surface === "decision block") {
     const issue = await createIssue(
       { assignee: "alice", force: true, project: PROJECT, spec: blockSpec(question), title },
-      asTester
+      asker
     );
     const ask = await indexedBlockAsk(issue.key, BLOCK);
     return { artifactId: issue.primary_artifact_id, askId: ask.id, issueKey: issue.key };
@@ -180,11 +190,11 @@ export async function seedSurface(
       question: fixtureQuestion(question),
       urgency,
     },
-    asTester
+    asker
   );
   if (surface === "reply thread") {
     await createComment(issue.key, { ask_id: ask.id, body: "Which ledger do you mean?" });
-    await createComment(issue.key, { ask_id: ask.id, body: "The main ledger." }, asTester);
+    await createComment(issue.key, { ask_id: ask.id, body: "The main ledger." }, asker);
   }
   return { artifactId: issue.primary_artifact_id, askId: ask.id, issueKey: issue.key };
 }

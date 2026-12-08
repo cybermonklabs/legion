@@ -172,8 +172,12 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
+It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
-Below 32rem of ask body, provenance occupies its own second line even without a badge; the name's width and the time's horizontal position may change when a badge appears or disappears.
+Below 32rem of ask body, provenance occupies its own second line even without a badge.
+At any body width, only the name's width and the time's horizontal position may change when the metadata line had insufficient room before Rewrite for that badge and its spacing; with enough room, both stay fixed too.
+The spec measures that room independently of any displacement, including space occupied by the state/copy group and its reserved float.
+Hiding the failed badge restores every box to its reading before Rewrite; showing it again restores the failed reading without exemptions.
 Run it with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts`.
 `e2e:ask-card:run` does not name it, so it runs on the full lane.
 
