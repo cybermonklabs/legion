@@ -91,7 +91,7 @@ func TestCompareRanked(t *testing.T) {
 func buildTestLoaded(bases ...Base) Loaded {
 	data := Loaded{ranked: map[string]Ranked{}, readSet: ReadSet{
 		Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
-	}, hiddenInputs: true}
+	}}
 	for _, base := range bases {
 		data.ranked[base.Issue] = Ranked{base, base}
 	}
@@ -122,7 +122,7 @@ func TestBuildAnswer(t *testing.T) {
 		Bands:   []BandEntries{{All, []string{"CORE-3", "CORE-6", "CORE-1"}, []string{"CORE-4", "CORE-5", "CORE-2", "CORE-7"}}},
 		First:   "CORE-3",
 		Holders: []Holder{{Issue: "CORE-6", BelowFirst: true}, {Issue: "CORE-4", BelowFirst: true}},
-		ReadSet: data.readSet, HiddenInputs: true,
+		ReadSet: data.readSet,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuildAnswer = %+v, want %+v", got, want)

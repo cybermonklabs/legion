@@ -7,6 +7,8 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // MaxCandidates is the number of keys a caller may ask for: the combined returned, starting and
@@ -41,21 +43,22 @@ type Unread struct {
 type Loaded struct {
 	Unread *Unread
 
-	ranked       map[string]Ranked
-	readSet      ReadSet
-	hiddenInputs bool
-	explanation  *rankExplanation // Only LoadAcross retains its graph for the answer.
+	ranked      map[string]Ranked
+	readSet     ReadSet
+	explanation *rankExplanation // Only LoadAcross retains its graph for the answer.
 }
 
 // Load reads the ranking inputs for the exact returned, starting and holding keys of one
-// project. The caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode:
-// pgx.ReadOnly}. The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
-// visibility rule covers only public projects. Hidden inputs still affect rank.
-func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {
-	return load(ctx, tx, project, returned, starting, holding, visible, MaxClosure)
+// project. It reads only the issues of the projects that readable covers, as LoadAcross does. An
+// issue of a different project lends no rank and is not in the read set, as if it did not exist.
+// When readable does not cover project, Load answers as for a project that does not exist. The
+// caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
+// The caller also validates the key syntax, uniqueness and MaxCandidates.
+func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable) (Loaded, error) {
+	return load(ctx, tx, project, returned, starting, holding, readable, MaxClosure)
 }
 
-func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(returned)+len(starting)+len(holding) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
@@ -71,13 +74,13 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var private bool
 	var seq int64
 	err := tx.QueryRow(ctx, `
-		select p.visibility = 'private', p.last_seq,
-		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
-		from projects p where p.key = $1
-	`, project, keys).Scan(&private, &seq, &found)
+		with `+readableProjects+`
+		select p.last_seq,
+		       (select count(*) from issues i where i.project_key = p.key and i.key = any($4))
+		from readable_projects p where p.key = $3
+	`, readable.args(project, keys)...).Scan(&seq, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
@@ -88,10 +91,8 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
 	data := newLoaded()
-	if data.sees(project, private, visible) {
-		data.readSet.Projects[project] = seq
-	}
-	return data.rank(ctx, tx, keys, everyProject, visible, closureLimit)
+	data.readSet.Projects[project] = seq
+	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
 // LoadAcross reads the ranking inputs for exact keys of any projects, with the bounds and the
@@ -121,7 +122,7 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	}
 	data := newLoaded()
 	data.explanation = &rankExplanation{}
-	data, err := data.rank(ctx, tx, keys, readable, readable.Covers, closureLimit)
+	data, err := data.rank(ctx, tx, keys, readable, closureLimit)
 	if err != nil || data.Unread != nil || len(keys) == 0 {
 		return data, err
 	}
@@ -187,7 +188,7 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 		return each, nil
 	}
 	var data Loaded
-	ranked, refusal, err := data.resolveRanks(ctx, tx, found, everyProject, visible, closureLimit)
+	ranked, refusal, err := data.resolveRanks(ctx, tx, found, everyProject, closureLimit)
 	if err != nil {
 		return Each{}, err
 	}
@@ -197,7 +198,7 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	}
 	for _, key := range found {
 		one := []string{key}
-		ranked, refusal, err := data.resolveRanks(ctx, tx, one, everyProject, visible, closureLimit)
+		ranked, refusal, err := data.resolveRanks(ctx, tx, one, everyProject, closureLimit)
 		switch {
 		case err != nil:
 			return Each{}, err
@@ -230,14 +231,13 @@ func unread(code, reason string) Loaded {
 }
 
 // rank reads the unfinished dependency closure of keys and each key's own and effective rank, from
-// the issues of the projects readable covers alone, and records in the read set each input that
-// visible covers. A closure past the bound, or a cycle in any key's closure, makes the whole
-// decision unread.
-func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+// the issues of the projects readable covers alone, and records each input in the read set. A
+// closure past the bound, or a cycle in any key's closure, makes the whole decision unread.
+func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(keys) == 0 {
 		return data, nil
 	}
-	ranked, refusal, err := data.resolveRanks(ctx, tx, keys, readable, visible, closureLimit)
+	ranked, refusal, err := data.resolveRanks(ctx, tx, keys, readable, closureLimit)
 	switch {
 	case err != nil:
 		return Loaded{}, err
@@ -257,12 +257,12 @@ func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable 
 // effective rank, from the issues of the projects readable covers alone. It answers the closure's
 // refusal where the closure exceeds closureLimit, and else the rank of each key but those whose
 // closure holds a cycle.
-func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, visible func(string, bool) bool, closureLimit int) (map[string]Ranked, *Unread, error) {
+func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *Unread, error) {
 	closure, refusal, err := readClosure(ctx, tx, keys, readable, closureLimit)
 	if err != nil || refusal != nil {
 		return nil, refusal, err
 	}
-	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), readable, visible)
+	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), readable)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -329,7 +329,7 @@ const rankInputs = `
 	       coalesce(prerequisites.keys, '{}')
 	from subjects s left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
-func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, visible func(string, bool) bool) (map[string]*rankInput, error) {
+func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (map[string]*rankInput, error) {
 	rows, err := tx.Query(ctx, rankInputs, readable.args(keys)...)
 	if err != nil {
 		return nil, readFailure(ctx, "read delivery rank inputs", err)
@@ -350,7 +350,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 			links[input.base.Issue] = prerequisites
 		}
 		// A load that answers no read set (loadEach) holds no maps to record one in.
-		if data.sees(input.base.Project, input.base.Private, visible) && data.readSet.Issues != nil {
+		if data.readSet.Issues != nil {
 			data.readSet.Issues[input.base.Issue] = issueSeq
 			data.readSet.Projects[input.base.Project] = projectSeq
 		}
@@ -368,45 +368,46 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	return inputs, nil
 }
 
-// sees reports whether the visibility rule covers an input of project, and records a hidden
-// input when it does not.
-func (data *Loaded) sees(project string, private bool, visible func(string, bool) bool) bool {
-	if covers(project, private, visible) {
-		return true
-	}
-	data.hiddenInputs = true
-	return false
-}
-
-// covers is the visibility rule: a nil rule covers only public projects.
+// covers is the visibility rule of LoadEach for a requested key: a nil rule covers only public
+// projects.
 func covers(project string, private bool, visible func(string, bool) bool) bool {
 	return !private || (visible != nil && visible(project, private))
 }
 
-// Readable is which projects a read takes its inputs from: every project where Every is set, and
-// else each public project and each private project of Private. An issue of any other project is
-// no input of that read at all, as if it did not exist, and its row never leaves the database:
-// readableProjects states this rule for each query of the read. LoadAcross reads by the caller's
-// Readable; Load and LoadEach read every project (everyProject), since an input the caller cannot
-// see still affects their ranks. Once Postgres row security decides what a caller reads, it takes
-// this rule's place.
+// Readable is the set of projects that a read takes its inputs from. An issue of a different
+// project is not an input of that read, as if it did not exist, and its row does not leave the
+// database: readableProjects states this rule for each query of the read. Load and LoadAcross
+// read the projects that the caller sees (ReadableBy). LoadEach reads every project
+// (everyProject), because Dispatch's own process reads for the merge window. The zero value reads
+// no project. When Postgres row security decides what a caller reads, it replaces this rule.
 type Readable struct {
-	Every   bool
-	Private []string
+	every    bool
+	projects []string
 }
 
 // everyProject is the Readable of a read whose inputs are every issue.
-var everyProject = Readable{Every: true}
+var everyProject = Readable{every: true}
 
-// Covers is the rule of Readable as the visibility rule of Load: whether it covers project, which
-// is private or not. It decides as readableProjects does.
-func (r Readable) Covers(project string, private bool) bool {
-	return r.Every || !private || slices.Contains(r.Private, project)
+// ReadableBy is the Readable of viewer: exactly the projects that viewer sees (model.Viewer.Sees,
+// which access.Resolve reads by Dispatch's one rule of who may see a project). It is every project
+// for the server's own viewer (model.Viewer.All). A public project that viewer does not see, for
+// example a project that a restricted member is not on, is not readable.
+func ReadableBy(viewer model.Viewer) Readable {
+	if viewer.All {
+		return everyProject
+	}
+	return Readable{projects: viewer.Sees}
 }
 
-// args is the arguments of a query that joins readableProjects: Every and Private, then rest.
+// Covers reports whether r reads project. It decides as readableProjects does.
+func (r Readable) Covers(project string) bool {
+	return r.every || slices.Contains(r.projects, project)
+}
+
+// args is the arguments of a query that joins readableProjects: whether r reads every project
+// and the projects it reads, then rest.
 func (r Readable) args(rest ...any) []any {
-	return append([]any{r.Every, r.Private}, rest...)
+	return append([]any{r.every, r.projects}, rest...)
 }
 
 // readableProjects is Readable in SQL, the common table expression readable_projects: each project
@@ -415,7 +416,7 @@ func (r Readable) args(rest ...any) []any {
 const readableProjects = `readable_projects as (
 		select p.key, p.visibility = 'private' as private, p.last_seq
 		from projects p
-		where $1::boolean or p.visibility <> 'private' or p.key = any($2::text[])
+		where $1::boolean or p.key = any($2::text[])
 	)`
 
 // A driver error can contain data from a hidden row. Never pass it to the caller.

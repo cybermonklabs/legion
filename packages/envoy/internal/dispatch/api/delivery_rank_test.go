@@ -99,10 +99,9 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteComparesHoldersUsingHiddenInputs: the holder borrower is a start
-// prerequisite of a hidden issue at the top of the board, so the waiter, above borrower's own
-// place, is not above it; it is above the holder low.
-func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
+// TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs checks that an unreadable issue lends no rank to its holder.
+// The waiting issue ranks above both holders by their own ranks.
+func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
@@ -123,13 +122,13 @@ func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 	got := requireDeliveryRank(t, response, key, []deliveryrank.BandEntries{
 		{Band: deliveryrank.All, Returned: []string{low}, Starting: []string{waiter}},
 	})
-	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: false}, {Issue: low, BelowFirst: true}}
+	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: true}, {Issue: low, BelowFirst: true}}
 	if got.First == nil || *got.First != waiter || !reflect.DeepEqual(got.Holders, want) {
 		t.Errorf("first %v, holders = %+v, want first %s and holders %+v", got.First, got.Holders, waiter, want)
 	}
-	if !got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
+	if got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
 		got.ReadSet.Issues[borrower] != int64(issueLastSeq(t, rig.database, borrower)) {
-		t.Errorf("read set = %+v, hidden = %t; want the three visible issues and one project, with hidden inputs", got.ReadSet, got.HiddenInputs)
+		t.Errorf("read set = %+v, hidden = %t; want the three readable issues and one project, without hidden inputs", got.ReadSet, got.HiddenInputs)
 	}
 	for _, secret := range []string{hidden, privateTestProject, "Hidden holder lender", "800003123"} {
 		if strings.Contains(response.Body.String(), secret) {
@@ -167,11 +166,9 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs: an issue of the other project at the top
-// of the board is blocked by the candidate, at the bottom, which starts before an issue at the
-// middle whether that project is public or private; once it is private, the answer names nothing
-// of it.
-func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
+// TestDeliveryRankRouteReadsOnlyReadableInputs checks that a public dependent lends its rank.
+// After its project becomes private, a credential that cannot read it gets no rank from it.
+func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
@@ -197,14 +194,22 @@ func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "private lender project sequence", `update projects set last_seq = 800002123 where key = $1`, privateTestProject)
 	response := read()
-	private := requireDeliveryRank(t, response, key, want)
-	if !private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 2 {
-		t.Fatalf("private lender was not redacted: %+v", private)
+	private := requireDeliveryRank(t, response, key, []deliveryrank.BandEntries{
+		{Band: deliveryrank.All, Returned: []string{}, Starting: []string{middle, candidate}},
+	})
+	if private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 2 {
+		t.Fatalf("unreadable lender changed the read set: %+v", private)
 	}
 	for _, hidden := range []string{lender, privateTestProject, "800001123", "800002123"} {
 		if bytes.Contains(response.Body.Bytes(), []byte(hidden)) {
 			t.Errorf("rank answer exposes %q: %s", hidden, response.Body.String())
 		}
+	}
+	authorized := requireDeliveryRank(t, rig.asPerson(t, http.MethodPost, path,
+		deliveryRankRequest{Returned: []string{}, Starting: []string{middle, candidate}}), key, want)
+	if authorized.HiddenInputs || authorized.ReadSet.Issues[lender] != 800001123 ||
+		authorized.ReadSet.Projects[privateTestProject] != 800002123 {
+		t.Fatalf("readable private lender was not reported: %+v", authorized)
 	}
 }
 

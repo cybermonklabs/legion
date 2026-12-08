@@ -15,7 +15,7 @@ type Holder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// ReadSet records the sequences read for visible issues and projects.
+// ReadSet records the sequences read for the issues and projects of a decision.
 type ReadSet struct {
 	Issues   map[string]int64 `json:"issues" nullable:"false"`
 	Projects map[string]int64 `json:"projects" nullable:"false"`
@@ -24,13 +24,12 @@ type ReadSet struct {
 // Answer holds the rank decision or an unread result, never both. First is "" when no key
 // waits for a slot.
 type Answer struct {
-	Project      string
-	Bands        []BandEntries
-	First        string
-	Holders      []Holder
-	ReadSet      ReadSet
-	HiddenInputs bool
-	Unread       *Unread
+	Project string
+	Bands   []BandEntries
+	First   string
+	Holders []Holder
+	ReadSet ReadSet
+	Unread  *Unread
 }
 
 // BuildAnswer assembles the parts for the exact project and key lists of a load. The line is one
@@ -45,7 +44,7 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 	answer := Answer{
 		Project: project, Bands: []BandEntries{},
 		Holders: make([]Holder, 0, len(holding)),
-		ReadSet: loaded.readSet, HiddenInputs: loaded.hiddenInputs,
+		ReadSet: loaded.readSet,
 	}
 	if len(returned)+len(starting) != 0 {
 		if returned == nil {

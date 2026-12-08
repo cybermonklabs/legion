@@ -8418,6 +8418,11 @@ Each item below names a path with its method and identity, then its purpose.
   `rank_order` is always `board_rank_alone`, which the Legion daemons deployed require, and the line is one band, `all`, when it holds a key: its returned keys in the caller's order, then its starting keys in delivery rank order.
   An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation time, the earlier higher, then its key compared as bytes; no priority and no project orders it.
   Its delivery rank is the highest of its own rank and the own rank of each issue it blocks through unfinished `blocked_by` links, in any project and down a whole chain of them, and two issues of one delivery rank order by their own ranks.
+  Both routes use Dispatch's project access rule for the caller's complete credential and person, from the same snapshot as the rank.
+  The read takes no input from a project that the caller cannot read, even when that project is public.
+  An issue of that project lends no rank and appears in no read set or explanation.
+  `hidden_inputs` is always `false`.
+  For an unscoped caller, an unreadable project answers `404 PROJECT_NOT_FOUND`, as a missing project does.
   `first` is the first `waiting` key in the decision's line, or `null` when `waiting` is empty, and `holders` gives each holding key with `below_first`, whether `first` ranks above it.
   An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
   A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
@@ -8429,7 +8434,9 @@ Each item below names a path with its method and identity, then its purpose.
   The body is `{"issues": [<key>, ...]}`: a missing or null `issues`, a key that is not an issue key and a key named twice are `400 INVALID_BODY`, and more than 2,000 keys is `400 CAP_EXCEEDED`.
   The answer is `{order, read_at}`, where `order` lists every issue the body names, highest first: by delivery rank, then by own rank, each `{issue, inherits, rank_source}`.
   `inherits` says whether the issue's delivery rank is the own rank of another issue, one it blocks through unfinished `blocked_by` links, and `rank_source` names that issue, and is left out otherwise.
-  A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue raises no rank, through no link of a chain, and a key of it is answered as a key no issue holds is, in words that name neither.
+  The read uses only projects that the caller may read, by the same project access rule as the per-project route.
+  An unreadable issue lends no rank through any link and appears in no explanation or count.
+  A requested key of an unreadable issue answers as a missing key, in words that name neither.
   A key no issue holds, or an issue the caller cannot read, answers `200` with `{unread, read_at}` in place of an order, `unread` `RANK_INPUT_MISSING`, and so does a dependency closure of more than 5,000 issues or one that holds a cycle, with `RANK_BOUND`.
   The route writes no row, appends no event and uses no `Idempotency-Key`.
 

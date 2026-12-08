@@ -16,14 +16,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/delivery-rank", Auth: authAny,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. "+deliveryRankRule+" inherits says whether an issue's rank is another issue's own rank, and rank_source names that ultimate source. rank_chain lists a deterministic path of blocked_by links from that source to the requested issue, or an empty array for an own rank. rank_inputs lists all distinct readable unfinished dependents that can affect each key's rank, excluding the key itself, not only the winning source or path. done_boundary lists the distinct readable done issues blocked_by that key or one of its rank_inputs through a stored link; the walk stops at those issues until they reopen. rank_inputs and done_boundary are in key byte order, and all three arrays are present and non-null. Stack lending does not affect this order. A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue lends no rank and appears in no explanation or count, and a key of it is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. "+deliveryRankRule+" inherits says whether an issue's rank is another issue's own rank, and rank_source names that ultimate source. rank_chain lists a deterministic path of blocked_by links from that source to the requested issue, or an empty array for an own rank. rank_inputs lists all distinct readable unfinished dependents that can affect each key's rank, excluding the key itself, not only the winning source or path. done_boundary lists the distinct readable done issues blocked_by that key or one of its rank_inputs through a stored link; the walk stops at those issues until they reopen. rank_inputs and done_boundary are in key byte order, and all three arrays are present and non-null. Stack lending does not affect this order. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and appears in no explanation or count, as if it did not exist. A requested key of such an issue answers unread RANK_INPUT_MISSING, as a key that does not exist does. The refusal names neither key. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRankOrder,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankOrderRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankOrder{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: deliveryRankOrderUnread{}}}},
 		// The issues the body names, of any projects, are read in the handler, which reads only the
-		// issues of the projects the credential reads (deliveryRankReadable) and answers a key of
-		// a private project the credential does not name as a key no issue holds.
+		// issues of the projects the caller may see (deliveryRankReadable) and answers a key of
+		// any other project as a key no issue holds.
 		Scope: scopeProjectInBody,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, valuePastBoundRefusal,
@@ -47,7 +47,9 @@ type deliveryRankOrderUnread struct {
 }
 
 func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	request := v2Body[deliveryRankOrderRequest](r)
@@ -73,8 +75,12 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	caller, scoped := s.callerProject(r)
-	loaded, err := deliveryrank.LoadAcross(ctx, tx, request.Issues, deliveryRankReadable(caller, scoped))
+	readable, err := deliveryRankReadable(ctx, tx, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	loaded, err := deliveryrank.LoadAcross(ctx, tx, request.Issues, readable)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

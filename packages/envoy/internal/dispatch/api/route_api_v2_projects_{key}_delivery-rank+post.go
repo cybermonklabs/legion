@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,8 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -18,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+deliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+deliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRank,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
@@ -41,26 +44,30 @@ type deliveryRankRequest struct {
 // deliveryRankRule is how both delivery rank routes describe the rank they order by.
 const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
-// deliveryRankReadable is the rule both delivery rank routes read an input by: a credential that
-// names one project reads every public project and that project, and every other caller reads
-// every project. The route across projects takes no input this rule does not cover (LoadAcross);
-// this route reads every input, and one the rule does not cover still affects rank (Load).
-func deliveryRankReadable(caller string, scoped bool) deliveryrank.Readable {
-	if !scoped {
-		return deliveryrank.Readable{Every: true}
+// deliveryRankReadable is the set of projects that both delivery rank routes read their inputs
+// from: the projects that actor may see, by Dispatch's one rule of who may see a project
+// (access.Resolve, which reads access.VisibleProjectsSQL). It reads them in tx, the snapshot of
+// the rank read. An issue of a different project lends no rank and is not in an answer, as if it
+// did not exist.
+func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (deliveryrank.Readable, error) {
+	viewer, err := access.Resolve(ctx, tx, actor)
+	if err != nil {
+		return deliveryrank.Readable{}, err
 	}
-	return deliveryrank.Readable{Private: []string{caller}}
+	return deliveryrank.ReadableBy(viewer), nil
 }
 
 type deliveryRankDecision struct {
-	Project      string                     `json:"project"`
-	Setting      deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
-	Bands        []deliveryrank.BandEntries `json:"bands" nullable:"false"`
-	First        *string                    `json:"first"`
-	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
-	ReadSet      deliveryrank.ReadSet       `json:"read_set"`
-	HiddenInputs bool                       `json:"hidden_inputs"`
-	ReadAt       time.Time                  `json:"read_at"`
+	Project string                     `json:"project"`
+	Setting deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
+	Bands   []deliveryrank.BandEntries `json:"bands" nullable:"false"`
+	First   *string                    `json:"first"`
+	Holders []deliveryrank.Holder      `json:"holders" nullable:"false"`
+	ReadSet deliveryrank.ReadSet       `json:"read_set"`
+	// HiddenInputs is always false, because the read takes no input that the caller may not see.
+	// The field stays because the clients that are deployed read it.
+	HiddenInputs bool      `json:"hidden_inputs"`
+	ReadAt       time.Time `json:"read_at"`
 }
 
 type deliveryRankUnread struct {
@@ -70,7 +77,9 @@ type deliveryRankUnread struct {
 }
 
 func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -114,15 +123,22 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
-	var readAt time.Time
-	if err := tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errorf(apicode.ProjectNotFound, "project not found")
-		}
+	readable, err := deliveryRankReadable(ctx, tx, actor)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, deliveryRankReadable(caller, scoped).Covers)
+	var readAt time.Time
+	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
+	// A project that the caller may not see answers as a project that does not exist.
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !readable.Covers(key)) {
+		err = errorf(apicode.ProjectNotFound, "project not found")
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -138,7 +154,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	decision := deliveryRankDecision{
 		Project: answer.Project, Setting: deliveryrank.BoardRankAlone, Bands: answer.Bands, Holders: answer.Holders,
-		ReadSet: answer.ReadSet, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
+		ReadSet: answer.ReadSet, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
 		decision.First = &answer.First
