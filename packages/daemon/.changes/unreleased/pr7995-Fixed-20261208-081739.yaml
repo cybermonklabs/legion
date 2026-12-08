@@ -3,11 +3,15 @@ body: |-
     A running parent keeps its phase, its slot and its worker's task when a child's close is
     committed while Dispatch still shows an earlier status of the child, the daemon's own earlier
     status write among them. The echo of that earlier write, when it reaches the child's record
-    after the close, no longer replaces the close. Once the child's record has applied Dispatch's
-    echo of the close, a newer reopen in the Dispatch mirror holds the parent, even before the
-    reopen's event reaches the child's record. A move to backlog or triage parks the child and
-    holds nothing. A child that runs as a tree of its own is still read by its own record. A child
-    list that carries no sequence keeps its existing rules.
+    after the close, no longer replaces the close. A boot whose Dispatch listing shows such a
+    status, after the echo's own event was lost from the stream, reads who made the status from
+    the child's Dispatch event log and keeps the close too. A person's proven status move still
+    applies, including a move away from and back to the last observed Dispatch status; a later
+    comment, ordinary edit or same-status write alone does not replace the close. Once the child's
+    record has applied Dispatch's echo of the close, a newer reopen in the Dispatch mirror holds
+    the parent, even before the reopen's event reaches the child's record. A move to backlog or
+    triage parks the child and holds nothing. A child that runs as a tree of its own is still
+    read by its own record. A child list that carries no sequence keeps its existing rules.
 time: 2026-12-08T08:17:39Z
 custom:
     Issue: pr7995

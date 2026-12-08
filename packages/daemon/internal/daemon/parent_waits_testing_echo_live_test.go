@@ -49,6 +49,14 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 // outbox barrier. It answers the parent's persisted work and the durable outbox mark at the close.
 func closeBeforeTestingEcho(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
+	return closeUnderTestingEcho(t, false)
+}
+
+// closeUnderTestingEcho is closeBeforeTestingEcho with the close's done write held unrun in the
+// outbox (holdDone) where held is set, rather than waiting at its barrier, so no write of the
+// daemon's is under way when a proof stops it (parentWaitsCloseLive.restart).
+func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {
+	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
 	// A controller listing can observe testing before its issue event reaches the child's record.
@@ -68,8 +76,19 @@ func closeBeforeTestingEcho(t *testing.T) (*parentWaitsCloseLive, parentWaitsWor
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
+	r.holdDone.Store(held)
 	r.holdReads.Store(false)
-	testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
+	if held {
+		testwait.Eventually(t, "the checks close to commit with its done write held", func() bool {
+			child, _ := r.childAndMirror(r.child)
+			return child != nil && child.Phase == phase.Done && child.Status == "done"
+		})
+		if r.board.wrote(r.child, "done") {
+			t.Fatalf("the held done write of %s reached Dispatch: %+v", r.child, r.board.writes())
+		}
+	} else {
+		testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
+	}
 	child, mirror = r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != "retro" ||
 		mirror.Status != "testing" || !child.Behind(mirror.Seq) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -45,38 +46,51 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 }
 
 // listedWrite is the status change the fact of recorded's listing, listed, takes its write id
-// from to admission: the newest status change of the issue's Dispatch event log after the
-// record's sequence and at or below the listing's (intake.NewestStatusChange; intake.ListedIssue
-// sets the fact's sequence to the summary's LastSeq), nil for none. Its WriteID is the UUID of the
-// write that made it, "" where it carries none, and its Seq the sequence of that status event,
-// which the fact carries as its WriteSeq. A next change's own todo write carries one (workflow's
-// ownNextChangeWrite), so the engine then takes the listed todo as it takes that write's event:
-// with no move, and the identity matched at the write's sequence. A route's todo, a person's
-// status, and a write that never landed carry none, so the listing applies them as any status it
-// shows. A change committed after the listing is never taken: the listing does not show it, and its
-// own event comes to the consumer in its turn.
+// and its author from to admission: the newest status change of the issue's Dispatch event log
+// after the record's sequence and at or below the listing's (intake.NewestStatusChange;
+// intake.ListedIssue sets the fact's sequence to the summary's LastSeq), nil for none. Its WriteID
+// is the UUID of the write that made it, "" where it carries none, and its Seq the sequence of
+// that status event, which the fact carries as its WriteSeq. A next change's own todo write
+// carries one (workflow's ownNextChangeWrite), so the engine then takes the listed todo as it
+// takes that write's event: with no move, and the identity matched at the write's sequence. A
+// route's todo, a person's status, and a write that never landed carry none, so the listing
+// applies them as any status it shows. Its DaemonActor says whether the daemon made that change
+// (intake.StatusChange.DaemonActor), which the fact carries whatever its WriteID, so the engine
+// takes the listed status as it takes that change's own event: a phase status the daemon wrote
+// before a close the record holds committed keeps the close (workflow's echoUnderClose), and a
+// person's change carries no daemon author and applies. Only the newest change at or below the
+// listing's sequence gives the fact its author, never the newest event of another kind or a
+// change after the listing; with no change there, the fact has none. A change committed after the
+// listing is never taken: the listing does not show it, and its own event comes to the consumer
+// in its turn.
 //
 // It reads the log only for a listing the engine acts on (admit's applyListed): one newer than the
 // record that shows another status than the record's, and only where the issue holds an identity
-// the record has not passed or matched (record.Store.OpenStatusWrites), so a boot reads no log for
-// an issue whose next change wrote nothing since its record. Its error is the read's: a page of the
-// log the client cannot read, or a log the daemon read and cannot decode at or below the listing's
-// sequence, is a *dispatch.EventLogError that names the event, and every other is the client's
+// the record has not passed or matched (record.Store.OpenStatusWrites), or where the record holds
+// a close committed (phase done with the done status). Such a listing can show the echo of a phase
+// status the daemon wrote before the close, whose event the stream may no longer hold for the
+// consumer to deliver: the consumer then stands caught up and admission applies the listing at
+// once (admit's Reconcile). So a boot reads no log for an issue in the workflow whose next change
+// wrote nothing since its record. Its error is the read's: a page of the log the client cannot
+// read, or a log the daemon read and cannot decode at or below the listing's sequence, is a
+// *dispatch.EventLogError that names the event, and every other is the client's
 // (listedWriteLeftOut says what the listing does with each).
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) || listed.Status == recorded.Status {
 		return nil, nil
 	}
-	var open bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
-	}
-	if !open {
-		return nil, nil
+	if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
+		var open bool
+		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
+			return err
+		}); err != nil {
+			return nil, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
+		}
+		if !open {
+			return nil, nil
+		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {

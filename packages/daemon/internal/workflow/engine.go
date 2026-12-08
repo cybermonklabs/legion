@@ -640,9 +640,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// An event carries the whole issue, so it writes a status only when its status differs from the
 	// one Dispatch showed at the event before it. One that does not is an edit — a rank, title or
 	// label change — made while a status the daemon queued has not reached Dispatch, whoever made it.
-	// A route's own write (intake.DispatchIssue.StatusMove) is a status Dispatch confirmed the daemon
-	// wrote, applied ahead of events the consumer has not delivered, so it is a move whatever the
-	// record last saw Dispatch show.
+	// StatusMove also covers a route's confirmed own write, applied ahead of undelivered events,
+	// and a listing's bounded history proof of a person's actual status change. Either can follow
+	// intervening moves back to the status the record last saw Dispatch show, so equality alone
+	// does not make it an edit. A listing's ordinary edit or historical daemon echo has no such
+	// authority (intake.DispatchIssue.StatusMove).
 	if fact.Status == issue.DispatchStatus && !fact.StatusMove {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}

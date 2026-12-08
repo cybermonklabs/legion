@@ -1396,16 +1396,17 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 // Reconcile applies the Dispatch boot listing and retires the previous boot's rank decision
 // before the first pass. It performs no Dispatch I/O itself.
 //
-// The read is a snapshot with no actor on it: in it, a session's own status write during a restart
-// looks exactly like a human's move. Dispatch says how far each issue's event log has run, so a
-// key the listing shows behind that log (record.Issue.Behind) — recorded or not, whatever its
-// listed status — is held back rather than decided on now: the stream still holds those events
-// (or the outbox that would still publish one), and a stale one can still redeliver after this
-// read, unless the Dispatch consumer's position had already Reached target when the caller
-// measured it. Then nothing more is coming for any of it, ever, so every summary applies now
-// instead of holding a key nothing will later release. target and position are the caller's own
-// single measurement of the stream and the Dispatch consumer, taken once for the whole call, not
-// per issue.
+// The read is a snapshot with no actor on it: in the snapshot alone, a session's own status write
+// during a restart looks exactly like a human's move, though the caller can recover who made the
+// status change a summary shows from its issue's event history (internal/daemon's listedWrite).
+// Dispatch says how far each issue's event log has run, so a key the listing shows behind that
+// log (record.Issue.Behind) — recorded or not, whatever its listed status — is held back rather
+// than decided on now: the stream still holds those events (or the outbox that would still
+// publish one), and a stale one can still redeliver after this read, unless the Dispatch
+// consumer's position had already Reached target when the caller measured it. Then nothing more
+// is coming for any of it, ever, so every summary applies now instead of holding a key nothing
+// will later release. target and position are the caller's own single measurement of the stream
+// and the Dispatch consumer, taken once for the whole call, not per issue.
 //
 // The listing reaches admission outside intake.ApplyFact, so each summary takes the store's own
 // rule here as a fact takes it there (storetext.Strings), before anything compares it with a

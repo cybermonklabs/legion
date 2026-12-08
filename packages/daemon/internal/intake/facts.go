@@ -185,13 +185,15 @@ type DispatchIssue struct {
 	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
 	// place of no event (release_children's view of a child Dispatch already showed todo).
 	Delivered *DispatchIssue
-	// StatusMove is a status Dispatch confirmed the daemon wrote: the fact an API route applies for
-	// its own write (OwnStatusWrite), at the sequence Dispatch answered it with. The workflow takes
-	// its status as a move even when the record already shows Dispatch at that status: the record
-	// can be behind events the consumer has not delivered (a session's status and the daemon's
-	// re-assert of its own), so Dispatch's status at the event before this one is not known, and the
-	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
-	// a decoded event.
+	// StatusMove identifies either a status Dispatch confirmed the daemon wrote, applied by an
+	// API route for its own write (OwnStatusWrite) at the sequence Dispatch answered it with, or a
+	// person's actual status change recovered by a listing's preparation (the daemon's
+	// listedWrite), strictly after the record's applied Dispatch sequence and at or below the
+	// listing's sequence. The workflow takes either as a move even when the record already shows
+	// Dispatch at that status: undelivered intervening moves may return to the same status.
+	// History grants this authority only to dispatch.Actor.Person(), never to another session or
+	// a historical daemon echo. Comments, edits and same-status writes prove no move.
+	// Never set by a decoded event.
 	StatusMove bool
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
@@ -313,7 +315,10 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor st
 }
 
 // ListedIssue is issue as Dispatch's issue listing shows it, as a fact at the issue's sequence, with
-// no event's type or actor: what a boot's reconcile records or prepares from.
+// no event's type or actor: what a boot's reconcile records or prepares from. A recorded issue's
+// preparation gives the fact the write and the author of the status change it shows, read from
+// the issue's event log, where it reads one (the daemon's listedWrite), and sets StatusMove only
+// for a person's actual status change within that read's bounds.
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {

@@ -31,11 +31,18 @@ import (
 // and worker effect, even if a lane executes and deletes its row between the proof's reads.
 type parentWaitsCloseLive struct {
 	*parentWaitsLive
-	holdReads    atomic.Bool
+	holdReads atomic.Bool
+	// holdDone, while set, leaves the child's done status write unrun in the outbox (holdOutbox),
+	// so a daemon can stop with the close committed and its done write not made yet (restart).
+	holdDone     atomic.Bool
 	closeBlocked chan struct{}
 	releaseClose func()
 	apply        func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	ticks        int
+	// tune is the boot's seams, and appliers the channel its supervising seam hands each booted
+	// daemon's apply on, kept so a restart boots the next daemon on the same seams.
+	tune     func(*overrides)
+	appliers chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	ticks    int
 }
 
 func TestParentWaitsCloseEchoLive(t *testing.T) {
@@ -90,13 +97,23 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	r.holdReads.Store(true)
 	release := make(chan struct{})
 	r.releaseClose = sync.OnceFunc(func() { close(release) })
-	appliers := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	r.appliers = make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	recordOutboxWrites(t, r.st.Pool())
-	r.boot(func(o *overrides) {
+	r.tune = func(o *overrides) {
 		// No timer races the deliberately withheld echo or the mirror-only reopen.
 		o.controllerTicks = make(chan time.Time)
 		o.holdOutbox = func(row record.OutboxRow) bool {
-			return row.Issue == r.child && row.Kind == record.OutboxKindCloseRead && r.holdReads.Load()
+			if row.Issue != r.child {
+				return false
+			}
+			if row.Kind == record.OutboxKindCloseRead && r.holdReads.Load() {
+				return true
+			}
+			if !r.holdDone.Load() {
+				return false
+			}
+			write, ok := statusWriteOf(row)
+			return ok && write.Status == "done"
 		}
 		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
 			write, ok := statusWriteOf(row)
@@ -110,12 +127,13 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 			<-release
 		}
 		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-			appliers <- apply
+			r.appliers <- apply
 		}
-	})
+	}
+	r.boot(r.tune)
 	// Run before the daemon's cleanup, including when an assertion fails with the row held.
 	t.Cleanup(r.releaseClose)
-	r.apply = <-appliers
+	r.apply = <-r.appliers
 	return r
 }
 

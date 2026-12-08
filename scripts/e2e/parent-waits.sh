@@ -25,6 +25,21 @@
 # close echo reaches the record; once the close echo and then the reopen apply, the reopen holds
 # the parent. A sixth run closes a child that ran as a tree of its own and moves it to
 # in_progress with no legion label: the parent keeps its work before the move's event and after.
+# A seventh run makes the third run's close with its done write held unmade, and restarts the
+# daemon: while none runs, the testing echo reaches the stream and Dispatch's event log, and the
+# listing shows the child at testing, so the boot holds the child's summary until the consumer
+# applies the echo, which keeps the close. An eighth run makes the same restart with the echo in
+# Dispatch's event log alone and no envelope on the stream, so the consumer stands caught up and
+# the boot's listing applies at once: its preparation reads the child's log over the HTTP route,
+# finds the daemon's own testing the newest status change, and the record keeps the close. Two
+# further caught-up restarts show a person's title edit and same-status write without a new move;
+# both keep the close and the parent's work. In the seventh and eighth runs, the parent keeps its
+# work across the restart, the done write and its echo, and a person's reopen after them holds it.
+# A ninth run puts a person's move of the closed child to in_progress after the daemon's testing,
+# both in that log alone: the caught-up listing applies the move, and it holds the parent.
+# A tenth run first applies the testing echo through the real consumer, then restarts with a
+# person's in_progress and testing round trip in the log alone. The naturally caught-up listing
+# applies testing despite its equality with the last observed Dispatch status, and holds the parent.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -45,28 +60,34 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the six tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the ten tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,
-# testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/ and
-# closed-root-child/. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
-# Legion pod, in CI and on a devbox alike. Six negative controls each change the daemon and run
-# the whole script. With record.ChildOpen (packages/daemon/internal/record/children_first.go)
+# testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/, closed-root-child/,
+# restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/ and
+# restart-person-roundtrip/. It needs no kube context, no tmux, no agent and no GitHub, so it runs
+# in a Legion pod, in CI and on a devbox alike. Eight negative controls each change the daemon and
+# run the whole script. With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
-# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at
-# step 5, because the child's committed close reads as open while the mirror still shows testing.
-# With that branch's return expression replaced by false, the run fails at step 6, before the
-# newer mirrored reopen reaches the child's record. With the `recorded.DispatchStatus ==
+# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at step 5,
+# because the child's committed close reads as open while the mirror still shows testing.
+# With that branch's return expression replaced by false, the run fails at step 6, before
+# the newer mirrored reopen reaches the child's record. With the `recorded.DispatchStatus ==
 # DoneStatus` term of that return expression dropped, the testing-echo run fails, because the
 # mirrored testing, newer than the record's retro, reads as a reopen before the record applies
 # Dispatch's close. With workflow's echoUnderClose (packages/daemon/internal/workflow/engine.go)
 # made to answer false, the late-testing-echo run fails, because the applied testing echo
-# replaces the committed done. With that ChildOpen branch moved above the rule for a child that
-# is a tree of its own, the closed-root-child run fails before the move's event. The record unit
-# test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent, not this
-# script, holds the rule that a newer backlog or triage parks a recorded child. The run around
-# the driver is lib/live-daemon-proof.sh's.
+# replaces the committed done. With that ChildOpen branch moved above the rule for a child
+# that is a tree of its own, the closed-root-child run fails before the move's event. With
+# the line of reconcileListing (packages/daemon/internal/daemon/workflow.go) that copies the
+# status change's DaemonActor onto the listed fact removed, the restart-caught-up-listing run
+# fails, because the caught-up listing's testing replaces the committed done. With the adjacent
+# StatusMove assignment removed, the restart-person-roundtrip run fails: the person's testing
+# is mistaken for an edit because it equals the last observed Dispatch status, and done hides it.
+# The record unit test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent,
+# not this script, holds the rule that a newer backlog or triage parks a recorded child.
+# The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -146,6 +167,38 @@ begin closed-root-child
   live_daemon_proof 'parent waits closed root child' parent-waits-root-child \
     TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive \
     "$parent_waits_evidence/closed-root-child" '' "$parent_waits_driver"
+)
+pass
+
+begin restart-late-testing-echo
+(
+  live_daemon_proof 'parent waits restart late testing echo' parent-waits-restart-echo \
+    TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive \
+    "$parent_waits_evidence/restart-late-testing-echo" '' "$parent_waits_driver"
+)
+pass
+
+begin restart-caught-up-listing
+(
+  live_daemon_proof 'parent waits restart caught up listing' parent-waits-restart-listing \
+    TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive \
+    "$parent_waits_evidence/restart-caught-up-listing" '' "$parent_waits_driver"
+)
+pass
+
+begin restart-person-move
+(
+  live_daemon_proof 'parent waits restart person move' parent-waits-restart-person \
+    TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive \
+    "$parent_waits_evidence/restart-person-move" '' "$parent_waits_driver"
+)
+pass
+
+begin restart-person-roundtrip
+(
+  live_daemon_proof 'parent waits restart person round trip' parent-waits-restart-person-roundtrip \
+    TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive \
+    "$parent_waits_evidence/restart-person-roundtrip" '' "$parent_waits_driver"
 )
 pass
 run_end

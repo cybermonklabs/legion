@@ -54,11 +54,31 @@ const (
 // at seq: by the daemon's own session where by is "daemon" and by a person otherwise, moving the
 // child to status, and carrying writeID where it is set (the marked write's own event).
 func writeEvent(seq int64, by, status, writeID string) json.RawMessage {
+	return childEvent(seq, by, status, writeID, "status")
+}
+
+// editEvent is one issue.updated event of the child's Dispatch event log at seq, by the daemon's
+// own session where by is "daemon" and by a person otherwise, that changed the child's title and
+// left it at status: no status change (intake.StatusChange.Changed).
+func editEvent(seq int64, by, status string) json.RawMessage {
+	return childEvent(seq, by, status, "", "title")
+}
+
+// childEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves
+// it, at seq: by the daemon's own session where by is "daemon", another session where it is
+// "session", and a person otherwise. It leaves the child at status, names changed as the field
+// changed (none where empty), and carries writeID where it is set.
+func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	if by == "daemon" {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeChild)}
+	} else if by == "session" {
+		actor = map[string]string{"kind": "session", "id": "ses_worker"}
 	}
-	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "changed": []string{"status"}}
+	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild}
+	if changed != "" {
+		payload["changed"] = []string{changed}
+	}
 	if writeID != "" {
 		payload["write_id"] = writeID
 	}
@@ -137,6 +157,17 @@ func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, se
 	}, client, logs
 }
 
+// closedWriteChild is writeChild as the record holds it once its checks close committed and before
+// it applied Dispatch's echo of the testing the daemon wrote at its entry to verifying, or of the
+// close: at phase done with the done status, Dispatch's retro at sequence 1. A test puts it over the
+// child writeBoard records.
+func closedWriteChild() record.Issue {
+	parent := writeRoot
+	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+		Generation: 2, Status: record.DoneStatus, DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+}
+
 // writeMatchedAt is the sequence the identity writeID is matched at, 0 while it is not, and -1
 // where the store keeps none.
 func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
@@ -157,8 +188,10 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 // listing's (listedWrite), with that change's sequence, so admission and the engine take a listed
 // todo that is a next change's own todo write as they take that write's event: with no move, and
 // the identity matched at the write's sequence (workflow's ownNextChangeWrite). It reads the log
-// once, and only for an issue that holds an open identity (record.Store.OpenStatusWrites). Each case
-// runs the whole boot reconcile, with a fake Dispatch:
+// once, and for an issue in the workflow only where it holds an open identity
+// (record.Store.OpenStatusWrites); TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange
+// holds the read of a record that holds a close committed. Each case runs the whole boot reconcile,
+// with a fake Dispatch:
 //
 //   - the marked write is the newest status change (a comment after it): the identity is matched at
 //     the write's sequence and the child stays at its generation in planning;
@@ -300,6 +333,160 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	}
 }
 
+// The boot listing's preparation reads the event log of a recorded child that holds a close
+// committed, phase done with the done status, whatever identity the store keeps of it, wherever its
+// listing is newer than the record and shows another status (listedWrite), and the listed fact
+// takes from the newest status change at or below the listing's sequence whether the daemon made
+// it (intake.StatusChange.DaemonActor). The engine then takes a listed phase status the daemon wrote
+// before the close as that status's own echo, keeping the close (workflow's echoUnderClose), and
+// applies a person's change. The store keeps no identity of the child, and each case runs the whole
+// boot reconcile, with a fake Dispatch whose consumer stands caught up, so admission applies the
+// listing at once:
+//
+//   - the daemon's own testing is the newest status change: the record keeps its done, with
+//     Dispatch's testing at the listing's sequence;
+//   - a person's in_progress after it is the newest: the record takes in_progress;
+//   - the log moved past the listing: a person's in_progress after the listing's sequence leaves the
+//     daemon's testing the newest the listing shows, so the done is kept, and the daemon's testing
+//     after a person's listed in_progress, or after a comment the listing shows, gives the listing
+//     no daemon author, so the listed status applies;
+//   - an event of another kind after the change, by the other author: a person's comment and title
+//     edit after the daemon's testing keep the done, and the daemon's title edit after a person's
+//     testing, the very status the daemon's echo would show, applies the person's testing;
+//   - a person moves away from the last observed testing and back: the record takes testing,
+//     including when a later ordinary edit advances the listing; equality of the endpoint statuses
+//     does not erase the two actual moves;
+//   - with testing already observed, a title edit, comment or same-status write alone keeps done;
+//     later person moves beyond the listing confer no authority, and another session's round trip
+//     keeps its existing equality behavior rather than becoming a person's move;
+//   - a listing of done shows the record's own status: no read, and the record takes Dispatch's done.
+func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *testing.T) {
+	t.Parallel()
+	// kept is the child as the listing leaves it where the engine keeps the committed close: at
+	// phase done with the done status, Dispatch's shown recorded at seq.
+	kept := func(seq int64, shown string) func(*testing.T, *record.Issue) {
+		return func(t *testing.T, got *record.Issue) {
+			t.Helper()
+			if got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != shown || got.LastDispatchSeq != seq {
+				t.Fatalf("%s after the listing = %s with %s, Dispatch's %s at %d; want its committed close kept, Dispatch's %s at %d",
+					writeChild, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, shown, seq)
+			}
+		}
+	}
+	// applied is the child as the listing leaves it where it applies the listed status as any
+	// status it shows: the record takes it, with Dispatch's at seq.
+	applied := func(seq int64, status string) func(*testing.T, *record.Issue) {
+		return func(t *testing.T, got *record.Issue) {
+			t.Helper()
+			if got.Phase != phase.Done || got.Status != status || got.DispatchStatus != status || got.LastDispatchSeq != seq {
+				t.Fatalf("%s after the listing = %s with %s, Dispatch's %s at %d; want the listed %s applied at %d",
+					writeChild, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, status, seq)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		status   string
+		seq      int64
+		log      []json.RawMessage
+		reads    int
+		observed string
+		after    int64
+		child    func(*testing.T, *record.Issue)
+	}{
+		{name: "the daemon's own testing is the newest status change", status: "testing", seq: 2,
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing", "")}, reads: 1, child: kept(2, "testing")},
+		{name: "a person's in_progress after the daemon's testing is the newest", status: "in_progress", seq: 3,
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: applied(3, "in_progress")},
+		{name: "a person's in_progress after the listing", status: "testing", seq: 2,
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: kept(2, "testing")},
+		{name: "the daemon's testing after a person's listed in_progress", status: "in_progress", seq: 2,
+			log: []json.RawMessage{writeEvent(2, "person", "in_progress", ""), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "in_progress")},
+		{name: "the daemon's testing after a listed comment", status: "testing", seq: 2,
+			log: []json.RawMessage{commentEvent(2), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "testing")},
+		{name: "a person's comment and title edit after the daemon's testing", status: "testing", seq: 4,
+			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), commentEvent(3), editEvent(4, "person", "testing")}, reads: 1, child: kept(4, "testing")},
+		{name: "the daemon's title edit after a person's testing", status: "testing", seq: 3,
+			log: []json.RawMessage{writeEvent(2, "person", "testing", ""), editEvent(3, "daemon", "testing")}, reads: 1, child: applied(3, "testing")},
+		{name: "a person's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
+			log: []json.RawMessage{writeEvent(3, "person", "in_progress", ""), writeEvent(4, "person", "testing", "")}, reads: 1, child: applied(4, "testing")},
+		{name: "a daemon edit after a person's round trip", status: "testing", seq: 5, observed: "testing", after: 2,
+			log:   []json.RawMessage{writeEvent(3, "person", "in_progress", ""), writeEvent(4, "person", "testing", ""), editEvent(5, "daemon", "testing")},
+			reads: 1, child: applied(5, "testing")},
+		{name: "a person's title edit at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
+			log: []json.RawMessage{editEvent(3, "person", "testing")}, reads: 1, child: kept(3, "testing")},
+		{name: "a person's same-status write at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
+			log: []json.RawMessage{childEvent(3, "person", "testing", "", "")}, reads: 1, child: kept(3, "testing")},
+		{name: "a person's comment at the already observed testing", status: "testing", seq: 3, observed: "testing", after: 2,
+			log: []json.RawMessage{commentEvent(3)}, reads: 1, child: kept(3, "testing")},
+		{name: "a person's round trip beyond a listed edit", status: "testing", seq: 3, observed: "testing", after: 2,
+			log:   []json.RawMessage{editEvent(3, "person", "testing"), writeEvent(4, "person", "in_progress", ""), writeEvent(5, "person", "testing", "")},
+			reads: 1, child: kept(3, "testing")},
+		{name: "another session's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
+			log: []json.RawMessage{writeEvent(3, "session", "in_progress", ""), writeEvent(4, "session", "testing", "")}, reads: 1, child: kept(4, "testing")},
+		{name: "the daemon's round trip to the already observed testing", status: "testing", seq: 4, observed: "testing", after: 2,
+			log: []json.RawMessage{writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "daemon", "testing", "")}, reads: 1, child: kept(4, "testing")},
+		{name: "a listing of done: no read", status: record.DoneStatus, seq: 2,
+			log: []json.RawMessage{writeEvent(2, "daemon", record.DoneStatus, "")}, reads: 0, child: kept(2, record.DoneStatus)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, logs := writeBoard(t, noIdentity, uuid.NewString(), tc.status, tc.seq, tc.log, nil)
+			closed := closedWriteChild()
+			if tc.after > 0 {
+				closed.DispatchStatus, closed.LastDispatchSeq = tc.observed, tc.after
+			}
+			putOutboxIssue(t, w.pool, w.records, closed)
+
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			if got := client.logReads[writeChild]; got != tc.reads {
+				t.Fatalf("the event log of %s was read %d times, want %d", writeChild, got, tc.reads)
+			}
+			if client.logReads[writeRoot] != 0 || client.logReads[writeTodo] != 0 {
+				t.Fatalf("the boot read the event logs %v, want none but %s's", client.logReads, writeChild)
+			}
+			child := readIssue(t, w.pool, writeChild)
+			if child == nil {
+				t.Fatalf("%s has no record after the listing", writeChild)
+			}
+			tc.child(t, child)
+			if lines := loggedMessages(t, logs.String(), leftOutLine); len(lines) != 0 {
+				t.Fatalf("the listing logged %v, want no issue left out", lines)
+			}
+		})
+	}
+}
+
+// The HTTP history route excludes a person's status change at the record's applied sequence.
+// The boot therefore sees only the newer title edit, not authority to replace the committed done
+// with the already observed testing. This exercises the consumer state, not the server by itself.
+func TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange(t *testing.T) {
+	t.Parallel()
+	w, _, _ := writeBoard(t, noIdentity, "", "testing", 3, nil, nil)
+	closed := closedWriteChild()
+	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
+	putOutboxIssue(t, w.pool, w.records, closed)
+	board := newLiveDispatch(t, "CAPTURE")
+	board.show(writeRoot, "in_progress")
+	board.place(writeChild, "in_progress", writeRoot, false)
+	board.show(writeTodo, "todo")
+	board.retainStatusChange(writeChild, 2, "testing", writeRoot, false)
+	board.retainIssueUpdate(writeChild, 3, "testing", writeRoot, false, "title")
+	board.listing()
+	w.dispatch = dispatch.New(board.url, nil)
+
+	if err := w.reconcile(t.Context()); err != nil {
+		t.Fatalf("reconcile the HTTP listing and event history: %v", err)
+	}
+
+	got := readIssue(t, w.pool, writeChild)
+	if got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" || got.LastDispatchSeq != 3 {
+		t.Fatalf("the listing's title edit reused an already applied person's status change: got %+v; want committed done with Dispatch's testing at 3", got)
+	}
+}
+
 // serverErrorLine is the ERROR line of a listing that leaves an issue out of admission because
 // Dispatch answered the read of its event log with a 5xx (listedWriteLeftOut).
 const serverErrorLine = "workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error"
@@ -398,7 +585,11 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 //     20 and a comment at 30, which the listing shows: the write's own event at 20 applies and
 //     matches the identity while the retry reads the root's log, so the listing at 30 the retry
 //     prepares, naming the write at 20, reaches admission after the event. It is recorded at 30
-//     with the root's status kept: the root stays in verifying with testing, matched at 20.
+//     with the root's status kept: the root stays in verifying with testing, matched at 20;
+//   - a 5xx on the log of the child holding a close committed, with no identity, whose listing
+//     shows the testing the daemon wrote before the close: the boot leaves the child out, its
+//     record closed as it stood, though the record is out of the workflow, and the retry reads the
+//     log again and takes the listed testing as the daemon's own, keeping the close.
 func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
@@ -513,6 +704,30 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 		}
 		if got := writeMatchedAt(t, w.pool, rootWrite); got != 20 {
 			t.Fatalf("the identity %s is matched at %d after the retry, want the write's own 20", rootWrite, got)
+		}
+	})
+
+	t.Run("a 5xx on a closed child's log", func(t *testing.T) {
+		w, client, logs := writeBoard(t, noIdentity, write, "testing", 2, []json.RawMessage{writeEvent(2, "daemon", "testing", "")},
+			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"})
+		putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+		if err := w.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile with a 5xx on the closed child's log = %v, want the boot to end", err)
+		}
+		untouched(t, w, writeChild, phase.Done, record.DoneStatus)
+		if lines := loggedMessages(t, logs.String(), serverErrorLine); len(lines) != 1 || lines[0]["issue"] != writeChild {
+			t.Fatalf("the lines leaving an issue out on a 5xx = %v, want one naming %s:\n%s", lines, writeChild, logs.String())
+		}
+		client.logErrs[writeChild] = nil
+
+		retried(t, w)
+
+		if got := readIssue(t, w.pool, writeChild); got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" ||
+			got.LastDispatchSeq != 2 {
+			t.Fatalf("%s after the retry = %+v, want its committed close kept, Dispatch's testing at 2", writeChild, got)
+		}
+		if got := client.logReads[writeChild]; got != 2 {
+			t.Fatalf("the event log of %s was read %d times, want twice: the boot's and the retry's", writeChild, got)
 		}
 	})
 }

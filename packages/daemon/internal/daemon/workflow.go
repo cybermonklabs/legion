@@ -2486,14 +2486,12 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
-			// The listing carries no write id, so a recorded issue's fact is given the one of the
-			// status it shows, with the sequence of that status change, where that status is a next
-			// change's own todo write the daemon keeps an open identity of (listedWrite), read from
-			// the issue's event log up to the listing's sequence, so the engine records it with no
-			// move as it does the write's event (workflow's ownNextChangeWrite). A read that failed
-			// on Dispatch's side leaves the issue out of admission's decision, its record and its
-			// identity as they stand, and owes it to the retry after the boot; every other failed
-			// read fails the listing (listedWriteLeftOut says which is which).
+			// The listing carries no write id and no author, so a recorded issue's fact takes them
+			// from the status change it shows, where listedWrite reads one. A person's proven move
+			// also bypasses the edit test when it returns to the last observed Dispatch status.
+			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
+			// its record and identity as they stand, and owes it to the retry after the boot;
+			// every other failed read fails the listing (listedWriteLeftOut says which is which).
 			if recorded := records[summary.Key]; recorded != nil {
 				change, err := w.listedWrite(ctx, *recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err) {
@@ -2503,8 +2501,12 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if change != nil && change.WriteID != "" {
-					fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
+				if change != nil {
+					fact.DaemonActor = change.DaemonActor
+					fact.StatusMove = change.Actor.Person()
+					if change.WriteID != "" {
+						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
+					}
 				}
 			}
 		case labelledTriageRoot:

@@ -93,7 +93,8 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 // (StatusChange.Seq) is above upTo: what the log holds past upTo is not the status a listing at
 // upTo shows. Every event after the change it answers, up to upTo, changed no status: a comment, a
 // message, or an issue.updated of another field. The boot listing's preparation asks it whose
-// write the status a listing shows is, by the change's WriteID and Seq.
+// write the status a listing shows is, by the change's WriteID and Seq, and who made it, by its
+// DaemonActor.
 //
 // An event it cannot read (StatusChangeOf) at or below upTo is an error, since a change after it
 // is unknown: a *dispatch.EventLogError that names the event's place in the page and its sequence,
