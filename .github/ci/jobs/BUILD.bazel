@@ -992,7 +992,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_elan",
         ":model_results",
-        "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
     ],

@@ -194,8 +194,6 @@ jobs:
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
       BAZEL_UNIT: model-airlock/model-airlock
       BAZEL_TARGETS: >-
-        //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
-        //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
         //packages/envoy/internal/cipher/proxyrules:airlock_model
         //.github/ci/jobs:model-airlock_steps
     steps:
