@@ -71,8 +71,8 @@ go_test(
     srcs = [
         "agent_artifacts_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
-        "approval_hand_back_migrations_test.go",
         "apply_order_test.go",
+        "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
         "ask_blocks_migrations_test.go",
         "asks_anchor_artifact_id_migration_test.go",

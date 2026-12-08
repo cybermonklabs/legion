@@ -16,9 +16,9 @@
 # the base the apply-order test compares with"), and hand the base to the Dispatch store's
 # apply-order test as DISPATCH_MIGRATION_BASE, which reads that commit's migrations with git.
 # The race step also hands the run's checked-out commit to the test as DISPATCH_MIGRATION_HEAD.
-# On a merge group the
-# lint job's step "Find main's commit under this merge group" runs it once for the daemon API
-# contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
+# On a merge group the lint job's step "Find main's commit under this merge group" runs it once
+# for the daemon API contract check and the ShellCheck step, and the tool-fallback job checks
+# the base it prints out for
 # its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
 # reads the base's clone baseline, and .github/scripts/merge-group-entries.sh lists the pull
 # requests from it to the group's head for the two checks that read them: priority-conflicts.sh,

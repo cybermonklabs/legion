@@ -694,6 +694,7 @@ Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the changes job's plan, and through it the workflow rule,
 bazel/affected.sh's diff and the answer,
 envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+the store unit's apply-order test in envoy-go-race,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
@@ -718,15 +719,15 @@ entry ahead changed runs every job whole.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The commit main pointed at before the push the bypass check read reaches the comparisons below.
+A change to the input's name or to what the bypass check passes changes each reader.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
-  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
-  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
-  the run lands. A dispatch on another branch without it compares with the branch's merge base
-  with main.
+- envoy-go-build, envoy-go-race and text-checks take it as an input ci.yaml passes their jobs,
+  through .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it
+  holds, envoy-go-race's store unit compares both apply orders of its migrations, and text-checks
+  compares the move registry (tools/moves/registry) with this run's tree, the range the push landed.
+  A dispatch on main without it fails the migration comparisons, which cannot tell what the run
+  lands. A dispatch on another branch without it compares with the branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass

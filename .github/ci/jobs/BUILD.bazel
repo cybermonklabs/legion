@@ -763,6 +763,7 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
+        # The landed-migration step builds and runs edited-migrations over both stores' migrations.
         "//:go_work",
         "//packages/contracts:schemas/dispatch-openapi.json",
         "//packages/contracts:schemas/dispatch-openapi-v2.json",
@@ -810,6 +811,9 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        # Store legs fetch the apply-order base through edited-migrations-base.sh (which uses
+        # fetch-depth-if-shallow.sh), install PostgreSQL 18's client using worker.Dockerfile's
+        # ARG PGDG_KEY_SHA256, and build coldmigration with -race in leg 1.
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:go_work",

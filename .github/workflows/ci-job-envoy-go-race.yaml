@@ -276,10 +276,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
-  # leg. The cold command's race build and run fit within 6 more minutes in leg 1; installing the
-  # PostgreSQL 18 client takes at most 2 and fetching the comparison base at most 3. That is 48,
-  # the integration base's 45-minute timeout plus 3, including the connections report's minute.
+  # The Dispatch store's race test groups (2 legs). Cold legs take ~14 minutes (43-44 s setup plus
+  # 519-803 s tests), leaving room within the 45-minute ceiling for the PostgreSQL 18 client
+  # install (2 min bound), comparison-base fetch (3 min bound), cold-migration build/run in leg 1,
+  # and the 1-minute connections report.
   envoy-go-race-store:
     name: envoy-go-race (store ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
@@ -288,7 +288,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] }}
-    timeout-minutes: 48
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -307,7 +307,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 48 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go-race/store[2]
@@ -342,16 +342,13 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # Both store legs run a group of internal/dispatch/store's tests, whose down-file and
-      # apply-order comparisons dump each schema with the pg_dump on PATH
-      # (`packages/envoy/internal/dispatch/store/migration_compare_test.go#schemaDump`), and fail on GitHub Actions where there is
-      # none. The service's own pg_dump is inside its container, not on the runner, and the runner
-      # image's own client is PostgreSQL 16's (job 143508689603 of run 46894326181 printed
-      # `pg_dump (PostgreSQL) 16.16 (Ubuntu 16.16-1.pgdg24.04+1)`), which refuses the service's 18,
-      # so this installs postgresql-client-18 alone from apt.postgresql.org: the service's major,
-      # and a pg_dump refuses a server newer than itself. Both legs install it, since a regeneration
-      # of the store's groups can move a test from one to the other. It holds apt.postgresql.org's
-      # signing key to the SHA-256 the worker image pins, read from
+      # The store's down-file and apply-order comparisons dump each schema with pg_dump on PATH
+      # (`packages/envoy/internal/dispatch/store/migration_compare_test.go#schemaDump`) and fail
+      # on GitHub Actions where there is none. Both legs install the client so a regeneration of
+      # the test groups can move a comparison between them without changing setup.
+      # The service's own pg_dump is inside its container, not on the runner. A client older than
+      # the server refuses to dump it, so install postgresql-client-18 from apt.postgresql.org.
+      # Hold its signing key to the SHA-256 the worker image pins, read from
       # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index that key
       # signs, as the daemon's install of PostgreSQL 18 does (.github/workflows/ci-job-daemon-go.yaml,
       # "Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)"). /usr/bin/pg_dump is
@@ -361,7 +358,7 @@ jobs:
       # `pg_dump --version` as the tests call pg_dump, with no host, port or cluster named and in
       # the same environment, and fails unless that prints 18. It writes neither $GITHUB_ENV nor
       # $GITHUB_PATH, which would move what the race step compiles. Its 2-minute bound holds the
-      # key's fetch, the update and the install, which took 17 s in that job.
+      # key's fetch, the update and the install.
       - name: Install the PostgreSQL 18 client (the store's schema dumps)
         timeout-minutes: 2
         run: |
@@ -377,8 +374,7 @@ jobs:
             echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
             exit 1
           fi
-          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
-          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-18
           sudo ln -sf /usr/lib/postgresql/18/bin/pg_dump /usr/local/bin/pg_dump
@@ -396,9 +392,9 @@ jobs:
       # .github/scripts/edited-migrations-base.sh picks it (its header says which commit that is),
       # fetches it into this checkout, which is one commit deep, and prints it. The test reads the
       # base's migrations from that commit with git. The race step passes its output as
-      # DISPATCH_MIGRATION_BASE and the checked-out run commit as DISPATCH_MIGRATION_HEAD;
-      # neither is the branch's divergence point. Both legs fetch the base, since a change to the
-      # test groups can move a test between them. A separate assignment keeps the script's exit,
+      # DISPATCH_MIGRATION_BASE and the checked-out run commit as DISPATCH_MIGRATION_HEAD.
+      # Both legs fetch the base, since a change to the test groups can move a test between them.
+      # A separate assignment keeps the script's exit,
       # 2 included, as the step's exit under bash -e.
       - name: Fetch the base the apply-order test compares with
         id: migration-base
