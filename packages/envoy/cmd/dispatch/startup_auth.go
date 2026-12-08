@@ -85,12 +85,16 @@ func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
 	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
-// resultsAudiences is the canonical server URL and each currently served origin, taken once.
-// Former origins and proof-only origins admit no GitHub Actions token.
+// resultsAudiences is the canonical server URL exactly as configured, and each currently served
+// origin, each taken once: the verifier compares a token's audience exactly, so a canonical URL
+// configured with a trailing slash admits the token minted for that string. Former origins and
+// proof-only origins admit no GitHub Actions token.
 func resultsAudiences(boot bootConfig, serverURL string) []string {
-	audiences := proofOrigins(serverURL, boot.ServedOrigins)
-	if audiences[0] == "" {
-		audiences = audiences[1:]
+	var audiences []string
+	for _, audience := range slices.Concat([]string{serverURL}, boot.ServedOrigins) {
+		if audience != "" && !slices.Contains(audiences, audience) {
+			audiences = append(audiences, audience)
+		}
 	}
 	return audiences
 }
