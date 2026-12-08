@@ -1989,18 +1989,20 @@ func searchTextProblem(searchText string) *apiError {
 		tooLong.message += "; " + contracts.SearchQueryHint
 		return tooLong
 	}
-	if dashes := readSearchQuery(searchText).dashes; dashes > searchQueryDashesMax {
-		return errorf(apicode.InvalidQuery, "q writes %d dashes before one word or phrase, more than the %d search reads; one dash excludes a word, and two cancel", dashes, searchQueryDashesMax)
-	}
 	return nil
 }
 
-// searchQueryDashesMax is the most dashes q may write before one operand. Postgres's tsquery
-// parser holds each as a NOT on a stack of 32 operators (STACKDEPTH, pushOpStack in
-// src/backend/utils/adt/tsquery.c), beside at most one pending OR and one pending AND, and answers
-// XX000 "tsquery stack too small" past it: `x or y z` with 30 dashes before `w` parses, and with
-// 31 does not (TestSearchRefusesMoreDashesThanPostgresReads).
-const searchQueryDashesMax = 30
+// searchQueryTooComplex answers whether err is Postgres's refusal of a query its tsquery parser
+// cannot hold: it keeps at most 32 pending operators (STACKDEPTH, pushOpStack in
+// src/backend/utils/adt/tsquery.c), and a query of more dashes before one word than that, which
+// each are a NOT, is refused XX000 "tsquery stack too small" by PostgreSQL 18 and 54000 "tsquery
+// is too complex" by the release that renamed it. The query is the person's to shorten, so search
+// answers 400 rather than a failure of its own (searchAnswer).
+func searchQueryTooComplex(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) &&
+		(pgErr.Code == "XX000" && pgErr.Message == "tsquery stack too small" || pgErr.Code == "54000" && pgErr.Message == "tsquery is too complex")
+}
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
 // read its own query into them, for the search origin names (searchorigin.FromRoute).
@@ -2027,13 +2029,22 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return model.SearchResponse{}, errorf(apicode.SearchTimeout,
 			"the search statement ran past its %s bound, so nothing was found; try again later or narrow the query", store.StatementTimeout(bound))
 	}
+	if searchQueryTooComplex(err) {
+		return model.SearchResponse{}, errorf(apicode.InvalidQuery,
+			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
+	}
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
 	trace := searchTraceOf(ctx)
-	// What search made of the words, for a caller that shows a person what it did with them;
-	// answered on every path, the empty answer of a query with no lexemes included.
-	response.Query.Operators = parameters.queryReading().operators()
+	// What search made of the words, for a caller that shows a person what it did with them:
+	// Postgres's own reading of the query (readSearchEngine), answered on every path, the empty
+	// answer of a query with no lexemes included.
+	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	if err != nil {
+		return model.SearchResponse{}, err
+	}
+	response.Query.Operators = engine.operators()
 	response.SearchID = trace.recordID()
 	if len(response.Results) == 0 {
 		return response, nil
@@ -2538,7 +2549,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return model.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		arguments = searchBM25StatementArguments(arguments, parameters, read)
+		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
@@ -2617,7 +2628,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return model.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		arguments = searchBM25StatementArguments(arguments, parameters, read)
+		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {

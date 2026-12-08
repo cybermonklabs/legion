@@ -3189,8 +3189,8 @@ export const dispatchToolSpecs = [
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. ' +
       "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
-      "most for a rare one; a quoted phrase must appear and an excluded " +
-      "word must not. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
+      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +

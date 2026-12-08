@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -100,28 +99,42 @@ func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
 	}
 }
 
-// Postgres's tsquery parser holds each dash before an operand on a stack of 32 operators and
-// answers XX000 past it, so search refuses more than searchQueryDashesMax dashes before one operand
-// with 400 INVALID_QUERY, which a 500 answered before. The limit is Postgres's own: the worst
-// case, an OR and an AND pending beside the dashes, parses at the limit and does not one past it.
-func TestSearchRefusesMoreDashesThanPostgresReads(t *testing.T) {
+// Postgres's tsquery parser holds each dash before a word as a NOT on a stack of 32 operators and
+// refuses a query past it, so search answers 400 INVALID_QUERY exactly where Postgres refuses the
+// query, which a 500 answered before (searchQueryTooComplex): for each spelling and each count of
+// dashes from 28 to 34, the route answers 200 where websearch_to_tsquery reads the query and 400
+// where it refuses it, and both happen in every spelling.
+func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	at := "x or y z " + strings.Repeat("-", searchQueryDashesMax) + "w"
-	past := "x or y z " + strings.Repeat("-", searchQueryDashesMax+1) + "w"
-	if _, err := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", at); err != nil {
-		t.Fatalf("Postgres refuses %d dashes, the limit search reads: %v", searchQueryDashesMax, err)
+	spellings := []func(dashes string) string{
+		func(d string) string { return "x or y z " + d + "w" },
+		func(d string) string { return d + "w" },
+		func(d string) string { return "x or " + d + `"w v"` },
 	}
-	if _, err := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", past); err == nil {
-		t.Fatalf("Postgres reads %d dashes, so the limit refuses a query Postgres answers", searchQueryDashesMax+1)
-	}
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		if response := searchRequestOn(t, handler, path, url.Values{"q": {at}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
-			t.Errorf("GET %s with %d dashes answered %d %s; want 200", path, searchQueryDashesMax, response.Code, response.Body)
+	for _, spelling := range spellings {
+		accepted, refused := 0, 0
+		for n := 28; n <= 34; n++ {
+			q := spelling(strings.Repeat("-", n))
+			_, parseErr := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", q)
+			if parseErr == nil {
+				accepted++
+			} else {
+				refused++
+			}
+			for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+				response := searchRequestOn(t, handler, path, url.Values{"q": {q}, "keywords_only": {"true"}}.Encode())
+				code, _ := refusalOf(t, response)
+				switch {
+				case parseErr == nil && response.Code != http.StatusOK:
+					t.Errorf("GET %s q=%q, which Postgres parses, answered %d %s; want 200", path, q, response.Code, response.Body)
+				case parseErr != nil && (response.Code != http.StatusBadRequest || code != "INVALID_QUERY"):
+					t.Errorf("GET %s q=%q, which Postgres refuses (%v), answered %d %s; want 400 INVALID_QUERY", path, q, parseErr, response.Code, response.Body)
+				}
+			}
 		}
-		response := searchRequestOn(t, handler, path, url.Values{"q": {past}, "keywords_only": {"true"}}.Encode())
-		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-			t.Errorf("GET %s with %d dashes answered %d %s; want 400 INVALID_QUERY", path, searchQueryDashesMax+1, response.Code, response.Body)
+		if accepted == 0 || refused == 0 {
+			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("---"), accepted, refused)
 		}
 	}
 }
@@ -239,123 +252,34 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	}
 }
 
-// readSearchQuery reads a query's operands as websearch_to_tsquery does (scanSearchQuery), so the
-// words search ranks by and the operators the answer reports are the ones Postgres matches by: no
-// word of a negated phrase ranks, a lone dash negates the operand after it, a double quote inside
-// a word opens a phrase, an or that ends the query is a word, and tsquery's own operator
-// characters part words and are no word themselves. Each case's reading is what Postgres's own
-// tsquery for it holds, read with psql's websearch_to_tsquery('english', q) beside it.
-func TestSearchReadsAQueryAsWebsearchToTsqueryReadsIt(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		q         string
-		words     []string
-		operators []string
-	}{
-		// 'signal' & !( 'segment' <-> 'fault' )
-		{`signal -"segmentation fault"`, []string{"signal"}, []string{"phrase", "exclude"}},
-		// 'sad' <-> 'cat' | 'fat' <-> 'rat'
-		{`"sad cat" or "fat rat"`, []string{"sad", "cat", "fat", "rat"}, []string{"phrase", "or"}},
-		// 'red' <-> 'ferri'
-		{`"red -ferry"`, []string{"red", "ferry"}, []string{"phrase"}},
-		// 'spec'
-		{`spec -the`, []string{"spec"}, []string{"exclude"}},
-		// 'deploy'
-		{`"how to" deploy`, []string{"how", "to", "deploy"}, []string{"phrase"}},
-		// 'cat' & !'dog'
-		{`cat - dog`, []string{"cat"}, []string{"exclude"}},
-		// 'foo' & 'bar' <-> 'baz'
-		{`foo"bar baz"`, []string{"foo", "bar", "baz"}, []string{"phrase"}},
-		// 'cat' (or ends the query, so it is a word, and a stop word, which ranks nothing)
-		{`cat or`, []string{"cat"}, []string{}},
-		// 'cat' & 'dog' & 'fish'
-		{`cat|dog (fish`, []string{"cat", "dog", "fish"}, []string{}},
-		// 'cat' | !'dog'
-		{`cat OR -dog`, []string{"cat"}, []string{"or", "exclude"}},
-		// 'cat' & 'orang'
-		{`cat orange`, []string{"cat", "orange"}, []string{}},
-	}
-	for _, c := range cases {
-		reading := readSearchQuery(c.q)
-		if !slices.Equal(reading.words, c.words) || !slices.Equal(reading.operators(), c.operators) {
-			t.Errorf("readSearchQuery(%q) ranks by %q and reports %q; want %q and %q", c.q, reading.words, reading.operators(), c.words, c.operators)
-		}
-	}
-}
-
-// The conditions a query writes (searchConditionsSQL) are its own websearch_to_tsquery with its
-// plain words let go, so every text the query's tsquery matches meets them: each query's texts are
-// its words in every ordered subset, which holds each of its phrases and each pair of its words
-// side by side, and no text the query matches may fail its conditions. Each query's named texts
-// are ones its operators refuse, and must fail them, or the conditions would hold nothing.
-func TestSearchConditionsHoldEveryTextTheQueryMatches(t *testing.T) {
+// A search reads a query's operators as Postgres reads them (readSearchEngine): a query whose
+// websearch_to_tsquery is its plainto_tsquery writes no operator, ranks by its own text and asks
+// for no condition; any other has its websearch_to_tsquery as its conditions and ranks by the
+// lexemes of its positive part, and names the operator forms the tsquery holds.
+func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
-	ctx := t.Context()
 	cases := []struct {
-		q       string
-		refused []string
+		q, ranked, conditions string
+		operators             []string
 	}{
-		{`signal -"segmentation fault"`, []string{"signal segmentation fault", "segmentation fault"}},
-		{`"sad cat" or "fat rat"`, []string{"sad dog", "cat sad", "fat cat rat"}},
-		{`spec -the`, nil},
-		{`"how to" deploy`, nil},
-		{`"red -ferry"`, []string{"red pump", "ferry red"}},
-		{`cat -dog`, []string{"cat dog"}},
-		{`cat - dog`, []string{"cat dog"}},
-		{`"sad cat" or dog`, nil},
-		{`-the or "sad cat"`, []string{"sad dog"}},
-		{`-"seg fault" or "core dump" crash`, []string{"seg fault crash", "seg fault core crash"}},
-		{`"pilot boat" -ferry -"red pump"`, []string{"pilot boat ferry", "pilot boat red pump", "boat pilot"}},
-		{`--cat dog`, nil},
-		{`""`, nil},
-		{`-`, nil},
-		{`"unclosed phrase`, []string{"phrase unclosed"}},
+		{`spec legion`, `spec legion`, ``, []string{}},
+		{`"The Spec" for Legion`, `"The Spec" for Legion`, ``, []string{}},
+		{`spec -the`, `spec -the`, ``, []string{}},
+		{`legion -spec`, `legion`, `'legion' & !'spec'`, []string{"exclude"}},
+		{`signal -"segmentation fault"`, `signal`, `'signal' & !( 'segment' <-> 'fault' )`, []string{"phrase", "exclude"}},
+		{`"sad cat" or "fat rat"`, `cat fat rat sad`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
+		{`"red -ferry"`, `ferri red`, `'red' <-> 'ferri'`, []string{"phrase"}},
+		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
 	}
 	for _, c := range cases {
-		tx, err := database.Pool.Begin(ctx)
+		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("read %q: %v", c.q, err)
 		}
-		conditions, err := readSearchConditions(ctx, tx, readSearchQuery(c.q))
-		_ = tx.Rollback(ctx)
-		if err != nil {
-			t.Fatalf("read the conditions of %q: %v", c.q, err)
-		}
-		words := strings.FieldsFunc(c.q, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		var texts []string
-		for mask := 1; mask < 1<<len(words); mask++ {
-			var subset []string
-			for i, word := range words {
-				if mask&(1<<i) != 0 {
-					subset = append(subset, word)
-				}
-			}
-			texts = append(texts, strings.Join(subset, " "))
-		}
-		var failing, matched []string
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(array_agg(t.text order by t.text) filter (where not ($2 = '' or to_tsvector('english', t.text) @@ $2::tsquery)), '{}'),
-			       coalesce(array_agg(t.text order by t.text), '{}')
-			  from unnest($1::text[]) as t(text)
-			 where to_tsvector('english', t.text) @@ websearch_to_tsquery('english', $3)`, texts, conditions, c.q).Scan(&failing, &matched); err != nil {
-			t.Fatalf("test the conditions of %q: %v", c.q, err)
-		}
-		if len(failing) > 0 {
-			t.Errorf("q=%q: its own tsquery matches %q, which fail its conditions %q", c.q, failing, conditions)
-		}
-		var admitted []string
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(array_agg(t.text order by t.text), '{}')
-			  from unnest($1::text[]) as t(text)
-			 where $2 = '' or to_tsvector('english', t.text) @@ $2::tsquery`, c.refused, conditions).Scan(&admitted); err != nil {
-			t.Fatalf("test the refused texts of %q: %v", c.q, err)
-		}
-		if len(admitted) > 0 {
-			t.Errorf("q=%q: its conditions %q admit %q, which its operators refuse", c.q, conditions, admitted)
-		}
-		if len(c.refused) > 0 && len(matched) == 0 {
-			t.Errorf("q=%q: its own tsquery matches none of its texts, so its conditions were tested on nothing", c.q)
+		if engine.ranked != c.ranked || engine.conditions != c.conditions || !slices.Equal(engine.operators(), c.operators) {
+			t.Errorf("q=%q: ranks by %q, conditions %q, operators %q; want %q, %q, %q",
+				c.q, engine.ranked, engine.conditions, engine.operators(), c.ranked, c.conditions, c.operators)
 		}
 	}
 }
@@ -490,7 +414,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(parameters), parameters, read)...)
+		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(parameters), read)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
@@ -571,7 +495,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
-	return searchBM25StatementArguments(arguments, parameters, read)
+	return searchBM25StatementArguments(arguments, read)
 }
 
 // presentKeywordArguments is presentSearchArguments for the keyword statement of the present.
@@ -609,8 +533,8 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 // own and are not compared, and it counts at most searchTotalCap matches. What is held:
 //
 //   - every hit got answers is of a kind the search asks for, and matches the query: the item's
-//     search vector holds a lexeme of one of its words, or, for a query of conditions alone,
-//     meets the conditions, and meets every condition the query writes (readSearchConditions);
+//     search vector holds a lexeme of one of the words it ranks by, or, for a query of conditions
+//     alone, meets the conditions, and meets every condition the query writes (readSearchEngine);
 //   - the total is main's, where main's is within the cap, and the cap where main's is past it: the
 //     same filters and kinds narrow the matches both count;
 //   - where both answers end on this page, the page holds main's hits, as a set.
@@ -623,15 +547,9 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
 	}
-	reading := parameters.queryReading()
-	tx, err := database.Pool.Begin(ctx)
+	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
 	if err != nil {
-		t.Fatal(err)
-	}
-	conditions, err := readSearchConditions(ctx, tx, reading)
-	_ = tx.Rollback(ctx)
-	if err != nil {
-		t.Fatalf("read the query's conditions: %v", err)
+		t.Fatalf("read the query: %v", err)
 	}
 	var unmatched []string
 	if err := database.Pool.QueryRow(ctx, `
@@ -640,10 +558,10 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		 where not exists (
 		       select from search_items s
 		        where s.kind || '/' || s.id = x.item
-		          and ($2 <> '' and s.search @@ websearch_to_tsquery('english', regexp_replace($2, '\s+', ' or ', 'g'))
-		               or $2 = '' and $3 <> '')
+		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchBM25AnyWord("$2")+`
+		               or numnode(plainto_tsquery('english', $2)) = 0 and $3 <> '')
 		          and ($3 = '' or s.search @@ $3::tsquery))`,
-		got.items, strings.Join(reading.words, " "), conditions).Scan(&unmatched); err != nil {
+		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
@@ -693,9 +611,9 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	conditions, err := readSearchConditions(ctx, tx, parameters.queryReading())
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
-		t.Fatalf("read the conditions of %q: %v", parameters.text, err)
+		t.Fatalf("read %q: %v", parameters.text, err)
 	}
 	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
@@ -703,7 +621,7 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+bm25ReadOf(parameters), searchBM25ReadArguments(parameters, conditions)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+bm25ReadOf(parameters), searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {

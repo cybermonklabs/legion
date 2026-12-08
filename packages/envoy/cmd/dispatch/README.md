@@ -6609,8 +6609,9 @@ A document's markdown, and so an issue's spec, passes through `search_document_t
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
 A query is not normalised and is limited to 1,000 characters.
+A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
 A search of the present ranks its keyword half by BM25:
-any word of the question may match, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads.
+a question of plain words matches an item that holds any of them, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads.
 The keyword candidates come from `bm25` indexes over `search_items`, each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind:
 the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`20261208133619_search_items_bm25_issue` to `20261208133623_search_items_bm25_message`), and the best of each issue's and document's `name` (`20261208133624_search_items_name_bm25_issue`, `20261208133625_search_items_name_bm25_document`).
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
@@ -6623,11 +6624,11 @@ pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path o
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off inside a savepoint it rolls back, since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list holds only items whose vector holds a word of the question.
 The read takes its candidates after every narrowing below and the reader's visibility, so a narrowed search reads the best matches it keeps.
-The operator forms a person writes are conditions, not words to rank by:
-the question's own `websearch_to_tsquery` with its plain words let go and its `OR`s kept (`searchConditionsSQL`), which `search @@` tests on the candidates of every list, the meaning list's too.
-So an item must hold a `"phrase"`, hold no `-word` or `-"phrase"`, and meet at least one side of an `OR`;
-a dash inside a phrase is the phrase's own, and an operand of stop words alone asks for nothing.
-Search reads the question as `websearch_to_tsquery` does (`scanSearchQuery`), so the words it ranks by and the forms the answer names are the ones Postgres matches by.
+Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
+A question whose `websearch_to_tsquery` is its `plainto_tsquery` writes no operator.
+One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by the lexemes of that tsquery's positive part (`querytree`).
+Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
+A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
 The answer's `total` counts the items holding any word of the question and meeting its conditions, through the GIN index on `search_items.search` (`20261208053704_search_items_search`), up to `contracts.SearchTotalCap` (1,000), and the hits the page holds besides that hold no word of it:
 an issue named by key alone, and a hit the meaning list alone found.
@@ -6711,6 +6712,7 @@ It holds no issue status, no `updated_at` and nothing of who may see an item, so
 No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
 The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
 A search of the present reads the table through its bm25 and GIN indexes, and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done (`searchItemsReady`).
+It refuses the same way, and logs an error, while the fill's row in `search_items_fill` is missing, since nothing then says whether the table holds every item; inserting the row again with `done` false makes the next boot's fill write every item's row.
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).

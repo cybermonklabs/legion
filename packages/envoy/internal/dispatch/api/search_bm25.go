@@ -23,12 +23,12 @@ import (
 // tsvector, so a common word's tens of thousands of matches cost the search no more than a rare
 // word's.
 //
-// What matches. Any word of the query may match, and BM25 ranks the matches: an item scores higher
-// for each word of the query it holds, most for a rare one, with nothing refused for missing a
-// word. A quoted phrase and a negated operand are conditions, not words to rank by: the query's own
-// websearch_to_tsquery with its plain words let go and its ORs kept (searchConditionsSQL), so
-// `"sad cat" or "fat rat"` asks for either phrase and `signal -"segmentation fault"` for no item
-// holding that phrase, which `search @@` tests on the candidates the index answers.
+// What matches. A query that writes no operator matches an item that holds any of its words, and
+// BM25 ranks the matches: an item scores higher for each word of the query it holds, most for a
+// rare one, with nothing refused for missing a word. A query that writes an operator, a quoted
+// phrase, an exclusion or an OR, matches what its own websearch_to_tsquery matches, which
+// `search @@` tests on the candidates the index answers (searchEngine says how Postgres reads it,
+// and how that differs from the matching contract dispatch://INFRA-5537 brings).
 //
 // What a hit carries. keyword_top (searchBM25Top) is the bm25 read: each candidate's kind, id,
 // written time and place, after every narrowing the search names (project, kinds, status, author,
@@ -71,7 +71,7 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 // searchBM25Params is where a statement binds what the bm25 read narrows by: the plain words it
-// ranks by (words), the conditions an item must meet (must, readSearchConditions), q's three filters and
+// ranks by (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions), q's three filters and
 // the date window's end (status, author, since, until; until is 0 where the statement names no
 // end), and the acting credential (seen). A statement of the present also binds the read's answer
 // after them (top): three arrays, each candidate's kind, id and written time, in BM25 order.
@@ -190,8 +190,8 @@ func searchBM25KindFilter(kinds searchKinds) string {
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
-	const anyWord = `numnode(websearch_to_tsquery('english', $1)) > 0 and s.search @@ websearch_to_tsquery('english', regexp_replace($1, '\s+', ' or ', 'g'))`
-	var scans, named []string
+	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
+	var scans []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
@@ -202,20 +202,13 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
   order by s.text <@> to_bm25query($1, %[4]s)
   limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth))
 		if searchBM25Named(kind) {
-			named = append(named, store.QuoteLiteral(kind))
 			scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.text, s.name, false
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
-    and to_tsvector('english', s.name) @@ websearch_to_tsquery('english', $1)%[3]s
+    and to_tsvector('english', s.name) @@ plainto_tsquery('english', $1)%[3]s
   order by s.name <@> to_bm25query($1, %[4]s)
   limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth))
 		}
-	}
-	if len(scans) == 0 {
-		scans = []string{`(select null::text as kind, null::text as id, null::timestamptz as written_at, null::text as text, null::text as name, false as body where false)`}
-	}
-	if len(named) == 0 {
-		named = []string{"null"}
 	}
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select v.list, c.kind, c.id, c.written_at, v.first, v.second
@@ -227,18 +220,17 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
                               where c.body
                              union all
                              select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query($1, %[3]s)), b.score
-                              where c.kind in (%[6]s) and c.name <> ''
-                                and to_tsvector('english', c.name) @@ websearch_to_tsquery('english', $1)) v
+                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', $1)) v
         union all
         (select list, kind, id, written_at, null::float8, null::float8
            from (select %[4]s as list, s.kind, s.id, s.written_at,
                         row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
                    from search_items s
-                  where numnode(websearch_to_tsquery('english', $1)) = 0 and $3 <> ''%[7]s) newest
-          where at <= %[8]d)) lists
+                  where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[6]s) newest
+          where at <= %[7]d)) lists
  order by list, first, second, written_at desc, kind, id`,
 		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
-		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), strings.Join(named, ", "), filters, contracts.SearchKindDepth)
+		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), filters, contracts.SearchKindDepth)
 }
 
 // searchBM25Top is the keyword_top CTE of a statement of the present: the bm25 read's answer
@@ -392,8 +384,8 @@ const searchIssueAboveItsDocument = 1e-9
 // are the hits the count does not count.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	words, must := searchParam(p.words), searchParam(p.must)
-	matches := `(numnode(websearch_to_tsquery('english', ` + words + `)) > 0 and s.search @@ websearch_to_tsquery('english', regexp_replace(` + words + `, '\s+', ' or ', 'g'))
-          or numnode(websearch_to_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
 	count := `(select count(*) from (select 1 from search_items s
    where ` + matches + searchBM25Filters(projects, kinds, p) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
@@ -472,75 +464,100 @@ legs as (
 ` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
-// searchConditionsSQL builds the conditions a query writes as the text of one tsquery, from its
-// operands ($1 each one's group, $2 its text as websearch_to_tsquery reads it alone, $3 whether it
-// is a plain word; readSearchConditions): the query's own websearch_to_tsquery with its plain words
-// let go, since an item may miss any of them. A group, the operands between two ORs, asks for each
-// of its phrases and its negated operands; a group whose words are plain words alone asks for
-// nothing, and so the whole query asks nothing; a group of stop words alone is no group, as
-// websearch_to_tsquery drops it; and the groups are ORed. An operand of stop words alone (`-the`,
-// `"how to"`) asks for nothing, as websearch_to_tsquery drops it too. The empty text is no
-// condition. So every item the query's own tsquery matches meets the conditions: an item meets a
-// group's conditions wherever it meets the group, and the conditions' groups are the query's.
-const searchConditionsSQL = `select case when bool_or(g.plain_word and g.asks is null) then ''
-            else coalesce(string_agg('(' || g.asks || ')', ' | '), '') end
-  from (select bool_or(o.plain and numnode(q.query) > 0) as plain_word,
-               string_agg('(' || q.query::text || ')', ' & ') filter (where not o.plain and numnode(q.query) > 0) as asks
-          from unnest($1::int[], $2::text[], $3::bool[]) as o(grp, operand, plain)
-          cross join lateral (select websearch_to_tsquery('english', o.operand) as query) q
-         group by o.grp) g`
+// searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
+// its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether it differs
+// from plainto_tsquery's, the query's analysed words ANDed, which it does where the query writes a
+// quoted phrase of two words or more, an exclusion, an OR or a hyphenated word. Its columns are
+// searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the tsquery holds.
+// The lexemes of the positive part are read with the 'simple' configuration, which keeps a lexeme
+// as it is, from the text of querytree, the tsquery without its negated parts; querytree answers T
+// where nothing but negated parts is left (`the -ferry`).
+const searchEngineReadingSQL = `select case when not q.operators then $1
+            when querytree(q.full)::text = 'T' then ''
+            else coalesce((select string_agg(w, ' ' order by w) from unnest(tsvector_to_array(to_tsvector('simple', querytree(q.full)::text))) w), '') end,
+       case when q.operators then q.full::text else '' end,
+       q.operators and q.full::text ~ '<(-|[0-9]+)>',
+       q.operators and position(' | ' in q.full::text) > 0,
+       q.operators and position('!' in q.full::text) > 0
+  from (select websearch_to_tsquery('english', $1) as full,
+               websearch_to_tsquery('english', $1) <> plainto_tsquery('english', $1) as operators) q`
 
-// readSearchConditions answers the conditions reading's query writes (searchConditionsSQL), read in
-// tx, and the empty text, with no round trip, for a query that quotes no phrase and negates
-// nothing. Each operand goes as websearch_to_tsquery would read it alone: a phrase in its double
-// quotes, a negated operand after one dash. An operand's text holds no double quote and a word's no
-// space (scanSearchQuery), so each reads back as the one operand it was.
-func readSearchConditions(ctx context.Context, tx pgx.Tx, reading searchReading) (string, error) {
-	if !reading.phrase && !reading.exclude {
-		return "", nil
+// searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
+// operator matches an item that holds any of its analysed words, ranked by BM25 over its own text
+// (ranked is the query). A query that writes one matches the items its websearch_to_tsquery
+// matches (conditions), ranked by BM25 over the lexemes of its positive part (ranked), so an
+// excluded word ranks nothing; one with no positive part (`the -ferry`) ranks by nothing, and its
+// body list is the newest items that meet the conditions. phrase, or and exclude are the operator
+// forms the tsquery holds, which the answer names (query.operators).
+//
+// websearch_to_tsquery ANDs the words beside an operator, so a query that writes one requires its
+// other words too: `alpha "beta gamma"` asks for alpha and the phrase, and `alpha beta -gamma` for
+// both words without gamma. The matching contract INFRA-4896 sets for search ORs a query's positive
+// clauses (dispatch://INFRA-4896/comment/119d6654-3aae-4784-910e-9677c770d97d), which needs a parser
+// whose default is OR; Postgres has none, and dispatch://INFRA-5537 brings one. Until then this is
+// Postgres's documented reading, not a rule of this package's.
+type searchEngine struct {
+	ranked, conditions  string
+	phrase, or, exclude bool
+}
+
+// searchQuerier is what reads a query's reading: the search's transaction (readBM25) or the pool
+// (searchAnswer's operators).
+type searchQuerier interface {
+	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
+}
+
+// readSearchEngine answers Postgres's reading of q (searchEngineReadingSQL).
+func readSearchEngine(ctx context.Context, querier searchQuerier, q string) (searchEngine, error) {
+	var engine searchEngine
+	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude); err != nil {
+		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
-	groups := make([]int32, 0, len(reading.operands))
-	texts := make([]string, 0, len(reading.operands))
-	plain := make([]bool, 0, len(reading.operands))
-	for _, operand := range reading.operands {
-		text := operand.text
-		if operand.phrase {
-			text = `"` + text + `"`
-		}
-		if operand.negated {
-			text = "-" + text
-		}
-		groups, texts = append(groups, int32(operand.group)), append(texts, text)
-		plain = append(plain, !operand.phrase && !operand.negated)
+	return engine, nil
+}
+
+// operators names the operator forms the query was read as using, in the order the bar shows them,
+// each the contract's own word for it so the string Dispatch writes and the string the bar compares
+// against cannot drift apart.
+func (e searchEngine) operators() []string {
+	operators := []string{}
+	if e.phrase {
+		operators = append(operators, contracts.SearchOperatorPhrase)
 	}
-	var conditions string
-	if err := tx.QueryRow(ctx, searchConditionsSQL, groups, texts, plain).Scan(&conditions); err != nil {
-		return "", fmt.Errorf("read the search's conditions: %w", err)
+	if e.or {
+		operators = append(operators, contracts.SearchOperatorOr)
 	}
-	return conditions, nil
+	if e.exclude {
+		operators = append(operators, contracts.SearchOperatorExclude)
+	}
+	return operators
+}
+
+// searchBM25AnyWord is the tsquery of an item that holds any analysed word of text: plainto_tsquery
+// ANDs the words it reads and writes only &, so its text with each & an | is their OR.
+func searchBM25AnyWord(text string) string {
+	return `replace(plainto_tsquery('english', ` + text + `)::text, ' & ', ' | ')::tsquery`
 }
 
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, and the
-// conditions the read held its candidates to (readSearchConditions), which the statement holds its
-// count and its meaning hits to.
+// query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
-	conditions        string
+	engine            searchEngine
 }
 
 // searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
-// conditions readSearchConditions answered, sent over pgx's simple protocol, which writes each into
-// the read's text as a quoted literal, so the query pg_textsearch ranks by is a constant there
+// ranked words and the conditions of engine, sent over pgx's simple protocol, which writes each
+// into the read's text as a quoted literal, so the query pg_textsearch ranks by is a constant there
 // (searchBM25ReadSQL says why). The server runs with standard_conforming_strings on, which that
 // quoting needs. The simple protocol writes a []byte as a bytea literal, and the acting credential
 // is JSON in a []byte (refs.VisibilityArg) that the read reads as jsonb, so it goes as that JSON's
 // text.
-func searchBM25ReadArguments(parameters searchParameters, conditions string) []any {
-	reading := parameters.queryReading()
-	arguments := []any{pgx.QueryExecModeSimpleProtocol, strings.Join(reading.words, " "), parameters.projectArgument(),
-		conditions, parameters.status, parameters.author, parameters.since}
+func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
+	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
+		engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
 		arguments = append(arguments, parameters.until)
 	}
@@ -569,18 +586,18 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	case until:
 		statement = statements.bm25ReadUntil
 	}
-	conditions, err := readSearchConditions(ctx, tx, parameters.queryReading())
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		return searchBM25Read{}, err
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, conditions)...)
+	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
-	read := searchBM25Read{conditions: conditions}
+	read := searchBM25Read{engine: engine}
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
@@ -618,15 +635,15 @@ const (
 )
 
 // searchBM25StatementArguments is a statement of the present's whole argument list: its own
-// arguments, then the words and the conditions the capped count reads, then the bm25 read's answer
-// as four arrays (searchBM25ParamsFor). A read that found nothing binds four empty arrays.
-func searchBM25StatementArguments(arguments []any, parameters searchParameters, read searchBM25Read) []any {
-	reading := parameters.queryReading()
+// arguments, then the ranked words and the conditions the capped count reads (the read's
+// searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor). A read that
+// found nothing binds four empty arrays.
+func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}
-	return append(arguments, strings.Join(reading.words, " "), read.conditions, lists, kinds, ids, written)
+	return append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of

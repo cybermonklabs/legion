@@ -7,15 +7,18 @@ body: |-
   list's, so a kind few of a common word's matches belong to keeps its own best matches. Each list
   orders its candidates across kinds by their scores on the index over every item's text or name
   (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), so scores compare
-  across kinds. Any word of a query may match; the query's own `websearch_to_tsquery` with its
-  plain words let go is the condition every hit meets, so a quoted phrase must appear, a `-word`
-  or a `-"phrase"` must not, and an `OR` between phrases admits either. A query of conditions alone
-  lists the newest items of each kind that meet them. The keyword lists and the meaning list are
+  across kinds. A query of plain words matches an item holding any of them. A query that writes a
+  quoted phrase, a `-word` or an `OR` matches what its own `websearch_to_tsquery` matches, so its
+  other words are then required too, and ranks by that tsquery's positive lexemes; search reads
+  operators as Postgres does and has no rule of its own for them. A query of conditions alone lists
+  the newest items of each kind that meet them, and one Postgres's parser cannot hold (more than
+  about 30 dashes before a word) is refused `400 INVALID_QUERY`. The keyword lists and the meaning list are
   fused by reciprocal rank (k = 60); an issue the query names by key leads, in project order.
   Search no longer runs a second, broadened statement over a query's rarest words, so
   `query.broadened` is false in every answer. `total` counts matches through `search_items_search`
   up to 1,000, and `total_capped` says where it stopped. A search of the present answers
-  `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of `search_items` has finished. A search
+  `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of `search_items` has finished, and while
+  that fill's record is missing. A search
   at a past time keeps its statements. On 74,500 items of 1,500 words each, `Spec Legion` in one
   project took 1.8 s to 2.0 s with a cold cache before and about 0.8 s after, and about 0.2 s warm.
 time: 2026-12-08T07:38:38Z

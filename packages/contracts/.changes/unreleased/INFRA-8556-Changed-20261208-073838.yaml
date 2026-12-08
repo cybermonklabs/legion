@@ -5,8 +5,9 @@ body: |-
   refusal `503 SEARCH_ITEMS_NOT_FILLED`, which a search of the present answers until the search
   table's fill has finished. `query.broadened` stays in the answer and is false in every one, since
   search no longer runs a second, broadened statement; clients built before still read it. The
-  `dispatch_search` tool's description says how search ranks now: any word may match, BM25 weighs a
-  rare word above a common one, a phrase must appear and a `-word` must not.
+  `dispatch_search` tool's description says how search ranks now: a query of plain words matches any
+  of them, BM25 weighs a rare word above a common one, and a query with a phrase, a `-word` or `OR`
+  matches what Postgres's `websearch_to_tsquery` matches.
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556

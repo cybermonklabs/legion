@@ -9,7 +9,7 @@ description: "Use when a session has the dispatch command."
 
 - Before you plan, file an issue, ask, post a finding or start work, run `dispatch search`.
 - Any query word may match; an item with more of the words, and rarer ones, ranks first. Use two or three: the thing and what is wrong. Never paste a draft.
-- A `"quoted phrase"` must appear and a `-word` must not.
+- A `"quoted phrase"`, a `-word` or `OR` makes the search match as Postgres's `websearch_to_tsquery` does: every other word is then required too.
 
 ```bash
 dispatch search --query 'broadcast send order'

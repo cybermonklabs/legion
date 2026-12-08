@@ -248,16 +248,11 @@ func TestStatementTimings(t *testing.T) {
 	// to the read's answer on this database, read once here (bm25ReadAnswered).
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
-	tx, err := database.Pool.Begin(context.Background())
+	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read %q: %v", afterParameters.text, err)
 	}
-	conditions, err := readSearchConditions(context.Background(), tx, afterParameters.queryReading())
-	_ = tx.Rollback(context.Background())
-	if err != nil {
-		t.Fatalf("read the conditions of %q: %v", afterParameters.text, err)
-	}
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, conditions)}
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine)}
 	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
 		[]benchtime.Statement{read, {SQL: present.keyword,
