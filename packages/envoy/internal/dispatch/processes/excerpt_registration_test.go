@@ -89,17 +89,67 @@ func registrationSchemaCases() []registrationSchemaCase {
 
 // assertSchemaInvariants checks which old columns exist, the original identities where their text
 // ran, the carry's identity, and main's unchanged column values without backfilled registrations.
+// The fixture is unchanged here, before registrations or transitions begin, so these reads share
+// one batch.
 func assertSchemaInvariants(t *testing.T, database *store.Store, sc registrationSchemaCase) {
 	t.Helper()
-	for column, want := range map[string]bool{
-		"excerpts_owed_by_document": sc.upgraded,
-		"keyword_spec_vectors":      sc.keywordColumn,
-	} {
-		if got := processestest.HasColumn(t, database, column); got != want {
-			t.Fatalf("server_processes.%s present = %t, want %t", column, got, want)
+	columns := []struct {
+		name string
+		want bool
+	}{
+		{"excerpts_owed_by_document", sc.upgraded},
+		{"keyword_spec_vectors", sc.keywordColumn},
+	}
+	const recordedMigrationSQL = `select coalesce(name, ''), coalesce(checksum, ''), coalesce(applied_checksum, '') from schema_migrations where version = $1`
+	batch := &pgx.Batch{}
+	for _, column := range columns {
+		batch.Queue(`
+			select exists (
+				select 1 from information_schema.columns
+				where table_schema = current_schema()
+					and table_name = 'server_processes'
+					and column_name = $1
+			)`, column.name)
+	}
+	batch.Queue(recordedMigrationSQL, processestest.CarryMigrationVersion)
+	if sc.upgraded {
+		batch.Queue(recordedMigrationSQL, processestest.OriginalExcerptMigrationVersion)
+		if sc.keywordColumn {
+			batch.Queue(recordedMigrationSQL, processestest.OriginalKeywordMigrationVersion)
+		}
+		// Inspect old values through the row's JSON so this check also runs where the keyword
+		// column does not exist. No serving reader uses either old column.
+		batch.Queue(`
+			select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
+				(to_jsonb(p)->>'keyword_spec_vectors')::integer
+			from server_processes p where instance = $1`,
+			processestest.MainProcessID)
+		batch.Queue(`select exists (select 1 from server_process_excerpts_owed_by_document where instance = $1)`,
+			processestest.MainProcessID)
+		batch.Queue(`
+			select exists (select from server_process_keyword_spec_vectors where instance = $1),
+				coalesce((select keyword_spec_vectors from server_process_keyword_spec_vectors where instance = $1), 0)`,
+			processestest.MainProcessID)
+	}
+	results := database.Pool.SendBatch(context.Background(), batch)
+	defer func() {
+		if err := results.Close(); err != nil {
+			t.Errorf("close schema invariant reads: %v", err)
+		}
+	}()
+	for _, column := range columns {
+		var got bool
+		if err := results.QueryRow().Scan(&got); err != nil {
+			t.Fatalf("check server_processes.%s column: %v", column.name, err)
+		}
+		if got != column.want {
+			t.Fatalf("server_processes.%s present = %t, want %t", column.name, got, column.want)
 		}
 	}
-	carryName, _, _ := processestest.RecordedMigration(t, database, processestest.CarryMigrationVersion)
+	var carryName, carryChecksum, carryApplied string
+	if err := results.QueryRow().Scan(&carryName, &carryChecksum, &carryApplied); err != nil {
+		t.Fatalf("read schema_migrations row for %d: %v", processestest.CarryMigrationVersion, err)
+	}
 	if carryName != processestest.CarryMigrationName {
 		t.Fatalf("carry migration recorded as %q, want %s", carryName, processestest.CarryMigrationName)
 	}
@@ -108,7 +158,10 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	}
 	requireOriginal := func(version int, wantName, wantChecksum string) {
 		t.Helper()
-		name, checksum, applied := processestest.RecordedMigration(t, database, version)
+		var name, checksum, applied string
+		if err := results.QueryRow().Scan(&name, &checksum, &applied); err != nil {
+			t.Fatalf("read schema_migrations row for %d: %v", version, err)
+		}
 		if name != wantName || checksum != wantChecksum || applied != wantChecksum {
 			t.Fatalf("recorded %d = (%q, %q, %q), want (%q, %q, %q)",
 				version, name, checksum, applied, wantName, wantChecksum, wantChecksum)
@@ -118,15 +171,9 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	if sc.keywordColumn {
 		requireOriginal(processestest.OriginalKeywordMigrationVersion, processestest.OriginalKeywordMigrationName, processestest.OriginalKeywordMigrationChecksum)
 	}
-	// Inspect old values through the row's JSON so this check also runs where the keyword column
-	// does not exist. No serving reader uses either old column.
 	var oldExcerpt *bool
 	var oldKeyword *int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
-			(to_jsonb(p)->>'keyword_spec_vectors')::integer
-		from server_processes p where instance = $1`,
-		processestest.MainProcessID).Scan(&oldExcerpt, &oldKeyword); err != nil {
+	if err := results.QueryRow().Scan(&oldExcerpt, &oldKeyword); err != nil {
 		t.Fatalf("read main process %s's old column values: %v", processestest.MainProcessID, err)
 	}
 	if oldExcerpt == nil || !*oldExcerpt {
@@ -135,10 +182,19 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	if sc.keywordColumn && (oldKeyword == nil || *oldKeyword != 1) {
 		t.Fatalf("main process %s keyword_spec_vectors = %v, want 1", processestest.MainProcessID, oldKeyword)
 	}
-	if processestest.ExcerptRegistrationExists(t, database, processestest.MainProcessID) {
+	var excerptExists bool
+	if err := results.QueryRow().Scan(&excerptExists); err != nil {
+		t.Fatalf("check server_process_excerpts_owed_by_document row for %s: %v", processestest.MainProcessID, err)
+	}
+	if excerptExists {
 		t.Fatalf("carry backfilled excerpt registration for main process %s, want empty", processestest.MainProcessID)
 	}
-	if exists, _ := processestest.KeywordRegistration(t, database, processestest.MainProcessID); exists {
+	var keywordExists bool
+	var keywordVectors int
+	if err := results.QueryRow().Scan(&keywordExists, &keywordVectors); err != nil {
+		t.Fatalf("read server_process_keyword_spec_vectors row for %s: %v", processestest.MainProcessID, err)
+	}
+	if keywordExists {
 		t.Fatalf("carry backfilled keyword registration for main process %s, want empty", processestest.MainProcessID)
 	}
 }
