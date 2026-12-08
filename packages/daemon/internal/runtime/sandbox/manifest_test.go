@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -1269,6 +1270,8 @@ func TestALaunchItCannotHonourIsRefused(t *testing.T) {
 		"no repository":     {func(s *runtime.SpawnSpec) { s.Repository = ghrepo.Repository{} }, "no repository"},
 		"no default branch": {func(s *runtime.SpawnSpec) { s.DefaultBranch = "" }, "no default branch for repository sjawhar/legion-smoke"},
 		"runtime-owned env": {func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/bin" }, "Env sets PATH"},
+		"session REST budget": {func(s *runtime.SpawnSpec) { s.Env[ghconfig.SessionRESTBudgetVariable] = "1" },
+			"Env sets " + ghconfig.SessionRESTBudgetVariable},
 		"composed env": {func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"Env sets " + runtime.SpendAttributesVariable},
 		"credential in env":   {func(s *runtime.SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "x" }, "credential-shaped"},
@@ -1467,14 +1470,21 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 // the container carries.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
-	for name, agentSecrets := range map[string]*AgentSecrets{
-		"the exchange identity on":  exchangeEnrolled(),
-		"the exchange identity off": rootEnrolled(),
+	for _, tc := range []struct {
+		name         string
+		agentSecrets *AgentSecrets
+		budget       int
+	}{
+		{"the exchange identity on, default budget", exchangeEnrolled(), 0},
+		{"the exchange identity off, default budget", rootEnrolled(), 0},
+		{"the exchange identity on, configured budget", exchangeEnrolled(), 731},
+		{"the exchange identity off, configured budget", rootEnrolled(), 731},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
+			opts.GitHubSessionRESTBudget = tc.budget
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
-			opts.AgentSecrets = agentSecrets
+			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
 			// The settings overlays reach a role only where something names one, so the operator
 			// here sets its own, as a deployment does.
@@ -1493,9 +1503,18 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			told := map[string]bool{}
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
+			budget := tc.budget
+			if budget == 0 {
+				budget = ghconfig.DefaultSessionRESTBudget
+			}
+			wantBudget := strconv.Itoa(budget)
 			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
 				spec.Env, spec.Secrets = nil, nil
-				for name := range envOf(workerOf(t, r, spec)) {
+				env := envOf(workerOf(t, r, spec))
+				if got := env[ghconfig.SessionRESTBudgetVariable]; got != wantBudget {
+					t.Errorf("%s is told %s=%q, want %s", spec.Role, ghconfig.SessionRESTBudgetVariable, got, wantBudget)
+				}
+				for name := range env {
 					told[name] = true
 				}
 			}

@@ -60,6 +60,7 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     'packages/dispatch/web/src/features/priorities/PriorityDescription.tsx',
     'packages/contracts/src/dispatch-text-references*.ts',
     'packages/contracts/src/reference-spans.ts',
+    'packages/contracts/src/github-addresses.ts',
     'packages/contracts/src/dispatch-writing-boxes.ts',
     'packages/contracts/src/dispatch-reading-surfaces.ts',
     # why: .github/ci-notes/ci.md#dispatch_references-the-server-side-of-references

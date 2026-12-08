@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // correctStatuses queues the Dispatch status write for every issue of the project whose recorded
@@ -62,11 +63,24 @@ import (
 // holds a Dispatch status equal to its phase's, so what Dispatch shows and what the record says
 // have come apart and the record is what to look at.
 //
+// The run first retires the identities of next changes' todo writes (record.StatusWriteID) whose
+// outbox row is gone and whose write the issue's record has passed (record.Store.SweepStatusWrites):
+// the event of such a write, if it landed, arrives already applied, and the consumer takes it with
+// no identity (ownNextChangeWrite). The count it retired is logged at Debug.
+//
 // The repair tells nobody. The record cannot tell a person's move on the board from a write the
 // daemon lost, so any notice would name both, and most of them would be the person's own move
 // arriving a moment before its event.
 func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	running map[string]struct{}, trigger string) error {
+	swept, err := e.store.SweepStatusWrites(ctx, tx, e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	store.OnCommit(ctx, func() {
+		e.log.Debug("workflow: the status repair retired the identities of next changes' todo writes the record passed", "trigger", trigger,
+			"swept", swept)
+	})
 	pendingWrites, err := e.store.PendingStatusWrites(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return err
@@ -133,7 +147,11 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 
 // statusRepairTick runs the status repair on the controller's periodic tick, which is what puts a
 // lost status write back without a daemon restart. Its period is controller_wake_interval_seconds,
-// an hour by default, with the first tick a minute after the runtime starts. It returns the zero
+// an hour by default, with the first tick a minute after the runtime starts. The same tick is the
+// backstop of every event that judges a merged issue's close (D15): each issue in verifying has its
+// checks read again where no read stands, which reads its children from Dispatch too, and is
+// judged (judgeEachVerifying). Its first run of each UTC day also tells the owning architect of
+// each issue that still waits what holds its close (tellEachStanding). It returns the zero
 // intake.Result: the workflow owns no other part of the tick.
 //
 // It reads the project's live records (LiveIssues), not every record the project keeps, because a
@@ -153,5 +171,11 @@ func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.correctStatuses(ctx, tx, issues, running, "tick")
+	if err := e.correctStatuses(ctx, tx, issues, running, "tick"); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.judgeEachVerifying(ctx, tx, issues); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.tellEachStanding(ctx, tx, issues)
 }

@@ -219,7 +219,7 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 			if tc.woken {
 				records := podRecords(t, st)
 				inTx(t, st, func(tx pgx.Tx) error {
-					if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+					if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 						t.Fatalf("take the held wake = %t, %v", taken, err)
 					}
 					return nil
@@ -266,6 +266,54 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 			if held, open := heldOpenResume(t, st, claim.RoleImplementer); open != tc.woken || (open && held != pause.ID) {
 				t.Fatalf("the implementer's open resume = pause %d, open %t; want open %t, held by pause %d: the cancel leaves the wake that owes the launch",
 					held, open, tc.woken, pause.ID)
+			}
+		})
+	}
+}
+
+// A paused cancel asks the rule of whether the open phase's worker gets a backstop
+// (ReleaseCancelPause.GetsBackstop) at the run that role's start serves (stopReleasedForPause,
+// IssueRun.StartOf). For a tree root's architect that is the tree's run, which a next change of the
+// root leaves behind the root's own generation. The workflow's rule names no architect as a worker
+// of an open step (workflow.OpenWorkers), so each row gives the store a rule that names its role's
+// own claim as that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
+// whether the claim serves the run it is asked at: the store reads the rules it is given, and
+// restates none. The control is the implementer, whose start serves the root's own generation.
+func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			openRunningTree(t, st)
+			root := nextChangeOfTheRoot(t, st)
+			token := claim.Token("legion-legion-legion-208-" + string(role))
+			if err := st.PutClaim(ctx, supervise.Claim{
+				Token: token, Project: "legion", Tree: rootIssue,
+				Issue: rootIssue, Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: root.GenerationOf("start", role),
+				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+				t.Fatalf("seed the released %s: %v", role, err)
+			}
+			markRelease(t, st, 18, 20, 22, 0, role)
+			pause, _ := pauseLegion(t, st, pausedAt)
+			at := pausedAt.Add(time.Minute)
+
+			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
+				ReleaseCancelPause{At: at, Backstop: time.Hour,
+					OpenWorkers: func(context.Context, pgx.Tx, string) ([]claim.Token, error) { return []claim.Token{token}, nil },
+					GetsBackstop: func(_ context.Context, _ pgx.Tx, _ phase.Phase, run uint64, c supervise.Claim) (bool, error) {
+						return c.ServingGeneration == run, nil
+					}})
+			if err != nil {
+				t.Fatalf("cancel the release while paused: %v", err)
+			}
+			if cancelled.Pause != pause.ID || !slices.Equal(cancelled.Stopped, []claim.Role{role}) {
+				t.Fatalf("the cancel = %+v; want pause %d and the %s stopped", cancelled, pause.ID, role)
+			}
+			if n := pauseCount(t, st, `select count(*) from pod_wake_backstops where issue = $1 and role = $2
+				and not fired and due_at = $3`, rootIssue, string(role), at.Add(time.Hour)); n != 1 {
+				t.Errorf("the %s's backstops due an hour after the cancel = %d, want 1: its claim serves the run its start serves", role, n)
 			}
 		})
 	}
@@ -347,7 +395,7 @@ func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.
 	pause, _ := pauseLegion(t, st, pausedAt)
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v", taken, err)
 		}
 		return nil
@@ -417,7 +465,7 @@ func TestACancelWhileThePausedProjectHoldsAWakeTakenWhileTheProjectRan(t *testin
 	}
 	servingReleasedClaim(t, st, claim.RoleImplementer)
 	markRelease(t, st, 18, 20, 22, 0, claim.RoleImplementer)
-	if taken, err := st.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeChecks, pausedAt.Add(-time.Minute), 0); err != nil || !taken {
+	if taken, err := st.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt.Add(-time.Minute), 0); err != nil || !taken {
 		t.Fatalf("take the wake while the project runs = %t, %v; want it taken", taken, err)
 	}
 	resume := func() (release, pause, seen int64, kind string) {
@@ -476,14 +524,14 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 			SuspendedBy: supervise.SuspendedByReleased}); err != nil {
 			t.Fatalf("seed the released %s of %s: %v", role, otherIssue, err)
 		}
-		if err := st.ReleaseSuspendedClaim(ctx, "legion", otherIssue, role, otherBoundary); err != nil {
+		if err := st.ReleaseSuspendedClaim(ctx, "legion", otherIssue, token, otherBoundary); err != nil {
 			t.Fatalf("record the %s's suspension: %v", role, err)
 		}
 	}
 	pause, _ := pauseLegion(t, st, pausedAt)
-	resume := func(role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
+	resume := func(_ claim.Token, role claim.Role, run IssueRun, _ DroppedWake) (IdleReleaseRow, error) {
 		return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
-			`{"op":"start","tree":%q,"role":%q,"generation":%d}`, otherIssue, role, generation))}, nil
+			`{"op":"start","tree":%q,"role":%q,"generation":%d}`, otherIssue, role, run.Generation))}, nil
 	}
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", otherIssue, resume, record.OutOfWorkflow,
@@ -530,7 +578,7 @@ func TestAReleaseCancelWithNoMomentIsRefused(t *testing.T) {
 // read as the delivery wake reads it (OpenPodResume).
 func heldOpenResume(t *testing.T, st *Store, role claim.Role) (int64, bool) {
 	t.Helper()
-	_, pause, open, err := st.OpenPodResume(context.Background(), "legion", rootIssue, role)
+	_, pause, open, err := st.OpenPodResume(context.Background(), "legion", rootIssue, rootToken(role))
 	if err != nil {
 		t.Fatalf("read the open resume of %s: %v", role, err)
 	}
@@ -550,7 +598,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	st := migratedStore(t)
 	woke := pausedAt.Add(-2 * time.Hour)
 	recordRelease(t, st, woke.Add(-time.Hour))
-	if taken, err := st.TakePodWake(ctx, "legion", rootIssue, "legion-legion-legion-208-architect",
+	if taken, err := st.TakePodWake(ctx, "legion", rootIssue, "legion-legion-legion-208-architect", claim.RoleArchitect,
 		pods.WakeDelivery, woke, 0); err != nil || !taken {
 		t.Fatalf("take the architect's wake = %t, %v", taken, err)
 	}
@@ -570,7 +618,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 
 	queue := func() {
 		t.Helper()
-		if err := st.SetResumeQueued(ctx, "legion", rootIssue, claim.RoleArchitect); err != nil {
+		if err := st.SetResumeQueued(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect)); err != nil {
 			t.Fatalf("stop the architect's stuck clock for its wait in the queue: %v", err)
 		}
 		if stuck, unfinished := reads(woke.Add(24 * time.Hour)); len(stuck) != 0 || len(unfinished) != 0 {
@@ -586,7 +634,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 		t.Fatalf("after the boot the reads = %+v and %+v, want the architect's resume with its clock at the boot", stuck, unfinished)
 	}
 	queue()
-	if _, err := st.SetResumeClock(ctx, "legion", rootIssue, claim.RoleArchitect, clock); err != nil {
+	if _, err := st.SetResumeClock(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect), clock); err != nil {
 		t.Fatalf("start the architect's stuck clock at its let-out: %v", err)
 	}
 
@@ -605,7 +653,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	}
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the implementer's held wake = %t, %v", taken, err)
 		}
 		return nil
@@ -807,8 +855,8 @@ func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
 	owe := func(role claim.Role, pauseID int64) int64 {
 		t.Helper()
 		var id int64
-		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-			values (0, 'legion', $1, $2, $3, $4, $4, $5) returning id`, rootIssue, string(role), pods.WakePause, ended, pauseID).Scan(&id); err != nil {
+		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5) returning id`, rootIssue, string(role), pods.WakePause, ended, pauseID, "legion-legion-"+strings.ToLower(rootIssue)+"-"+string(role)).Scan(&id); err != nil {
 			t.Fatalf("owe %s a launch: %v", role, err)
 		}
 		return id
@@ -956,9 +1004,9 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 			held, kind = &pause.ID, pods.WakePause
 		}
 		var id int64
-		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-			values (0, 'legion', $1, $2, $3, $4, $5, $6) returning id`, resume.issue, string(resume.role), kind, pausedAt.Add(time.Minute),
-			resumedAt.Add(resume.letOut), held).Scan(&id); err != nil {
+		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $7, $3, $4, $5, $6) returning id`, resume.issue, string(resume.role), kind, pausedAt.Add(time.Minute),
+			resumedAt.Add(resume.letOut), held, "legion-legion-"+strings.ToLower(resume.issue)+"-"+string(resume.role)).Scan(&id); err != nil {
 			t.Fatalf("record the resume of %s's %s: %v", resume.issue, resume.role, err)
 		}
 		if resume.launched {
@@ -989,7 +1037,7 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 	read(7*time.Minute, map[string]time.Duration{rootIssue: 10 * time.Minute, owed: 0})
 	read(10*time.Minute, map[string]time.Duration{owed: 0})
 
-	if err := st.SetResumeQueued(ctx, "legion", owed, claim.RoleImplementer); err != nil {
+	if err := st.SetResumeQueued(ctx, "legion", owed, claim.Token("legion-legion-"+strings.ToLower(owed)+"-implementer")); err != nil {
 		t.Fatalf("stop the clock of %s's owed launch for its wait in the queue: %v", owed, err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update pod_resumes set queued = true where issue = $1`, other); err != nil {
@@ -1010,8 +1058,8 @@ func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
 	st := migratedStore(t)
 	pause, _ := pauseLegion(t, st, pausedAt)
 	resumedAt := pausedAt.Add(time.Hour)
-	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-		values (0, 'legion', $1, 'architect', $2, $3, $4, $5)`, rootIssue, pods.WakePause, pausedAt.Add(time.Minute), resumedAt, pause.ID); err != nil {
+	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, 'architect', $6, $2, $3, $4, $5)`, rootIssue, pods.WakePause, pausedAt.Add(time.Minute), resumedAt, pause.ID, "legion-legion-"+strings.ToLower(rootIssue)+"-architect"); err != nil {
 		t.Fatalf("record the architect's resume the pause held: %v", err)
 	}
 	now := resumedAt.Add(40 * time.Minute)
@@ -1029,12 +1077,12 @@ func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
 		})
 	}
 	want("before its launch reaches the pacing", resumedAt)
-	if err := st.SetResumeQueued(ctx, "legion", rootIssue, claim.RoleArchitect); err != nil {
+	if err := st.SetResumeQueued(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect)); err != nil {
 		t.Fatalf("stop the architect's stuck clock for its wait in the queue: %v", err)
 	}
 	want("while its launch waits in the queue", now)
 	letOut := resumedAt.Add(25 * time.Minute)
-	if _, err := st.SetResumeClock(ctx, "legion", rootIssue, claim.RoleArchitect, letOut); err != nil {
+	if _, err := st.SetResumeClock(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect), letOut); err != nil {
 		t.Fatalf("start the architect's stuck clock at its let-out: %v", err)
 	}
 	want("once the pacing has let its launch out", letOut)
@@ -1080,9 +1128,9 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	resume := func(issue string, role claim.Role, held Pause, letOut time.Duration) int64 {
 		t.Helper()
 		var id int64
-		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-			values (0, 'legion', $1, $2, $3, $4, $5, $6) returning id`, issue, string(role), pods.WakePause, pausedAt.Add(time.Minute),
-			resumedAt.Add(letOut), held.ID).Scan(&id); err != nil {
+		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $7, $3, $4, $5, $6) returning id`, issue, string(role), pods.WakePause, pausedAt.Add(time.Minute),
+			resumedAt.Add(letOut), held.ID, "legion-legion-"+strings.ToLower(issue)+"-"+string(role)).Scan(&id); err != nil {
 			t.Fatalf("record the resume of %s's %s: %v", issue, role, err)
 		}
 		return id
@@ -1096,7 +1144,7 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 		}
 		resume(issue, claim.RoleMerger, pause, 2*time.Minute)
 		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := CloseRoleOpenResumeTx(ctx, tx, "legion", issue, claim.RoleMerger, resumedAt.Add(3*time.Minute))
+			_, err := CloseRoleOpenResumeTx(ctx, tx, "legion", issue, claim.Token("legion-legion-"+strings.ToLower(issue)+"-merger"), resumedAt.Add(3*time.Minute))
 			return err
 		}); err != nil {
 			t.Fatalf("close the resume of %s's merger: %v", issue, err)

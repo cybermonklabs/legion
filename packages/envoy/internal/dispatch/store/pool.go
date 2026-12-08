@@ -336,6 +336,13 @@ const healthApplicationName = "dispatch-health"
 // unbounded case whenever the connection was already open.
 const healthProbeTimeout = 2 * time.Second
 
+// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatch: its shutdown's health probes each
+// run within it (shutdownProbes), its boot refuses a test process's
+// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT longer than it, and a row of its tests
+// (TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound) holds that it ends a
+// probe over an open connection, the warm case above.
+const HealthProbeTimeout = healthProbeTimeout
+
 // ErrPoolClosed is a connection asked for after the pool was released.
 var ErrPoolClosed = errors.New("connection pool is closed")
 
@@ -518,7 +525,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (api.RunMaintenanceSweep, which keeps the lease name suggestion-outcomes the suggestion sweep
 // carried that work under), the reference-excerpt reconciliation, the block-index reconciliation,
 // the reference forms drain (docs.RefsFormsLease, beside the block index on a goroutine of its
-// own), the term-statistics refresh, the GitHub webhook redelivery sweep, the CI reconcile pass
+// own, one lease for its four queues), the term-statistics refresh, the GitHub webhook
+// redelivery sweep, the CI reconcile pass
 // (cireconcile.Lease), the CI verify loop (cireconcile.VerifyLease, taken only by a pass with a
 // verify request to answer, beside a reconcile pass that holds its own for minutes), the
 // architecture import, the delivery reconcile, the edit-notice sweep, the
@@ -581,7 +589,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
-// (LeaseCallers.For, cmd/dispatch/main.go), and the server refuses to serve unless the
+// (LeaseCallers.For, cmd/dispatch/startup_leases.go), and the server refuses to serve unless the
 // reservations are exactly LeasePoolSize (LeaseCallers.Complete). So a leased loop or a hold
 // added without a connection here, and a connection added here without a caller, stops the
 // process at its start rather than leaving a renewal to wait behind a pass that runs for
@@ -1254,7 +1262,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made.
+// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+// of the request's write and no part of that write, so its transaction must not take the step
+// that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }

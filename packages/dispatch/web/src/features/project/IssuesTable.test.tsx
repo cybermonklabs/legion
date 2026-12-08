@@ -2634,7 +2634,7 @@ test("a status bar narrower than its names draws the counts alone and the names 
     "Todo",
     "In progress",
   ]);
-  expect(legend?.querySelector("span")?.className).toContain("bg-sky-400");
+  expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
 });
 
 // Where the names fit, or where the table does not ask for it, as a project's does not, each

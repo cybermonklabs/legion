@@ -2,7 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`.
+The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or a page of `docs/testing/`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 
@@ -14,7 +14,7 @@ that none skips: `go test` reports a skip as a pass, so the script counts the sk
 packages among the leg's, `./internal/cipher/...`, its command, `./cmd/cipherd/`, and the writer
 hold's client, `./internal/holdrecord/`, and fails on any there but the airlock's model
 comparisons, which the script's `EXPECTED_SKIPS` names (each needs a built Lean model of the
-airlock, and the airlock-lean job runs them). The auth service's natscallout runs in a leg here
+airlock, and the formal-models job runs them). The auth service's natscallout runs in a leg here
 too, beside its race run in envoy-go-race, since its hold rows open the broker's Postgres and skip
 without it: this run counts their skips (`.github/go-legs.yaml#twice`). A report that shows no run
 of one of those packages prints `database_skips=UNKNOWN` and fails too, a leg that holds none of

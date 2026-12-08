@@ -1368,7 +1368,7 @@ func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck 
 	var check *record.ProductionCheck
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		check, err = record.NewStore().ProductionCheck(context.Background(), tx, key)
+		check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
 		return err
 	}); err != nil || check == nil {
 		t.Fatalf("read the production check of %s = %v, %v", key, check, err)
@@ -1550,10 +1550,10 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 }
 
 // A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, bumping only the root's generation,
-// and restarts the child's worker in the phase it stood in; the same completion there belongs to
-// the new generation, so the key names the tree's generation and the completion is applied rather
-// than answered already received.
+// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
+// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
+// completion there belongs to the new generation, so the key names the tree's run and the
+// completion is applied rather than answered already received.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
@@ -1570,7 +1570,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	facts.mu.Lock()
 	facts.refusal = nil
 	facts.mu.Unlock()
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Generation++ })
+	readmitRoot(t, h, "LEGION-208")
 	request.GrantID = planner.grant(t)
 	completion(t, h.complete(request))
 	if got := facts.recorded(); len(got) != 2 {
@@ -2477,5 +2477,26 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				t.Fatalf("the completion names generation %d, want the delivery's %d", completion.Generation, delivered)
 			}
 		})
+	}
+}
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, on the
+// tester's step, and the tester's own claim. The same report from each is a completion of its own,
+// so the two take two keys, and the workflow's refusal of the one, recorded under its key, never
+// answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
+// names no claim, keep the key a completion had before.
+func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
+	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
+	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
+	if completionWho(keyed) == completionWho(own) {
+		t.Fatalf("key a's agent and the tester's own claim both complete as %q, want a key each", completionWho(own))
+	}
+	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209", Role: claim.RoleTester}} {
+		if got := completionWho(grant); got != "tester" {
+			t.Fatalf("the claim %q of the tester completes as %q, want the key it had, tester", grant.Claim, got)
+		}
+	}
+	if got := completionWho(keyed); got != "tester@implementer" {
+		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
 	}
 }

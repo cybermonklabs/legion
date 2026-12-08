@@ -75,6 +75,9 @@ run: it stays in the settlement's `statuses` as an entry of its own.
 
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
+A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,
+`invalidated` or `merged`. A `checks_requested` payload has no `reason`, and neither does a
+`destroyed` one from a listener older than the key.
 Dispatch records the group for its merge window; Legion's intake treats it as
 no workflow fact.
 
@@ -246,6 +249,17 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 `quiet: true`, it wakes no route or claimant, and a session subscribed to the issue's topic is not
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
+
+Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
+`ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
+`ask.follower_removed`, `ask.rewriting` and `ask.rewrite_failed`) carries `scope_artifact_id`: the
+UUID of the document whose question map the
+event changes at the time of the write — the document the ask's block is on, else the document its
+anchor names, else the project document that owns it, else its issue's primary specification. It is
+one id, the ask's own document, not every document holding a copy of the ask. Events written before
+the field existed, or during a rollout by a pod of an older build, omit `scope_artifact_id`, as does
+an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
+back as bookkeeping alongside `thread_logins` and `references_changed`.
 
 ## Topics and subscriptions
 

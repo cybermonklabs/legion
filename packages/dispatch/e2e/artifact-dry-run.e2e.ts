@@ -1,3 +1,6 @@
+/** @stack real runs the real `dispatch artifact` with `--dry-run` and without against the server
+ *  over every text an upload refuses for the text alone, and compares the two answers with what the
+ *  server stored */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

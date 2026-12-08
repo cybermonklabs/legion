@@ -661,10 +661,10 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change. Each read takes an owned
-// snapshot inside crdt.Doc.View (liveTree), so mutating its maps or slices changes no later read:
-// a link does not read back with the target the reader wrote, nor an answered ask with the choice
-// it wrote.
+// A tree a read of a resident room returns is its reader's to change, and a later change to the
+// room's own values changes no tree a read returned. Each read takes an owned snapshot inside
+// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. In particular,
+// converting []any to []string would hide a missing copy of an already typed list.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -675,10 +675,10 @@ Which transport should we expose?
 * REST: Matches the existing platform
 :::
 
-see [link](https://a.example/) here
+See [link](https://example.com/) for details.
 `)
 	ctx := context.Background()
-	// The ask is answered as settlement answers it.
+	// Start the room with a real room update. Wire updates decode arrays as []any.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		ask := doc.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -688,42 +688,79 @@ see [link](https://a.example/) here
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The answer's update committed into the room; reads take owned snapshots under crdt.Doc.View.
-	before, err := service.Text(ctx, artifactID)
+	// A commit in the room holds the choice as []string, as a Go writer sets it, and a list under
+	// an attribute pmdoc does not declare.
+	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		children := doc.GetXmlFragment(fragmentName).Children()
+		ask := children[0].(*crdt.YXmlElement)
+		paragraph := children[1].(*crdt.YXmlElement)
+		transact(func(txn *crdt.Transaction) {
+			ask.SetAttributeValue(txn, "selected", []string{"REST"})
+			paragraph.SetAttributeValue(txn, "futureList", []any{"carried before"})
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	live := service.srv.GetDoc(artifactID)
+	held := func(element int, key string) (value any) {
+		t.Helper()
+		if err := service.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+			value, _ = view.XMLAttribute(view.XMLChildren(fragment)[element].(*crdt.YXmlElement), key)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	if _, heldAsStringSlice := held(0, "selected").([]string); !heldAsStringSlice {
+		t.Fatal("the room did not retain selected as []string")
+	}
+
+	tree, err := service.liveTree(live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
+	selected, ok := pmdoc.AskOf(tree.Children[0]).Selected()
+	if !ok || !slices.Equal(selected, []string{"REST"}) {
+		t.Fatalf("first read selected = %v, want [REST]", selected)
+	}
+	selected[0] = "GraphQL"
+	link := tree.Children[1].Children[1]
+	if len(link.Marks) != 1 || link.Marks[0].Type != "link" {
+		t.Fatalf("first read's link marks = %v, want one link", link.Marks)
+	}
+	link.Marks[0].Attrs.Core = pmdoc.LinkAttrs{Href: pmdoc.Some("https://edited.example/")}
+	after, err := service.liveTree(live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := 0
-	var edit func(*pmdoc.Node)
-	edit = func(node *pmdoc.Node) {
-		if selected, ok := node.Attrs["selected"].([]any); ok && len(selected) > 0 {
-			selected[0] = "GraphQL"
-			edited++
-		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				mark.Attrs["href"] = "https://mutated.example/"
-				edited++
-			}
-		}
-		for _, child := range node.Children {
-			edit(child)
-		}
+	got, _ := pmdoc.AskOf(after.Children[0]).Selected()
+	if !slices.Equal(got, []string{"REST"}) {
+		t.Errorf("later read selected = %v after editing the first read, want [REST]", got)
 	}
-	edit(tree)
-	if edited != 2 {
-		t.Fatalf("edited %d values of the read's tree, want the ask's choice and the link's target", edited)
+	if got := after.Children[1].Children[1].Marks[0].Attrs.Core.(pmdoc.LinkAttrs).Href.Value(); got != "https://example.com/" {
+		t.Errorf("later read link = %q after editing the first read, want the original", got)
 	}
-	after, err := service.Text(ctx, artifactID)
+
+	// The undeclared list is private to pmdoc. Change the room's own value in place, under the
+	// document's write lock in a transaction that commits nothing, and check that the tree already
+	// returned does not see the change.
+	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		paragraph := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+		transact(func(*crdt.Transaction) {
+			paragraph.GetAttributeValues()["futureList"].([]any)[0] = "carried after"
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := held(1, "futureList").([]any); len(list) != 1 || list[0] != "carried after" {
+		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
+	}
+	token, err := after.TokenJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after != before {
-		t.Fatalf("once a read's tree was edited the room reads\n%s\nwant\n%s", after, before)
+	if !strings.Contains(string(token), `"futureList":["carried before"]`) {
+		t.Errorf("earlier read lost the list it read before the room's value changed: %s", token)
 	}
 }
 
@@ -1171,12 +1208,14 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 		t.Skip("the child process runs the case, not this test")
 	}
 	// The child reports at the end of the parked trial's own guard, thirty seconds of it (the
-	// commit's ten, ten more for a late commit, ten for the close), with its own storetest
-	// template migration and database clone before that, and storetest's drop of that clone
+	// commit's ten, ten more for a late commit, ten for the close), with its storetest look for
+	// the server's template, which this process's TestMain already found or made, and its
+	// database clone before that, and storetest's drop of that clone
 	// after it: the parked commit's connection is still open on the clone, so the plain drop is
 	// answered 55006 and tried again for dropWindow, 15 s, before the drop is forced
 	// (storetest's dropDatabase), and Main waits for that drop before the binary exits
-	// (storetest.Run). Both measurements take it in: 54.56 s in this package's issue pod
+	// (storetest.Run). Both measurements take it in, with a template migration of the child's own
+	// besides, which it no longer makes: 54.56 s in this package's issue pod
 	// under -race and six busy loops on two CPUs, 47.75 s plain. The deadline is three times
 	// that worst measurement, so a slow runner cannot turn a reporting child into this row's red,
 	// and it is minutes below the deadline of any run that holds this package (the -timeout
@@ -1184,14 +1223,15 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// that truly wedges ends in this row's own failure rather than in the parent run's panic.
 	const childDeadline = 180 * time.Second
 	// -test.timeout arms only around the tests (testing.go, M.Run's startAlarm and stopAlarm), so
-	// the deadline above watches none of what the child does after them: storetest.Run's drops,
-	// the clone's and its template's, which start together once the tests return and which Run
-	// waits for up to its bound (testdb.TeardownDeadline: testdb.TeardownGrace, 30 s, past the
-	// child's -timeout, counted from the start of its tests), then the leak report. A child stuck
+	// the deadline above watches none of what the child does after them: storetest.Run's wait for
+	// the clone's drop, which the test's cleanup started, up to its bound
+	// (testdb.TeardownDeadline: testdb.TeardownGrace, 30 s, past the child's -timeout, counted
+	// from the start of its tests), its listing of the server's templates under that bound, then
+	// the leak report. A child stuck
 	// in one of those would hold this row until the run that holds this package reached its own
 	// deadline, which is the end this row exists to prevent, so the child is bounded from here too.
 	// The margin over childDeadline is what that teardown is worth: the 15 s the plain drop is
-	// retried for and the forced drop behind it, with the template's drop beside them, which a
+	// retried for and the forced drop behind it, which a
 	// minute covers with room to spare; Run's own bound, 30 s past childDeadline and its read of
 	// what the drops wait on, ends inside it too, while leaving this row minutes inside the
 	// shortest run that holds the package.

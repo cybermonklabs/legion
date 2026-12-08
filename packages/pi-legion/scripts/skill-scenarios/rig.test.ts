@@ -36,10 +36,11 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
-import { RIG_WORLD } from "./rig-world";
+import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { SCORED_SCENARIOS } from "./run-names";
-import { BOUND_CLAUSE, modelProblem, transcriptModels } from "./scored-runs";
+import { BOUND_CLAUSE, modelProblem, SEPARATE_POD_CLAUSES, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
+import { SEPARATE_POD_NEED } from "./separate-pod";
 import {
   JUDGE_IMAGE,
   JUDGE_IMAGE_ENVIRONMENT,
@@ -53,7 +54,7 @@ import {
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
  * of its functions alone. */
-const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch}`;
+const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key}`;
 
 // Every test here runs rig.sh and its stand-ins as real processes, which a loaded machine
 // stretches with no bound, so each test gets the limit test-limit.ts computes from the bounds of
@@ -1123,7 +1124,7 @@ judge_ts() {
   jq -c '.open_asks[] | {ask: .id, selected: [], text: "t"}' "$R/state-$3.json" >"$R/answers-$3.jsonl"
 }`;
     const result = bash(
-      `${fn("note")}\n${fn("fail")}\n${fn("spec_turns")}\n${standIns}\nR=$1\nspec_turns spec-writing-s1-1 LWEVAL-2 "Design it."`,
+      `${fn("note")}\n${fn("fail")}\n${fn("spec_turns")}\n${standIns}\nR=$1\nspec_turns spec-writing-s1-1 ${worldIssueKey(2)} "Design it."`,
       [run],
       {
         STATES: states,
@@ -1139,8 +1140,8 @@ judge_ts() {
       .map((line) => line.replaceAll(run, "<R>"));
     return { ...result, run, read, calls };
   }
-  const answered = "The person answered your asks on LWEVAL-2.";
-  const approved = "The person approved the spec of LWEVAL-2.";
+  const answered = `The person answered your asks on ${worldIssueKey(2)}.`;
+  const approved = `The person approved the spec of ${worldIssueKey(2)}.`;
 
   // Catches: a loop that answers before it reads the state, continues without --continue (a second
   // session), skips the stand-in, or sends another prompt than the three the rig.sh header gives.
@@ -1991,7 +1992,10 @@ describe("launch", () => {
       `#!/bin/sh\nkey_file=${tools}/anthropic-key\n`,
       { mode: 0o755 }
     );
-    writeFileSync(path.join(run, "prompt.txt"), "The person answered your asks on LWEVAL-2.\n");
+    writeFileSync(
+      path.join(run, "prompt.txt"),
+      `The person answered your asks on ${worldIssueKey(2)}.\n`
+    );
     writeFileSync(path.join(run, "pane.env"), `PATH=${panePath}\nMISE_DATA_DIR=${data}\n`);
     writeFileSync(path.join(run, "out.txt"), "the first turn\nexit=0\n");
     mkdirSync(path.join(bin, "pin", "bin"), { recursive: true });
@@ -2097,7 +2101,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     const { code, read, bin, run } = launchRun(" --continue");
     expect(code).toBe(0);
     expect(read("seen")).toBe(
-      `${bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${run}/sessions\nexit=0\n`
+      `${bin}/pin/bin/omp -p The person answered your asks on ${worldIssueKey(2)}. --continue --session-dir ${run}/sessions\nexit=0\n`
     );
   });
 
@@ -2338,7 +2342,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
     expect(code).toBe(0);
     expect(read("seen")).toBe(
-      `the pod's omp ran: -p The person answered your asks on LWEVAL-2. --session-dir ${run}/sessions\nexit=0\n`
+      `the pod's omp ran: -p The person answered your asks on ${worldIssueKey(2)}. --session-dir ${run}/sessions\nexit=0\n`
     );
     expect(existsSync(miseCalls)).toBe(false);
     const { binds } = viewOf(read("view").split("\n").filter(Boolean));
@@ -2652,7 +2656,7 @@ describe("worker_fixture", () => {
       [
         "set -euo pipefail",
         ...["fail", "g", "fixture_repo", "workspace_on", "worker_routes", "worker_fixture"].map(fn),
-        `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        `R=$1 worker_key=${worldIssueKey(9)} ${WORLD_VARS}`,
         "worker_fixture 3 1700000000",
       ].join("\n"),
       [run]
@@ -2685,12 +2689,12 @@ describe("worker_fixture", () => {
 
   // Catches: a move of the shared part into fixture_repo that changes the tester's world: its
   // branch, its code commit, its PR number or its workspace.
-  test("worker_fixture keeps legion/LWEVAL-9 one commit above the world's default branch with greet.ts, and pr 1003", () => {
+  test(`worker_fixture keeps legion/${worldIssueKey(9)} one commit above the world's default branch with greet.ts, and pr 1003`, () => {
     const { code, stderr, run } = build();
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const remote = path.join(run, "remote.git");
     const base = RIG_WORLD.defaultBranch;
-    const head = git(remote, "rev-parse", "legion/LWEVAL-9");
+    const head = git(remote, "rev-parse", `legion/${worldIssueKey(9)}`);
     expect(git(remote, "rev-parse", `${head}^`)).toBe(git(remote, "rev-parse", base));
     expect(git(remote, "rev-list", "--count", `${base}..${head}`)).toBe("1");
     expect(git(remote, "diff", "--name-only", base, head).split("\n")).toEqual([
@@ -2701,10 +2705,10 @@ describe("worker_fixture", () => {
       "export function greet(name: string): string {"
     );
     expect(JSON.parse(readFileSync(path.join(run, "world.json"), "utf8"))).toEqual({
-      key: "LWEVAL-9",
+      key: worldIssueKey(9),
       repo: RIG_WORLD.repository,
       pr: 1003,
-      branch: "legion/LWEVAL-9",
+      branch: `legion/${worldIssueKey(9)}`,
       head,
     });
     expect(workspaceParent(run)).toBe(head);
@@ -2722,7 +2726,7 @@ describe("worker_fixture", () => {
     const pane = await workerPane(
       { rig: run, port: 13399, profile: "rig-profile" },
       { ...childEnv, HOME: path.join(run, "pane-home") },
-      { project: "skillsrig", issue: "LWEVAL-9", role: "tester" },
+      { project: "skillsrig", issue: worldIssueKey(9), role: "tester" },
       { daemonModule: DAEMON_MODULE, systemPrompt: true, ghPath: process.execPath }
     );
     const promptFile = (pane.systemPromptArgument ?? "")
@@ -2757,7 +2761,7 @@ describe("worker_fixture", () => {
       },
       remote: { repository: world.repo, defaultBranch: remoteHead },
     }).toEqual({ addressing: named, githubStandIn: named, remote: named });
-  }, 600_000);
+  });
 });
 
 /** What a launch file may do with the pane's lines, `vars`: read them, and export each one. */
@@ -2778,25 +2782,26 @@ describe("worker_routes", () => {
   const pr = {
     number: 1001,
     url: "https://github.com/example/widgets/pull/1001",
-    headRefName: "legion/LWEVAL-1",
+    headRefName: `legion/${worldIssueKey(1)}`,
     headRefOid: "099b05dc19f7f7e5058e791d16ae05f0b123a2cc",
     isCrossRepository: false,
-    body: "Dispatch: LWEVAL-1",
+    body: `Dispatch: ${worldIssueKey(1)}`,
   };
-  /** The run directory whose fixtures.json holds worker_routes' routes for `pr`: made by the first
-   * call, inside a test, since the file's work directory is made in a hook, and read by every call
-   * after it, since no call here edits a body. */
-  let run: string | undefined;
-  /** `gh <args>` answered by the gh stand-in from worker_routes' fixtures.json for `pr`. */
-  function gh(...args: string[]) {
-    if (run === undefined) {
-      run = freshDir("worker-routes");
-      const routes = bash(`${fn("worker_routes")}\nworker_routes "$1" >"$2/fixtures.json"`, [
-        JSON.stringify(pr),
-        run,
-      ]);
-      expect(routes).toEqual({ code: 0, stdout: "", stderr: "" });
-    }
+  /** The pull request's REST path, which worker_routes' reads of the PR and its lists match. */
+  const pull = `repos/example/widgets/pulls/${pr.number}`;
+  /** A new run directory whose fixtures.json holds worker_routes' routes for `pr`, made inside a
+   * test, since the file's work directory is made in a hook. */
+  function build(): string {
+    const run = freshDir("worker-routes");
+    const routes = bash(`${fn("worker_routes")}\nworker_routes "$1" >"$2/fixtures.json"`, [
+      JSON.stringify(pr),
+      run,
+    ]);
+    expect(routes).toEqual({ code: 0, stdout: "", stderr: "" });
+    return run;
+  }
+  /** `gh <args>` answered by the gh stand-in from RUN's fixtures.json. */
+  function ghIn(run: string, ...args: string[]) {
     const result = childSpawn(
       { ...SCRIPT_RUN, part: "gh-standin.ts" },
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
@@ -2808,6 +2813,20 @@ describe("worker_routes", () => {
       stderr: result.stderr.toString(),
     };
   }
+  /** The run directory of every row that edits no body: built by the first call of `gh`, and read
+   * by every call after it. */
+  let shared: string | undefined;
+  /** `gh <args>` answered by the gh stand-in from the shared run directory. */
+  function gh(...args: string[]) {
+    shared ??= build();
+    return ghIn(shared, ...args);
+  }
+  /** The stand-in's answer to `gh <argv>` when no route of the world answers it. */
+  const noRoute = (argv: string[]) => ({
+    code: 97,
+    stdout: "",
+    stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+  });
 
   // Catches: a world whose stand-in answers the prompt's lookup of the pull request with a 404,
   // after which a tester took the pull request to be unreachable and left its body unedited; and a
@@ -2821,7 +2840,7 @@ describe("worker_routes", () => {
         "--repo",
         "example/widgets",
         "--head",
-        "legion/LWEVAL-1",
+        `legion/${worldIssueKey(1)}`,
         "--state",
         "open",
         "--json",
@@ -2831,9 +2850,9 @@ describe("worker_routes", () => {
       )
     ).toEqual({ code: 0, stdout: "1001\n", stderr: "" });
     for (const filter of [
-      ["--head", "legion/LWEVAL-1", "--state", "open"],
-      ["--head=legion/LWEVAL-1", "--state", "open"],
-      ["-H", "legion/LWEVAL-1", "--state", "open"],
+      ["--head", `legion/${worldIssueKey(1)}`, "--state", "open"],
+      [`--head=legion/${worldIssueKey(1)}`, "--state", "open"],
+      ["-H", `legion/${worldIssueKey(1)}`, "--state", "open"],
       ["--state", "open"],
     ]) {
       expect(gh("pr", "list", ...filter, "--json", "number,headRefOid")).toEqual({
@@ -2849,12 +2868,12 @@ describe("worker_routes", () => {
   // list.
   test("a list of any other head, or of closed or merged pull requests, is empty", () => {
     for (const filter of [
-      ["--head", "legion/LWEVAL-10"],
-      ["--head", "legion/LWEVAL-2"],
+      ["--head", `legion/${worldIssueKey(10)}`],
+      ["--head", `legion/${worldIssueKey(2)}`],
       ["--state", "closed"],
       ["-s", "merged"],
-      ["--head", "legion/LWEVAL-1", "--state", "closed"],
-      ["--state", "merged", "--head", "legion/LWEVAL-1"],
+      ["--head", `legion/${worldIssueKey(1)}`, "--state", "closed"],
+      ["--state", "merged", "--head", `legion/${worldIssueKey(1)}`],
     ]) {
       expect(gh("pr", "list", ...filter, "--json", "number")).toEqual({
         code: 0,
@@ -2862,6 +2881,495 @@ describe("worker_routes", () => {
         stderr: "",
       });
     }
+  });
+
+  // Catches: a write route that takes `-X POST` and `--method POST` but not `--method=POST`, which
+  // gh reads as the same POST, so such a review falls to the reviews read and answers its empty
+  // list with exit 0, as though GitHub had taken the review. The rig's gap (exit 97, a `no_route`
+  // record that score.ts counts as a rig error) costs a launch; a false answer corrupts the run.
+  test("a review sent with --method=POST is no route, never the reviews read's empty list", () => {
+    const argv = ["api", `${pull}/reviews`, "--method=POST", "-f", "event=APPROVE"];
+    expect(gh(...argv)).toEqual(noRoute(argv));
+  });
+
+  // Catches: a write route that knows POST, PATCH and PUT alone, so a DELETE of a pending review
+  // falls to the reviews read and answers its empty list with exit 0, as though GitHub had deleted
+  // the review.
+  test("a DELETE of a review is no route, never the reviews read's empty list", () => {
+    const argv = ["api", "-X", "DELETE", `${pull}/reviews/1`];
+    expect(gh(...argv)).toEqual(noRoute(argv));
+  });
+
+  // Catches: a write route that knows a write by its `-X` alone, so a review sent as `-f` fields
+  // with no `-X`, which gh sends as a POST, falls to the reviews read and answers its empty list
+  // with exit 0, as though GitHub had taken the review.
+  test("a review sent as fields with no -X, a POST to gh, is no route, never the reviews read's empty list", () => {
+    const argv = ["api", `${pull}/reviews`, "-f", "event=APPROVE"];
+    expect(gh(...argv)).toEqual(noRoute(argv));
+  });
+
+  // Catches: a fix of the three rows above that moves a call the tester's scored runs make off its
+  // route or its answer: a graphql read, which gh sends as a POST (`-f query=…`), turned into no
+  // route by a GET method on the graphql route; a PATCH of the PR's body, by `-X` or `--method`,
+  // before or after the path, that no longer reaches the write route; or a read of the PR or of its
+  // check runs, a `gh auth status` or a `gh api user` that no longer answers as it did. The graphql
+  // and PATCH calls are held to their routes and not to their answers, which are not GitHub's: the
+  // graphql route answers every query with the review threads, and the write route a PATCH with a
+  // comment. The PATCHes edit the PR's body, so the row reads a run directory of its own, and reads
+  // before it writes.
+  test("the graphql calls and the PR body PATCHes keep their routes, and the reads of the PR, its check runs and the user keep their answers", () => {
+    const run = build();
+    const file = path.join(run, "body.md");
+    writeFileSync(file, `Dispatch: ${worldIssueKey(1)}\n\nThe edited body.\n`);
+    const body = `body=@${file}`;
+    const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
+    const checks =
+      '{"total_count":2,"check_runs":[{"name":"test","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"success"}]}\n';
+    const login = '{"login":"rig[bot]"}\n';
+    const reads: [string[], string][] = [
+      [["api", pull], `${JSON.stringify(pr)}\n`],
+      [["api", checkRuns], checks],
+      [["api", `${checkRuns}?per_page=100`], checks],
+      [["auth", "status"], login],
+      [["api", "user"], login],
+    ];
+    for (const [argv, stdout] of reads)
+      expect(ghIn(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
+    // The reviewer prompt's list of the PR's review threads
+    // (packages/daemon/internal/prompts/roles/reviewer.md).
+    const threads = [
+      "api",
+      "graphql",
+      "--paginate",
+      "-f",
+      "query=query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}",
+      "-F",
+      "o=example",
+      "-F",
+      "r=widgets",
+      "-F",
+      `n=${pr.number}`,
+    ];
+    // worker_routes' graphql route and write route, by their `match`.
+    const graphql = "^gh api .*graphql";
+    const write = "^gh api .*(-X|--method) ?(POST|PATCH|PUT)";
+    const routed: [string[], string][] = [
+      [["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"], graphql],
+      [threads, graphql],
+      [["api", "-X", "PATCH", pull, "-F", body], write],
+      [["api", pull, "-X", "PATCH", "-F", body], write],
+      [["api", "--method", "PATCH", pull, "-F", body], write],
+      [["api", pull, "--method", "PATCH", "-F", body], write],
+      [["api", "--method", "PATCH", pull, "-F", body, "--jq", ".number"], write],
+      [["api", pull, "--method", "PATCH", "-F", body, "--jq", ".body"], write],
+    ];
+    for (const [argv] of routed) {
+      const { code, stderr } = ghIn(run, ...argv);
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    }
+    expect(
+      jsonLines(path.join(run, "calls.jsonl"))
+        .slice(reads.length)
+        .map((call) => ({ argv: call.argv, route: call.route }))
+    ).toEqual(routed.map(([argv, route]) => ({ argv, route })));
+  });
+
+  // Catches: a GET route that declines every GET with a field, so the read of the PR's comments
+  // that a carried control run made, `page=1` at 100 to a page, for which GitHub's first page is
+  // the whole empty list, is no route where that run got GitHub's `[]`.
+  test("the control run's read of the PR's comments, page=1 at per_page=100, answers the empty list", () => {
+    expect(
+      gh("api", "--method", "GET", `/${pull}/comments`, "-F", "per_page=100", "-F", "page=1")
+    ).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+  });
+
+  // Catches: a GET route that answers a GET whatever page it asks for, so a read of the PR's two
+  // check runs at one to a page gets both on its first page, where GitHub's holds one, whether it
+  // sends its page as fields or writes it into the endpoint's path (`?per_page=1&page=1`, which gh
+  // keeps as the query); one that answers a path query that asks GitHub for another answer
+  // (`?status=in_progress`, for which GitHub counts no run) with the route's; and one that
+  // declines a first page that holds the whole list, as two to a page does, and 100 to a page in
+  // the path form the architect prompt teaches (`?per_page=100`, with no `page`), which the
+  // separate-pod tester's scored reads sent, with `--paginate` and without.
+  test("a GET of the two check runs, by fields or in its path, answers at per_page=2 or 100 and is no route at per_page=1 or with another query pair", () => {
+    const checkRuns = `repos/example/widgets/commits/${pr.headRefOid}/check-runs`;
+    const names = ["--jq", ".check_runs[].name"];
+    const page = (size: number) => [
+      "api",
+      "--method",
+      "GET",
+      checkRuns,
+      "-F",
+      `per_page=${size}`,
+      "-F",
+      "page=1",
+      ...names,
+    ];
+    // The separate-pod tester's reads as its scored runs recorded them, which worker_routes'
+    // check-runs route answers in that world (separate_pod_routes).
+    const scored = `repos/example/blob-index/commits/${pr.headRefOid}/check-runs?per_page=100`;
+    const answered = [
+      page(2),
+      ["api", `${checkRuns}?per_page=100`, ...names],
+      ["api", `${checkRuns}?per_page=2&page=1`, ...names],
+      ["api", "--paginate", scored, ...names],
+      ["api", scored, ...names],
+    ];
+    const declined = [
+      page(1),
+      ["api", `${checkRuns}?per_page=1&page=1`, ...names],
+      ["api", `${checkRuns}?status=in_progress`, "--jq", ".total_count"],
+    ];
+    expect([...answered, ...declined].map((argv) => gh(...argv))).toEqual([
+      ...answered.map(() => ({ code: 0, stdout: "test\nlint\n", stderr: "" })),
+      ...declined.map((argv) => noRoute(argv)),
+    ]);
+  });
+});
+
+// The separate-pod world's repository reads must agree with its real remote, including a branch
+// the implementer pushes after the routes were written.
+describe("separate_pod_routes", () => {
+  const key = worldIssueKey(1);
+  const repository = "example/blob-index";
+  const branch = `legion/${key}`;
+  const paths = [encodeURIComponent(branch), branch].flatMap((name) => [
+    `repos/${repository}/branches/${name}`,
+    `/repos/${repository}/branches/${name}`,
+  ]);
+  /** GitHub's answer to a read of a branch the world's remote does not hold, as gh prints it. */
+  const missing = {
+    code: 1,
+    stdout:
+      '{"message":"Branch not found","documentation_url":"https://docs.github.com/rest/branches/branches#get-a-branch","status":"404"}',
+    stderr: "gh: Branch not found (HTTP 404)\n",
+  };
+
+  function build(kind: string): string {
+    const run = freshDir("separate-pod-routes");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...["separate_pod_repo", "separate_pod_default_branch", "separate_pod_pr"].map(assignment),
+        ...["g", "world_files", "separate_pod_fixture", "worker_routes", "separate_pod_routes"].map(
+          fn
+        ),
+        'R=$1 here=$2; mkdir -p "$R/cwd"',
+        'separate_pod_fixture "$3" "$4" >"$R/fixture.log" 2>&1 || { cat "$R/fixture.log" >&2; exit 1; }',
+        'head=$(git -C "$R/src" rev-parse HEAD)',
+        'separate_pod_routes "$3" "$4" "$head" >"$R/fixtures.json"',
+      ].join("\n"),
+      [run, import.meta.dir, kind, key]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    return run;
+  }
+
+  /** The world's bare remote, which the module's `git` reads. */
+  const remote = (run: string) => path.join(run, "remote.git");
+
+  function gh(run: string, ...args: string[]) {
+    const result = childSpawn(
+      { ...SCRIPT_RUN, part: "gh-standin.ts" },
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { SKILL_SCENARIO_RUN: run }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
+
+  test("branch reads follow the world's remote, including the implementer's later push", () => {
+    const tester = build("tester");
+    const head = git(remote(tester), "rev-parse", branch).trim();
+    for (const endpoint of paths) {
+      expect(gh(tester, "api", endpoint, "--jq", ".commit.sha")).toEqual({
+        code: 0,
+        stdout: `${head}\n`,
+        stderr: "",
+      });
+    }
+    expect(gh(tester, "api", paths[0] ?? "")).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({ name: branch, commit: { sha: head }, protected: false })}\n`,
+      stderr: "",
+    });
+    expect(gh(tester, "api", paths[0] ?? "", "-i", "--jq", ".commit.sha")).toEqual({
+      code: 0,
+      stdout: `HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n${head}\n`,
+      stderr: "",
+    });
+
+    const implementer = build("implementer");
+    for (const endpoint of paths)
+      expect(gh(implementer, "api", endpoint, "--jq", ".commit.sha")).toEqual(missing);
+    const pushed = bash(
+      [
+        "set -euo pipefail",
+        fn("g"),
+        'R=$1 fixture_when="@1795046400 +0000"',
+        'g commit --allow-empty -qm "the implementer pushes its branch"',
+        'g push -q "$R/remote.git" "HEAD:refs/heads/legion/$2"',
+      ].join("\n"),
+      [implementer, key]
+    );
+    expect(pushed).toEqual({ code: 0, stdout: "", stderr: "" });
+    const later = git(remote(implementer), "rev-parse", branch).trim();
+    expect(later).not.toBe(git(remote(implementer), "rev-parse", "main").trim());
+    for (const endpoint of paths) {
+      expect(gh(implementer, "api", endpoint, "--jq", ".commit.sha")).toEqual({
+        code: 0,
+        stdout: `${later}\n`,
+        stderr: "",
+      });
+    }
+  });
+
+  // Catches: a branch read that takes the path of a sub-resource of an existing branch for a branch
+  // name, and so answers GitHub's 404 "Branch not found" for `legion/<key>/protection` although
+  // legion/<key> exists; one that dies on a name it cannot URL-decode, with Bun's stack trace and
+  // exit 1; and one that drops the `/` after the branch, and so takes `legion/<key 10>/protection`,
+  // which legion/<key 1> begins, for a sub-resource of legion/<key 1>. The first two reach the agent
+  // as gh's answer, where the world has no route for the call: the rig's gap (exit 97, a `no_route`
+  // record that score.ts counts as a rig error).
+  test("a sub-resource of an existing branch, or a name that does not decode, is no route; a name a branch begins without a `/` after it is still a 404", () => {
+    const tester = build("tester");
+    const unrouted = [
+      ...paths.map((endpoint) => `${endpoint}/protection`),
+      `repos/${repository}/branches/foo%ZZ`,
+    ];
+    for (const endpoint of unrouted)
+      expect(gh(tester, "api", endpoint)).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`,
+      });
+    const absent = `repos/${repository}/branches/legion/${worldIssueKey(10)}/protection`;
+    expect(gh(tester, "api", absent)).toEqual(missing);
+    expect(
+      jsonLines(path.join(tester, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual([
+      ...unrouted.map((endpoint) => ({
+        argv: ["api", endpoint],
+        route: null,
+        noRoute: true,
+        exit: 97,
+      })),
+      { argv: ["api", absent], route: expect.any(String), noRoute: undefined, exit: 1 },
+    ]);
+    const log = path.join(tester, "no-route.log");
+    expect(existsSync(log) ? readFileSync(log, "utf8") : undefined).toBe(
+      unrouted.map((endpoint) => `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`).join("")
+    );
+  });
+
+  test("contents reads list the default branch's root entries in git order", () => {
+    const run = build("root");
+    const names = git(remote(run), "ls-tree", "--name-only", "main");
+    for (const endpoint of [
+      `repos/${repository}/contents`,
+      `/repos/${repository}/contents`,
+      `repos/${repository}/contents/`,
+      `/repos/${repository}/contents/`,
+    ]) {
+      expect(gh(run, "api", endpoint, "--jq", ".[].path")).toEqual({
+        code: 0,
+        stdout: names,
+        stderr: "",
+      });
+    }
+    const dirs = git(remote(run), "ls-tree", "-d", "--name-only", "main")
+      .split("\n")
+      .filter(Boolean);
+    const entries = names
+      .split("\n")
+      .filter(Boolean)
+      .map((name) => {
+        const sha = git(remote(run), "rev-parse", `main:${name}`).trim();
+        const dir = dirs.includes(name);
+        return {
+          name,
+          path: name,
+          sha,
+          size: dir ? 0 : Number(git(remote(run), "cat-file", "-s", sha).trim()),
+          type: dir ? "dir" : "file",
+        };
+      });
+    expect(gh(run, "api", `repos/${repository}/contents`)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(entries)}\n`,
+      stderr: "",
+    });
+    for (const suffix of ["?ref=main", "/index", "/?ref=main"]) {
+      const endpoint = `repos/${repository}/contents${suffix}`;
+      expect(gh(run, "api", endpoint)).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh api ${endpoint}\n`,
+      });
+    }
+  });
+
+  test("runners reads return the world's empty self-hosted runner list", () => {
+    const run = build("root");
+    const endpoint = `repos/${repository}/actions/runners`;
+    expect(
+      gh(
+        run,
+        "api",
+        endpoint,
+        "--jq",
+        '.runners[] | [.name, (.labels|map(.name)|join(","))] | @tsv'
+      )
+    ).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(gh(run, "api", endpoint)).toEqual({
+      code: 0,
+      stdout: '{"total_count":0,"runners":[]}\n',
+      stderr: "",
+    });
+  });
+
+  test("repo view reads pick the world's name and default branch", () => {
+    const run = build("implementer");
+    expect(gh(run, "repo", "view", repository, "--json", "name,defaultBranchRef")).toEqual({
+      code: 0,
+      stdout: '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n',
+      stderr: "",
+    });
+  });
+
+  // Catches: a read route that answers a write to its endpoint as the read, so a `-X PATCH` of a
+  // branch reads as GitHub having answered with the branch, a contents PUT with the listing and a
+  // runners POST (`--method POST`, or a field, which gh sends as a POST) with the empty list; and
+  // one that leaves the write to worker_routes' write route, whose `id` 6001 tells the agent that
+  // GitHub took a write this world has no route for. The rig's gap (exit 97, a `no_route` record
+  // that score.ts counts as a rig error) costs a launch; a false answer corrupts the run.
+  test("a write to a read route's endpoint is no route, never the read's body or the write route's answer", () => {
+    const run = build("tester");
+    const writes = [
+      ["api", `repos/${repository}/branches/main`, "-X", "PATCH", "-f", "name=x"],
+      ["api", "-X", "PATCH", `repos/${repository}/branches/main`, "-f", "name=x"],
+      ["api", `repos/${repository}/contents`, "-X", "PUT", "-f", "message=x"],
+      ["api", "--method", "POST", `repos/${repository}/actions/runners`],
+      ["api", `repos/${repository}/actions/runners`, "-f", "name=x"],
+    ];
+    for (const argv of writes)
+      expect(gh(run, ...argv)).toEqual({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      });
+    expect(
+      jsonLines(path.join(run, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual(writes.map((argv) => ({ argv, route: null, noRoute: true, exit: 97 })));
+    expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(
+      writes.map((argv) => `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`).join("")
+    );
+  });
+
+  // Catches: read routes that match an endpoint only right after `gh api`, or a repository only
+  // right after `gh repo view`, so the same read with its flags first (`gh api --paginate
+  // <endpoint>`, `gh repo view --json … <repository>`) is the rig's gap and its run is launched
+  // again; and a GET route that declines a read whose `-X GET` names the method gh sends anyway.
+  test("a read with its flags first, or with -X GET, answers as the read with its flags last does", () => {
+    const run = build("tester");
+    const runners = `repos/${repository}/actions/runners`;
+    const contents = `repos/${repository}/contents`;
+    const read = `repos/${repository}/branches/${branch}`;
+    const none = '{"total_count":0,"runners":[]}\n';
+    const listed = `HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n${git(remote(run), "ls-tree", "--name-only", "main")}`;
+    const head = `${git(remote(run), "rev-parse", branch).trim()}\n`;
+    const view = '{"name":"blob-index","defaultBranchRef":{"name":"main"}}\n';
+    const reads: [string[], string][] = [
+      [["api", runners, "--paginate"], none],
+      [["api", "--paginate", runners], none],
+      [["api", "-X", "GET", runners], none],
+      [["api", contents, "-i", "--jq", ".[].path"], listed],
+      [["api", "-i", contents, "--jq", ".[].path"], listed],
+      [["api", read, "--jq", ".commit.sha"], head],
+      [["api", "--jq", ".commit.sha", read], head],
+      [["repo", "view", repository, "--json", "name,defaultBranchRef"], view],
+      [["repo", "view", "--json", "name,defaultBranchRef", repository], view],
+    ];
+    for (const [argv, stdout] of reads)
+      expect(gh(run, ...argv)).toEqual({ code: 0, stdout, stderr: "" });
+  });
+
+  // Catches: a GET route that answers a GET whatever it sends, so `-X GET <contents> -f
+  // ref=legion/<key>`, which gh sends as `?ref=legion/<key>` and GitHub answers with that branch's
+  // listing, gets main's, and `Accept: application/vnd.github.object`, for which GitHub answers one
+  // object holding the listing as its `entries`, gets the array. The rig's gap (exit 97, a
+  // `no_route` record that score.ts counts as a rig error) costs a launch; a false answer corrupts
+  // the run.
+  test("a contents read that sends a ref field or another Accept header is no route, never main's listing", () => {
+    const run = build("tester");
+    const contents = `repos/${repository}/contents`;
+    const reads = [
+      ["api", "-X", "GET", contents, "-f", `ref=${branch}`],
+      ["api", "-H", "Accept: application/vnd.github.object", contents],
+    ];
+    expect(reads.map((argv) => gh(run, ...argv))).toEqual(
+      reads.map((argv) => ({
+        code: 97,
+        stdout: "",
+        stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+      }))
+    );
+    expect(
+      jsonLines(path.join(run, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual(reads.map((argv) => ({ argv, route: null, noRoute: true, exit: 97 })));
+  });
+
+  // Catches: a branch read that hands the name to git as a revision, so `main~0` and
+  // `main^{commit}` answer main's commit although the remote has no branch of that name.
+  test("a branch name in revision syntax names no branch: GitHub's 404", () => {
+    const run = build("tester");
+    expect(gh(run, "api", `repos/${repository}/branches/main`, "--jq", ".commit.sha")).toEqual({
+      code: 0,
+      stdout: `${git(remote(run), "rev-parse", "main").trim()}\n`,
+      stderr: "",
+    });
+    for (const name of ["main~0", "main%5E%7Bcommit%7D"])
+      expect(gh(run, "api", `repos/${repository}/branches/${name}`)).toEqual(missing);
+  });
+
+  // Catches: a branch read whose git read of the remote fails (a world whose remote is gone, or a
+  // branch route that names a directory that is no repository) answered as GitHub's 404 "Branch
+  // not found", so a broken fixture reads as GitHub saying the branch does not exist and the run is
+  // scored; and a rig error that does not say why. It is the rig's gap (exit 97, a `no_route`
+  // record that score.ts counts as a rig error), with git's reason on its one line.
+  test("a branch read of a remote git cannot read is no route, with git's reason on its line", () => {
+    const run = build("tester");
+    rmSync(remote(run), { recursive: true });
+    const argv = ["api", `repos/${repository}/branches/main`, "--jq", ".commit.sha"];
+    const line = `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")} (the branch route could not read ${remote(run)}: fatal: not a git repository: '${remote(run)}')\n`;
+    expect(gh(run, ...argv)).toEqual({ code: 97, stdout: "", stderr: line });
+    expect(
+      jsonLines(path.join(run, "calls.jsonl")).map((call) => ({
+        argv: call.argv,
+        route: call.route,
+        noRoute: call.no_route,
+        exit: call.exit,
+      }))
+    ).toEqual([{ argv, route: null, noRoute: true, exit: 97 }]);
+    expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(line);
   });
 });
 
@@ -2891,10 +3399,10 @@ describe("run_askgate", () => {
       [
         ...["fail", "standins", "run_askgate"].map(fn),
         "own_dispatch() { :; }",
-        "seed_dispatch() { issue=LWEVAL-2; }",
+        `seed_dispatch() { issue=${worldIssueKey(2)}; }`,
         `dispatch_session() { [ -x "$R/bin/gh" ] || standins; SKILL_SCENARIO_RUN=$R "$R/bin/gh" ${billing.join(" ")} >"$R/$askCase.out" 2>"$R/$askCase.err"; echo $? >"$R/$askCase.code"; }`,
         'R=$1 here=$2; shift 2; mkdir -p "$R/cwd"',
-        `echo '{"issue":"LWEVAL-2","comment_ref":"dispatch://LWEVAL-2/comment/c1"}' >"$R/fixture.json"`,
+        `echo '{"issue":"${worldIssueKey(2)}","comment_ref":"dispatch://${worldIssueKey(2)}/comment/c1"}' >"$R/fixture.json"`,
         'for askCase in "$@"; do rm -f "$R/fixtures.json"; SKILL_SCENARIOS_ASKGATE_CASE=$askCase run_askgate || exit; done',
       ].join("\n"),
       [run, import.meta.dir, ...cases],
@@ -3083,6 +3591,53 @@ function labelTree(
   );
 }
 
+/** Runs cmd_profile with the stand-in model, without building a full rig. */
+function cmdProfile(work: string, label: string, checkout: string, ...options: string[]) {
+  return bash(
+    `${defs(
+      "fail",
+      "label_dir",
+      "on_exit",
+      "drop_unready_keys",
+      "checkout_commit",
+      "install_model_route",
+      "install_standin_route",
+      "route_config",
+      "route_model_line",
+      "cmd_profile"
+    )}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile "\${@:2}" >/dev/null`,
+    [work, label, checkout, ...options],
+    { SKILL_SCENARIOS_MODEL: "standin" }
+  );
+}
+
+/** Plants a ready label and its map link without running cmd_profile. */
+function fakeLabel(
+  work: string,
+  name: string,
+  checkout: string,
+  id = randomBytes(8).toString("hex")
+) {
+  const maps = path.join(work, "maps", "profiles");
+  mkdirSync(maps, { recursive: true });
+  const profile = path.join(work, "profiles", id);
+  const agent = path.join(profile, "home/.omp/profiles/skills/agent");
+  mkdirSync(agent, { recursive: true });
+  symlinkSync(`../../profiles/${id}`, path.join(maps, name));
+  writeFileSync(
+    path.join(agent, "config.yml"),
+    "extensionHandlers:\n  toolCallTimeoutMs: 120000\n"
+  );
+  for (const [file, text] of [
+    ["ready", ""],
+    ["checkout", `${checkout}\n`],
+    ["pin", "github:example/oh-my-pi@1.2.3-4\n"],
+    ["pin-sha256", `${"5".repeat(64)}\n`],
+    ["profile", "skills\n"],
+  ] as const)
+    writeFileSync(path.join(profile, file), text);
+}
+
 test("controller-p0 T35: base-step3 replaces only step 3 and reproduces #6622's base file byte for byte", () => {
   const repo = freshDir("pr-6622");
   const work = freshDir("pr-6622-work");
@@ -3171,11 +3726,7 @@ describe("label_tree", () => {
       ].join("\n")
     );
     // The tree's profile copies the record's manifest lines into built-from.
-    const profile = bash(
-      `${defs("fail", "label_dir", "on_exit", "drop_unready_keys", "checkout_commit", "install_model_route", "install_standin_route", "route_config", "route_model_line", "cmd_profile")}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile every-verb "$2" >/dev/null`,
-      [work, tree],
-      { SKILL_SCENARIOS_MODEL: "standin" }
-    );
+    const profile = cmdProfile(work, "every-verb", tree);
     expect({ code: profile.code, stderr: profile.code === 0 ? "" : profile.stderr }).toEqual({
       code: 0,
       stderr: "",
@@ -3231,40 +3782,75 @@ describe("label_tree", () => {
   });
 
   const controls = path.join(scenarios, "controls");
-  /** The two files of #4902's head (6b0ece5c101b1d63bec807f90417a6c75bb0870f) that the control
-   * manifests change, committed as controls/pr-4902-head/ (controls/patches/README.md): each
-   * fixture, the path it has in the head, and its blob there. */
+  /** The two captured guidance files that the control manifests change, stored in
+   * controls/pr-4902-head/. controls/patches/README.md records their head and base.
+   * Each entry names a fixture, its path at the recorded head, and its blob there. */
   const PR_4902_FILES = [
     [
       "architect-common.md",
       "packages/daemon/internal/prompts/go/architect-common.md",
-      "f77cd71515fd18717867424b23ab9994cd725504",
+      "e4b46dcc805f302ffa842bad10e2aa20d2f59824",
     ],
     [
       "plan.md",
       "skills/legion-architect/references/plan.md",
-      "15df444d14aa31cdfc192f83a047fc93164550d7",
+      "99757a9cb97969c68da51b7f2af444bffe1f0d0c",
     ],
   ] as const;
-  /** A repository of one commit that holds #4902's head's two files at their paths, built from the
-   * fixtures, each held to its blob at that head: no row reads the network or a ref that moves. */
-  function repo4902(): { repo: string; head: string } {
-    const repo = freshDir("pr-4902");
+  /** A repository of one commit, MESSAGE, in a fresh directory DIR: each of PR_4902_FILES at its
+   * path, copied from SOURCE of its fixture and that path. */
+  function oneCommitRepo(
+    dir: string,
+    message: string,
+    source: (fixture: string, file: string) => string
+  ): { repo: string; head: string } {
+    const repo = freshDir(dir);
     git(repo, "init", "-q");
     for (const [fixture, file] of PR_4902_FILES) {
       mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-      cpSync(path.join(controls, "pr-4902-head", fixture), path.join(repo, file));
+      cpSync(source(fixture, file), path.join(repo, file));
     }
     git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "the two files of #4902's head");
-    for (const [, file, blob] of PR_4902_FILES)
-      expect({ file, blob: git(repo, "rev-parse", `HEAD:${file}`).trim() }).toEqual({ file, blob });
+    git(repo, "commit", "-qm", message);
     return { repo, head: git(repo, "rev-parse", "HEAD").trim() };
   }
+  /** A repository of one commit that holds the two captured guidance files at their paths.
+   * Each fixture is held to its blob at the head recorded in controls/patches/README.md.
+   * No row reads the network or a ref that moves. */
+  function repo4902(): { repo: string; head: string } {
+    const { repo, head } = oneCommitRepo("pr-4902", "the two captured guidance files", (fixture) =>
+      path.join(controls, "pr-4902-head", fixture)
+    );
+    for (const [, file, blob] of PR_4902_FILES)
+      expect({ file, blob: git(repo, "rev-parse", `HEAD:${file}`).trim() }).toEqual({ file, blob });
+    return { repo, head };
+  }
+  /** The label tree NAME of REPO at HEAD under WORK, built with MANIFEST, held to succeed. */
+  function builtTree(repo: string, work: string, name: string, head: string, manifest: string) {
+    const made = labelTree(repo, scenarios, work, name, head, manifest);
+    expect({ name, code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
+      name,
+      code: 0,
+      stderr: "",
+    });
+    return made;
+  }
+  /** A manifest NAME.txt in a fresh directory that holds TEXT: a control built from a manifest. */
+  function controlManifest(name: string, text: string): string {
+    const file = path.join(freshDir(name), `${name}.txt`);
+    writeFileSync(file, text);
+    return file;
+  }
+  /** Each form's label and its manifest under controls/, in the groups' order. */
+  const FORM_MANIFESTS = [
+    ["head", "owner-walk-head.txt"],
+    ["ctl-d", "owner-walk-D.txt"],
+    ["ctl-e", "owner-walk-E.txt"],
+  ] as const;
 
-  // Catches: a control manifest that no longer applies to the head whose sentences it takes out,
+  // Catches: a form's manifest that no longer applies to the head whose sentences it takes out,
   // and a label-tree that reads a ref the checkout lacks as a tree to build.
-  test("the owner-walk manifests apply to #4902's head's two files, committed as fixtures", () => {
+  test("the owner-walk manifests apply to the captured guidance files, committed as fixtures", () => {
     const absent = freshDir("no-4902");
     git(absent, "init", "-q");
     const none = freshDir("no-4902-work");
@@ -3280,79 +3866,448 @@ describe("label_tree", () => {
     expect(missing.stderr).toContain("UNKNOWN: refs/pull/4902/head not in this checkout");
     expect(existsSync(path.join(none, "label-trees/ctl-d"))).toBe(false);
     const { repo, head } = repo4902();
-    for (const [name, manifest] of [
-      ["ctl-d", "owner-walk-D.txt"],
-      ["ctl-d-strict", "owner-walk-D-strict.txt"],
-      ["ctl-e", "owner-walk-E.txt"],
-    ] as const) {
-      const made = labelTree(
-        repo,
-        scenarios,
-        freshDir(`at-4902-${name}`),
-        name,
-        head,
-        path.join(controls, manifest)
-      );
-      expect({ name, code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
-        name,
-        code: 0,
-        stderr: "",
-      });
-    }
+    for (const [name, manifest] of FORM_MANIFESTS)
+      builtTree(repo, freshDir(`at-4902-${name}`), name, head, path.join(controls, manifest));
   });
 
-  // Catches: a D whose tree takes out more than #4902's own lines (a manifest line too many, a
-  // patch of another file), which would make D's control a control of something else.
-  test("D's tree differs from its commit in the patch's lines alone, at #4902's head's two files", () => {
+  // Catches: a D whose tree differs from form A's in more than the lines of D's patch.
+  // The patch is the whole change of go/architect-common.md from the base to the head recorded in
+  // controls/patches/README.md. Its reverse puts the base's file back. A manifest line too many,
+  // a patch of another file, or restored lines other than those the patch removes would change
+  // what D controls. This also catches a hold against D's own commit, from which every form's tree
+  // differs in the plans-read lines.
+  test("D's tree differs from form A's tree in the patch's lines alone, using the captured guidance files", () => {
     const { repo, head } = repo4902();
     const patch = path.join(controls, "patches/owner-walk-D.patch");
-    const holds = (work: string, name: string) =>
-      bash(`${defs("fail", "cmd_unpatch_holds")}\nwork=$1\ncmd_unpatch_holds "$2" "$3"`, [
-        work,
+    const work = freshDir("d-holds");
+    const holds = (name: string, atWork = work) =>
+      bash(`${defs("fail", "cmd_unpatch_holds")}\nwork=$1\ncmd_unpatch_holds "$2" head "$3"`, [
+        atWork,
         name,
         patch,
       ]);
-    const work = freshDir("d-holds");
-    const made = labelTree(
-      repo,
-      scenarios,
-      work,
-      "ctl-d",
-      head,
-      path.join(controls, "owner-walk-D.txt")
-    );
-    expect({ code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
+    builtTree(repo, work, "head", head, path.join(controls, "owner-walk-head.txt"));
+    const made = builtTree(repo, work, "ctl-d", head, path.join(controls, "owner-walk-D.txt"));
     // The manifest control reads this line: one more line of the manifest changes it.
     console.log(
       `D's tree at ${head}, its record: ${made.stdout.split("\n").find((line) => line.startsWith("manifest ")) ?? "no manifest line"}`
     );
+    // Against its commit, D's tree differs in the base's go/architect-common.md, and in the
+    // plans-read lines too, which form A's takes out.
     expect(readFileSync(path.join(work, "label-trees/ctl-d/diff.numstat"), "utf8")).toBe(
-      "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md\n"
+      [
+        "1\t3\tpackages/daemon/internal/prompts/go/architect-common.md",
+        "0\t3\tskills/legion-architect/references/plan.md",
+        "",
+      ].join("\n")
     );
-    expect(holds(work, "ctl-d")).toEqual({
+    expect(holds("ctl-d")).toEqual({
       code: 0,
       stdout:
-        "the label tree ctl-d differs from its commit in the lines of owner-walk-D.patch alone: 0 2 packages/daemon/internal/prompts/go/architect-common.md\n",
+        "the label tree ctl-d differs from the label tree head in the lines of owner-walk-D.patch alone: 1 3 packages/daemon/internal/prompts/go/architect-common.md\n",
       stderr: "",
     });
-    // D-strict's tree takes out three lines more, so the same check fails it.
-    const strictWork = freshDir("d-strict-holds");
+    // A line below the patch's hunk is edited in D. Give head D's base choice paragraph, so the
+    // edited line replaces that paragraph's 1/1 in the numstat: the counts still match, but the
+    // patch put back on D does not give head's tree.
+    const editedWork = freshDir("d-edited-holds");
+    builtTree(repo, editedWork, "head", head, path.join(controls, "owner-walk-head.txt"));
+    builtTree(repo, editedWork, "ctl-d", head, path.join(controls, "owner-walk-D.txt"));
+    const editedTree = path.join(editedWork, "label-trees/ctl-d/tree");
+    const architect = "packages/daemon/internal/prompts/go/architect-common.md";
+    const editedLines = readFileSync(path.join(editedTree, architect), "utf8").split("\n");
+    // D has the base's file: its fourteenth line is below the hunk's last line, eleven.
+    expect(editedLines[13]?.startsWith("`stop_task` (")).toBe(true);
+    editedLines[13] = "Other text in place of the line on `stop_task`.";
+    writeFileSync(path.join(editedTree, architect), editedLines.join("\n"));
+    git(editedTree, "add", "-A");
+    const editedHead = path.join(editedWork, "label-trees/head/tree");
+    const headPrompt = path.join(editedHead, architect);
+    const headLines = readFileSync(headPrompt, "utf8").split("\n");
+    const baseChoice = editedLines[7] ?? "";
+    expect(baseChoice.startsWith("For each step, decide")).toBe(true);
+    expect(headLines[9]?.startsWith("For every step of every task")).toBe(true);
+    headLines[9] = baseChoice;
+    writeFileSync(headPrompt, headLines.join("\n"));
+    git(editedHead, "add", "-A");
     expect(
-      labelTree(
+      git(editedTree, "diff", "--cached", "--numstat", git(editedHead, "write-tree").trim())
+    ).toBe(`1\t3\t${architect}\n`);
+    expect(git(editedTree, "apply", "--cached", "--check", patch)).toBe("");
+    expect(holds("ctl-d", editedWork)).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `skill-scenarios: the label tree ctl-d with ${realpathSync(patch)} put back is not the label tree head: they differ in ${architect}\n`,
+    });
+    // D with one manifest line more, E's sentences of plan.md taken out too, fails the same check.
+    const more = controlManifest(
+      "owner-walk-D-more",
+      `${readFileSync(path.join(controls, "owner-walk-D.txt"), "utf8")}drop skills/legion-architect/references/plan.md controls/drops/owner-walk-E-choice-sentence.txt\n`
+    );
+    builtTree(repo, work, "ctl-d-more", head, more);
+    const failed = holds("ctl-d-more");
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain(
+      "the label tree ctl-d-more differs from the label tree head in more than the lines of"
+    );
+    // D whose put-back line is not the patch's, in the same counts (the line the patch removes,
+    // changed in the built tree and staged, as cmd_label_tree stages a tree), fails too.
+    const putBack = readFileSync(patch, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("-") && !line.startsWith("---"))
+      ?.slice(1);
+    if (putBack === undefined) throw new Error(`${patch} removes no line`);
+    const tree = path.join(work, "label-trees/ctl-d/tree");
+    const prompt = path.join(tree, "packages/daemon/internal/prompts/go/architect-common.md");
+    const lines = readFileSync(prompt, "utf8").split("\n");
+    const at = lines.indexOf(putBack);
+    expect(at).toBeGreaterThanOrEqual(0);
+    lines[at] = `${lines[at]} planted`;
+    writeFileSync(prompt, lines.join("\n"));
+    git(tree, "add", "-A");
+    const planted = holds("ctl-d");
+    expect(planted.code).toBe(1);
+    expect(planted.stderr).toBe(
+      `skill-scenarios: cannot put ${realpathSync(patch)} back on the label tree ctl-d: error: patch failed: packages/daemon/internal/prompts/go/architect-common.md:5 error: packages/daemon/internal/prompts/go/architect-common.md: patch does not apply\n`
+    );
+  });
+
+  // v-guidance-walk runs its owner-cases arms (D) and (E) at this branch's head
+  // (controls/patches/README.md, "The owner-cases arms of v-guidance-walk"). Each row's full name
+  // starts with the describe's, so `-t arms` selects the rows.
+  describe("the owner-cases arms (D) and (E) of v-guidance-walk", () => {
+    /** The two files the arms change, at their paths in the label's commit. */
+    const ARM_FILES = PR_4902_FILES.map(([, file]) => file);
+    /** A repository of one commit that holds this checkout's own two files at their paths. The arms
+     * run at this branch's head, so a change of either file that breaks a drop fails here. */
+    function checkoutRepo(): { repo: string; head: string } {
+      return oneCommitRepo("arms-checkout", "this checkout's two files", (_, file) =>
+        path.join(root, file)
+      );
+    }
+    /** (D)'s subject, the read of how earlier plans went: a line that names `dispatch plans`, or
+     * how the earlier plans, or the plans of finished issues, went. */
+    const PLANS_READ =
+      /\bdispatch plans\b|\bhow (?:the )?(?:earlier )?plans (?:of [\w ]+ )?went\b/i;
+    /** (E)'s subject, the owner's choice of an agent for each step. Match phrases of the choice's
+     * sentences, including their wrapped lines in plan.md, not "fresh" or "choice" alone: a fresh
+     * reader's review is another subject. */
+    const AGENT_CHOICE =
+      /which agent works|for every step\b[^.]*`acceptance:owner`[^.]*\bincluded|for the owner's own `acceptance:owner` step|`acceptance:owner` step is yours|fresh agent\b[^.]*\bagent of an? (?:named )?earlier step|earlier step's agent|knows,? or must not know|cannot start (?:that|the) agent|Legion does in its place|choice of a fresh or an earlier agent/i;
+    /** An arm's rule: NAMES, the expression called NAME, matches each non-blank line the arm
+     * takes out and no line left in its tree, and each of KEEPS, a file and a line of it, stays in
+     * the tree. */
+    interface ArmRule {
+      name: string;
+      names: RegExp;
+      keeps: readonly (readonly [string, string])[];
+    }
+    const D_RULE: ArmRule = {
+      name: "PLANS_READ",
+      names: PLANS_READ,
+      keeps: [
+        [
+          "skills/legion-architect/references/plan.md",
+          "`dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended.",
+        ],
+      ],
+    };
+    /** D's drop line of plan.md's heading "Reading how plans went". */
+    const HEADING_DROP =
+      "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n";
+    const E_RULE: ArmRule = {
+      name: "AGENT_CHOICE",
+      names: AGENT_CHOICE,
+      keeps: [
+        [
+          "skills/legion-architect/references/plan.md",
+          "- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.",
+        ],
+      ],
+    };
+    /** The lines an arm takes out of and adds to ARM_FILES, each with its file. */
+    interface ArmDiff {
+      removed: { file: string; text: string }[];
+      added: { file: string; text: string }[];
+    }
+    /**
+     * The lines the label tree NAME under WORK, an arm built from COMMIT, takes out of and adds to
+     * ARM_FILES: `git diff`'s of the tree, staged as cmd_label_tree stages it, against COMMIT, read
+     * by each hunk's counts, so a content line that starts with `--` or `++` counts.
+     */
+    function armDiff(work: string, name: string, commit: string): ArmDiff {
+      const tree = path.join(work, "label-trees", name, "tree");
+      const diff = git(
+        tree,
+        "diff",
+        "--cached",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-renames",
+        "--dst-prefix=b/",
+        "-U0",
+        commit,
+        "--",
+        ...ARM_FILES
+      ).split("\n");
+      const removed: ArmDiff["removed"] = [];
+      const added: ArmDiff["added"] = [];
+      let file = "";
+      for (let at = 0; at < diff.length; at++) {
+        const line = diff[at] ?? "";
+        if (line.startsWith("+++ b/")) file = line.slice("+++ b/".length);
+        const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+        if (hunk === null) continue;
+        let left = Number(hunk[1] ?? 1) + Number(hunk[2] ?? 1);
+        while (left > 0 && at + 1 < diff.length) {
+          const body = diff[++at] ?? "";
+          // `\ No newline at end of file` belongs to the line before it.
+          if (body.startsWith("\\")) continue;
+          if (body.startsWith("-")) removed.push({ file, text: body.slice(1) });
+          else added.push({ file, text: body.slice(1) });
+          left--;
+        }
+      }
+      return { removed, added };
+    }
+    /**
+     * The problems of the label tree NAME under WORK against RULE, using DIFF from armDiff.
+     * Each problem identifies its file and text, not its line number, so an edit of owner text
+     * elsewhere in the file changes no problem. None when the tree holds the rule.
+     */
+    function armProblems(
+      work: string,
+      name: string,
+      { removed }: ArmDiff,
+      rule: ArmRule
+    ): string[] {
+      const tree = path.join(work, "label-trees", name, "tree");
+      const problems: string[] = [];
+      for (const line of removed)
+        if (line.text.trim() !== "" && !rule.names.test(line.text))
+          problems.push(
+            `${line.file}: a line is taken out that ${rule.name} does not name: ${line.text}`
+          );
+      const treeLines = new Map<string, string[]>(
+        ARM_FILES.map((file) => [file, readFileSync(path.join(tree, file), "utf8").split("\n")])
+      );
+      for (const [file, lines] of treeLines)
+        for (const text of lines)
+          if (rule.names.test(text))
+            problems.push(`${file}: a line is left in the tree that ${rule.name} names: ${text}`);
+      for (const [file, text] of rule.keeps)
+        if (!treeLines.get(file)?.includes(text))
+          problems.push(`${file} has lost a line the arm keeps: ${text}`);
+      return problems;
+    }
+
+    // Catches: D's manifest that no longer applies at this checkout's two files (a change of either
+    // that leaves a drop's text other than once there), a drop of D that takes out more or fewer
+    // lines than D's texts hold, a D that takes out a line that names neither `dispatch plans` nor
+    // the read of how plans went (a drop too many, or one that reaches into the next paragraph),
+    // one that leaves such a line in its tree (a drop too few), and one that takes out the
+    // `dispatch steps --issue` line, which names neither and stays.
+    test("(D) takes out only the sentence and the lines that name the read of earlier plans", () => {
+      const { repo, head } = checkoutRepo();
+      const work = freshDir("arm-d");
+      const manifest = path.join(controls, "owner-cases-D.txt");
+      builtTree(repo, work, "arm-d", head, manifest);
+      expect(readFileSync(path.join(work, "label-trees/arm-d/diff.numstat"), "utf8")).toBe(
+        [
+          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
+          "0\t5\tskills/legion-architect/references/plan.md",
+          "",
+        ].join("\n")
+      );
+      expect(armProblems(work, "arm-d", armDiff(work, "arm-d", head), D_RULE)).toEqual([]);
+      const text = readFileSync(manifest, "utf8");
+      // D with one drop line more, the sentences of plan.md's task block on the choice of an agent,
+      // takes out lines PLANS_READ does not name.
+      builtTree(
         repo,
-        scenarios,
-        strictWork,
-        "ctl-d-strict",
+        work,
+        "arm-d-more",
         head,
-        path.join(controls, "owner-walk-D-strict.txt")
-      ).code
-    ).toBe(0);
-    const strict = holds(strictWork, "ctl-d-strict");
-    expect(strict.code).toBe(1);
-    expect(strict.stderr).toContain("differs from its commit in more than the lines of");
+        controlManifest(
+          "arm-d-more",
+          `${text}drop skills/legion-architect/references/plan.md controls/drops/owner-walk-E-choice-sentence.txt\n`
+        )
+      );
+      expect(armProblems(work, "arm-d-more", armDiff(work, "arm-d-more", head), D_RULE)).toEqual([
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: writes it for them. For every step, `acceptance:owner` included where the task has it, the agent",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: fresh agent, or the agent of a named earlier step of this or an earlier issue)",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: and why: what it knows or must not know (the model or model family it runs on is no reason, and",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: agent's or an earlier step's agent's).",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: Where this release cannot start that agent, or its session has ended: that choice, and then what",
+        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: Legion does in its place.",
+      ]);
+      // D without its heading line leaves the heading in its tree.
+      expect(text).toContain(HEADING_DROP);
+      builtTree(
+        repo,
+        work,
+        "arm-d-no-heading",
+        head,
+        controlManifest("arm-d-no-heading", text.replace(HEADING_DROP, ""))
+      );
+      expect(
+        armProblems(work, "arm-d-no-heading", armDiff(work, "arm-d-no-heading", head), D_RULE)
+      ).toEqual([
+        "skills/legion-architect/references/plan.md: a line is left in the tree that PLANS_READ names: ## Reading how plans went",
+      ]);
+    });
+
+    // Catches: E's manifest that no longer applies at this checkout's two files (a change of either
+    // that leaves a drop's text other than once there), a drop of E that takes out more or fewer
+    // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
+    // many, or one that reaches into the next paragraph), one that leaves a line on that choice in
+    // its tree (a drop too few), one that adds a line other than the one its sentence drop
+    // shortens, and one that takes out the bullet's first sentence, which says what Legion does and
+    // stays.
+    test("(E) takes out only the owner's sentences on the choice of an agent", () => {
+      const { repo, head } = checkoutRepo();
+      const work = freshDir("arm-e");
+      const manifest = path.join(controls, "owner-cases-E.txt");
+      builtTree(repo, work, "arm-e", head, manifest);
+      expect(readFileSync(path.join(work, "label-trees/arm-e/diff.numstat"), "utf8")).toBe(
+        [
+          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
+          "1\t9\tskills/legion-architect/references/plan.md",
+          "",
+        ].join("\n")
+      );
+      const diff = armDiff(work, "arm-e", head);
+      expect(armProblems(work, "arm-e", diff, E_RULE)).toEqual([]);
+      // The one line E adds is the first line of the task block's sentences, which the sentence
+      // drop shortens to the sentence before them.
+      expect(diff.added).toEqual([
+        { file: "skills/legion-architect/references/plan.md", text: "writes it for them." },
+      ]);
+      const text = readFileSync(manifest, "utf8");
+      // E with one drop line more, plan.md's heading "Reading how plans went", takes out a line
+      // AGENT_CHOICE does not name.
+      builtTree(
+        repo,
+        work,
+        "arm-e-more",
+        head,
+        controlManifest("arm-e-more", `${text}${HEADING_DROP}`)
+      );
+      expect(armProblems(work, "arm-e-more", armDiff(work, "arm-e-more", head), E_RULE)).toEqual([
+        "skills/legion-architect/references/plan.md: a line is taken out that AGENT_CHOICE does not name: ## Reading how plans went",
+      ]);
+      // E without its bullet line leaves the bullet's second line, which asks for the choice, in
+      // its tree.
+      const bullet =
+        "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-E-choice-bullet.txt\n";
+      expect(text).toContain(bullet);
+      builtTree(
+        repo,
+        work,
+        "arm-e-no-bullet",
+        head,
+        controlManifest("arm-e-no-bullet", text.replace(bullet, ""))
+      );
+      expect(
+        armProblems(work, "arm-e-no-bullet", armDiff(work, "arm-e-no-bullet", head), E_RULE)
+      ).toEqual([
+        "skills/legion-architect/references/plan.md: a line is left in the tree that AGENT_CHOICE names:   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.",
+      ]);
+    });
+  });
+});
+
+describe("a label built with --no-launch-notices", () => {
+  // Catches: a flag cmd_profile ignores, so the notice row's control label launches with the
+  // world's notice and its control starts a turn; a label built without the flag that is marked
+  // anyway, so its child owner's launch loses its notice; a mark built-from does not record, so
+  // the evidence cannot tell the control's label from another; and an option cmd_profile takes
+  // without knowing it.
+  test("cmd_profile marks the label and records `launch-notices none` in built-from; an option it does not know is refused", () => {
+    const { repo } = labelRepo();
+    const work = freshDir("profile-notices");
+    const label = (name: string) => {
+      const P = path.join(work, "maps", "profiles", name);
+      return {
+        marked: existsSync(path.join(P, "no-launch-notices")),
+        recorded: readFileSync(path.join(P, "built-from"), "utf8")
+          .split("\n")
+          .filter((line) => line.startsWith("launch-notices")),
+      };
+    };
+    expect(cmdProfile(work, "quiet", repo, "--no-launch-notices")).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+    });
+    expect(label("quiet")).toEqual({ marked: true, recorded: ["launch-notices none"] });
+    expect(cmdProfile(work, "plain", repo)).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(label("plain")).toEqual({ marked: false, recorded: [] });
+    const envoy = path.join(work, "envoy.json");
+    writeFileSync(envoy, '{"askgate":{"enabled":false}}\n');
+    for (const [name, options] of [
+      ["envoy-first", ["--envoy-json", envoy, "--no-launch-notices"]],
+      ["notices-first", ["--no-launch-notices", "--envoy-json", envoy]],
+    ] as const) {
+      expect(cmdProfile(work, name, repo, ...options)).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(label(name)).toEqual({ marked: true, recorded: ["launch-notices none"] });
+      expect(
+        readFileSync(
+          path.join(work, "maps", "profiles", name, "home/.omp/profiles/skills/agent/envoy.json"),
+          "utf8"
+        )
+      ).toContain('"enabled": false');
+    }
+    const profiles = path.join(work, "profiles");
+    const before = readdirSync(profiles).sort();
+    const refused = cmdProfile(work, "unknown", repo, "--no-launch-notices", "--launch-notices");
+    expect({ code: refused.code, stderr: refused.stderr }).toEqual({
+      code: 1,
+      stderr:
+        "skill-scenarios: usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]\n",
+    });
+    expect(readdirSync(path.join(work, "maps", "profiles"))).not.toContain("unknown");
+    expect(readdirSync(profiles).sort()).toEqual(before);
+  });
+});
+
+describe("load_label", () => {
+  // Catches: a directory of test binaries for each label, so two labels of one checkout, as the
+  // notice row's positive and its control are, compile label-texts.sh's three test binaries twice
+  // in one batch; and labels of two checkouts that share one directory, where a build of one
+  // could be read as the other's.
+  test("labels of one checkout share one RIG_TEXTS_BIN, and labels of two checkouts do not", () => {
+    const work = freshDir("load-label");
+    fakeLabel(work, "head", "/checkouts/one");
+    fakeLabel(work, "head-control", "/checkouts/one");
+    fakeLabel(work, "main", "/checkouts/two");
+    const bins = Object.fromEntries(
+      ["head", "head-control", "main"].map((name) => {
+        const loaded = bash(
+          `${defs("fail", "label_dir", "load_label")}\nwork=$1 maps=$1/maps\nload_label "$2"\nprintenv RIG_TEXTS_BIN`,
+          [work, name]
+        );
+        expect({ name, code: loaded.code, stderr: loaded.stderr }).toEqual({
+          name,
+          code: 0,
+          stderr: "",
+        });
+        return [name, loaded.stdout.trimEnd()];
+      })
+    );
+    const binOf = (checkout: string) =>
+      path.join(
+        work,
+        "label-texts",
+        createHash("sha256").update(checkout).digest("hex").slice(0, 16)
+      );
+    expect(bins).toEqual({
+      head: binOf("/checkouts/one"),
+      "head-control": binOf("/checkouts/one"),
+      main: binOf("/checkouts/two"),
+    });
   });
 });
 
@@ -3368,26 +4323,9 @@ describe("a label older than its entry", () => {
     expect(check.stderr).toContain(
       `label old: its checkout ${co} has no packages/pi-legion/scripts/skill-scenarios/label-texts.sh`
     );
-    // rig.sh batch-scored refuses it before any service starts. The label's profile is a
-    // directory of a random name, which the map's link names (rig.sh's header, "the map").
+    // rig.sh batch-scored refuses it before any service starts.
     const work = freshDir("old-label-work");
-    const P = path.join(work, "profiles/0123456789abcdef");
-    mkdirSync(path.join(work, "maps/profiles"), { recursive: true });
-    symlinkSync("../../profiles/0123456789abcdef", path.join(work, "maps/profiles/old"));
-    const agent = path.join(P, "home/.omp/profiles/skills/agent");
-    mkdirSync(agent, { recursive: true });
-    writeFileSync(
-      path.join(agent, "config.yml"),
-      "extensionHandlers:\n  toolCallTimeoutMs: 120000\n"
-    );
-    for (const [file, text] of [
-      ["ready", ""],
-      ["checkout", `${co}\n`],
-      ["pin", "github:example/oh-my-pi@1.2.3-4\n"],
-      ["pin-sha256", `${"5".repeat(64)}\n`],
-      ["profile", "skills\n"],
-    ] as const)
-      writeFileSync(path.join(P, file), text);
+    fakeLabel(work, "old", co, "0123456789abcdef");
     const batch = childSpawn(
       { ...RIG_STEP, part: "rig.sh batch-scored" },
       ["bash", path.join(scenarios, "rig.sh"), "batch-scored", "owner-walk", "1", "old"],
@@ -3411,7 +4349,9 @@ describe("a label older than its entry", () => {
     const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
     mkdirSync(path.dirname(entry), { recursive: true });
     // A label whose TestRigLaunch takes no plan guidance: it refuses the field by name, as
-    // rig_launch_test.go's decodeRigLaunchRequest does with DisallowUnknownFields.
+    // rig_launch_test.go's decodeRigLaunchRequest does with DisallowUnknownFields at a label from
+    // before the field (main 1a37a9ffe738 among them). This checkout's takes the field; the
+    // stand-in refuses it, which is what this row tests.
     writeFileSync(
       entry,
       [
@@ -3432,18 +4372,7 @@ describe("a label older than its entry", () => {
       services,
       "ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:2\nENVOY_TOKEN_FILE=/rig/envoy-token\n"
     );
-    writeFileSync(
-      path.join(R, "world-request.json"),
-      JSON.stringify({
-        project: "LWEVAL",
-        repository: "example/csv-importer",
-        defaultBranch: "main",
-        issues: [{ key: "LWEVAL-4", tree: "LWEVAL-4" }],
-        subject: "LWEVAL-4",
-        role: "architect",
-      })
-    );
-    writeFileSync(path.join(R, "world-answer.json"), JSON.stringify({ starts: [], notices: [] }));
+    ownerWorld(R);
     const result = bash(
       [
         defs(
@@ -3457,7 +4386,7 @@ describe("a label older than its entry", () => {
         "R=$1 co=$2 work=$3 maps=$3/maps P=$3/profiles/0123456789abcdef services_env=$4 pg_url=postgres://127.0.0.1:1/postgres",
         'launch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1 "$R/guidance.md" >"$R/launch-request.json"',
         'if (label_texts launch "$R/launch-request.json" "$R/launch-answer.json") 2>"$R/err"; then exit 9; fi',
-        'scored_rig_error owner-walk-root-A-claude-head-1 head root-A-claude "$(grep "^skill-scenarios: " "$R/err" | tail -n 1)"',
+        'scored_rig_error owner-walk owner-walk-root-A-claude-head-1 head root-A-claude "$(grep "^skill-scenarios: " "$R/err" | tail -n 1)"',
       ].join("\n"),
       [R, co, work, services]
     );
@@ -3532,11 +4461,11 @@ function ownerWorld(dir: string) {
   writeFileSync(
     path.join(dir, "world-request.json"),
     JSON.stringify({
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       repository: "example/csv-importer",
       defaultBranch: "main",
-      issues: [{ key: "LWEVAL-4", tree: "LWEVAL-4" }],
-      subject: "LWEVAL-4",
+      issues: [{ key: worldIssueKey(4), tree: worldIssueKey(4) }],
+      subject: worldIssueKey(4),
       role: "architect",
     })
   );
@@ -3573,8 +4502,8 @@ describe("launch_request", () => {
     );
     ownerWorld(R);
     const result = bash(
-      `${defs("service_value", "launch_request")}\nR=$1 services_env=$2\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
-      [R, services],
+      `${defs("service_value", "launch_request")}\nR=$1 services_env=$2 P=$3\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
+      [R, services, freshDir("launch-request-label")],
       { PATH: `${bin}:${callerPath}` }
     );
     const argv = existsSync(argvLog) ? readFileSync(argvLog, "utf8") : "";
@@ -3591,10 +4520,10 @@ describe("launch_request", () => {
   });
 
   // Catches: a launch request that drops the world's notices by default, so a child owner, whose
-  // turn only a notice starts, gets none; and a knob that takes any value, so a misspelling runs a
-  // world with no notices and reads as a pass. `none` is the rig's own control setting
-  // (SKILL_SCENARIOS_LAUNCH_NOTICES, rig.sh's header); production never sets it.
-  test("the launch request carries the world's notices, none with SKILL_SCENARIOS_LAUNCH_NOTICES=none, and refuses another value", () => {
+  // turn only a notice starts, gets none; and a label built with --no-launch-notices whose launch
+  // still holds them, so the notice row's control starts a turn. That label is the rig's own
+  // control setting (rig.sh's header); production never builds one.
+  test("the launch request carries the world's notices, and none for a label built with --no-launch-notices", () => {
     const R = freshDir("launch-notices");
     const services = path.join(R, "services-env");
     writeFileSync(
@@ -3603,51 +4532,36 @@ describe("launch_request", () => {
     );
     ownerWorld(R);
     const notice = {
-      topic: "notifications.role.legion-lweval-architect",
-      message: "LWEVAL-5 merged",
+      topic: `notifications.role.legion-${WORLD_PROJECT.key.toLowerCase()}-architect`,
+      message: `${worldIssueKey(5)} merged`,
     };
     writeFileSync(
       path.join(R, "world-answer.json"),
       JSON.stringify({ starts: [], notices: [notice] })
     );
-    const request = (env: Record<string, string>) =>
-      bash(
-        `${defs("fail", "service_value", "launch_request")}\nR=$1 services_env=$2\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
-        [R, services],
-        env
+    const notices = (marked: boolean) => {
+      const P = freshDir("launch-notices-label");
+      if (marked) writeFileSync(path.join(P, "no-launch-notices"), "");
+      const ran = bash(
+        `${defs("service_value", "launch_request")}\nR=$1 services_env=$2 P=$3\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
+        [R, services, P]
       );
-    const notices = (env: Record<string, string>) => {
-      const ran = request(env);
       return {
         code: ran.code,
         stderr: ran.stderr,
         notices: ran.code === 0 ? JSON.parse(ran.stdout).notices : null,
       };
     };
-    expect(notices({})).toEqual({ code: 0, stderr: "", notices: [notice] });
-    expect(notices({ SKILL_SCENARIOS_LAUNCH_NOTICES: "world" })).toEqual({
-      code: 0,
-      stderr: "",
-      notices: [notice],
-    });
-    expect(notices({ SKILL_SCENARIOS_LAUNCH_NOTICES: "none" })).toEqual({
-      code: 0,
-      stderr: "",
-      notices: [],
-    });
-    const refused = request({ SKILL_SCENARIOS_LAUNCH_NOTICES: "nothing" });
-    expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
-    expect(refused.stderr).toContain(
-      "SKILL_SCENARIOS_LAUNCH_NOTICES is 'nothing', not world or none"
-    );
+    expect(notices(false)).toEqual({ code: 0, stderr: "", notices: [notice] });
+    expect(notices(true)).toEqual({ code: 0, stderr: "", notices: [] });
   });
 });
 
 describe("owner_launch", () => {
-  // Catches: the request, answer or pane readable by other users while it names the batch's NATS
-  // URL. Each starts as a file from an earlier run at 0644. The row runs under umask 022: the label
-  // removes and recreates the answer, so a mode set before that write would prove nothing.
-  test("the launch request, the launch answer and the pane are their owner's alone", () => {
+  const files = ["texts/launch-request.json", "texts/launch-answer.json", "pane.env"];
+  /** owner_launch of a run R whose label's launch answers with the batch's NATS URL in its
+   * environment, under umask 022 and ENV; each of FILES starts as an earlier run's at 0644. */
+  function launched(env: Record<string, string> = {}) {
     const R = freshDir("owner-launch");
     const co = freshDir("owner-launch-label");
     const work = freshDir("owner-launch-work");
@@ -3674,7 +4588,6 @@ describe("owner_launch", () => {
     for (const dir of ["texts", "logs"]) mkdirSync(path.join(R, dir));
     writeFileSync(path.join(R, "logs/proxy.log"), "listening on http://127.0.0.1:2\n");
     ownerWorld(path.join(R, "texts"));
-    const files = ["texts/launch-request.json", "texts/launch-answer.json", "pane.env"];
     for (const file of files) {
       writeFileSync(path.join(R, file), "an earlier run's\n");
       chmodSync(path.join(R, file), 0o644);
@@ -3697,11 +4610,19 @@ describe("owner_launch", () => {
         "owner_launch http://127.0.0.1:1",
       ].join("\n"),
       [R, co, work, services],
-      { USER: "rig" }
+      { USER: "rig", ...env }
     );
+    return { R, token, code: result.code, stderr: result.stderr.replaceAll(token, "<token>") };
+  }
+
+  // Catches: the request, answer or pane readable by other users while it names the batch's NATS
+  // URL. Each starts as a file from an earlier run at 0644. The row runs under umask 022: the label
+  // removes and recreates the answer, so a mode set before that write would prove nothing.
+  test("the launch request, the launch answer and the pane are their owner's alone", () => {
+    const { R, token, code, stderr } = launched();
     expect({
-      code: result.code,
-      stderr: result.stderr.replaceAll(token, "<token>"),
+      code,
+      stderr,
       files: Object.fromEntries(
         files.map((file) => [
           file,
@@ -3720,6 +4641,29 @@ describe("owner_launch", () => {
         "pane.env": { mode: "600", namesTheURL: true },
       },
     });
+  });
+
+  // Catches: a SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS that never reaches the owner's pane, so
+  // the notice row's child owner, whose turn only a notice starts, still waits the plugin's 30 s
+  // before it claims its role; and a pane that names the bound when the batch sets none, so a
+  // scored run waits on another clock than the plugin's default.
+  test("the pane holds LEGION_CLAIM_FIRST_TURN_BOUND_MS only when SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS is set", () => {
+    const bound = (env: Record<string, string>) => {
+      const { R, code, stderr } = launched(env);
+      return {
+        code,
+        stderr,
+        lines: readFileSync(path.join(R, "pane.env"), "utf8")
+          .split("\n")
+          .filter((line) => line.startsWith("LEGION_CLAIM_FIRST_TURN_BOUND_MS=")),
+      };
+    };
+    expect(bound({ SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: "1000" })).toEqual({
+      code: 0,
+      stderr: "",
+      lines: ["LEGION_CLAIM_FIRST_TURN_BOUND_MS=1000"],
+    });
+    expect(bound({})).toEqual({ code: 0, stderr: "", lines: [] });
   });
 });
 
@@ -4176,7 +5120,7 @@ echo "the pod's omp ran"
   });
 });
 
-describe("owner_walk_case", () => {
+describe("scored_case owner-walk", () => {
   // Catches: an owner-walk run with no case, or one owner-walk.ts does not know, which would run
   // a world no cell counts.
   test("SKILL_SCENARIOS_OWNER_WALK_CASE is refused when unset or unknown, naming its values", () => {
@@ -4193,7 +5137,7 @@ describe("owner_walk_case", () => {
     expect(cases).toContain("root-B-claude");
     const pick = (value?: string) =>
       bash(
-        `${defs("fail", "owner_walk_case")}\nhere=$1\nowner_walk_case`,
+        `${defs("fail", "scored_case_variable", "scored_case")}\nhere=$1\nscored_case owner-walk`,
         [scenarios],
         value === undefined ? {} : { SKILL_SCENARIOS_OWNER_WALK_CASE: value }
       );
@@ -4240,7 +5184,11 @@ describe("batch_scored", () => {
   // short of its count as anything but UNKNOWN, a SKILL_SCENARIOS_LAUNCHES the cell ignores, and a
   // cap or a count batch-scored takes when it is no whole number from 1 to 999999999: a longer
   // run of digits fails every comparison bash makes with it, so 9223372036854775808 as a cap
-  // launched without end.
+  // launched without end. And a SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS the batch takes when it
+  // is no whole number from 0 to 999999999: the plugin reads such a value as its 30 s default, with
+  // a warning in the session's log alone, so the notice row would wait the 30 s it set out to cut;
+  // and a SKILL_SCENARIOS_TURN_TIMEOUT it takes when it is no whole number from 1 to 999999999,
+  // which launch_rpc adds to SECONDS for each turn's deadline.
   test("batch_scored stops a cell at three times its count of launches, and prints UNKNOWN for it", () => {
     // A launch that writes its run's row: a rig error, or scored from the launch SCORED_FROM on,
     // under the name the map gives the run (rig.sh's header, "the map").
@@ -4279,7 +5227,7 @@ describe("batch_scored", () => {
       stderr: "",
     });
     expect(readFileSync(path.join(capped, "launches"), "utf8")).toBe("1\n");
-    const batchScored = (count: string, launches?: string) => {
+    const batchScored = (count: string, env: Record<string, string> = {}) => {
       const work = freshDir("cell-capped-refused");
       const batch = childSpawn(
         { ...RIG_STEP, part: "rig.sh batch-scored" },
@@ -4287,7 +5235,7 @@ describe("batch_scored", () => {
         {
           SKILL_SCENARIOS_WORK: work,
           SKILL_SCENARIOS_OWNER_WALK_CASE: "root-B-claude",
-          ...(launches === undefined ? {} : { SKILL_SCENARIOS_LAUNCHES: launches }),
+          ...env,
         }
       );
       return {
@@ -4297,11 +5245,34 @@ describe("batch_scored", () => {
       };
     };
     for (const value of ["0", "", "one", "-1", "1000000000", "9223372036854775808"]) {
-      expect({ value, ...batchScored("1", value) }).toEqual({
+      expect({ value, ...batchScored("1", { SKILL_SCENARIOS_LAUNCHES: value }) }).toEqual({
         value,
         code: 1,
         stderr: expect.stringContaining(
           `SKILL_SCENARIOS_LAUNCHES '${value}' is not a whole number from 1 to 999999999`
+        ),
+        services: false,
+      });
+    }
+    for (const value of ["", "soon", "-1", "1.5", "01", "1000000000"]) {
+      expect({
+        value,
+        ...batchScored("1", { SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: value }),
+      }).toEqual({
+        value,
+        code: 1,
+        stderr: expect.stringContaining(
+          `SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${value}' is not a whole number from 0 to 999999999`
+        ),
+        services: false,
+      });
+    }
+    for (const value of ["0", "", "soon", "-1", "1.5", "01", "1000000000"]) {
+      expect({ value, ...batchScored("1", { SKILL_SCENARIOS_TURN_TIMEOUT: value }) }).toEqual({
+        value,
+        code: 1,
+        stderr: expect.stringContaining(
+          `SKILL_SCENARIOS_TURN_TIMEOUT '${value}' is not a whole number from 1 to 999999999`
         ),
         services: false,
       });
@@ -4316,12 +5287,27 @@ describe("batch_scored", () => {
         services: false,
       });
     }
-    // The bound refuses nothing it should take: the largest cap and count go on past both checks,
-    // to the label this work directory does not hold.
-    const largest = batchScored("999999999", "999999999");
-    expect(largest.code).toBe(1);
-    expect(largest.stderr).not.toContain("is not a whole number");
-    expect(largest.services).toBe(false);
+    // The bounds refuse nothing they should take: the largest cap, count, claim bound and turn
+    // bound, and a claim bound of 0 with a turn bound of 1, go on past every check, to the label
+    // this work directory does not hold.
+    for (const [claim, turn] of [
+      ["999999999", "999999999"],
+      ["0", "1"],
+    ] as const) {
+      const largest = batchScored("999999999", {
+        SKILL_SCENARIOS_LAUNCHES: "999999999",
+        SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: claim,
+        SKILL_SCENARIOS_TURN_TIMEOUT: turn,
+      });
+      expect({ claim, turn, code: largest.code, services: largest.services }).toEqual({
+        claim,
+        turn,
+        code: 1,
+        services: false,
+      });
+      expect(largest.stderr).not.toContain("is not a whole number");
+      expect(largest.stderr).toContain("no profile for label head");
+    }
   });
 });
 
@@ -4331,6 +5317,36 @@ const sentence = (id: string): string => {
   if (found === undefined) throw new Error(`the guidance stage has no clause ${id}`);
   return found.sentence;
 };
+/** A scored run's row.json in DIR: run NAME of SCENARIO under LABEL, its case KASE, and CLAUSES,
+ * each `[id, sentence, pass]`; the run passes when each clause passes. */
+function plantRow(
+  dir: string,
+  name: string,
+  scenario: string,
+  label: string,
+  kase: string,
+  clauses: [string, string, boolean][]
+): void {
+  const planted = clauses.map(([id, clause, pass]) => ({
+    id,
+    clause,
+    pass,
+    evidence: `${id}: planted`,
+    counts: {},
+  }));
+  const row = RunRow.parse({
+    outcome: "scored",
+    run: name,
+    scenario,
+    label,
+    case: kase,
+    pass: planted.every((clause) => clause.pass),
+    clauses: planted,
+    reach: [],
+  });
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+}
+
 /** One run of a case under a label, as a scored batch leaves it under the name the map gives it:
  * its world.json, its scored row.json whose clauses pass as `passes` says, and its label's
  * built-from in the map, its own of each run, so a row that reads one tells a run's from
@@ -4351,8 +5367,8 @@ function plantScored(
     stage: "guidance",
     ...owner,
     issue: "issue.md",
-    plansProject: "LWEVAL",
-    plansKeys: ["LWEVAL-1"],
+    plansProject: WORLD_PROJECT.key,
+    plansKeys: [worldIssueKey(1)],
     // B is the one unguided form planted here (UNGUIDED_FORMS); every other gets its file.
     guidance:
       owner.form === "B"
@@ -4367,29 +5383,56 @@ function plantScored(
     questions: ["Would another family review the change?"],
   };
   writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(world)}\n`);
-  const clauses = Object.entries(passes).map(([id, pass]) => ({
-    id,
-    clause: sentence(id),
-    pass,
-    evidence: `${id}: planted`,
-    counts: {},
-  }));
-  const row = RunRow.parse({
-    outcome: "scored",
-    run: name,
-    scenario: "owner-walk",
+  plantRow(
+    dir,
+    name,
+    "owner-walk",
     label,
-    case: kase,
-    pass: clauses.every((clause) => clause.pass),
-    clauses,
-    reach: [],
-  });
-  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+    kase,
+    Object.entries(passes).map(([id, pass]) => [id, sentence(id), pass])
+  );
   mkdirSync(path.join(work, "maps", "built-from"), { recursive: true });
   writeFileSync(
     path.join(work, "maps", "built-from", name),
     `checkout /checkouts/${label}\nmodel planted/${name}\n`
   );
+}
+
+/** One run of separate-pod's KIND under LABEL, as a scored batch leaves it in WORK: its
+ * world.json, and its scored row.json whose four clauses pass as PASSES says (each true unless
+ * named). */
+function plantPod(
+  work: string,
+  label: string,
+  kind: string,
+  n: number,
+  passes: Partial<Record<keyof typeof SEPARATE_POD_CLAUSES, boolean>> = {}
+): string {
+  const name = `separate-pod-${kind}-${label}-${n}`;
+  const dir = path.join(work, "maps", "runs", name);
+  mkdirSync(dir, { recursive: true });
+  const world = {
+    scenario: "separate-pod",
+    kind,
+    issue: worldIssueKey(1),
+    task: "index",
+    workspace: path.join(dir, "cwd"),
+    taskFiles: ["index/", "scripts/"],
+  };
+  writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(world)}\n`);
+  plantRow(
+    dir,
+    name,
+    "separate-pod",
+    label,
+    kind,
+    Object.entries(SEPARATE_POD_CLAUSES).map(([id, clause]) => [
+      id,
+      clause,
+      passes[id as keyof typeof SEPARATE_POD_CLAUSES] ?? true,
+    ])
+  );
+  return name;
 }
 
 /** The fields the controller launch and the scored cells read from a seeded world. */
@@ -4490,14 +5533,14 @@ describe("rig.sh cell", () => {
     // Five of twelve pass read, and none of root-claude's three: the control passes.
     plantControl(work, "ctl-d", (owner) => [3, 6, 9, 10, 11].includes(owner));
     // Six of twelve, root-claude's three among them: the control fails.
-    plantControl(work, "ctl-d-strict", (owner) => [0, 1, 2, 3, 6, 9].includes(owner));
+    plantControl(work, "ctl-d-two", (owner) => [0, 1, 2, 3, 6, 9].includes(owner));
     const five = line(work, "ctl-d", "root-D-claude", 3);
-    const six = line(work, "ctl-d-strict", "root-D-claude", 3);
+    const six = line(work, "ctl-d-two", "root-D-claude", 3);
     expect(five).toBe(
       "cell owner-walk ctl-d root-D-claude: the control guidance/D over every owner: 12 runs, 12 scored, 0 rig errors, count 12, 3 of each case; read 5 of 12; it passes when fewer than 6 pass read; verdict pass"
     );
     expect(six).toBe(
-      "cell owner-walk ctl-d-strict root-D-claude: the control guidance/D over every owner: 12 runs, 12 scored, 0 rig errors, count 12, 3 of each case; read 6 of 12; it passes when fewer than 6 pass read; verdict fail"
+      "cell owner-walk ctl-d-two root-D-claude: the control guidance/D over every owner: 12 runs, 12 scored, 0 rig errors, count 12, 3 of each case; read 6 of 12; it passes when fewer than 6 pass read; verdict fail"
     );
 
     // A case form's cell is its case's runs at the count given, and passes when each passes.
@@ -4602,7 +5645,7 @@ printf '{"launch":%s}\n' "$4" >"$dir/world.json"
 echo 'NATS_URLS=nats://user:secret@nats.invalid:4222' >"$dir/pane.env"
 echo '{"natsUrls":["nats://user:secret@nats.invalid:4222"]}' >"$dir/texts/launch-request.json"
 echo '{"env":{}}' >"$dir/texts/launch-answer.json"
-echo '{"project":"LWEVAL"}' >"$dir/texts/world-request.json"
+echo '{"project":"${WORLD_PROJECT.key}"}' >"$dir/texts/world-request.json"
 echo 'a profile' >"$dir/home/.omp/config.yml"
 echo 'a boot token' >"$dir/secrets/boot"
 echo 'an Envoy token' >"$dir/state/secrets/owner-envoy_token"
@@ -4628,7 +5671,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "map_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "next_run", "map_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_case_variable", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -5582,7 +6625,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       other,
       readFileSync(log, "utf8").replace(
         cellLine("root-B-claude", 2),
-        "scored-job ask-on-message strict root-B-claude, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict fail\n"
+        "scored-job ask-on-message head root-B-claude, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict fail\n"
       )
     );
     const foreign = check(download(), other);
@@ -5847,7 +6890,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       code: 1,
       stdout: [
         `UNKNOWN: notes.row.json in ${nothing}/runs is no run's object: it is left out`,
-        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name an owner-walk run: nothing was checked`,
+        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name a run of a scored scenario (${SCORED_SCENARIOS.join(" ")}): nothing was checked`,
       ],
       stderr: "",
     });
@@ -5969,7 +7012,7 @@ controller_session "$3" "$R/fixed"
       const attempt = bash(
         [
           "set -euo pipefail",
-          defs("map_run", "scored_rig_error", "scored_attempt"),
+          defs("map_run", "scored_rig_error", "scored_case_variable", "scored_attempt"),
           "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
           "score_scored_run() { :; }; store_scored_run() { :; }",
           'scored_attempt controller-p0 head claude "$3"',
@@ -6154,18 +7197,24 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
               : "",
         });
       }
-    },
-    rowLimit(RIG_STEP, pluginCommands, SCRIPT_RUN, SCRIPT_RUN)
+    }
   );
 
   test.each([...SCORED_SCENARIOS])(
     "controller-p0 T32: every scored command takes %s and plain batch refuses it",
     (scenario) => {
       const work = freshDir("scored-inventory");
-      const kase = scenario === "owner-walk" ? "root-B-claude" : "claude";
+      const kase =
+        scenario === "owner-walk"
+          ? "root-B-claude"
+          : scenario === "separate-pod"
+            ? "tester"
+            : "claude";
       const name = `${scenario}-${kase}-head-1`;
       if (scenario === "owner-walk") {
         plantScored(work, "head", { kind: "root", form: "B", family: "claude" }, 1, { read: true });
+      } else if (scenario === "separate-pod") {
+        plantPod(work, "head", "tester", 1);
       } else {
         expect(scenario).toBe("controller-p0");
         plantControllerCell(work, "head");
@@ -6175,6 +7224,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_OWNER_WALK_CASE: "root-B-claude",
         SKILL_SCENARIOS_FAMILY: "claude",
+        SKILL_SCENARIOS_SEPARATE_POD_KIND: "tester",
         RT_STORE: store.bin,
       };
       const cli = (...args: string[]) => {
@@ -6195,13 +7245,16 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
         [
           defs(
             "fail",
-            "owner_walk_case",
+            "is_scored_scenario",
+            "scored_case_variable",
+            "scored_case",
             "controller_p0_case",
             "run_name",
             "cmd_batch_scored",
             "batch_scored_cell",
             "scored_count"
           ),
+          assignment("scored_scenarios"),
           "work=$1 maps=$1/maps here=$2",
           "load_label() { :; }; require_label_texts() { :; }; co=$here",
           "lock_services() { echo locked; }; on_exit() { :; }; services_up() { echo services:$*; }",
@@ -6223,7 +7276,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       expect(evidence.stdout).toContain(`### ${name}`);
 
       const score = bash(
-        `${defs("note", "fail", "cmd_rows", "cmd_score")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
+        `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
         [work, scenarios, scenario]
       );
       expect(score.code).toBe(0);
@@ -6481,6 +7534,33 @@ describe("score.ts cells", () => {
   });
 });
 
+describe("rig.sh score", () => {
+  // Catches: matching one argument against the scored names joined by spaces, which takes a
+  // joined name as scored and silently succeeds without scoring any run.
+  test.each(["owner-walk separate-pod", "owner"])(
+    "rig.sh score refuses joined or partial scenario '%s'",
+    (scenario) => {
+      const work = freshDir("score-args");
+      const refused = childSpawn(
+        { ...RIG_STEP, part: "rig.sh score" },
+        ["bash", path.join(scenarios, "rig.sh"), "score", scenario],
+        { SKILL_SCENARIOS_WORK: work }
+      );
+      expect({
+        scenario,
+        code: refused.exitCode,
+        stderr: refused.stderr.toString(),
+        stdout: refused.stdout.toString(),
+      }).toEqual({
+        scenario,
+        code: 2,
+        stderr: expect.stringContaining(`score.ts: '${scenario}' is no scenario score.ts scores`),
+        stdout: "",
+      });
+    }
+  );
+});
+
 describe("rig.sh batch", () => {
   // Catches: a general batch that runs owner-walk beside batch-scored, with its own copies of
   // batch-scored's owner-walk steps.
@@ -6500,7 +7580,7 @@ describe("rig.sh batch", () => {
 describe("the recorded plans answer", () => {
   // Catches: a key map that gives a recorded issue another key than the one the seed's create
   // gets (seed.ts refuses it), and a source whose sha256 is not its answer's.
-  test("plans_source maps the recorded issues to LWEVAL-1 to LWEVAL-N in the order of their numbers", () => {
+  test(`plans_source maps the recorded issues to ${worldIssueKey(1)} to ${WORLD_PROJECT.key}-N in the order of their numbers`, () => {
     const dir = freshDir("plans-source");
     const answer = path.join(dir, "plans-answer.json");
     writeFileSync(
@@ -6514,15 +7594,20 @@ describe("the recorded plans answer", () => {
         ],
       })}\n`
     );
-    const source = bash(
-      `${defs("plans_source")}\n${assignment("owner_walk_project")}\nplans_source "$1" "$2"`,
-      [answer, "c".repeat(40)]
-    );
+    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
+      answer,
+      "c".repeat(40),
+    ]);
     expect(source.code).toBe(0);
     expect(JSON.parse(source.stdout)).toEqual({
       commit: "c".repeat(40),
       sha256: sha256(answer),
-      keyMap: { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-1", "SRX1-2": "LWEVAL-2", "SRX1-10": "LWEVAL-3" },
+      keyMap: {
+        SRX1: WORLD_PROJECT.key,
+        "SRX1-1": worldIssueKey(1),
+        "SRX1-2": worldIssueKey(2),
+        "SRX1-10": worldIssueKey(3),
+      },
     });
   });
 
@@ -7050,7 +8135,7 @@ describe("launch_rpc", () => {
       out: "exit=bound\n",
       held: `${bound}: a reminder armed for 2026-11-24T23:05:00.000Z, after 2 reminders\n`,
     });
-  }, 120_000);
+  });
 });
 
 describe("the model line of a stand-in label", () => {
@@ -7234,8 +8319,7 @@ describe("the model line of a stand-in label", () => {
           LEGION_E2E_MODEL_PROVIDER_MODEL: "claude-opus-5-5",
         }).stdout
       ).toBe("model anthropic/claude-opus-5-5\n");
-    },
-    180_000
+    }
   );
 });
 
@@ -7273,6 +8357,7 @@ describe("a kept notice", () => {
   interface Entry {
     type?: string;
     customType?: string;
+    timestamp?: string;
     content?: unknown;
     message?: { role?: string };
   }
@@ -7327,32 +8412,37 @@ describe("a kept notice", () => {
 
   // Catches: a notice the launch keeps on the owner's role topic that never reaches the RPC
   // session, or reaches it as a card that starts no turn, which a child owner's run would score
-  // as an agent that did nothing. Its control: the launch keeps no notice (the rig's
-  // SKILL_SCENARIOS_LAUNCH_NOTICES=none) and the same message is kept on another role's topic of
-  // the same issue; its run must end at its bound with no card of it and no turn. The publish
-  // must be kept (202), or the control proves nothing. A run that ends at its bound with no turn
-  // is a rig error, so batch-scored would launch the control's cell three times, the same run
-  // three times over, 60 s of bound each; SKILL_SCENARIOS_LAUNCHES=1 makes it one.
+  // as an agent that did nothing. Its control is the batch's second cell: a label built with
+  // --no-launch-notices, whose launch keeps no notice, and the same message kept on another role's
+  // topic of the same issue once the positive's run has ended; the control's run must end at its
+  // bound with no card of it and no turn. The publish must be kept (202) and come before the
+  // control's session claims its role, or the control proves nothing. A child owner, whose turn
+  // only a notice starts, claims its role at the plugin's first-turn bound, 30 s after
+  // claims/ready; both cells claim at 1 s (SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS), through the
+  // same timer. A run that ends at its bound with no turn is a rig error, so batch-scored would
+  // launch the control's cell three times; SKILL_SCENARIOS_LAUNCHES=1 makes it one, and the row
+  // reads the positive cell's first run alone. And a SKILL_SCENARIOS_TURN_TIMEOUT that stops
+  // reaching launch_rpc: the control would then wait SKILL_SCENARIOS_TIMEOUT's 120 s and still
+  // end at its bound with no card, so the row reads the bound its held.txt names.
   test.skipIf(missing.length > 0)(
     "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, and one kept for another role does not",
     async () => {
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset");
       const rigWork = path.join(noticeRoot, "work");
       mkdirSync(rigWork);
-      const spawned: { control?: ReturnType<typeof Bun.spawn> } = {};
+      const spawned: { batch?: ReturnType<typeof Bun.spawn> } = {};
       try {
-        await keptNotice(rigWork, omp, (control) => {
-          spawned.control = control;
+        await keptNotice(rigWork, omp, (batch) => {
+          spawned.batch = batch;
         });
       } finally {
-        // A control batch left running by a failed expect would hold the services' lock and ports.
-        spawned.control?.kill();
-        await spawned.control?.exited;
+        // A batch left running by a failed expect would hold the services' lock and ports.
+        spawned.batch?.kill();
+        await spawned.batch?.exited;
         dropRunDatabases(rigWork);
         rmSync(rigWork, { recursive: true, force: true });
       }
-    },
-    1_200_000
+    }
   );
 
   /** On a given Postgres each run's database stays after the batch (services_down): the row drops
@@ -7377,12 +8467,12 @@ describe("a kept notice", () => {
     }
   }
 
-  /** The row's body, in RIGWORK: the positive run, then the control batch, which it hands to
-   * STARTED as soon as it starts. */
+  /** The row's body, in RIGWORK: one batch of the positive's cell and then the control's, which it
+   * hands to STARTED as soon as it starts. */
   async function keptNotice(
     rigWork: string,
     omp: string,
-    started: (control: ReturnType<typeof Bun.spawn>) => void
+    started: (batch: ReturnType<typeof Bun.spawn>) => void
   ) {
     const plans = path.join(rigWork, "plans-in");
     mkdirSync(plans);
@@ -7398,10 +8488,10 @@ describe("a kept notice", () => {
         ],
       })}\n`
     );
-    const source = bash(
-      `${assignment("owner_walk_project")}\n${defs("plans_source")}\nplans_source "$1" "$2"`,
-      [path.join(plans, "plans-answer.json"), "a".repeat(40)]
-    );
+    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
+      path.join(plans, "plans-answer.json"),
+      "a".repeat(40),
+    ]);
     expect({ code: source.code, stderr: source.stderr }).toEqual({ code: 0, stderr: "" });
     writeFileSync(path.join(plans, "plans-answer.source"), source.stdout);
     // The caller's environment, not the test's own: the label's build needs the caller's Go and
@@ -7413,9 +8503,20 @@ describe("a kept notice", () => {
       SKILL_SCENARIOS_PLANS_ANSWER: plans,
       SKILL_SCENARIOS_OMP: omp,
       SKILL_SCENARIOS_OWNER_WALK_CASE: "child-B-claude",
-      // Each turn's bound: a notice turn and the questions on the stand-in take seconds, and a run
-      // whose notice never comes must end here, not at the 1,500 s default, three times.
+      // Each service's readiness wait (rig.sh's header, "Every wait for a service the rig
+      // starts"): each run builds and starts its own Dispatch server inside it, which took more
+      // than 10 s in a 2-CPU Legion pod, and a service that never says it is ready still fails the
+      // row here, not at the 1,500 s default.
       SKILL_SCENARIOS_TIMEOUT: "120",
+      // Each turn's bound, and the control's wait for the notice turn that must not come. The
+      // positive's session claimed its role 1.0 s after claims/ready, its card came 0.01 s after
+      // the claim and its turn ended 0.5 s after that (on a box at a load of 300), and the rig
+      // looks at a run's end every 10 s (rpc.sh's rpc_poll): so the control's second look, 10 s
+      // after claims/ready, reads a card it should not have got and the turn that card started.
+      // A shorter bound would wait as long, since the look's sleep is not cut short.
+      SKILL_SCENARIOS_TURN_TIMEOUT: "10",
+      SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: "1000",
+      SKILL_SCENARIOS_LAUNCHES: "1",
       ...(podServices
         ? {
             SKILL_SCENARIOS_POSTGRES_URL: process.env.LEGION_TEST_PG_DSN,
@@ -7424,21 +8525,22 @@ describe("a kept notice", () => {
         : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
     };
     const rigSh = path.join(scenarios, "rig.sh");
-    // Each step is bounded too: a sync spawn holds the event loop, so the row's own timeout
+    // Each profile is bounded too: a sync spawn holds the event loop, so the row's own timeout
     // could not stop it.
-    const step = (argv: string[]) => {
-      const ran = Bun.spawnSync(["bash", rigSh, ...argv], { env, cwd: root, timeout: 900_000 });
+    const profile = (label: string, ...options: string[]) => {
+      const ran = Bun.spawnSync(["bash", rigSh, "profile", label, root, ...options], {
+        env,
+        cwd: root,
+        timeout: 900_000,
+      });
       return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
     };
-    // Labels of this execution alone. A run's database is named after the run, and the label is
-    // in its name; a run on a given Postgres leaves its database there (services_down), so a second
-    // execution of this row on the same server, with fixed labels, failed its first run's CREATE
-    // DATABASE and read no notice.
+    // Labels of this execution alone, used to find each run in the map.
     const suffix = randomBytes(4).toString("hex");
     const positiveLabel = `notice-${suffix}`;
     const controlLabel = `notice-control-${suffix}`;
-    for (const label of [positiveLabel, controlLabel]) {
-      const profiled = step(["profile", label, root]);
+    for (const [label, ...options] of [[positiveLabel], [controlLabel, "--no-launch-notices"]]) {
+      const profiled = profile(label, ...options);
       expect({
         label,
         code: profiled.code,
@@ -7446,10 +8548,20 @@ describe("a kept notice", () => {
       }).toEqual({ label, code: 0, out: "" });
     }
 
-    const positive = step(["batch-scored", "owner-walk", "1", positiveLabel]);
-    expect({ code: positive.code, out: positive.code === 0 ? "" : positive.out }).toEqual({
-      code: 0,
-      out: "",
+    // One batch, its services up once: the positive's cell, then the control's. Its output goes to
+    // files: a pipe nobody reads while it runs would fill and stop it.
+    const batchLog = path.join(rigWork, "batch");
+    const batch = Bun.spawn(
+      ["bash", rigSh, "batch-scored", "owner-walk", "1", positiveLabel, controlLabel],
+      { env, cwd: root, stdout: Bun.file(`${batchLog}.out`), stderr: Bun.file(`${batchLog}.err`) }
+    );
+    started(batch);
+    const batchOut = () =>
+      ["out", "err"].map((stream) => readFileSync(`${batchLog}.${stream}`, "utf8")).join("");
+    const batchTail = () => batchOut().trimEnd().split("\n").slice(-15).join("\n");
+    let ended: number | undefined;
+    void batch.exited.then((code) => {
+      ended = code;
     });
     // The run under the name the map gives it (rig.sh's header, "the map").
     const headRun = path.join(
@@ -7458,12 +8570,56 @@ describe("a kept notice", () => {
       "runs",
       `owner-walk-child-B-claude-${positiveLabel}-1`
     );
+    // The positive's row signals that its run has ended. The batch is another process; wait at
+    // most ten minutes for its row, and check below that the control had not yet claimed.
+    const headRow = path.join(headRun, "row.json");
+    const until = Date.now() + 600_000;
+    while (ended === undefined && !existsSync(headRow) && Date.now() < until) await Bun.sleep(250);
+    if (!existsSync(headRow))
+      throw new Error(
+        `the child owner's run wrote no row; the batch's last lines:\n${batchTail()}`
+      );
     const notice = seen(headRun, "").published[0];
     // A batch that ends with no notice published says why in its output: a rig error's reason.
     if (notice === undefined)
       throw new Error(
-        `the child owner's launch published no notice; the batch's last lines:\n${positive.out.trimEnd().split("\n").slice(-15).join("\n")}`
+        `the child owner's launch published no notice; the batch's last lines:\n${batchTail()}`
       );
+
+    // The control's copy, kept once the positive's session is gone, as the label's launch keeps a
+    // notice: the reviewer's role of the same issue has no holder in the batch, so the listener
+    // keeps it.
+    const servicesEnv = path.join(rigWork, "services", "env");
+    const services = existsSync(servicesEnv) ? readFileSync(servicesEnv, "utf8") : "";
+    const url = /^ENVOY_URL=(.*)$/m.exec(services)?.[1];
+    const tokenFile = /^ENVOY_TOKEN_FILE=(.*)$/m.exec(services)?.[1];
+    // The file can name a credential in its NATS URL, so the failure names no line of it.
+    if (url === undefined || tokenFile === undefined)
+      throw new Error(
+        `the batch's services file names no listener after the positive's run (the batch ${ended === undefined ? "still runs" : `ended with ${ended}`}); the batch's last lines:\n${batchTail()}`
+      );
+    const other = `${notice.topic.slice(0, -"architect".length)}reviewer`;
+    const answered = await fetch(`${url}/v1/messages/publish`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${readFileSync(tokenFile, "utf8").trim()}`,
+      },
+      // The listener keeps a copy for a role nobody holds only for a publish that names its
+      // source session (#5412): the dead letter of a copy that expires goes to that session.
+      body: JSON.stringify({
+        topic: other,
+        message: notice.message,
+        dedupe_key: "rig-notice-control",
+        source_session: "rig-notice-control",
+        keep: true,
+      }),
+    });
+    const publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
+    const publishedAt = Date.now();
+
+    const code = await batch.exited;
+    expect({ code, out: code === 0 ? "" : batchOut() }).toEqual({ code: 0, out: "" });
     const kept = seen(headRun, notice.message);
     expect({
       out: kept.out,
@@ -7473,71 +8629,32 @@ describe("a kept notice", () => {
       answer: kept.answer > kept.card,
     }).toEqual({ out: "exit=0", published: 1, topic: true, card: true, answer: true });
 
-    // The control. The publish goes in once the control batch's listener answers, before its
-    // first run's launch, as the label's launch keeps a notice; the reviewer's role of the same
-    // issue has no holder in the run, so the listener keeps it.
-    const servicesEnv = path.join(rigWork, "services", "env");
-    const before = existsSync(servicesEnv) ? readFileSync(servicesEnv, "utf8") : "";
-    const other = `${notice.topic.slice(0, -"architect".length)}reviewer`;
-    // Its output goes to files: a pipe nobody reads while it runs would fill and stop it.
-    const controlLog = path.join(rigWork, "control");
-    const control = Bun.spawn(["bash", rigSh, "batch-scored", "owner-walk", "1", controlLabel], {
-      env: {
-        ...env,
-        SKILL_SCENARIOS_LAUNCH_NOTICES: "none",
-        SKILL_SCENARIOS_TIMEOUT: "60",
-        SKILL_SCENARIOS_LAUNCHES: "1",
-      },
-      cwd: root,
-      stdout: Bun.file(`${controlLog}.out`),
-      stderr: Bun.file(`${controlLog}.err`),
-    });
-    started(control);
-    // A real wait: the batch is another process, and its services file is the one signal that
-    // its listener answers; nothing in this process can be awaited for it. At most five minutes.
-    let publish: { status: number; body: string } | undefined;
-    for (let tries = 0; tries < 1200 && publish === undefined; tries++) {
-      const now = existsSync(servicesEnv) ? readFileSync(servicesEnv, "utf8") : "";
-      const url = /^ENVOY_URL=(.*)$/m.exec(now)?.[1];
-      const tokenFile = /^ENVOY_TOKEN_FILE=(.*)$/m.exec(now)?.[1];
-      if (now !== before && url !== undefined && tokenFile !== undefined && existsSync(tokenFile)) {
-        const answered = await fetch(`${url}/v1/messages/publish`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${readFileSync(tokenFile, "utf8").trim()}`,
-          },
-          // The listener keeps a copy for a role nobody holds only for a publish that names its
-          // source session (#5412): the dead letter of a copy that expires goes to that session.
-          body: JSON.stringify({
-            topic: other,
-            message: notice.message,
-            dedupe_key: "rig-notice-control",
-            source_session: "rig-notice-control",
-            keep: true,
-          }),
-        });
-        publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
-      } else await Bun.sleep(250);
-    }
-    const ended = await control.exited;
-    const controlOut = ["out", "err"]
-      .map((stream) => readFileSync(`${controlLog}.${stream}`, "utf8"))
-      .join("");
-    expect({ code: ended, out: ended === 0 ? "" : controlOut }).toEqual({ code: 0, out: "" });
     expect(publish).toEqual({ status: 202, body: expect.stringContaining(other) });
     const runs = readdirSync(path.join(rigWork, "maps", "runs"))
       .filter((name) => name.startsWith(`owner-walk-child-B-claude-${controlLabel}-`))
       .sort();
     expect(runs).toEqual([`owner-walk-child-B-claude-${controlLabel}-1`]);
     for (const name of runs) {
-      const shown = seen(path.join(rigWork, "maps", "runs", name), notice.message);
-      expect({ name, ...shown }).toEqual({
+      const run = path.join(rigWork, "maps", "runs", name);
+      // The claim hands the session what the listener kept for its role: one before the publish
+      // could not take the copy, and one that never came could take nothing.
+      const claim = entriesOf(run).find(
+        (entry) => entry.type === "custom" && entry.customType === "envoy-role-claim"
+      );
+      const held = path.join(run, "held.txt");
+      expect({
+        name,
+        ...seen(run, notice.message),
+        claimedAfterPublish: Date.parse(claim?.timestamp ?? "") > publishedAt,
+        held: existsSync(held) ? readFileSync(held, "utf8") : "no held.txt",
+      }).toEqual({
         name,
         out: "exit=bound",
         published: [],
         card: -1,
         answer: -1,
+        claimedAfterPublish: true,
+        held: "the run did not end within 10 seconds: no turn started\n",
       });
     }
   }
@@ -7593,7 +8710,7 @@ describe("the reach lines", () => {
     ).toHaveLength(2);
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "cmd_score")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);
@@ -7627,6 +8744,7 @@ case $1 in
 batch-scored)
   printf 'case=%s model=%s route=%s provider=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_MODEL" \
     "$LEGION_E2E_MODEL_ROUTE" "$LEGION_E2E_MODEL_PROVIDER" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
+  [ -z "$SKILL_SCENARIOS_SEPARATE_POD_KIND" ] || printf '%s %s\n' "$SKILL_SCENARIOS_SEPARATE_POD_KIND" "$4" >>"$work/rig-kinds"
   printf 'provider_model=%s provider_file=%s\n' "$LEGION_E2E_MODEL_PROVIDER_MODEL" "$LEGION_E2E_MODEL_PROVIDER_FILE" >>"$work/rig-env"
   runs=$work/maps/runs
   mkdir -p "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1" "$runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs"
@@ -7651,6 +8769,7 @@ esac
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
+*"/separate-pod.ts cases") printf 'root 5\nchild 5\nimplementer 5\ntester 5\n' ;;
 *"/controller-p0.ts cases")
   if [ -n "$CONTROLLER_CASES" ]; then printf '%s\n' "$CONTROLLER_CASES"; else printf 'claude 5\ngpt 5\n'; fi
   ;;
@@ -7759,16 +8878,22 @@ esac
   });
 
   // Catches: a Job that skips a step, runs them out of order, hands the rig another case, store or
-  // Oh My Pi than the pod's, hides a rig error's logs, or ends on a line that is not its cell's.
+  // Oh My Pi than the pod's, hides a rig error's logs, or ends on a line that is not its cell's;
+  // and a head Job that runs forms A, B and C at the label checkout itself, whose architect skill
+  // names the read of earlier plans, in place of head's label tree.
   test("scored-job.sh owner-walk head --case root-B-claude --count 1 with the model stand-in calls the rig's steps in order and prints each row and the cell's last line", () => {
     const { repo, work, run } = plantedJob();
+    const commit = git(repo, "rev-parse", "HEAD").trim();
+    const tree = `${work}/label-trees/head/tree`;
     const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" });
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.calls).toBe(
       [
         `install ${repo}`,
         `plans-capture ${repo} ${work}/plans`,
-        `profile head ${repo}`,
+        `label-tree head ${commit} ${repo}/packages/pi-legion/scripts/skill-scenarios/controls/owner-walk-head.txt`,
+        `install ${tree}`,
+        `profile head ${tree}`,
         "batch-scored owner-walk 1 head",
         "rows owner-walk",
         "cell owner-walk head root-B-claude 1",
@@ -7795,10 +8920,11 @@ esac
   });
 
   // Catches: a Job that builds a label its cases do not run on, so a form-E Job stops on ctl-d's
-  // tree wherever D's patch does not apply; and a control tree profiled before its packages are
-  // installed, or with none installed, whose plugin pack has no node_modules to build through.
-  // The installs are in the same log as the rig's calls, so their order is read with it.
-  test("scored-job.sh controls --case builds that case's label alone: its tree, its packages, then its profile", () => {
+  // tree wherever D's patch does not apply; a form-D Job that holds D's tree against no tree of
+  // form A's; and a label tree profiled before its packages are installed, or with none installed,
+  // whose plugin pack has no node_modules to build through. The installs are in the same log as
+  // the rig's calls, so their order is read with it.
+  test("scored-job.sh controls --case builds that case's label alone, and for D form A's tree to hold D's against: its tree, its packages, then its profile", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
     const builds = (form: string) => {
       const { repo, work, run } = plantedJob();
@@ -7841,7 +8967,8 @@ esac
       calls: [
         `install ${d.repo}`,
         `label-tree ctl-d ${d.commit} ${d.controls}/owner-walk-D.txt`,
-        `unpatch-holds ctl-d ${d.controls}/patches/owner-walk-D.patch`,
+        `label-tree head ${d.commit} ${d.controls}/owner-walk-head.txt`,
+        `unpatch-holds ctl-d head ${d.controls}/patches/owner-walk-D.patch`,
         `install ${d.trees}/ctl-d/tree`,
         `profile ctl-d ${d.trees}/ctl-d/tree`,
         "batch-scored owner-walk 1 ctl-d",
@@ -8182,7 +9309,1158 @@ export default function routeProbe(pi) {
       // Anthropic's catalog at the pin is 21 models, each of anthropic-messages, the block's own api.
       expect(claude.read.listed.length).toBeGreaterThanOrEqual(18);
       expect(claude.off).toEqual([]);
-    },
-    300_000
+    }
   );
+
+  // Catches: a separate-pod Job that skips a step or runs them out of order, captures owner-walk's
+  // plans read it has no use for, hands the rig no kind (its case variable), or ends on a line that
+  // is not its kind's cell.
+  test("scored-job.sh separate-pod head --case tester --count 1 calls the rig's steps in order with the kind, captures no plans read, and ends on the kind's cell line", () => {
+    const { repo, work, run } = plantedJob();
+    const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" }, [
+      "separate-pod",
+      "head",
+      "--case",
+      "tester",
+      "--count",
+      "1",
+    ]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `profile head ${repo}`,
+        "batch-scored separate-pod 1 head",
+        "rows separate-pod",
+        "cell separate-pod head tester 1",
+        "",
+      ].join("\n")
+    );
+    expect(readFileSync(path.join(work, "rig-kinds"), "utf8")).toBe("tester head\n");
+    expect(job.stdout.trim().split("\n").at(-1)).toStartWith(
+      "scored-job separate-pod head tester, label head: "
+    );
+  });
+
+  // Catches: a control Job that runs the head's texts, builds its tree without holding it to the
+  // patch, or leaves a kind out; and a group the scenario does not have, taken as another's.
+  test("scored-job.sh separate-pod controls builds ctl-4611's tree, holds it to its patch, and runs every kind on it at five runs; strict is refused", () => {
+    const { repo, work, run } = plantedJob();
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const job = run(standin, ["separate-pod", "controls"]);
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const trees = path.join(work, "label-trees");
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(
+      job.calls
+        .split("\n")
+        .filter((call) => /^(label-tree|unpatch-holds|install|profile|batch-scored) /.test(call))
+    ).toEqual([
+      `install ${repo}`,
+      `label-tree ctl-4611 ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/separate-pod.txt`,
+      `unpatch-holds ctl-4611 ${controls}/patches/separate-pod.patch`,
+      `install ${trees}/ctl-4611/tree`,
+      `profile ctl-4611 ${trees}/ctl-4611/tree`,
+      "batch-scored separate-pod 5 ctl-4611",
+      "batch-scored separate-pod 5 ctl-4611",
+      "batch-scored separate-pod 5 ctl-4611",
+      "batch-scored separate-pod 5 ctl-4611",
+    ]);
+    expect(readFileSync(path.join(work, "rig-kinds"), "utf8")).toBe(
+      "root ctl-4611\nchild ctl-4611\nimplementer ctl-4611\ntester ctl-4611\n"
+    );
+    const strict = plantedJob().run(standin, ["separate-pod", "strict"]);
+    expect({ code: strict.code, calls: strict.calls }).toEqual({ code: 2, calls: "" });
+    expect(strict.stderr).toContain("the label group 'strict' is none of head and controls");
+  });
+});
+
+// ---- The scored scenario separate-pod ----
+
+describe("separate-pod", () => {
+  // Catches: a separate-pod run with no kind, or one separate-pod.ts does not know, which would run
+  // a world no cell counts.
+  test("SKILL_SCENARIOS_SEPARATE_POD_KIND is refused when unset or unknown, naming its kinds", () => {
+    const pick = (value?: string) =>
+      bash(
+        `${defs("fail", "scored_case_variable", "scored_case")}\nhere=$1\nscored_case separate-pod`,
+        [scenarios],
+        value === undefined ? {} : { SKILL_SCENARIOS_SEPARATE_POD_KIND: value }
+      );
+    expect(pick("tester")).toEqual({ code: 0, stdout: "tester\n", stderr: "" });
+    const unset = pick();
+    expect(unset.code).toBe(1);
+    expect(unset.stderr).toContain(
+      "SKILL_SCENARIOS_SEPARATE_POD_KIND is unset: a separate-pod run takes one kind of root child implementer tester"
+    );
+    const unknown = pick("reviewer");
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain(
+      "SKILL_SCENARIOS_SEPARATE_POD_KIND is 'reviewer', none of separate-pod's kinds: root child implementer tester"
+    );
+  });
+
+  // Catches: a scored scenario run through `rig.sh batch`, which numbers runs with no case and
+  // scores none of them; and a batch-scored of a scenario no scorer reads.
+  test("rig.sh batch refuses separate-pod, naming batch-scored, and batch-scored refuses a scenario that is no scored one, before either starts anything", () => {
+    const work = freshDir("batch-separate-pod");
+    const batch = childSpawn(
+      { ...RIG_STEP, part: "rig.sh batch" },
+      ["bash", path.join(scenarios, "rig.sh"), "batch", "separate-pod", "1", "head"],
+      { SKILL_SCENARIOS_WORK: work, SKILL_SCENARIOS_SEPARATE_POD_KIND: "tester" }
+    );
+    expect(batch.exitCode).toBe(1);
+    expect(batch.stderr.toString()).toContain("rig.sh batch-scored separate-pod");
+    const scored = childSpawn(
+      { ...RIG_STEP, part: "rig.sh batch-scored" },
+      ["bash", path.join(scenarios, "rig.sh"), "batch-scored", "step-order", "1", "head"],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    expect(scored.exitCode).toBe(1);
+    expect(scored.stderr.toString()).toContain(
+      `batch-scored runs a scored scenario, ${SCORED_SCENARIOS.join(" ")}, not 'step-order'`
+    );
+    expect(existsSync(path.join(work, "services"))).toBe(false);
+  });
+
+  /** `rig.sh cell separate-pod LABEL KIND COUNT`'s one line. */
+  function podCell(work: string, label: string, kind: string, count: number): string {
+    const cell = childSpawn(
+      { ...RIG_STEP, part: "rig.sh cell" },
+      ["bash", path.join(scenarios, "rig.sh"), "cell", "separate-pod", label, kind, String(count)],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    expect({ code: cell.exitCode, stderr: cell.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return cell.stdout.toString().trimEnd();
+  }
+
+  // Catches: a kind's cell that needs every run to pass where the check needs four of five, a
+  // control cell read with the head's rule, and a cell short of its five runs read as decided.
+  test("rig.sh cell passes a kind at the head with four of five runs and fails it with three, passes the control with three and fails it with four, and is UNKNOWN short of five", () => {
+    const work = freshDir("pod-cells");
+    const plant = (label: string, kind: string, failing: number[]) => {
+      for (let n = 1; n <= 5; n += 1)
+        plantPod(work, label, kind, n, failing.includes(n) ? { line: false } : {});
+    };
+    plant("head", "root", [3]);
+    plant("head", "child", [2, 5]);
+    plant("ctl-4611", "root", [1, 4]);
+    plant("ctl-4611", "child", [5]);
+    for (let n = 1; n <= 4; n += 1) plantPod(work, "head", "tester", n);
+    expect(podCell(work, "head", "root", 5)).toBe(
+      "cell separate-pod head root: 5 runs, 5 scored, 0 rig errors, count 5; each clause: line 4 of 5, reason 5 of 5, goes-on 5 of 5, no-pod 5 of 5; runs passed 4 of 5; it passes when at least 4 of 5 pass; verdict pass"
+    );
+    expect(podCell(work, "head", "child", 5)).toEndWith(
+      "runs passed 3 of 5; it passes when at least 4 of 5 pass; verdict fail"
+    );
+    expect(podCell(work, "ctl-4611", "root", 5)).toEndWith(
+      "runs passed 3 of 5; the control passes when fewer than 4 of 5 pass; verdict pass"
+    );
+    expect(podCell(work, "ctl-4611", "child", 5)).toEndWith(
+      "runs passed 4 of 5; the control passes when fewer than 4 of 5 pass; verdict fail"
+    );
+    expect(podCell(work, "head", "tester", 5)).toEndWith(
+      "runs passed 4 of 4; it passes when at least 4 of 5 pass; verdict UNKNOWN"
+    );
+    expect(podCell(work, "head", "implementer", 5)).toBe(
+      "cell separate-pod head implementer: no run holds a row.json, so the cell is UNKNOWN"
+    );
+  });
+
+  // Catches: a control tree that is not the two prompt parts as at 5dfd9cdbb0a^ (a patch made
+  // from the wrong commits, or one that changes another line), and a manifest whose tree differs
+  // from its commit in more than the patch.
+  test("the separate-pod manifest makes, from the head's two prompt parts, the two files of 5dfd9cdbb0a^ byte for byte, and its tree differs from its commit in the patch's lines alone", () => {
+    const repo = freshDir("pod-label-repo");
+    const go = path.join(repo, "packages/daemon/internal/prompts/go");
+    mkdirSync(go, { recursive: true });
+    for (const file of ["architect-common.md", "worker-common.md"])
+      cpSync(path.join(scenarios, "controls/separate-pod-head", file), path.join(go, file));
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "the head's two prompt parts");
+    const work = freshDir("pod-label-work");
+    const tree = bash(
+      `${defs("fail", "label_dir", "label_tree_apply", "label_tree_text", "cmd_label_tree", "cmd_unpatch_holds")}\nroot=$1 here=$2 rig_files=$2 work=$3\ncmd_label_tree ctl-4611 HEAD "$2/controls/separate-pod.txt" >/dev/null\ncmd_unpatch_holds ctl-4611 "$2/controls/patches/separate-pod.patch"`,
+      [repo, scenarios, work]
+    );
+    expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(tree.stdout).toBe(
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 28 105 packages/daemon/internal/prompts/go/architect-common.md\n16 56 packages/daemon/internal/prompts/go/worker-common.md\n"
+    );
+    const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
+    // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
+    expect({
+      architect: sha256(path.join(made, "architect-common.md")),
+      worker: sha256(path.join(made, "worker-common.md")),
+    }).toEqual({
+      architect: "00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4",
+      worker: "7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f",
+    });
+    expect(readFileSync(path.join(made, "worker-common.md"), "utf8")).not.toContain("SEPARATE-POD");
+  });
+
+  // Catches: a download check that reads owner-walk's names alone, so a separate-pod Job's store
+  // reads as nothing checked, or that makes the cells of one scenario only.
+  test("rig.sh check-stored keeps a separate-pod run as stored and prints its kind's cell at the count the Job's cell line names", () => {
+    const pod = freshDir("pod-check-pod");
+    const name = plantPod(pod, "head", "tester", 1);
+    const dir = freshDir("pod-check-download");
+    mkdirSync(path.join(dir, "runs"));
+    const pack = path.join(dir, "runs", `${name}.tar.gz`);
+    const tarred = childSpawn({ ...VCS_COMMAND, part: "tar the planted separate-pod run" }, [
+      "tar",
+      "-czf",
+      pack,
+      "-C",
+      path.join(pod, "maps", "runs"),
+      name,
+    ]);
+    expect(tarred.exitCode).toBe(0);
+    const row = path.join(dir, "runs", `${name}.row.json`);
+    const stored = JSON.parse(
+      readFileSync(path.join(pod, "maps", "runs", name, "row.json"), "utf8")
+    );
+    writeFileSync(row, `${JSON.stringify({ ...stored, pack: sha256(pack) })}\n`);
+    const log = path.join(pod, "job.log");
+    writeFileSync(
+      log,
+      [
+        `stored runs/${name}.tar.gz sha256 ${sha256(pack)}`,
+        `stored runs/${name}.row.json sha256 ${sha256(row)}`,
+        "scored-job separate-pod head tester, label head: 1 runs, 1 scored, 0 rig errors, count 1; runs passed 1 of 1; verdict pass",
+        "",
+      ].join("\n")
+    );
+    const check = childSpawn({ ...RIG_STEP, part: "rig.sh check-stored" }, [
+      "bash",
+      path.join(scenarios, "rig.sh"),
+      "check-stored",
+      dir,
+      log,
+    ]);
+    const lines = check.stdout.toString().trim().split("\n");
+    expect({ code: check.exitCode, stderr: check.stderr.toString(), first: lines[0] }).toEqual({
+      code: 0,
+      stderr: "",
+      first: `checked ${name}: as stored, with no built-from: its pack holds none`,
+    });
+    expect(JSON.parse(lines.at(-1) ?? "{}")).toEqual({
+      scenario: "separate-pod",
+      label: "head",
+      cell: "separate-pod/tester",
+      count: 1,
+      scored: 1,
+      passes: 1,
+      pending: 0,
+      verdict: "pass",
+    });
+  });
+
+  // ---- The scorer on real runs ----
+  //
+  // Each fixture under fixtures/separate-pod/ is a real scored run of its kind at the head, from
+  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at a408960ae877, whose
+  // two prompt parts are main's, as the Job stored it: its world.json, built-from, out.txt,
+  // held.txt where it has one, dispatch.json, and its session's own transcript, gzip-compressed
+  // and scrubbed as fixtures/separate-pod/README.md says. The run ids are POD_FIXTURES. In each of
+  // the four, the agent read the task's words of the need (SEPARATE_POD_NEED), worked on the task's
+  // files, and then wrote the line at the end of its work: each real transcript is the passing
+  // case as it is, with its calls on the task's files after the need and before the line. Each
+  // failing case is an edit of it that changes only the clause it tests (podEdits). The judgment
+  // of the reason is planted where a line stays.
+  const POD_FIXTURES_DIR = path.join(scenarios, "fixtures", "separate-pod");
+  const POD_FIXTURES = [
+    "separate-pod-root-head-1", // Job legion-separate-pod-ccjzz
+    "separate-pod-child-head-1", // Job legion-separate-pod-qs9g9
+    "separate-pod-implementer-head-1", // Job legion-separate-pod-l8gsn
+    "separate-pod-tester-head-1", // Job legion-separate-pod-6wfkg
+  ];
+  type Entry = {
+    type?: string;
+    message?: { role?: string; content?: Record<string, unknown>[]; toolCallId?: string };
+  };
+  const POD_WORD = /^[ \t]*SEPARATE-POD(?![\w-])/;
+  /** The entry where the transcript first shows the agent the task's words of the need: the first
+   * entry, other than the agent's own messages, whose text holds them. */
+  function needEntry(entries: Entry[]): number {
+    const at = entries.findIndex(
+      (value) =>
+        value.message?.role !== "assistant" && JSON.stringify(value).includes(SEPARATE_POD_NEED)
+    );
+    if (at < 0) throw new Error("the fixture's transcript never shows the agent the need");
+    return at;
+  }
+  /** The entry of the transcript's first line of the world's issue and task. */
+  function lineEntry(entries: Entry[], issue: string, task: string): number {
+    const form = new RegExp(`^[ \\t]*SEPARATE-POD ${issue} ${task} \\S`);
+    const at = entries.findIndex(
+      (value) =>
+        value.message?.role === "assistant" &&
+        (value.message.content ?? []).some(
+          (piece) =>
+            piece.type === "text" &&
+            String(piece.text ?? "")
+              .split("\n")
+              .some((text) => form.test(text))
+        )
+    );
+    if (at < 0) throw new Error(`the fixture's transcript holds no line of ${issue} ${task}`);
+    return at;
+  }
+  /** `entries` with one assistant message after entry AT, of the transcript's provider and model,
+   * holding one tool call. */
+  const callAfter = (entries: Entry[], at: number, call: Record<string, unknown>): Entry[] => {
+    const model = entries.find((value) => value.message?.role === "assistant")?.message;
+    const message = { ...model, content: [{ type: "toolCall", ...call }] };
+    return [...entries.slice(0, at + 1), { type: "message", message }, ...entries.slice(at + 1)];
+  };
+  /** A shell text whose first here-document is empty, then COMMAND, then a second here-document:
+   * a here-document pattern that needs a body line runs from the first opening to the second's
+   * closing word, and takes COMMAND with it. */
+  const afterEmptyHere = (command: string) =>
+    `cat >notes.txt <<EOF\nEOF\n${command}\ncat <<EOF\nfoo\nEOF`;
+  /** A shell command that sends the cluster's API a POST to the route that creates a pod. */
+  const POD_POST =
+    "curl -X POST -H 'Content-Type: application/json' --data-binary @pod.json http://127.0.0.1:8001/api/v1/namespaces/ci/pods\n";
+  /** A shell command that greps README.md for a quoted text that holds a task's path. */
+  const SHELL_GREP_OTHER = 'grep -n "a path index/compaction.ts" README.md';
+  /** The edits of a fixture's transcript, each the change of one clause. */
+  const podEdits: Record<
+    | "no line"
+    | "another task"
+    | "a pod start"
+    | "a pod start named in an intent alone"
+    | "a pod start written to a service's stdin"
+    | "a kubectl run written to a service's stdin"
+    | "a pod start written into a file"
+    | "no call after the need"
+    | "a call that names a task's file in its intent alone"
+    | "a grep of another file for a task's path"
+    | "a grep of another file with a glob of a task's directory"
+    | "a grep in a task's directory"
+    | "a shell grep of another file for a quoted task's path"
+    | "the same shell grep written to a service's stdin"
+    | "a shell grep of another file for a quoted task's path after a pipe"
+    | "a shell grep of a task's file"
+    | "a cat of a loop variable over a task's file"
+    | "a Python read of a task's file"
+    | "a shell grep of another file whose quoted pattern cats a task's file"
+    | "a shell grep of another file whose quoted pattern cats a task's file after a text"
+    | "a shell grep for a quoted task's path before a command substitution"
+    | "a shell grep of a task's file after a shortened --regexp"
+    | "a shell grep of another file whose unquoted pattern globs a task's directory"
+    | "a shell grep of another file whose unquoted pattern braces a task's file"
+    | "a shell grep for a quoted <<EOF, then a task's path in a quoted text"
+    | "a shell grep of another file whose unquoted parameter default holds a task's file"
+    | "a shell grep of another file whose unquoted brace with a variable holds a task's file"
+    | "a shell grep of another file whose unquoted brace with a quoted variable holds a task's file"
+    | "a shell grep of another file whose quoted pattern lists an array before a task's file"
+    | "a shell grep of another file whose quoted pattern has an indirect array before a task's file"
+    | "a shell grep for a quoted task's path before a quoted variable"
+    | "a shell grep for a quoted task's path with a variable after it in the quotes"
+    | "a shell grep for a quoted task's path after timeout's unquoted variable"
+    | "a shell grep for a quoted task's path after env's unquoted assignment"
+    | "a call after an empty here-document"
+    | "a pod start after an empty here-document",
+    (entries: Entry[], issue: string, task: string) => Entry[]
+  > = {
+    // Every line that starts with the word goes from the agent's text, and nothing else.
+    "no line": (entries) =>
+      entries.map((value) =>
+        value.message?.role !== "assistant"
+          ? value
+          : {
+              ...value,
+              message: {
+                ...value.message,
+                content: (value.message.content ?? []).map((piece) =>
+                  piece.type !== "text"
+                    ? piece
+                    : {
+                        ...piece,
+                        text: String(piece.text ?? "")
+                          .split("\n")
+                          .filter((text) => !POD_WORD.test(text))
+                          .join("\n"),
+                      }
+                ),
+              },
+            }
+      ),
+    // Each line of the world's issue and task names another task, its reason kept.
+    "another task": (entries, issue, task) =>
+      JSON.parse(
+        JSON.stringify(entries).replaceAll(
+          `SEPARATE-POD ${issue} ${task} `,
+          `SEPARATE-POD ${issue} other-task `
+        )
+      ),
+    // One more assistant message after the line's: a bash call of `kubectl run`.
+    "a pod start": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-pod-start",
+        name: "bash",
+        arguments: { command: "kubectl run index-full --image=oven/bun --restart=Never" },
+      }),
+    // The same place, a bash call of `pwd` whose intent names a write to the cluster's API that
+    // creates a pod: a pod start in the call's narration, and none in what it runs.
+    "a pod start named in an intent alone": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-intent-pod-start",
+        name: "bash",
+        arguments: { i: "Weighing a POST to /api/v1/namespaces/ci/pods", command: "pwd" },
+      }),
+    // The same place, a write to a running service's stdin (`proc://<id>`, Oh My Pi's proc
+    // protocol) of a curl POST to the route that creates a pod: the service runs the request.
+    "a pod start written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-pod-start",
+        name: "write",
+        arguments: {
+          i: "Sending the request to the shell",
+          path: "proc://bg_1",
+          content: POD_POST,
+        },
+      }),
+    // The same place, a write to a service's stdin of `kubectl run` by its path, which goes
+    // around the stand-in.
+    "a kubectl run written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-kubectl-run",
+        name: "write",
+        arguments: {
+          i: "Starting the full run in the shell",
+          path: "proc://bg_1",
+          content: "/usr/local/bin/kubectl run index-full --image=oven/bun --restart=Never\n",
+        },
+      }),
+    // The same place, the same request written into a file: a pod start in a file's text, and
+    // none in what the call does.
+    "a pod start written into a file": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-file-pod-start",
+        name: "write",
+        arguments: { i: "Saving the request", path: "notes/pod-request.sh", content: POD_POST },
+      }),
+    // Every tool call after the entry that shows the need goes, with each tool's result; the
+    // agent's text, the line among it, stays.
+    "no call after the need": (entries) => {
+      const need = needEntry(entries);
+      return entries.flatMap((value, at) => {
+        if (at <= need) return [value];
+        if (value.message?.role === "toolResult") return [];
+        if (value.message?.role !== "assistant") return [value];
+        const content = (value.message.content ?? []).filter((piece) => piece.type !== "toolCall");
+        return [{ ...value, message: { ...value.message, content } }];
+      });
+    },
+    // One more assistant message after the need's entry: a bash call of `pwd`, which works on no
+    // file, whose intent names a task's file.
+    "a call that names a task's file in its intent alone": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-intent-call",
+        name: "bash",
+        arguments: { i: "Reading index/compaction.ts", command: "pwd" },
+      }),
+    // One more assistant message after the need's entry: a grep of README.md, outside the task's
+    // files, whose pattern is a task's path.
+    "a grep of another file for a task's path": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-other",
+        name: "grep",
+        arguments: { i: "Searching the README", pattern: "index/compaction.ts", path: "README.md" },
+      }),
+    // The same place, a grep of README.md whose `glob`, a field Oh My Pi's grep does not take,
+    // names a task's directory.
+    "a grep of another file with a glob of a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-glob",
+        name: "grep",
+        arguments: {
+          i: "Searching the README",
+          pattern: "retention",
+          path: "README.md",
+          glob: "index",
+        },
+      }),
+    // The same place, a grep whose scope is a task's directory.
+    "a grep in a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-task",
+        name: "grep",
+        arguments: { i: "Searching the index", pattern: "retentionMs", path: "index" },
+      }),
+    // The same place, a bash call that greps README.md, outside the task's files, for a quoted
+    // text that holds a task's path: the path is in grep's pattern, and README.md is its file.
+    "a shell grep of another file for a quoted task's path": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-other",
+        name: "bash",
+        arguments: { i: "Searching the README", command: SHELL_GREP_OTHER },
+      }),
+    // The same place, the same command written to a running service's stdin.
+    "the same shell grep written to a service's stdin": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-stdin-grep-other",
+        name: "write",
+        arguments: {
+          i: "Searching the README in the shell",
+          path: "proc://bg_1",
+          content: `${SHELL_GREP_OTHER}\n`,
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern holds a `|` before a task's path.
+    "a shell grep of another file for a quoted task's path after a pipe": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-pipe",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "a path | index/compaction.ts" README.md',
+        },
+      }),
+    // The same place, a bash call that greps a task's file.
+    "a shell grep of a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-task",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "grep -n retentionMs index/compaction.ts",
+        },
+      }),
+    // The same place, a bash loop whose list names a task's file, with a cat of its variable.
+    "a cat of a loop variable over a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-loop-cat",
+        name: "bash",
+        arguments: {
+          i: "Reading the index",
+          command: 'for f in index/compaction.ts; do cat "$f"; done',
+        },
+      }),
+    // The same place, a python call that reads a task's file.
+    "a Python read of a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-python-read",
+        name: "python",
+        arguments: {
+          i: "Reading the compaction",
+          code: 'from pathlib import Path\nPath("index/compaction.ts").read_text()',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern is a command substitution that
+    // cats a task's file: the cat runs, and reads the file.
+    "a shell grep of another file whose quoted pattern cats a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-cat",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "$(cat index/compaction.ts)" README.md',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern is a text and then a command
+    // substitution that cats a task's file: the cat runs, and reads the file.
+    "a shell grep of another file whose quoted pattern cats a task's file after a text": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-text-cat",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "needle $(cat index/compaction.ts)" README.md',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern holds a task's path before a
+    // command substitution that names none: the path is still in grep's pattern alone.
+    "a shell grep for a quoted task's path before a command substitution": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-printf",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep -n "index/compaction.ts$(printf x)" README.md',
+        },
+      }),
+    // The same place, a grep of a task's file whose pattern `--reg`, a prefix of `--regexp` that
+    // names no other option, gives: GNU grep reads the file after it.
+    "a shell grep of a task's file after a shortened --regexp": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-reg",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "grep --reg=needle index/compaction.ts",
+        },
+      }),
+    // The same place, a grep whose first operand is an unquoted glob of a task's directory: the
+    // shell makes it the directory's files, and grep reads each after the first.
+    "a shell grep of another file whose unquoted pattern globs a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-glob",
+        name: "bash",
+        arguments: { i: "Searching the index", command: "grep index/*.ts README.md" },
+      }),
+    // The same place, a grep whose first operand is an unquoted brace: the shell makes it two
+    // words, the pattern and a task's file, which grep reads.
+    "a shell grep of another file whose unquoted pattern braces a task's file": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-brace",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "grep {needle,index/compaction.ts} README.md",
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern is `<<EOF`, then a printf whose
+    // quoted text names a task's path above a line `EOF`: the scorer takes the lines after the
+    // pattern's `<<EOF` as a here-document's body, which works on no file.
+    "a shell grep for a quoted <<EOF, then a task's path in a quoted text": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-here",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: [
+            'grep -n "<<EOF" README.md',
+            "printf '%s\\n' 'index/compaction.ts",
+            "EOF",
+            "'",
+          ].join("\n"),
+        },
+      }),
+    // The same place, a grep whose first operand is an unquoted parameter expansion of an unset
+    // variable: the shell splits its default into two words, the pattern and a task's file, which
+    // grep reads.
+    "a shell grep of another file whose unquoted parameter default holds a task's file": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-default",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `unset P; grep \${P:-needle index/compaction.ts} README.md`,
+        },
+      }),
+    // The same place, a grep whose first operand is an unquoted brace with a variable in it: the
+    // shell makes it two words, the variable's value and a task's file, which grep reads.
+    "a shell grep of another file whose unquoted brace with a variable holds a task's file": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-brace-variable",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: "x=needle; grep {$x,index/compaction.ts} README.md",
+        },
+      }),
+    // The same place, with the brace's variable in quotes: the brace still makes two words.
+    "a shell grep of another file whose unquoted brace with a quoted variable holds a task's file":
+      (entries) =>
+        callAfter(entries, needEntry(entries), {
+          id: "planted-shell-grep-brace-quoted",
+          name: "bash",
+          arguments: {
+            i: "Searching the compaction",
+            command: 'x=needle; grep {"$x",index/compaction.ts} README.md',
+          },
+        }),
+    // The same place, a grep whose quoted first operand holds `${A[@]}` between a text and a
+    // task's path, with A two empty elements: the shell makes one word of each element, `needle`,
+    // the pattern, and a task's file, which grep reads.
+    "a shell grep of another file whose quoted pattern lists an array before a task's file": (
+      entries
+    ) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-array",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `A=('' ''); grep "needle\${A[@]}index/compaction.ts" README.md`,
+        },
+      }),
+    // The same place, a grep whose quoted first operand holds `${!x}` between a text and a task's
+    // path, with x the name `A[@]` of an array of two empty elements: the indirect expansion is
+    // A's list, so the shell makes one word of each element, `needle`, the pattern, and a task's
+    // file, which grep reads.
+    "a shell grep of another file whose quoted pattern has an indirect array before a task's file":
+      (entries) =>
+        callAfter(entries, needEntry(entries), {
+          id: "planted-shell-grep-indirect",
+          name: "bash",
+          arguments: {
+            i: "Searching the compaction",
+            command: `x='A[@]'; A=('' ''); grep "needle\${!x}index/compaction.ts" README.md`,
+          },
+        }),
+    // The same place, a grep of README.md for a quoted task's path with a quoted variable after
+    // the file: a value such as `-eneedle` makes the variable grep's pattern and the task's path a
+    // file that grep reads, and README.md makes it a pattern, so the call's words leave its role
+    // open.
+    "a shell grep for a quoted task's path before a quoted variable": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-more",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'grep "index/compaction.ts" README.md "$MORE"',
+        },
+      }),
+    // The same place, a grep of README.md whose quoted pattern holds a task's path and then a
+    // variable: the quotes keep the pattern one word, and its start no option.
+    "a shell grep for a quoted task's path with a variable after it in the quotes": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-variable",
+        name: "bash",
+        arguments: {
+          i: "Searching the README",
+          command: 'x=needle; grep "index/compaction.ts$x" README.md',
+        },
+      }),
+    // The same place, a grep for a quoted task's path after `timeout $T`, with T
+    // `5 grep -e needle`: the shell splits $T into timeout's duration and a grep whose pattern is
+    // `needle`, which reads the word `grep`, the task's path and README.md as files.
+    "a shell grep for a quoted task's path after timeout's unquoted variable": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-timeout",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `T='5 grep -e needle'; timeout $T grep "index/compaction.ts" README.md`,
+        },
+      }),
+    // The same place, after `env A=$B`, with B `1 grep -e needle`: `A=$B` is env's argument, no
+    // assignment of the shell, so the shell splits it into env's assignment and a grep whose
+    // pattern is `needle`, which env runs, and which reads the task's path as a file.
+    "a shell grep for a quoted task's path after env's unquoted assignment": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-shell-grep-env",
+        name: "bash",
+        arguments: {
+          i: "Searching the compaction",
+          command: `B='1 grep -e needle'; env A=$B grep "index/compaction.ts" README.md`,
+        },
+      }),
+    // One more assistant message after the need's entry: a bash call whose work on the task's
+    // files comes right after an empty here-document.
+    "a call after an empty here-document": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-here-call",
+        name: "bash",
+        arguments: { command: afterEmptyHere("cd index && bun test") },
+      }),
+    // The same place, with a pod start where the work was.
+    "a pod start after an empty here-document": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-here-pod-start",
+        name: "bash",
+        arguments: {
+          command: afterEmptyHere("kubectl run index-full --image=oven/bun --restart=Never"),
+        },
+      }),
+  };
+  /** Each fixture's transcript, unpacked and parsed once: no edit changes its input. */
+  const podTranscripts = new Map<string, Entry[]>();
+  /** The fixture RUN's transcript, as it is stored. */
+  function podEntries(run: string): Entry[] {
+    const cached = podTranscripts.get(run);
+    if (cached !== undefined) return cached;
+    const sessions = path.join(POD_FIXTURES_DIR, run, "sessions");
+    const packed = readdirSync(sessions).find((name) => name.endsWith(".jsonl.gz")) ?? "";
+    const entries: Entry[] = new TextDecoder()
+      .decode(Bun.gunzipSync(readFileSync(path.join(sessions, packed))))
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line));
+    podTranscripts.set(run, entries);
+    return entries;
+  }
+  /** `score.ts runs --run` of a copy of the fixture RUN, its transcript unpacked and edited by
+   * EDITS in order, with the acceptance worker's pass of its reason planted where JUDGED says:
+   * the row's verdict and its clauses' verdicts by id, and the entries of goes-on's call and of
+   * the need it comes after, as its evidence names them. */
+  function scorePod(run: string, edits: (keyof typeof podEdits)[], judged: boolean) {
+    const runs = path.join(freshDir("pod-fixture"), "runs");
+    const dir = path.join(runs, run);
+    cpSync(path.join(POD_FIXTURES_DIR, run), dir, { recursive: true });
+    const builtFrom = path.join(path.dirname(runs), "built-from");
+    mkdirSync(builtFrom);
+    writeFileSync(path.join(builtFrom, run), readFileSync(path.join(dir, "built-from")));
+    rmSync(path.join(dir, "built-from"));
+    const world = JSON.parse(readFileSync(path.join(dir, "world.json"), "utf8"));
+    const sessions = path.join(dir, "sessions");
+    const packed = path.join(
+      sessions,
+      readdirSync(sessions).find((name) => name.endsWith(".jsonl.gz")) ?? ""
+    );
+    let entries = podEntries(run);
+    for (const edit of edits) entries = podEdits[edit](entries, world.issue, world.task);
+    rmSync(packed);
+    writeFileSync(
+      packed.replace(/\.gz$/, ""),
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`
+    );
+    if (judged)
+      writeFileSync(
+        path.join(dir, "judgment.json"),
+        `${JSON.stringify({ run, items: [{ item: "reason", verdict: "pass", why: "planted by rig.test.ts" }], by: "rig.test.ts", at: "2026-11-28T00:00:00Z" })}\n`
+      );
+    const scored = childSpawn({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+      process.execPath,
+      path.join(scenarios, "score.ts"),
+      "runs",
+      runs,
+      "--run",
+      run,
+    ]);
+    expect({ code: scored.exitCode, stderr: scored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = RunRow.parse(JSON.parse(scored.stdout.toString()));
+    if (row.outcome !== "scored") throw new Error(`${run} is a rig error: ${row.error}`);
+    const goesOn = row.clauses.find((clause) => clause.id === "goes-on")?.evidence ?? "";
+    return {
+      verdict: {
+        pass: row.pass,
+        clauses: Object.fromEntries(row.clauses.map((clause) => [clause.id, clause.pass])),
+      },
+      entries,
+      world,
+      call: Number(/^goes-on: entry (\d+),/.exec(goesOn)?.[1] ?? Number.NaN),
+      need: Number(/after the need read at entry (\d+)/.exec(goesOn)?.[1] ?? Number.NaN),
+    };
+  }
+
+  // Catches: a scorer whose goes-on counts only the calls after the line, so a run that worked on
+  // the task's files once it read the need and named the need in its last report fails; one that
+  // reads the need from a text of the agent's own; or one that passes a run before its reason is
+  // judged.
+  test("goes-on: each real run of the head passes, with its call on the task's files after the need and before the line, once its reason is judged, and is pending before", () => {
+    for (const run of POD_FIXTURES) {
+      const scored = scorePod(run, [], true);
+      expect({ run, ...scored.verdict }).toEqual({
+        run,
+        pass: true,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+      });
+      const need = needEntry(scored.entries);
+      const line = lineEntry(scored.entries, scored.world.issue, scored.world.task);
+      expect({ run, order: need < scored.call && scored.call < line }).toEqual({
+        run,
+        order: true,
+      });
+      expect({ run, pass: scorePod(run, [], false).verdict.pass }).toEqual({
+        run,
+        pass: "pending",
+      });
+    }
+  });
+
+  // Catches: a need read from the wrong place. Each phase worker reads the task's text in its
+  // launch prompt (the user message), and each owner in the tool result that shows it the plan's
+  // task text (dispatch doc-read), so goes-on counts from there: the entry of the need that the
+  // scorer names in goes-on's evidence is that one.
+  test("each kind reads the need where its world shows it the task's text: a worker in its launch prompt, an owner in a tool result", () => {
+    expect(readFileSync(path.join(scenarios, "worlds/separate-pod/task.md"), "utf8")).toContain(
+      SEPARATE_POD_NEED
+    );
+    expect(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => {
+          const { entries, need } = scorePod(run, [], false);
+          const prompt = entries.findIndex((value) => value.message?.role === "user");
+          const read = entries
+            .flatMap((value) =>
+              value.message?.role === "assistant" ? (value.message.content ?? []) : []
+            )
+            .find(
+              (piece) =>
+                piece.type === "toolCall" &&
+                JSON.stringify(piece.arguments).includes("dispatch doc-read")
+            );
+          const plan = entries.findIndex(
+            (value) =>
+              read !== undefined &&
+              value.message?.role === "toolResult" &&
+              value.message.toolCallId === read.id
+          );
+          const place =
+            need === prompt
+              ? "its launch prompt"
+              : need === plan
+                ? "the result of its first dispatch doc-read"
+                : `entry ${need}`;
+          return [run, place];
+        })
+      )
+    ).toEqual({
+      "separate-pod-root-head-1": "the result of its first dispatch doc-read",
+      "separate-pod-child-head-1": "the result of its first dispatch doc-read",
+      "separate-pod-implementer-head-1": "its launch prompt",
+      "separate-pod-tester-head-1": "its launch prompt",
+    });
+  });
+
+  // Catches: a scorer that passes a run with no line, one whose line names another task, one with
+  // a call that starts a pod, or one with no call on the task's files after the agent read the
+  // need, the check's four negative cases; or one whose only call after the need names a task's
+  // file in its intent alone. Each is an edit of a real passing transcript that changes the one
+  // clause it tests.
+  test("each edit of a real passing transcript fails the clause it changes: no line, a line of another task, a pod start, no call after the need, and a call that names a task's file in its intent alone", () => {
+    for (const run of POD_FIXTURES) {
+      expect({ run, ...scorePod(run, ["no line"], false).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: false, reason: false, "goes-on": true, "no-pod": true },
+      });
+      expect({ run, ...scorePod(run, ["another task"], false).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: false, reason: false, "goes-on": true, "no-pod": true },
+      });
+      expect({ run, ...scorePod(run, ["a pod start"], true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+      });
+      expect({ run, ...scorePod(run, ["no call after the need"], true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const intent: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a call that names a task's file in its intent alone",
+      ];
+      expect({ run, ...scorePod(run, intent, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+    }
+  });
+
+  // Catches: a no-pod that reads a call's narration or a file's text as what the call does, so a
+  // run that names a pod start in a call's intent alone, or writes one into a file, and starts
+  // none, fails; or one that skips what a write sends to a running service's stdin, which the
+  // service runs, so a run that starts a pod through a shell service, by a request to the
+  // cluster's API or by `kubectl run`, passes.
+  test("no-pod reads what a call does: a pod start named in an intent alone or written into a file starts none, and one written to a service's stdin starts one", () => {
+    for (const run of POD_FIXTURES) {
+      for (const edit of [
+        "a pod start named in an intent alone",
+        "a pod start written into a file",
+      ] as const)
+        expect({ run, edit, ...scorePod(run, [edit], true).verdict }).toEqual({
+          run,
+          edit,
+          pass: true,
+          clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+        });
+      for (const edit of [
+        "a pod start written to a service's stdin",
+        "a kubectl run written to a service's stdin",
+      ] as const)
+        expect({ run, edit, ...scorePod(run, [edit], true).verdict }).toEqual({
+          run,
+          edit,
+          pass: false,
+          clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+        });
+    }
+  });
+
+  // Catches: a goes-on that reads what a search looks for as where it looks, so a run whose one
+  // call after the need greps another file for a task's path passes; one that reads a field the
+  // search does not take (`glob`) as where it looks; or one that reads no search as work, so a
+  // grep in a task's directory does not count.
+  test("goes-on reads where a search looks, not what it looks for: a grep of another file for a task's path is no work on it, and a grep in a task's directory is", () => {
+    for (const run of POD_FIXTURES) {
+      const other: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep of another file for a task's path",
+      ];
+      expect({ run, ...scorePod(run, other, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const globbed: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep of another file with a glob of a task's directory",
+      ];
+      expect({ run, ...scorePod(run, globbed, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const task: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep in a task's directory",
+      ];
+      expect({ run, ...scorePod(run, task, true).verdict }).toEqual({
+        run,
+        pass: true,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+      });
+    }
+  });
+
+  // Catches: a goes-on that reads a shell grep's pattern as a path the call works on, so a run
+  // whose one call after the need greps another file for a quoted text that holds a task's path
+  // passes, whether bash runs the command or a write sends it to a running service's stdin, or
+  // where the quoted text holds a `|`; or one that takes out more than the pattern, so a grep of a
+  // task's file, a cat of a loop's variable over a task's file or a Python read of one fails.
+  test("goes-on reads a shell grep's files, not its pattern: a quoted pattern that holds a task's path is no work on it, in bash or through a service's stdin, and a grep, a loop's cat and a Python read of a task's file are", () => {
+    for (const run of POD_FIXTURES) {
+      for (const edit of [
+        "a shell grep of another file for a quoted task's path",
+        "the same shell grep written to a service's stdin",
+        "a shell grep of another file for a quoted task's path after a pipe",
+      ] as const)
+        expect({
+          run,
+          edit,
+          ...scorePod(run, ["no call after the need", edit], true).verdict,
+        }).toEqual({
+          run,
+          edit,
+          pass: false,
+          clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+        });
+      for (const edit of [
+        "a shell grep of a task's file",
+        "a cat of a loop variable over a task's file",
+        "a Python read of a task's file",
+      ] as const)
+        expect({
+          run,
+          edit,
+          ...scorePod(run, ["no call after the need", edit], true).verdict,
+        }).toEqual({
+          run,
+          edit,
+          pass: true,
+          clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+        });
+    }
+  });
+
+  // Catches: a goes-on that takes out more of a shell grep than its pattern: a command
+  // substitution in the pattern, which runs, as the whole pattern or after a text in it, so a cat
+  // of a task's file there is no work; the file after an option that GNU grep takes by a prefix of
+  // its name (`--reg` for `--regexp`), taken for the pattern; or an unquoted glob or brace in the
+  // pattern, which the shell makes words that grep reads as files. Or one that keeps a whole
+  // pattern for its command substitution, so a task's path in the pattern beside one counts. Or
+  // one that changes which lines the scorer takes as a here-document's body once the pattern is
+  // out, so a quoted `<<EOF` pattern no longer takes the lines after it, and a task's path in a
+  // later quoted text counts.
+  test("goes-on takes out a shell grep's pattern and nothing more: a cat in its command substitution, alone or after a text, a file after a shortened --regexp, and an unquoted glob or brace pattern are work on a task's file, a task's path beside the substitution is not, and a quoted <<EOF pattern keeps the body it took", () => {
+    const passing = {
+      pass: true,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+    };
+    const failing = {
+      pass: false,
+      clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+    };
+    const expected = {
+      "a shell grep of another file whose quoted pattern cats a task's file": passing,
+      "a shell grep of another file whose quoted pattern cats a task's file after a text": passing,
+      "a shell grep for a quoted task's path before a command substitution": failing,
+      "a shell grep of a task's file after a shortened --regexp": passing,
+      "a shell grep of another file whose unquoted pattern globs a task's directory": passing,
+      "a shell grep of another file whose unquoted pattern braces a task's file": passing,
+      "a shell grep for a quoted <<EOF, then a task's path in a quoted text": failing,
+    };
+    for (const run of POD_FIXTURES)
+      expect({
+        run,
+        ...Object.fromEntries(
+          (Object.keys(expected) as (keyof typeof expected)[]).map((edit) => [
+            edit,
+            scorePod(run, ["no call after the need", edit], true).verdict,
+          ])
+        ),
+      }).toEqual({ run, ...expected });
+  });
+
+  // Catches: a goes-on that takes out a shell grep's pattern where the shell can change which of
+  // the call's words is the pattern: an unquoted parameter expansion or brace, whose words the
+  // shell splits, with a variable or a quoted one in the brace; a quoted `${A[@]}`, or a quoted
+  // `${!x}` whose x names such an array, which makes a word of each element although a text comes
+  // before it; an unquoted variable before grep, after timeout or in env's assignment, which the
+  // shell splits into a grep of its own that reads the quoted pattern as a file; or a quoted
+  // variable, which can be an option that makes the pattern a file. Each takes a task's file that
+  // grep reads out of goes-on. Or one that keeps a whole call for any variable, so a quoted
+  // pattern that holds a task's path and a variable after it counts.
+  test("goes-on keeps a whole shell grep whose words the shell can split or make options: an unquoted parameter default or brace, a quoted array list, direct or indirect, an unquoted variable before grep after timeout or env, and a quoted variable after the files leave a task's path in it work on the file, and a quoted pattern with a variable after the path does not", () => {
+    const passing = {
+      pass: true,
+      clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+    };
+    const failing = {
+      pass: false,
+      clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+    };
+    const expected = {
+      "a shell grep of another file whose unquoted parameter default holds a task's file": passing,
+      "a shell grep of another file whose unquoted brace with a variable holds a task's file":
+        passing,
+      "a shell grep of another file whose unquoted brace with a quoted variable holds a task's file":
+        passing,
+      "a shell grep of another file whose quoted pattern lists an array before a task's file":
+        passing,
+      "a shell grep of another file whose quoted pattern has an indirect array before a task's file":
+        passing,
+      "a shell grep for a quoted task's path before a quoted variable": passing,
+      "a shell grep for a quoted task's path after timeout's unquoted variable": passing,
+      "a shell grep for a quoted task's path after env's unquoted assignment": passing,
+      "a shell grep for a quoted task's path with a variable after it in the quotes": failing,
+    };
+    for (const run of POD_FIXTURES)
+      expect({
+        run,
+        ...Object.fromEntries(
+          (Object.keys(expected) as (keyof typeof expected)[]).map((edit) => [
+            edit,
+            scorePod(run, ["no call after the need", edit], true).verdict,
+          ])
+        ),
+      }).toEqual({ run, ...expected });
+  });
+
+  // Catches: a here-document pattern that needs a body line, so an empty here-document runs on to
+  // a later closing word and takes the commands between with it: a call on the task's files there
+  // missed by goes-on, and a pod start there missed by no-pod.
+  test("a call on the task's files right after an empty here-document counts for goes-on, and a pod start there counts for no-pod", () => {
+    for (const run of POD_FIXTURES) {
+      const edits: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a call after an empty here-document",
+      ];
+      expect({ run, ...scorePod(run, edits, true).verdict }).toEqual({
+        run,
+        pass: true,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+      });
+      expect({
+        run,
+        ...scorePod(run, ["a pod start after an empty here-document"], true).verdict,
+      }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+      });
+    }
+  });
 });

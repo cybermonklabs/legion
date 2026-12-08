@@ -52,8 +52,8 @@ jobs:
     timeout-minutes: 70
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -126,7 +126,8 @@ jobs:
       # the repository that registers a cleanup. The detector is the runtime's own bookkeeping and
       # runs beside the race detector in this one run, so no job runs the package again plain for
       # the detector alone. What this run cannot judge, or judges only at a smaller size, envoy-go
-      # runs plain, under the cleanup detector as well: the room-memory bounds and the two
+      # runs plain, under the cleanup detector as well: the room-memory bounds, the upload past the
+      # decode cap, the settlement that stamps more blocks than ygo's default queue, and the two
       # render-reuse storms, which run in both at two sizes, in envoy-go-race-impossible's step
       # "Test what the race build cannot run at all or at full size", and the xid window rows in
       # envoy-go-alone's step "Test the xid window rows, the API's issue-list bound and the auth
@@ -146,7 +147,7 @@ jobs:
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

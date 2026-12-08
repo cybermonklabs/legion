@@ -360,8 +360,8 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
-// block id ("" for none), and the non-empty ask block ids its tree holds, as pmdoc.WalkAskBlocks
-// reads them.
+// block id ("" for none), and the non-empty credited block ids its tree holds (each ask, decision
+// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them).
 type roomBlock struct {
 	node crdt.SharedType
 	id   string
@@ -674,10 +674,11 @@ func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, inde
 	return tree, nil
 }
 
-// askIDsOf is the non-empty ask block ids tree holds, nil for none.
+// askIDsOf is the non-empty credited block ids tree holds (pmdoc.WalkCreditedBlocks), the ids
+// askBlockIDs collects for a whole document, nil for none.
 func askIDsOf(tree *pmdoc.Node) []string {
 	var ids []string
-	pmdoc.WalkAskBlocks(tree, func(id string) {
+	pmdoc.WalkCreditedBlocks(tree, func(id string) {
 		if id != "" {
 			ids = append(ids, id)
 		}

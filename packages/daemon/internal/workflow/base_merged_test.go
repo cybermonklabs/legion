@@ -38,10 +38,11 @@ const bmBranch = "legion/" + bmY
 // main. The merge of #12 is applied twice, under two delivery ids, as GitHub's redelivery of a
 // webhook does:
 //
-//   - Y in merging with no other issue of its tree in the workflow: the merge closes Y.
+//   - Y in merging with no other issue of its tree in the workflow: the merge moves Y to verifying,
+//     where its close waits for the checks of its goal.
 //   - Y in merging with its child Z still in the workflow, Z's architect claim working and Z's open
-//     pull request #13 based on legion/LEGION-300: Y's close waits for Z and Y's architect is told
-//     so (the pr-merged notice).
+//     pull request #13 based on legion/LEGION-300: the merge moves Y to verifying, where its close
+//     waits for Z and for the checks of its goal. No pr-merged notice follows the awaitsMerge path.
 //   - the same tree with Y in reviewing: the merge leaves Y in reviewing with its pr-merged notice.
 //
 // After the first merge the outbox holds exactly one base-merged notice on X's issue, and in the
@@ -49,8 +50,9 @@ const bmBranch = "legion/" + bmY
 // W's pull request sits on another branch and Y's is the one that merged, so neither has one.
 // The redelivery writes no base-merged notice anywhere, since the merge's guard finds the pull
 // request recorded merged. The notice moves nothing: X, Z and W keep the phase, the hold and the
-// admission slot they were seeded with. Y's own outcome is what merged gives it in each case: done,
-// waiting in merging with its pr-merged notice, or in reviewing with its pr-merged notice.
+// admission slot they were seeded with. Y's own outcome is what merged gives it in each case: it
+// waits in verifying with no pr-merged notice where the merge takes the awaitsMerge path, or it
+// stays in reviewing with its pr-merged notice.
 //
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
@@ -68,8 +70,8 @@ func TestBaseMergedNotice(t *testing.T) {
 		// child seeds Z, Y's child, still in the workflow with its open pull request on Y's branch.
 		child bool
 	}{
-		{name: "case 1: Y in merging alone closes", at: phase.Merging},
-		{name: "case 2: Y in merging waits for its child Z", at: phase.Merging, child: true},
+		{name: "case 1: Y in merging alone waits in verifying", at: phase.Merging},
+		{name: "case 2: Y in merging with its child Z waits in verifying", at: phase.Merging, child: true},
 		{name: "case 3: Y in reviewing with its child Z", at: phase.Reviewing, child: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,20 +168,12 @@ func TestBaseMergedNotice(t *testing.T) {
 				if len(merged) != 1 || merged[0].Reason != reason {
 					t.Fatalf("Y's pr-merged notices = %+v, want one reading %q", merged, reason)
 				}
-			case tc.child:
-				if got := issueAt(t, pool, bmY); got != phase.Merging {
-					t.Fatalf("Y stands in %s after its merge, want merging while Z is in the workflow", got)
-				}
-				reason := waitingForTree(bmY, 12, []string{bmZ})
-				if len(merged) != 1 || merged[0].Reason != reason {
-					t.Fatalf("Y's pr-merged notices = %+v, want one reading %q", merged, reason)
-				}
 			default:
-				if got := issueAt(t, pool, bmY); got != phase.Done {
-					t.Fatalf("Y stands in %s after its merge, want done", got)
+				if got := issueAt(t, pool, bmY); got != phase.Verifying {
+					t.Fatalf("Y stands in %s after its merge, want verifying", got)
 				}
 				if len(merged) != 0 {
-					t.Fatalf("Y's pr-merged notices = %+v, want none: the merge closed it", merged)
+					t.Fatalf("Y's pr-merged notices = %+v, want none: the merge takes the awaitsMerge path", merged)
 				}
 			}
 		})

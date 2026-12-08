@@ -32,7 +32,8 @@ kept 1.36 to 1.40 cores busy for 51.1 to 59.1 s (all six jobs), leaving the rest
 idle.
 
 So the work is split over two runners, balanced by those medians: dispatch-ui runs the proof
-editor's typecheck and tests, the web lane, the build and the asset checks;
+editor's typecheck and tests, the web lane, the build and the asset checks, and since
+dispatch://INFRA-7675 the clone gate, which reads its files in under a second;
 dispatch-ui-harness runs the contracts build the harness's Playwright spawn reads, the
 dashboard's typecheck, zsh's install and the harness lane. Both lanes still run on a runner of
 their own with the package's `test` script's commands and its `--parallel=8`, so no row runs
@@ -54,3 +55,10 @@ three attempts of run 46036413948 and run 46045442090), every reading:
 
 Each lane's own wall after the split is web 171/149/148/184 s and harness 130/162/144/146 s,
 against 135.7 to 177.4 s and 112.7 to 154.7 s over 9 jobs before it.
+
+dispatch://INFRA-7728 added one step to dispatch-ui-harness, right after "Typecheck dispatch
+dashboard": "Check every TypeScript file is a root of exactly one program", the census
+(`bun run check:programs`) that holds every tracked TypeScript file of packages/dispatch and
+packages/proof-editor to exactly one of the programs CI typechecks. It reads TypeScript's parse
+of each project file and compiles nothing: 0.36 s wall in an issue pod, against the 48 to 63 s
+the typecheck took in the readings above, so it leaves the balance above as it was.

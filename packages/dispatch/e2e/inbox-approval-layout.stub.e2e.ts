@@ -1,9 +1,11 @@
-/** The Inbox's reading of an open approval on the layout layer's stress seed (`e2e/layout-seed.ts`),
- *  read for one fact the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: from
- *  the moment the reader opens the approval until its document's text is drawn, the pane's content
- *  never grows shorter, so nothing above a reader's place in it moves (point 6 of "Layout" in
- *  `web/src/AGENTS.md`). The row reads what the page draws from its answers, so it runs against its
- *  recording (packages/dispatch/README.md, "The stubbed layer"); re-record after a change to the
+/** @stack stub
+ *  The Inbox's reading of an open approval on the layout layer's stress seed
+ *  (`e2e/layout-seed.ts`), read for one fact the layout rule's own rows
+ *  (`e2e/layout-rule.stub.e2e.ts`) do not read: from the moment the reader opens the approval
+ *  until its document's text is drawn, the pane's content never grows shorter, so nothing
+ *  above a reader's place in it moves (point 6 of "Layout" in `web/src/AGENTS.md`). The row
+ *  reads what the page draws from its answers, so it runs against its recording
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record after a change to the
  *  stress layer or to what the page reads: `bun run e2e:stub:record -- inbox-approval-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,8 +17,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// spliceTally counts what a differential run of Layout.Splice saw.
+// Parallel splice trials add counts under the lock. The parent reads them after the subtests finish.
 type spliceTally struct {
+	mu                         sync.Mutex
 	documents, trials, spliced int
 	// textTrials and textSpliced count the text inserts and deletes in a paragraph, a heading or a
 	// list, the edit people make most, which must splice in the large majority.
@@ -28,6 +30,8 @@ type spliceTally struct {
 func newSpliceTally() *spliceTally { return &spliceTally{byKind: map[string][2]int{}} }
 
 func (tally *spliceTally) count(kind string, text, spliced bool) {
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
 	tally.trials++
 	counts := tally.byKind[kind]
 	counts[0]++
@@ -42,6 +46,12 @@ func (tally *spliceTally) count(kind string, text, spliced bool) {
 			tally.textSpliced++
 		}
 	}
+}
+
+func (tally *spliceTally) countDocument() {
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
+	tally.documents++
 }
 
 func (tally *spliceTally) log(t *testing.T, name string) {
@@ -166,7 +176,7 @@ var insertions = []string{
 func insertionsFor(doc *Node) []string {
 	texts := slices.Clone(insertions)
 	for _, definition := range collect(doc, func(n *Node) bool { return n.Type == "footnote_definition" }) {
-		if label, ok := definition.Attrs["label"].(string); ok {
+		if label, ok := attrsOf[FootnoteAttrs](definition.Attrs.Core).Label.Get(); ok {
 			texts = append(texts, "[^"+label+"]", "[^"+strings.ToUpper(label)+"]")
 		}
 	}
@@ -248,11 +258,11 @@ func mutate(block *Node, kind string, rng *rand.Rand, texts []string) {
 		}
 		var mark Mark
 		if kind == "anchor" {
-			mark = Mark{Type: "proofComment", Attrs: Attrs{"id": fmt.Sprintf("comment-%d", rng.IntN(1000))}}
+			mark = Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(fmt.Sprintf("comment-%d", rng.IntN(1000)))}}}
 		} else {
 			mark = []Mark{
 				{Type: "strong"}, {Type: "emphasis"}, {Type: "strike_through"}, {Type: "inlineCode"},
-				{Type: "link", Attrs: Attrs{"href": "https://example.com/x", "title": nil}},
+				{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/x"), Title: Null[string]()}}},
 			}[rng.IntN(5)]
 		}
 		toggleMarkOnPart(text, mark, rng)
@@ -265,7 +275,7 @@ func mutate(block *Node, kind string, rng *rand.Rand, texts []string) {
 		}
 		textblock := textblocks[rng.IntN(len(textblocks))]
 		at := rng.IntN(len(textblock.Children) + 1)
-		textblock.Children = slices.Insert(textblock.Children, at, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": rng.IntN(2) == 0}})
+		textblock.Children = slices.Insert(textblock.Children, at, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(rng.IntN(2) == 0)}}})
 	}
 }
 
@@ -359,29 +369,38 @@ func changeAttribute(block *Node, rng *rand.Rand, texts []string) {
 	node := nodes[rng.IntN(len(nodes))]
 	switch node.Type {
 	case "heading":
-		node.Attrs = withAttr(node.Attrs, "level", float64(1+rng.IntN(6)))
+		core := attrsOf[HeadingAttrs](node.Attrs.Core)
+		core.Level = Some(float64(1 + rng.IntN(6)))
+		node.Attrs.Core = core
 	case "code_block":
-		node.Attrs = withAttr(node.Attrs, "language", []any{nil, "go", "", "a`b"}[rng.IntN(4)])
+		node.Attrs.Core = CodeBlockAttrs{Language: []Attr[string]{Null[string](), Some("go"), Some(""), Some("a`b")}[rng.IntN(4)]}
 	case "ordered_list":
-		node.Attrs = withAttr(node.Attrs, "order", float64(rng.IntN(12)))
+		core := attrsOf[OrderedListAttrs](node.Attrs.Core)
+		core.Order = Some(float64(rng.IntN(12)))
+		node.Attrs.Core = core
 	case "bullet_list":
-		node.Attrs = withAttr(node.Attrs, "spread", rng.IntN(2) == 0)
+		setListSpread(node, Some(rng.IntN(2) == 0))
 	case "list_item":
 		if rng.IntN(2) == 0 {
-			node.Attrs = withAttr(node.Attrs, "checked", []any{nil, true, false}[rng.IntN(3)])
+			core := attrsOf[ListItemAttrs](node.Attrs.Core)
+			core.Checked = []Attr[bool]{Null[bool](), Some(true), Some(false)}[rng.IntN(3)]
+			node.Attrs.Core = core
 		} else {
-			node.Attrs = withAttr(node.Attrs, "spread", rng.IntN(2) == 0)
+			setListSpread(node, Some(rng.IntN(2) == 0))
 		}
 	case "table_cell", "table_header":
+		core := attrsOf[TableCellAttrs](node.Attrs.Core)
 		if rng.IntN(2) == 0 {
-			node.Attrs = withAttr(node.Attrs, "alignment", []any{nil, "left", "center", "right"}[rng.IntN(4)])
+			core.Alignment = []Attr[string]{Null[string](), Some("left"), Some("center"), Some("right")}[rng.IntN(4)]
 		} else {
-			node.Attrs = withAttr(node.Attrs, "colspan", float64(1+rng.IntN(3)))
+			core.Colspan = Some(float64(1 + rng.IntN(3)))
 		}
+		node.Attrs.Core = core
 	case "callout":
-		node.Attrs = withAttr(node.Attrs, "title", texts[rng.IntN(len(texts))]+" title")
+		node.Attrs = cloneAttrs(node.Attrs)
+		node.Attrs.Block["title"] = texts[rng.IntN(len(texts))] + " title"
 	case "ask":
-		node.Attrs = withAttr(node.Attrs, BlockIDAttr, fmt.Sprintf("ask-changed-%d", rng.IntN(1000)))
+		node.Attrs.BlockID = Some(fmt.Sprintf("ask-changed-%d", rng.IntN(1000)))
 	}
 }
 
@@ -399,7 +418,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 	if err != nil {
 		return
 	}
-	tally.documents++
+	tally.countDocument()
 	rng := rand.New(rand.NewPCG(seed, uint64(len(markdown))))
 	texts := insertionsFor(doc)
 	for index, block := range doc.Children {
@@ -436,28 +455,38 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	if testing.Short() {
 		perBlock, rounds = 7, 10
 	}
-	for index, fx := range loadFixtures(t) {
-		doc, err := FromJSON(fx.PMJSON)
-		if err != nil {
-			t.Fatalf("%s: %v", fx.Name, err)
+	t.Run("documents", func(t *testing.T) {
+		for index, fx := range loadFixtures(t) {
+			name := "fixture " + fx.Name
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				doc, err := FromJSON(fx.PMJSON)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spliceDifferential(t, name, doc, perBlock, rounds, uint64(index), tally)
+			})
 		}
-		spliceDifferential(t, "fixture "+fx.Name, doc, perBlock, rounds, uint64(index), tally)
-	}
-	paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("corpus: %d files, %v", len(paths), err)
-	}
-	for index, path := range paths {
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("corpus: %d files, %v", len(paths), err)
 		}
-		doc, err := Parse(string(source))
-		if err != nil {
-			continue
+		for index, path := range paths {
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := Parse(string(source))
+			if err != nil {
+				continue
+			}
+			name := "corpus " + filepath.Base(path)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
+			})
 		}
-		spliceDifferential(t, "corpus "+filepath.Base(path), doc, perBlock, rounds, uint64(1000+index), tally)
-	}
+	})
 	tally.log(t, "testdata")
 	assertMostTextEditsSplice(t, tally)
 }
@@ -531,21 +560,14 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 			continue
 		}
 		if tables%4 == 0 {
-			block.Children[1].Children[0].Attrs = withAttr(block.Children[1].Children[0].Attrs, "colspan", float64(2))
-			block.Children[2].Children[1].Attrs = withAttr(block.Children[2].Children[1].Attrs, "rowspan", float64(3))
+			wide, tall := block.Children[1].Children[0], block.Children[2].Children[1]
+			wideCore, tallCore := attrsOf[TableCellAttrs](wide.Attrs.Core), attrsOf[TableCellAttrs](tall.Attrs.Core)
+			wideCore.Colspan, tallCore.Rowspan = Some(2.0), Some(3.0)
+			wide.Attrs.Core, tall.Attrs.Core = wideCore, tallCore
 		}
 		tables++
 	}
 	return doc
-}
-
-func withAttr(attrs Attrs, name string, value any) Attrs {
-	attrs = cloneAttrs(attrs)
-	if attrs == nil {
-		attrs = Attrs{}
-	}
-	attrs[name] = value
-	return attrs
 }
 
 // TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument runs the splice differential over a
@@ -578,27 +600,39 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
-	for index := 0; index < len(doc.Children); index += stride {
-		kind := mutationKinds[rng.IntN(len(mutationKinds))]
-		changed := cloneNode(doc.Children[index])
-		mutate(changed, kind, rng, texts)
-		next := replaceBlocks(doc, map[int]*Node{index: changed})
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("large block %d %s", index, kind), markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}))
-		tally.count(kind, isTextEdit(kind, doc.Children[index]), ok)
-	}
-	for round := range rounds {
-		changes := map[int]*Node{}
-		for range 2 + rng.IntN(6) {
-			index := rng.IntN(len(doc.Children))
-			changed := cloneNode(doc.Children[index])
-			mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
-			changes[index] = changed
+	// Parallel subtests pause until the group returns, so mutations consume the seed in order.
+	t.Run("trials", func(t *testing.T) {
+		for index := 0; index < len(doc.Children); index += stride {
+			block := doc.Children[index]
+			kind := mutationKinds[rng.IntN(len(mutationKinds))]
+			changed := cloneNode(block)
+			mutate(changed, kind, rng, texts)
+			name := fmt.Sprintf("large block %d %s", index, kind)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				next := replaceBlocks(doc, map[int]*Node{index: changed})
+				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}))
+				tally.count(kind, isTextEdit(kind, block), ok)
+			})
 		}
-		touched := slices.Sorted(maps.Keys(changes))
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("large round %d", round), markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
-		tally.count("several", false, ok)
-	}
-	tally.documents = 1
+		for round := range rounds {
+			changes := map[int]*Node{}
+			for range 2 + rng.IntN(6) {
+				index := rng.IntN(len(doc.Children))
+				changed := cloneNode(doc.Children[index])
+				mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
+				changes[index] = changed
+			}
+			name := fmt.Sprintf("large round %d", round)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				touched := slices.Sorted(maps.Keys(changes))
+				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+				tally.count("several", false, ok)
+			})
+		}
+	})
+	tally.countDocument()
 	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
 	assertMostTextEditsSplice(t, tally)
 }
@@ -696,15 +730,25 @@ func paragraph(text string) *Node {
 }
 
 func bulletList(spread bool, items ...*Node) *Node {
-	return &Node{Type: "bullet_list", Attrs: Attrs{"spread": spread}, Children: items}
+	return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(spread)}}, Children: items}
 }
 
 func listItem(spread bool, children ...*Node) *Node {
-	return &Node{Type: "list_item", Attrs: Attrs{"checked": nil, "label": "•", "listType": "bullet", "spread": spread}, Children: children}
+	return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(spread)}}, Children: children}
+}
+
+// taskItem is a tight list item whose checked is checked: a task item for true or false, and a
+// plain item for nil.
+func taskItem(checked any, children ...*Node) *Node {
+	state := Null[bool]()
+	if value, ok := checked.(bool); ok {
+		state = Some(value)
+	}
+	return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: state, Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
 }
 
 func footnoteDefinition(label string, children ...*Node) *Node {
-	return &Node{Type: "footnote_definition", Attrs: Attrs{"label": label}, Children: children}
+	return &Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: children}
 }
 
 // spliceCase renders doc whole, then splices changes into it, asserting that Splice answers as
@@ -725,14 +769,14 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 // to them that splice.
 func TestIncrementalRenderGuards(t *testing.T) {
 	t.Parallel()
-	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}
+	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
 	t.Run("G4 a footnote definition in the block", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
 		// Relabelled, the definition makes the first paragraph's `[^b]` a reference to escape.
 		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
 		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, false)
 		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
-		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}}, true)
+		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}}, true)
 	})
 	t.Run("G3 a rule first", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{{Type: "hr"}, paragraph("text"), bulletList(false, listItem(false, paragraph("item")))}}
@@ -753,7 +797,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
-		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
+		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
 		spliceCase(t, "a written paragraph emptied", &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two"))),
 		}}, map[int]*Node{1: paragraph("")}, false)
@@ -761,7 +805,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 	t.Run("G6 the span budget", func(t *testing.T) {
 		row := func(kind string, cells ...*Node) *Node { return &Node{Type: kind, Children: cells} }
 		cell := func(kind, text string, colspan, rowspan int) *Node {
-			return &Node{Type: kind, Attrs: Attrs{"alignment": nil, "colspan": float64(colspan), "colwidth": nil, "rowspan": float64(rowspan)}, Children: []*Node{paragraph(text)}}
+			return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(colspan)), Colwidth: Null[[]float64](), Rowspan: Some(float64(rowspan))}}, Children: []*Node{paragraph(text)}}
 		}
 		table := func(colspan, rowspan, rows int) *Node {
 			children := []*Node{row("table_header_row", cell("table_header", "h", 1, 1))}
@@ -782,9 +826,9 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		spliceCase(t, "beside a block that charged spans", nearly, map[int]*Node{1: paragraph("text, more")}, true)
 	})
 	t.Run("G7 a blank empty code block in a typed block in a spread list", func(t *testing.T) {
-		emptyCode := &Node{Type: "code_block", Attrs: Attrs{"language": nil}}
+		emptyCode := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
 		callout := func(children ...*Node) *Node {
-			return &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": ""}, Children: children}
+			return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": ""}}, Children: children}
 		}
 		blank := bulletList(false, listItem(true, paragraph("item"), callout(emptyCode)))
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("text"), blank}}
@@ -891,7 +935,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		}
 		// A caller that keeps no offsets passes none: the markdown and the layout are the whole
 		// render's, and the offsets answered name only the block Splice rendered.
-		next := replaceBlocks(identified, map[int]*Node{1: {Type: "paragraph", Attrs: Attrs{BlockIDAttr: "b-two"}, Children: []*Node{{Type: "text", Text: "two, more"}}}})
+		next := replaceBlocks(identified, map[int]*Node{1: {Type: "paragraph", Attrs: Attrs{BlockID: Some("b-two")}, Children: []*Node{{Type: "text", Text: "two, more"}}}})
 		want, wantOffsets, wantLayout, err := RenderWithLayout(next)
 		if err != nil {
 			t.Fatal(err)
@@ -905,7 +949,9 @@ func TestIncrementalRenderGuards(t *testing.T) {
 
 // TestIncrementalRenderLayoutRecordsBlocksAndSize checks what a layout tells its caller of a
 // document holding asks, a decision and a reading: the markdown and block offsets
-// RenderWithBlockOffsets writes, the block count, where each block ends, and the bytes it holds.
+// RenderWithBlockOffsets writes, the block count, where each block ends, and the bytes it holds;
+// and that the walk of each top-level block in turn finds every credited block of the document,
+// wherever it stands, which a room's commit note reads block by block.
 func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
@@ -920,6 +966,13 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	wantMarkdown, wantOffsets, err := RenderWithBlockOffsets(doc)
 	if err != nil || markdown != wantMarkdown || !reflect.DeepEqual(offsets, wantOffsets) {
 		t.Fatalf("RenderWithLayout differs from RenderWithBlockOffsets: %v", err)
+	}
+	var credited []string
+	for _, block := range doc.Children {
+		WalkCreditedBlocks(block, func(id string) { credited = append(credited, id) })
+	}
+	if !slices.Equal(credited, []string{"a1", "a2", "d1", "g1"}) {
+		t.Errorf("WalkCreditedBlocks visits %v, want the two asks, the decision and its reading", credited)
 	}
 	if len(layout.ends) != 5 {
 		t.Errorf("the layout records the ends of %d top-level blocks, want 5", len(layout.ends))

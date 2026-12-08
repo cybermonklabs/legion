@@ -9,7 +9,7 @@
  */
 import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
@@ -125,6 +125,22 @@ function AtAddress({ held }: { held: Held }): ReactNode {
   return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
 }
 
+/** Threads as `drawThreads` drew them, as a case drives them. Written out, since the type the
+ *  returned object infers names `@testing-library/dom`, which this package does not depend on,
+ *  so the declaration could not be written (TS2742). */
+interface DrawnThreads {
+  /** The address the router holds now. */
+  address(): string | undefined;
+  /** Returns to the entry before, as the browser's Back does. */
+  back(): void;
+  client: QueryClient;
+  /** Moves the address to `to`, as a link the reader follows does. */
+  go(to: string): void;
+  view: RenderResult;
+  /** Unmounts the page and restores what the draw stubbed. */
+  done(): void;
+}
+
 /** Threads drawn at `path`, signed in as the reader the fixtures were read for, with `published`
  *  the names the page published of what the texts cite. */
 export function drawThreads(
@@ -133,7 +149,7 @@ export function drawThreads(
     client = signedInAsReader(newQueryClient()),
     published,
   }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
-) {
+): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -150,18 +166,15 @@ export function drawThreads(
     </MemoryRouter>
   );
   return {
-    /** The address the router holds now. */
     address(): string | undefined {
       return held.pathname;
     },
-    /** Returns to the entry before, as the browser's Back does. */
     back(): void {
       act(() => {
         void held.navigate?.(-1);
       });
     },
     client,
-    /** Moves the address to `to`, as a link the reader follows does. */
     go(to: string): void {
       act(() => {
         void held.navigate?.(to);

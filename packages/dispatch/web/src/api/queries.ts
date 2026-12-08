@@ -103,10 +103,10 @@ export const issueQuery = (key: string | undefined) =>
   });
 
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
- *  the Spec tab draws beside the requirement. It hangs under the issue's own key for the
- *  reader's sake, not for its invalidation: every issue target in `event-refresh` is `exact`,
- *  so the events that move it — a document version, a recorded result — name this key
- *  themselves. */
+ *  the Spec tab draws on each requirement's own block of the live spec
+ *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
+ *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
+ *  events that move it — a document version, a recorded result — name this key themselves. */
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],
@@ -287,8 +287,8 @@ export const myRepliesCountQuery = () =>
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed. A thread stays here until it is dismissed,
- *  so reading one leaves its row where it is. The Inbox page and its drawer read this and
+ *  list, read or not, less what they have dismissed explicitly or by their own answer or reply.
+ *  Reading a thread does not take it away. The Inbox page and its drawer read this and
  *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
  *  below. */
 export const inboxThreadsQuery = () =>

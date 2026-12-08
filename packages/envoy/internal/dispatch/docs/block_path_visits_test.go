@@ -195,7 +195,7 @@ func TestBlockPathCountedChild(t *testing.T) {
 	if target == nil {
 		t.Fatal("the fixture has no target block")
 	}
-	blockID, _ := target.Attrs[pmdoc.BlockIDAttr].(string)
+	blockID := target.ID()
 	if blockID == "" {
 		t.Fatal("the fixture's target has no block ID")
 	}

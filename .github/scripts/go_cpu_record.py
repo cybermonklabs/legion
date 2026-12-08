@@ -143,13 +143,16 @@ once every job is printed, for a job with no artifact or with no row in its arti
 a log that gives no job line, or a total that does not agree; 0 otherwise. A Go job the run does
 not hold is listed as absent.
 
-`cpu --by-invocation` matches each test and outside row to the
-top-level events file that names its package and contains its start. When no file matches, only
-the skip counter's control step can supply a match, and only if no other step shares that
-second. A control key adds the CPU row's class and rank by start; `-test.run` is shown beside
-it. It prints each row's CPU and wall seconds, then disjoint test, outside and control subtotals
-per package and job, with list and run rows apart. Nested rows and the total follow `cpu`.
-An ambiguous or unmatched row exits 1 and is named. Skipped jobs supply no figures.
+`cpu --by-invocation` matches each test and outside row to the top-level events file that names
+its package and contains its start; where two or more such files contain it, to the one whose
+events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$` list)
+and no other top-level test. Two such files are an ambiguity; where there is none, the row is
+refused, naming that cause. When no file matches, only the skip counter's control step can supply a
+match, and only if no other step shares that second. A control key adds the CPU row's class and
+rank by start; `-test.run` is shown beside it. It prints each row's CPU and wall seconds, then
+disjoint test, outside and control subtotals per package and job, with list and run rows apart.
+Nested rows and the total follow `cpu`.
+A row still ambiguous or unmatched exits 1 and is named. Skipped jobs supply no figures.
 
 `gain` compares `--runs` with `--ref-runs`, one or more runs each. `--spreads` gives one
 tab-separated `job, ratio, A1 or B1` line per job to judge; a ratio must be below 1. Each
@@ -197,11 +200,12 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched first to a
-top-level events file by package and start time, then to the skip counter's control step if no
-events match. The row gives its CPU window, package wall, CPU seconds, service and whether
-another package used that service for at least a tenth of its window. The service's `pg/` file
-gives idle and delayed bursts, load percentiles and the hop between `localhost` and `container`.
+`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched as
+`cpu --by-invocation` matches it: first to a top-level events file by package and start time,
+then to the skip counter's control step if no events match. The row gives its CPU window, package
+wall, CPU seconds, service and whether another package used that service for at least a tenth of
+its window. The service's `pg/` file gives idle and delayed bursts, load percentiles and the hop
+between `localhost` and `container`.
 A window with no sample uses the last sample before it and the first after it if either is
 within 10 s. The `alone` job is ordinarily not sampled; `--alone-runs` gives its loaded timings
 from the `sample-alone` mode.
@@ -1688,6 +1692,8 @@ class Invocation:
     elapsed: dict[str, float]
     ran: set[str]
     clones: dict[str, CloneSummary]
+    # By package, the top-level tests the events ran (Action `run`, a Test with no `/`).
+    tests: dict[str, set[str]]
 
 
 def artifact_invocations(artifact: Path) -> list[Invocation]:
@@ -1696,7 +1702,7 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
     for path in sorted(artifact.glob("*.jsonl")):
         first, last = None, None
         packages, ran, no_binary = set(), set(), set()
-        elapsed, clones = {}, {}
+        elapsed, clones, tests = {}, {}, defaultdict(set)
         for event in json_events(path):
             stamp = event.get("Time")
             if isinstance(stamp, str):
@@ -1707,9 +1713,11 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
             if not isinstance(package, str):
                 continue
             packages.add(package)
-            if event.get("Test"):
+            if test := event.get("Test"):
                 if event.get("Action") == "run":
                     ran.add(package)
+                    if isinstance(test, str) and "/" not in test:
+                        tests[package].add(test)
             else:
                 output = event.get("Output")
                 if event.get("Action") == "output" and isinstance(output, str) and (
@@ -1727,7 +1735,7 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
         if start_ns is not None and end_ns is not None:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
-                                          (ran | elapsed.keys()) - no_binary, clones))
+                                          (ran | elapsed.keys()) - no_binary, clones, tests))
     for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
         writer, sep, part = inv.raw_name.rpartition("-")
         if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
@@ -1744,6 +1752,15 @@ def test_run_arg(args: list[str]) -> str:
         elif arg == "-test.run" and i + 1 < len(args):
             value = args[i + 1]
     return value
+
+
+RUN_NAMES = re.compile(r"\^\((\w+(?:\|\w+)*)\)\$")
+
+
+def run_names(args: list[str]) -> set[str] | None:
+    """The tests an anchored `-test.run=^(A|B|...)$` names; None for any other value."""
+    match = RUN_NAMES.fullmatch(test_run_arg(args))
+    return None if match is None else set(match[1].split("|"))
 
 
 @dataclass
@@ -1766,6 +1783,23 @@ class InvocationRow:
     @property
     def wall_s(self) -> float:
         return self.cpu_wall_s if self.elapsed_s is None else self.elapsed_s
+
+
+def overlapping_window(where: str, row: dict, hits: list[Invocation], path: str) -> Invocation:
+    """The window whose events ran some of the tests the row's -test.run names and no other."""
+    names = run_names(row["args"])
+    if names is not None:
+        ran = [inv for inv in hits if inv.tests.get(path) and inv.tests[path] <= names]
+        if len(ran) == 1:
+            return ran[0]
+        if not ran:
+            raise MissingEvidence(
+                f"{where}: no overlapping invocation window ran one or more of the tests "
+                f"this row's -test.run names and no other: "
+                f"{', '.join(inv.name for inv in hits)}"
+            )
+        hits = ran
+    raise MissingEvidence(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
 
 
 def invocation_rows(
@@ -1799,7 +1833,7 @@ def invocation_rows(
         path = import_path(module, package)
         hits = [inv for inv in by_package[path] if inv.first_ns <= start * 1000 <= inv.last_ns]
         if len(hits) > 1:
-            raise MissingEvidence(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
+            hits = [overlapping_window(where, row, hits, path)]
         if hits:
             inv = hits[0]
             name, raw_name = inv.name, inv.raw_name

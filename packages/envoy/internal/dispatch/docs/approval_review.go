@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -339,12 +340,18 @@ func changesRequestedSince(ctx context.Context, q Queryer, review model.Artifact
 	return requested, nil
 }
 
-func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.Artifact, error) {
+// reviewedArtifact is the document a carry reviews, by its name and issue, and the spec of that
+// issue ("" for a project document and for an issue that holds none), read in the same statement:
+// the question map document of an approval request of the issue, which the ask.answered of a
+// carry that answers the request names (answerApprovalAsk, refs.AskScopeOf).
+func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.Artifact, string, error) {
 	artifact := model.Artifact{ID: artifactID}
-	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {
-		return model.Artifact{}, fmt.Errorf("read the document for its review: %w", err)
+	var spec *string
+	if err := q.QueryRow(ctx, `select a.name, a.issue_key, `+refs.IssueSpec(`a.issue_key`)+` from artifacts a where a.id = $1`, artifactID).
+		Scan(&artifact.Name, &artifact.IssueKey, &spec); err != nil {
+		return model.Artifact{}, "", fmt.Errorf("read the document for its review: %w", err)
 	}
-	return artifact, nil
+	return artifact, stringOf(spec), nil
 }
 
 // newestReview runs a query selecting ReviewColumns of at most one row and returns that review,

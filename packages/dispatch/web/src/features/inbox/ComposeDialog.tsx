@@ -555,6 +555,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           draft: { ask: request.ask, draft: { body, replacement: "" } },
           mutationKey: INBOX_COMPOSE_COMMENT_KEY,
           request,
+          rowKey: request.sendKey,
         },
         inline: true,
         issue: issueKey,

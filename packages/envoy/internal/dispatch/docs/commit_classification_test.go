@@ -825,7 +825,7 @@ func identifiedFixture(t testing.TB, markdown string) *pmdoc.Node {
 func topBlockIDs(tree *pmdoc.Node) []string {
 	ids := make([]string, len(tree.Children))
 	for index, child := range tree.Children {
-		ids[index], _ = child.Attrs[pmdoc.BlockIDAttr].(string)
+		ids[index] = child.ID()
 	}
 	return ids
 }
@@ -1408,7 +1408,7 @@ func liveCommitRows() []liveCommitRow {
 		{name: "the marks sweep", exercises: []string{"Service.unmarkExpired"}, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			ids := topBlockIDs(fixture)
-			fixture.Children[4].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": "c-stray", "by": "user:ghost"}}}
+			fixture.Children[4].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
 			room := newClassifiedRoom(t, fixture)
 			// Every unrecorded mark has aged past the TTL at its first sighting.
 			room.service.unrecordedMarkTTL = 0
@@ -1440,7 +1440,7 @@ func liveCommitRows() []liveCommitRow {
 				":::ask{#twin urgency=\"med\" multiple=\"false\"}\nWhich zone?\n:::\n")
 			ids := topBlockIDs(fixture)
 			// The second ask repeats the first's id, which settlement's stamp renames.
-			fixture.Children[len(fixture.Children)-1].Attrs[pmdoc.BlockIDAttr] = "dup"
+			fixture.Children[len(fixture.Children)-1].Attrs.BlockID = pmdoc.Some("dup")
 			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, _ := room.marks(t)
@@ -1528,7 +1528,7 @@ func liveCommitRows() []liveCommitRow {
 		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.
-			delete(fixture.Children[2].Attrs, pmdoc.BlockIDAttr)
+			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
 			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, _ := room.marks(t)
@@ -1846,7 +1846,7 @@ func liveCommitRows() []liveCommitRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse+"\n"+classifiedAsk))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
-			room.edit(t, markQuote("Bravo paragraph", pmdoc.Mark{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": "c-quiet", "by": "user:alice"}}))
+			room.edit(t, markQuote("Bravo paragraph", pmdoc.Mark{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-quiet"), By: pmdoc.Some("user:alice")}}}))
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[2]}}},
@@ -1860,7 +1860,7 @@ func liveCommitRows() []liveCommitRow {
 		{name: "an ask block's id changing from U+FFFD to U+0000", run: func(t *testing.T) classifiedRow {
 			const replacement, nul = "a\uFFFDb", "a\x00b"
 			fixture := identifiedFixture(t, classifiedProse+"\n"+classifiedAsk)
-			fixture.Children[len(fixture.Children)-1].Attrs[pmdoc.BlockIDAttr] = replacement
+			fixture.Children[len(fixture.Children)-1].Attrs.BlockID = pmdoc.Some(replacement)
 			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, touchesFrom := room.marks(t)
@@ -2858,8 +2858,8 @@ func setMarginRecord(markID string, record map[string]any, then ...blockEdit) do
 	}
 }
 
-// insertInto inserts text at index of the first text of the top-level block id names.
-func insertInto(id string, index int, text string) blockEdit {
+// insertIntoBlock inserts text at index of the first text of the top-level block id names.
+func insertIntoBlock(id string, index int, text string) blockEdit {
 	return func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		run, err := textOfBlock(fragment, id)
 		if err != nil {
@@ -3052,8 +3052,8 @@ func appendParsed(markdown string) blockEdit {
 // own appended, releasedAsk, which the ask ids of every commit from its release on hold. The edit
 // deletes nothing, since a deletion of what the room holds would land at once, parked or not.
 func releasedAskEdits() (predict, browse docEdit) {
-	return onFragment(insertInto("scope", len("Which scope"), " now")),
-		onFragment(insertInto("scope", len("Which scope now"), ", please"),
+	return onFragment(insertIntoBlock("scope", len("Which scope"), " now")),
+		onFragment(insertIntoBlock("scope", len("Which scope now"), ", please"),
 			appendParsed(":::ask{#"+releasedAsk+" urgency=\"med\" multiple=\"false\"}\nWhich release?\n:::\n"))
 }
 
@@ -3314,7 +3314,7 @@ func warmWriteRows() []warmWriteRow {
 	parkedOnTheWrite := func(browse func(id string) blockEdit) func(*testing.T, *classifiedRoom, []string) func(*testing.T) {
 		return func(t *testing.T, room *classifiedRoom, ids []string) func(*testing.T) {
 			peer := room.connect(t, "alice")
-			predict := onFragment(insertInto(ids[0], len("Only paragraph "), "now "))
+			predict := onFragment(insertIntoBlock(ids[0], len("Only paragraph "), "now "))
 			return func(t *testing.T) {
 				writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
 					parkOnTheWritesItems(t, ctx, room, peer, predict, onFragment(browse(ids[0])))
@@ -3425,7 +3425,7 @@ func warmWriteRows() []warmWriteRow {
 			name:     "an agent edit of a one-paragraph document whose publish releases a peer's parked struct that waited on the write's own item",
 			markdown: paragraph,
 			prepare: parkedOnTheWrite(func(id string) blockEdit {
-				return insertInto(id, len("Only paragraph now "), "really ")
+				return insertIntoBlock(id, len("Only paragraph now "), "really ")
 			}),
 			// The write's render, and the note's whole render of the state its publish left.
 			renders: 2, reused: 0, headOnly: true,

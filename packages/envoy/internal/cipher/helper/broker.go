@@ -1656,14 +1656,11 @@ func (b *Broker) warnBeforeExpiry(cred *machineCredential) bool {
 }
 
 // isGone reports whether the helper has stopped holding cred, so a timer that fired as it was
-// replaced says nothing about it.
+// replaced says nothing about it. It reads the held credential, not cred.gone: a login, a refresh
+// and a drop each swap the held credential first and close cred.gone after it, so a timer that
+// fires between the two finds cred gone all the same.
 func (b *Broker) isGone(cred *machineCredential) bool {
-	select {
-	case <-cred.gone:
-		return true
-	default:
-		return false
-	}
+	return b.cred.Load() != cred
 }
 
 // clock is the time this helper's timers run on: Clock, or the wall clock when it is nil.

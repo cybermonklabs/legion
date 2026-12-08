@@ -125,13 +125,36 @@ func markerClass(block *Node) blockFlags {
 	return 0
 }
 
-const askBlockType = "ask"
+// creditedBlock reports whether a node of type typeName is a credited block: a block whose author
+// the document service keeps from the write that introduced it until a settlement reads it - an
+// ask, whose row a settlement opens, and a decision and a reading, whose node a version's index
+// writes with that author. WalkCreditedBlocks visits these.
+func creditedBlock(typeName string) bool {
+	return typeName == "decision" || typeName == "reading" || TypeWaitsOnPerson(typeName)
+}
 
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over
-// the blocks of a document descends into it: text holds none. WalkAskBlocks, HoldsAskBlock and
-// holdsFootnoteDefinition walk by this one rule.
+// the blocks of a document descends into it: text holds none. WalkAskBlocks, WalkCreditedBlocks,
+// HoldsAskBlock and holdsFootnoteDefinition walk by this one rule.
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
+}
+
+// WalkCreditedBlocks calls visit with the id of each credited block node holds (creditedBlock), in
+// document order, wherever it stands, node itself included, as WalkAskBlocks walks: the id is the
+// block's BlockIDAttr attribute, "" for a block carrying none.
+func WalkCreditedBlocks(node *Node, visit func(id string)) {
+	if node == nil {
+		return
+	}
+	if creditedBlock(node.Type) {
+		visit(node.ID())
+	}
+	for _, child := range node.Children {
+		if holdsBlocks(child) {
+			WalkCreditedBlocks(child, visit)
+		}
+	}
 }
 
 // WalkAskBlocks calls visit with the id of each ask block node holds, in document order, wherever
@@ -142,9 +165,8 @@ func WalkAskBlocks(node *Node, visit func(id string)) {
 	if node == nil {
 		return
 	}
-	if node.Type == askBlockType {
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		visit(id)
+	if TypeWaitsOnPerson(node.Type) {
+		visit(node.ID())
 	}
 	for _, child := range node.Children {
 		if holdsBlocks(child) {
@@ -162,7 +184,7 @@ func HoldsAskBlock(node *Node) bool {
 	if node == nil {
 		return false
 	}
-	if node.Type == askBlockType {
+	if TypeWaitsOnPerson(node.Type) {
 		return true
 	}
 	for _, child := range node.Children {

@@ -762,7 +762,8 @@ func defaultRepositoryIs(renames refs.Renames, repository string) string {
 	return `lower(` + refs.CanonicalRepoSQL(renames, "default_repo") + `) = lower(` + repository + `)`
 }
 
-// Queryer is what Results reads rows through: a transaction (pgx.Tx) or a pool.
+// Queryer is what Results, ReadsAt and DefaultRepositoryProjects read rows through: a transaction
+// (pgx.Tx) or a pool.
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

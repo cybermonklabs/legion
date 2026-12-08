@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -103,8 +104,9 @@ func readHandoffIssues(ctx context.Context, pool *store.Pool, issues []string, k
 // the session's title is resolved.
 type sessionIssue struct{ issue, session string }
 
-// sessionWrote is the condition an event a session wrote on an issue meets, the one both shapes of
-// readSessionIssues read.
+// sessionWrote is the condition an event a session wrote on an issue meets, which the whole-log
+// shape of readSessionIssues (PhaseWorkKeys) reads directly from events and which migration
+// 20261204124951's triggers keep issue_sessions to.
 const sessionWrote = `issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null`
 
 // readSessionIssues is every (issue, session) pair an event names, once each, except the Legion
@@ -113,18 +115,18 @@ const sessionWrote = `issue_key is not null and actor->>'kind' = 'session' and a
 // it is nil. One row per pair is all the rule needs: whether a session the title rule makes a
 // Legion role wrote on the issue at all.
 //
-// The narrowed read takes those issues' rows by events' unique (issue_key, seq) first and keeps
-// the sessions' among them after. Written as one condition beside sessionWrote, the planner, which
-// holds no statistics on actor's fields, takes the partial index on a session's id for a
-// selective one and scans every session event in the log to intersect it with the issues' rows:
-// over a million events, PhaseWorkOf of three issues of fifty events each took 119 ms that way
-// and takes 1.6 ms this one.
+// The narrow shape (issues non-nil, PhaseWorkOf) reads issue_sessions through its primary key
+// issue_sessions_pkey and reads no row of events (dispatch://INFRA-7766). Its bound in rows read
+// is the sum over issues of their (issue, session) pairs — the answer's rows alone, independent of
+// how many events any issue holds. On production (2026-12-04, INFRA-1557's tree of 526 issues,
+// dispatch://INFRA-7766), the materialized scan of events before INFRA-7766 read 10,190 buffers
+// for an answer of 3,136 rows; locally on PostgreSQL 18.7 over 1.9 million events, reading the
+// tree's pairs through issue_sessions_pkey read 75 buffers. The whole-log shape (issues nil,
+// PhaseWorkKeys) keeps its statement over events from before INFRA-7766.
 func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) ([]sessionIssue, []string, error) {
 	query, args := `select distinct issue_key, actor->>'id' from events where `+sessionWrote, []any(nil)
 	if issues != nil {
-		query, args = `
-			with scoped as materialized (select issue_key, actor from events where issue_key = any($1))
-			select distinct issue_key, actor->>'id' from scoped where `+sessionWrote, []any{issues}
+		query, args = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`, []any{issues}
 	}
 	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
@@ -149,4 +151,44 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 		return nil, nil, fmt.Errorf("read the sessions that wrote on the issues: %w", err)
 	}
 	return written, slices.Sorted(maps.Keys(sessions)), nil
+}
+
+// SessionEvent is the earliest event a session wrote on an issue: the issue key, the session id,
+// and the earliest created_at among that session's events on the issue, read from issue_sessions
+// (FirstSessionEvents).
+type SessionEvent struct {
+	Issue   string
+	Session string
+	FirstAt time.Time
+}
+
+// FirstSessionEvents reads the earliest event each session wrote on each of issues from
+// issue_sessions through its primary key issue_sessions_pkey and reads no row of events
+// (dispatch://INFRA-7766). Its bound in rows read is the sum over issues of their (issue, session)
+// pairs — the answer's rows alone, independent of how many events any issue holds. On production
+// (2026-12-04, INFRA-1557's tree of 526 issues, dispatch://INFRA-7766), the grouped scan of events
+// before INFRA-7766 read 10,190 buffers for an answer of 3,136 rows; locally on PostgreSQL 18.7
+// over 1.9 million events, reading the tree's pairs through issue_sessions_pkey read 75 buffers.
+//
+// This package owns issue_sessions and holds both statements that read it (this one and
+// readSessionIssues' narrow shape); legion/metrics' readRoleEvents reads its rows here and keeps
+// the daemon-session skip, title resolution and earliest-time-per-role rule in Go.
+func FirstSessionEvents(ctx context.Context, pool *store.Pool, issues []string) ([]SessionEvent, error) {
+	rows, err := pool.Query(ctx, `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the Legion session events: %w", err)
+	}
+	defer rows.Close()
+	var events []SessionEvent
+	for rows.Next() {
+		var one SessionEvent
+		if err := rows.Scan(&one.Issue, &one.Session, &one.FirstAt); err != nil {
+			return nil, fmt.Errorf("scan a session event: %w", err)
+		}
+		events = append(events, one)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the Legion session events: %w", err)
+	}
+	return events, nil
 }

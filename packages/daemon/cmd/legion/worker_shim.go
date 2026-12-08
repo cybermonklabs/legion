@@ -144,8 +144,9 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 // podSafeEnvironment is environ on the pod's baseline: PI_CONFIG_DIR and OMP_SESSION_STORAGE set
 // where environ leaves them unset, and no overlay of Legion's own, since it writes none;
 // then the directories environ's TMPDIR, cache and data homes and Go and bun caches name, which
-// are the issue's shared scratch and its shared Go caches, none of which anything else makes — a
-// role told a temporary directory nothing created cannot run — and Oh My Pi's profile directory
+// are the issue's shared scratch and its shared Go caches, none of which anything else makes but
+// a reviewer's role-init before this shim starts (podsafety.EnsureScratch) — a role told a
+// temporary directory nothing created cannot run — and Oh My Pi's profile directory
 // under the XDG_STATE_HOME the runtime names for this role, the one directory of the set that is
 // this role's alone, without which Oh My Pi would not read the variable and its browser broker's
 // lock would be the name every role of the pod takes; then the image's gh extensions linked into

@@ -66,6 +66,19 @@ var ErrStartAtRefused = errors.New("runtime: the shim refused to start the worki
 // transport loss, it sends that operator to the wrong side of the daemon.
 var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity could not be minted")
 
+// ErrBranchStartMarkUnavailable is the daemon's store failing to read or to write the issue's mark
+// that its generation's start of the working copy at the branch ran (supervise's Deps.BranchStarted
+// and Deps.MarkBranchStarted): supervise's Machine.branchStarted and Machine.markBranchStarted wrap
+// it around the error each hook gave, and around nothing else. Like a lost frame it is charged
+// nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the mark is the daemon's own
+// record, read before the start and written after it, before the adoption and the prompt, so the
+// failure is no answer about this workspace or this agent — and the delivery waits for the next
+// hello, sweep, turn end or ready.
+//
+// It is a sentinel of its own for the reason ErrIdentityUnavailable is: reported as a transport
+// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
+var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
+
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests
@@ -159,14 +172,18 @@ type Conn interface {
 	// error is transport.
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
 	// WorkspaceWork has the agent's side read whether the workspace every role of issue shares
-	// holds work that no branch or tag on origin holds, within timeout. The read snapshots the
+	// holds work that no branch or tag on origin holds, within timeout, leaving out mergedHeads,
+	// the final heads of the issue's merged pull requests, and their ancestors
+	// (WorkspaceWorkReader). A frame with more heads than shimwire.MaxWorkspaceWorkMergedHeads, or
+	// with a head that is not a commit id, is refused before it is sent
+	// (shimwire.WorkspaceWork.Validate). The read snapshots the
 	// working copy, as every jj command that reads it does: jj records an operation and, where
 	// files changed, a new working-copy commit and the git ref jj keeps for it (refs/jj/keep). It
 	// changes no file of the working copy, moves no bookmark and pushes nothing. A shim that
 	// cannot read it refuses with its reason, and a shim built before the read is refused by Oh
 	// My Pi as an unknown command; both are refusals that carry their words (RefusalReason), and
-	// neither is an answer of no work.
-	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration) (WorkspaceWork, error)
+	// neither is an answer of no work. A shim built before the merged heads ignores them.
+	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
 	// AgentSecretsEnrollment hands the agent's shim the secrets broker's enrollment id for its
 	// process, which the shim keeps beside the key it generated.
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error

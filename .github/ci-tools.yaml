@@ -615,7 +615,7 @@ tools:
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:
   # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
-  # rules with before each of its six writes to a public GitHub repository. The version is the one
+  # rules with before each of its seven writes to a public GitHub repository. The version is the one
   # packages/daemon/go.mod holds for github.com/zricethezav/gitleaks/v8, so the binary that lane
   # runs and the library the daemon links are one release.
   - # The URL exactly as the file that fetches it writes it.
@@ -639,7 +639,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: ccba0b8cd590158e1a2dd44de7450e19ff3e740384b0a44215d6250ac5a28bfa
+    digest: 74db9d18965490b9ad69cc2cece26301f78d3e496182a3ff2e9f3a461d4430a0
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

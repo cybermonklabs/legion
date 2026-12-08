@@ -28,7 +28,7 @@ import (
 // own text, and the pieces the two share (askScope, commentOwnScope and their joins) are the
 // definition of a scope rather than a shape of a read, so a difference between the two is a
 // difference the arms made.
-const scopeSourcesOneSeedQuery = `
+var scopeSourcesOneSeedQuery = `
 	with recursive
 	spec as (
 		select issue_key from artifacts where id = $1 and is_primary
@@ -300,8 +300,8 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the scope of comment %s: %v", source.ID, err)
 			}
-			if scope != document.id {
-				t.Errorf("the sources of %s hold comment %s, whose scope is %q", document.name, source.ID, scope)
+			if scope.Document != document.id {
+				t.Errorf("the sources of %s hold comment %s, whose scope is %q", document.name, source.ID, scope.Document)
 			}
 		}
 	}
