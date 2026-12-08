@@ -170,6 +170,7 @@ go_test(
         "production_checks_test.go",
         "pull_request_tasks_test.go",
         "record_test.go",
+        "release_stopped_start_test.go",
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",

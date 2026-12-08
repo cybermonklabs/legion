@@ -50,7 +50,9 @@ type StreamTurnEnd struct{ Claim claim.Token }
 // an issue work one jj workspace, so a phase task this claim is holding rather than adopt that
 // working copy under an open turn (sendPending) may go now. It carries no fact of its own — the
 // send asks again which claims are in a turn — so one posted for a turn another role began
-// meanwhile simply holds again.
+// meanwhile simply holds again. That is why the daemon also posts it, to every claim and with no
+// turn ended, once the project release's mark is cleared because the release's record did not
+// commit (internal/daemon's sendHeldTasks): its one act is the send the mark held back.
 type IssueTurnEnded struct{ Claim claim.Token }
 
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
@@ -512,6 +514,29 @@ These things go with the pod when the daemon replaces it:
 The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held)
 }
 
+// createsNoCommit says whether role creates no commit and pushes nothing: the reviewer, whose
+// handoff is a record on the Dispatch issue (roles/reviewer.md). commitSteps gives the steps the
+// project release's ask (ReleaseTask) asks of it. The merger is not one: it
+// makes and pushes the merge of the base forward in merging (roles/merger.md, workflow's
+// mergeForward), and a merge commit it has not pushed when the pod is replaced or deleted is lost
+// with the pod.
+func createsNoCommit(role claim.Role) bool {
+	return role == claim.RoleReviewer
+}
+
+// commitSteps is step 1 of the project release's ask (ReleaseTask), and the sentence that ends
+// its step 2, what that step asks of each subagent's and each background job's work, for role.
+// A role that creates no commit and pushes nothing (createsNoCommit, its role part) is
+// told so in step 1, and its step 2 asks no commit or push of what its work made. Every other role
+// is given push, the caller's own step 1, which names where its commits go, and its step 2 asks it
+// to commit and push what that work made.
+func commitSteps(role claim.Role, push string) (step1, made string) {
+	if createsNoCommit(role) {
+		return "1. You create no commit, so you push nothing.", ""
+	}
+	return push, " Then commit and push what it made."
+}
+
 // PodUpdateEnded is the update round over for this claim: every update_* field goes, the task the
 // round held back is released, and nothing is relaunched for it. A pod's round: the pod it was
 // opened over is gone — replaced by the round itself, replaced under it, or gone for a failure of
@@ -520,14 +545,18 @@ The daemon starts your process again on the new pod, in this same session. %[4]s
 // holds or could not be made (R7 of #5285, internal/daemon's keepPodForRound),
 // and each role works on in that pod; or the round was found open at the daemon's boot over drift
 // the pod's roles keep working under, and each role goes on in the pod it is in with the task the
-// round held (internal/daemon's endRoundOverDrainingDrift). A plugin
+// round held (internal/daemon's endRoundOverDrainingDrift); or the project release leaves the pod,
+// with its disk, for an operator and takes every claim of the pod out of its round, a claim of its
+// stop set there only after it asks an operator's hold of that claim, so the task the round held
+// goes to no role the release is stopping (internal/daemon's projectReleaser.hold). A plugin
 // round an earlier daemon left on the claim: no daemon on this release opens one, since the
 // stale-plugin lane relaunches a stale process rather than asking its worker anything
 // (refreshPlugin), and a claim found in one is taken out of it and left to that lane. A claim in
 // no round at all is decided nothing by this event.
 type PodUpdateEnded struct {
 	Claim claim.Token
-	// Round is the round this end is of, as the sweep read it from the claim. An end for any
+	// Round is the round this end is of, as the sweep read it from the claim, or the project
+	// release's leave of its pod (internal/daemon's projectReleaser.hold) did. An end for any
 	// other round decides nothing: the sweep posts from the claims it read at the start of a
 	// tick, and a round can be replaced by another (openPodUpdate) or ended by a registration at
 	// this daemon's contract (endCurrentPluginRound) before the post is handled, where ending
@@ -703,12 +732,12 @@ type ResumePause struct {
 
 // RequestRuleResume is the daemon's own resume, by rule: it relaunches a suspended claim's session
 // unless an operator or the controller suspended its agent (Claim.RuleMayResume): that suspension
-// holds until a resume lifts it. The daemon asks it of
-// a claim that owns its issue's current phase (the outbox's start of that phase, the boot's
-// included) and of its own controller. It resumes nothing that is not suspended — a failed claim's
-// launch budget is spent, and only the workflow's retry relaunches it — so it is asked again as
-// often as the rule meets the claim without ever relaunching one that is running. Reason is the
-// rule, for the line it logs.
+// holds until a resume lifts it. The daemon asks it of a claim that owns its issue's current phase
+// (the outbox's start of that phase, the boot's included), of every claim the project release
+// stopped (the outbox's start the next boot writes for each, workflow's booted) and of its own
+// controller. It resumes nothing that is not suspended — a failed claim's launch budget is spent,
+// and only the workflow's retry relaunches it — so it is asked again as often as the rule meets
+// the claim without ever relaunching one that is running. Reason is the rule, for the line it logs.
 type RequestRuleResume struct {
 	Claim  claim.Token
 	Reason string
@@ -1472,7 +1501,7 @@ func fillTable(t *builder) {
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
-	t.row(onIssueTurnEnd, "a turn ended elsewhere on the issue: send the task that was waiting for the working copy they share",
+	t.row(onIssueTurnEnd, "a turn ended elsewhere on the issue, or the project release's mark was cleared: send the task the claim holds",
 		issueTurnEnded, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onIssueTurnEnd, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
 	t.ignore(onIssueTurnEnd, noSend, unready...)
@@ -3134,11 +3163,12 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	return m.sendPending(ctx)
 }
 
-// issueTurnEnded is a turn ending on another claim of this claim's issue. It carries nothing the
-// claim records: the send it may unblock asks for itself which claims of the issue are in a turn
-// (sendPending), so a wake that arrives while another role has started one holds the task again,
-// and a wake that never arrives — a turn whose process died instead of ending it — costs nothing,
-// because the sweep's next observation asks the same question.
+// issueTurnEnded is a turn ending on another claim of this claim's issue, or the project release's
+// mark cleared in this process (IssueTurnEnded). It carries nothing the claim records: the send it
+// may unblock asks for itself which claims of the issue are in a turn (sendPending), so a wake that
+// arrives while another role has started one holds the task again, and a wake that never arrives
+// — a turn whose process died instead of ending it — costs nothing, because the sweep's next
+// observation asks the same question.
 func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
 
 // promptResulted is Oh My Pi's answer to the one question the turn frames cannot settle: which
@@ -3735,7 +3765,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	return m.revive(ctx, "spawn", exemptWake(ev), true, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3896,7 +3926,7 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
 	}
-	return m.revive(ctx, "resume", exemptWake(ev), nil, StartWork{}, "", nil)
+	return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
 }
 
 // resumeRefusal is a RefusedError when a suspended claim's recorded session is one it does not
@@ -3945,6 +3975,12 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 // session the claim does not hold (RequestRuleResume.Start's Agent) leaves the recorded session
 // behind instead once the claim is admitted (revive), so the launch spawns that agent, and is not
 // refused for a session it does not resume.
+//
+// The rule resumes a claim the project release stopped at the daemon's next boot (workflow's
+// startReleaseStopped), which starts every role of the pods the release deleted at once, as a
+// roles container's restart does. So no request raised that start, and the pod's start gate puts
+// the role working the issue's phase first among the starts that wait behind a load (revive's
+// requested, podQueue.next). An operator's resume of such a claim (resume) stays a request.
 func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 	resume := ev.(RequestRuleResume)
 	rule := resume.Reason
@@ -3963,7 +3999,7 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 	// A re-admission's start starts the hour of the claim's failed launches over once the claim is
 	// admitted, before its launch reads that hour, where the claim has not taken that re-admission
 	// (RequestRuleResume.Readmission, takeReadmission).
-	return m.revive(ctx, "resume by rule", exemptWake(ev), nil, resume.Start, "", m.takingReadmission(resume.Readmission))
+	return m.revive(ctx, "resume by rule", exemptWake(ev), !m.claim.ProjectReleased(), nil, resume.Start, "", m.takingReadmission(resume.Readmission))
 }
 
 // retry is a failed or retired claim given another run: its budgets start over, and its session,
@@ -4039,7 +4075,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	// behind and the record below is cleared; the line is written once the admission lands, so a
 	// refused admission writes none. lastRefusal is the provider's words for the newest refused turn.
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), nil, start, newSession, func() {
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
@@ -4373,7 +4409,7 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.queue(ctx, d); err != nil {
 		return err
 	}
-	return m.revive(ctx, "deliver", d.ID == "", nil, StartWork{}, "", nil)
+	return m.revive(ctx, "deliver", d.ID == "", true, nil, StartWork{}, "", nil)
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
@@ -4605,10 +4641,19 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 // is launched here, whatever state the claim is in: a claim that failed while the round ran is
 // left failed for the workflow's retry to decide, and sendPending hands a claim with no agent
 // nothing (delivery.go). Leaving the round on it instead would outlive the pod the round was
-// opened over, and the sweep reads the round of every claim. The one round that ends with its pod
-// still there is one found open at the daemon's boot over drift the pod's roles keep working under
-// (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task the
-// round held back is sent to it here.
+// opened over, and the sweep reads the round of every claim. Three kinds of round end with their
+// pod still there:
+//
+//   - One found open at the daemon's boot over drift the pod's roles keep working under
+//     (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task
+//     the round held back is sent to it here.
+//   - One whose read of its pod's workspace found work that no branch or tag on origin holds, or
+//     could not be made (internal/daemon's keepPodForRound): the round keeps the pod, each role
+//     works on in it, and the task the round held back is sent to it here.
+//   - The round of each claim of a pod the project release leaves, with its disk, for an operator
+//     (internal/daemon's projectReleaser.hold): the release asks an operator's hold of each claim
+//     of its stop set there before it ends that claim's round, so the task the round held back
+//     goes to no role the release is stopping.
 //
 // A plugin round is the other round this can find, and it leaves the claim the same way. No
 // daemon on this release opens one — the stale-plugin lane replaces a stale process and asks its
@@ -4637,12 +4682,14 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 // nothing read goes with the mark a restart armed for it (dropUpdateTask), every field the round
 // wrote goes (clearUpdate), the claim is written, and the task the round was holding back is
 // sent. It is the whole of every round's end: a pod's round, whose pod is gone by the time that
-// end is posted, or which was found open at the boot over drift its pod keeps working under
-// (endPodUpdate), and a plugin round, which no daemon on this release opens and
-// which ends wherever an earlier daemon's is found — at a registration that speaks this daemon's
-// contract (endCurrentPluginRound), or at the end the sweep posts. They differ only in what they
-// log. sendPending hands nothing to a claim that is not ready or idle, so a failed or suspended
-// claim is sent nothing by it.
+// end is posted, or which ends with its pod still there (endPodUpdate) — one that kept its pod for
+// the work on its disk (internal/daemon's keepPodForRound), one found open at the boot over drift
+// its pod keeps working under, or one on a claim of a pod the project release leaves with its disk
+// (internal/daemon's projectReleaser.hold) — and a plugin round, which no daemon on this release
+// opens and which ends wherever an earlier daemon's is found: at a registration that speaks this
+// daemon's contract (endCurrentPluginRound), at the end the sweep posts, or at the project
+// release's leave of its pod. They differ only in what they log. sendPending hands nothing to a
+// claim that is not ready or idle, so a failed or suspended claim is sent nothing by it.
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {
 		return err
@@ -4677,11 +4724,12 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 
 // clearUpdate drops every field an update round writes, which is what a round leaving this claim
 // means: the round the sweep ends (endPodUpdate), the round a new one replaces, whose fields are
-// each the earlier round's (openPodUpdate), and the round a claim retires in (retire).
+// each the earlier round's (openPodUpdate), the round a claim retires in (retire), and the round
+// of a claim the project release stops (leaveRoundForRelease), whose pod the release deletes.
 //
 // It is the one place the round a claim left goes too (UpdateLeftRound): the end of the round is
-// the only thing that may forget any part of it, and a relaunch, a suspension, a letGo and a
-// restart each leave it exactly as it is.
+// the only thing that may forget any part of it, and a relaunch, every other suspension, a letGo
+// and a restart each leave it exactly as it is.
 func (m *Machine) clearUpdate() {
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
 	m.claim.UpdateRepository = ghrepo.Repository{}

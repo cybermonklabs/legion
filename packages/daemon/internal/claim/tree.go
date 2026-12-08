@@ -18,7 +18,9 @@ func IsTreeArchitect(role Role, issue, tree string) bool {
 // root's next change leaves, and the issue's own generation for every other start, a child's own
 // architect's among them. It is the one rule: record.Issue.GenerationOf reads it for a start, and
 // the store, which reads no record.Issue, reads it for the resumes a cancelled release queues
-// (store.IssueRun.StartOf), so every writer of a start and the outbox's fence agree.
+// (store.IssueRun.StartOf), so every writer of a start and the outbox's fence agree. One SQL
+// statement states it again, since SQL cannot call it: record.Store.EnqueueStart's, for the start
+// of another claim it takes out. A change to the rule changes that statement too.
 func StartGeneration(role Role, issue, tree string, generation, treeRun uint64) uint64 {
 	if IsTreeArchitect(role, issue, tree) && treeRun != 0 {
 		return treeRun

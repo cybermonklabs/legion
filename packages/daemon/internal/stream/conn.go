@@ -881,6 +881,8 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.answerShim(frame.ID, frame)
 	case shimwire.AgentSecretsTokenResult:
 		c.answerShim(frame.ID, frame)
+	case shimwire.ReadUnpushedResult:
+		c.answerShim(frame.ID, frame)
 	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.StartAtBranchResult:

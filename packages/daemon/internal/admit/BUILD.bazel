@@ -137,6 +137,7 @@ go_test(
         "readmit_carried_reasons_test.go",
         "readmitted_member_open_child_test.go",
         "readmitted_members_test.go",
+        "release_stopped_start_test.go",
         "repairs_of_a_step_test.go",
         "repository_test.go",
         "resting_roots_test.go",

@@ -274,8 +274,8 @@ type shim struct {
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
 	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
-	// daemon asked for (openWorkspace), the git and jj that make a task's working copy
-	// (adoptionDir) and the warm-up's codegraph (warmCodegraph). Under Config.ReapOrphans its
+	// daemon asked for (openWorkspace, readUnpushed), the git and jj that make a task's working
+	// copy (adoptionDir) and the warm-up's codegraph (warmCodegraph). Under Config.ReapOrphans its
 	// reaper passes each of them over until its own wait has read its exit.
 	children *subreaper.Guard
 
@@ -449,7 +449,8 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeAdoptWorkingCopy, shimwire.TypeWorkspaceWork, shimwire.TypeStartAtBranch, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeAdoptWorkingCopy, shimwire.TypeReadUnpushed, shimwire.TypeWorkspaceWork, shimwire.TypeStartAtBranch,
+			shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
 			// The daemon is its only sender, and it is never OMP's to read.
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
@@ -463,6 +464,9 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.AdoptWorkingCopy:
 		s.answer(func() { s.adopt(f) })
+		return
+	case shimwire.ReadUnpushed:
+		s.answer(func() { s.readUnpushed(f) })
 		return
 	case shimwire.WorkspaceWork:
 		s.answer(func() { s.workspaceWork(f) })

@@ -2917,8 +2917,8 @@ job's notices step.
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
 The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
-static source checks, which read the module's own source, and the two pure pins of
-`packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
+static source checks, which read the module's own source, and the four pure pins of
+`packages/daemon`'s supervise package. The job also runs each test whose data is the whole tree
 (`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
 so a change anywhere runs those tests and not the rest of their package. None of them opens a
 database or starts a container, so the job carries no service and no `bun install`, and the

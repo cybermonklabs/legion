@@ -366,7 +366,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
 	kube.onPodReady = r.pods.podReady
-	kube.onPodGone = r.pods.launchers.podGone
+	kube.onPodGone = func(pod string) { r.pods.launchers.podGone(kube.prefix, pod) }
 	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
 	// Registered before any boot, so it runs after every daemon's stop: the logs it prints carry
@@ -415,13 +415,14 @@ func (r *controllerSandboxRig) restart(to controllerSandboxSetting) {
 func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool,
 	) (legionruntime.Runtime, error) {
 		opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, r.project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil),
 			slog.New(slog.NewJSONHandler(r.logs, nil)))
 		if err != nil {
 			return nil, fmt.Errorf("sandboxOptions: %w", err)
 		}
-		opts.Conns, opts.StreamURL, opts.Store = listener, address, st
+		opts.Conns, opts.StreamURL, opts.Store, opts.ProjectReleaseHolds = listener, address, st, held
 		opts.Tokens = idleRigTokens{}
 		opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			app, err := appauth.AppRoleFor(role, nil)
@@ -823,7 +824,7 @@ func (p *controllerSandboxPods) podReady(pod, uid string, roles map[string]strin
 		p.logf("the pod %s/%s holds no controller launcher token", pod, uid)
 		return
 	}
-	p.launchers.podReady(pod, uid, map[string]string{role: token}, func(_, dir string, processes *idleRigPodProcesses) {
+	p.launchers.podReady(p.kube.prefix, pod, uid, map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
 		processes.run(func(ctx context.Context) { p.watchGenerations(ctx, processes, dir) })
 	})
 }
