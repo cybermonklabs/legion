@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -10,7 +9,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // daemonAnswer is the broker's answer about a Legion daemon's own token: the session the daemon's
@@ -64,10 +65,27 @@ func notDaemonAnswers(jkt string) map[string]ciphertoken.Introspection {
 }
 
 // cleanStopPath is the Legion daemon's clean stop of session (packages/daemon's
-// notify.HTTPPublisher.DeleteSession): the moment the stop belongs to, a minute ahead of a
-// registration written now, and no client instance.
-func cleanStopPath(session string) string {
-	return "/v1/sessions/" + session + "?if_not_registered_after=" + strconv.FormatInt(time.Now().Add(time.Minute).UnixMilli(), 10)
+// notify.HTTPPublisher.DeleteSession): the moment the stop belongs to, a minute past now, the
+// listener's clock as the row reads it, and no client instance.
+func cleanStopPath(session string, now time.Time) string {
+	return "/v1/sessions/" + session + "?if_not_registered_after=" + strconv.FormatInt(now.Add(time.Minute).UnixMilli(), 10)
+}
+
+// registeredBefore registers session, then fixes the listener's clock an hour after its stored
+// UpdatedAt. Every stop is therefore after registration; the hour also makes a comparison on the
+// machine's clock refuse an otherwise valid stop. The clock stays fixed throughout each request.
+//
+// The fake stands at the last nanosecond of a millisecond. A cutoff 1 ns inside five minutes and
+// one 1 ns outside then encode as different Unix milliseconds, so the route can distinguish them.
+func registeredBefore(t *testing.T, rig *brokerRig, listener *clocktest.Fake, session string) time.Time {
+	t.Helper()
+	rig.register(t, session)
+	entry, err := rig.deps.sessions.RefreshFromLeader(testwait.Context(t), session)
+	if err != nil {
+		t.Fatalf("read %s's registration back: %v", session, err)
+	}
+	listener.Set(time.UnixMilli(entry.UpdatedAt).Add(time.Hour + time.Millisecond - time.Nanosecond))
+	return listener.Now()
 }
 
 // TestADaemonsTokenMakesTheCleanStopOfAnotherSession: the Legion daemon stops the registration of a
@@ -89,9 +107,15 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 	for token, answer := range controls {
 		rig.broker.Says(token, answer)
 	}
+	// The route judges a clean stop's moment against the listener's clock (daemonCleanStop): here
+	// a fake held to the give-up, which each row that dates a stop stands where that row's
+	// registration puts it (registeredBefore). The routes' budgets are timed on it too, and no row
+	// moves it while a request runs.
+	listener := heldToTheGiveUp(t)
+	rig.deps.clock = listener
 	registered := func(session string) bool {
 		t.Helper()
-		_, err := rig.deps.sessions.RefreshFromLeader(context.Background(), session)
+		_, err := rig.deps.sessions.RefreshFromLeader(testwait.Context(t), session)
 		return err == nil
 	}
 	refused := func(t *testing.T, answer *httptest.ResponseRecorder, what, session string) {
@@ -106,8 +130,8 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 
 	t.Run("the daemon's clean stop removes another session's registration", func(t *testing.T) {
 		const role = "ses_daemon_clean_stop"
-		rig.register(t, role)
-		answer := rig.call(t, rig.handler, http.MethodDelete, daemonToken, cleanStopPath(role), "")
+		now := registeredBefore(t, rig, listener, role)
+		answer := rig.call(t, rig.handler, http.MethodDelete, daemonToken, cleanStopPath(role, now), "")
 		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"deleted":true`) {
 			t.Fatalf("the daemon's clean stop of %s: status = %d, body = %s; want 200 and the registration gone", role, answer.Code, answer.Body.String())
 		}
@@ -128,25 +152,27 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 	// ahead of this listener's: a moment more than five minutes past the listener's clock would
 	// remove whatever registration stands, which is the unconditional delete under another name,
 	// and is refused as that delete is. The bound is written here as five minutes, not read from the
-	// constant, so widening the constant fails this row; the five seconds on each side leave room for
-	// the time between the test's clock read and the handler's.
-	moment := func(ahead time.Duration) string {
-		return strconv.FormatInt(time.Now().Add(ahead).UnixMilli(), 10)
+	// constant, so widening the constant fails this row. Each moment is dated from the listener's
+	// clock as the route reads it (registeredBefore), which stands still, so the two rows hold the
+	// bound to the nanosecond, whatever the machine's clock reads: a stop one nanosecond inside the
+	// five minutes removes the registration, and one a nanosecond past them is refused.
+	moment := func(now time.Time, ahead time.Duration) string {
+		return strconv.FormatInt(now.Add(ahead).UnixMilli(), 10)
 	}
-	t.Run("the daemon's stop dated just under five minutes ahead removes the registration", func(t *testing.T) {
+	t.Run("the daemon's stop dated a nanosecond inside five minutes ahead removes the registration", func(t *testing.T) {
 		const role = "ses_daemon_near_moment"
-		rig.register(t, role)
-		answer := rig.call(t, rig.handler, http.MethodDelete, daemonToken, "/v1/sessions/"+role+"?if_not_registered_after="+moment(5*time.Minute-5*time.Second), "")
+		now := registeredBefore(t, rig, listener, role)
+		answer := rig.call(t, rig.handler, http.MethodDelete, daemonToken, "/v1/sessions/"+role+"?if_not_registered_after="+moment(now, 5*time.Minute-time.Nanosecond), "")
 		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"deleted":true`) || registered(role) {
-			t.Fatalf("a clean stop dated 4m55s ahead under the daemon's token: status = %d, body = %s, still registered %v; want 200 and the registration gone",
+			t.Fatalf("a clean stop dated 5m less 1ns ahead under the daemon's token: status = %d, body = %s, still registered %v; want 200 and the registration gone",
 				answer.Code, answer.Body.String(), registered(role))
 		}
 	})
-	t.Run("the daemon's stop dated just over five minutes ahead is refused", func(t *testing.T) {
+	t.Run("the daemon's stop dated a nanosecond past five minutes ahead is refused", func(t *testing.T) {
 		const role = "ses_daemon_far_moment"
-		rig.register(t, role)
-		refused(t, rig.call(t, rig.handler, http.MethodDelete, daemonToken, "/v1/sessions/"+role+"?if_not_registered_after="+moment(5*time.Minute+5*time.Second), ""),
-			"a clean stop dated 5m05s ahead under the daemon's token", role)
+		now := registeredBefore(t, rig, listener, role)
+		refused(t, rig.call(t, rig.handler, http.MethodDelete, daemonToken, "/v1/sessions/"+role+"?if_not_registered_after="+moment(now, 5*time.Minute+time.Nanosecond), ""),
+			"a clean stop dated 5m and 1ns ahead under the daemon's token", role)
 	})
 
 	t.Run("the daemon's token removes no other session's interests", func(t *testing.T) {
@@ -161,8 +187,8 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 	for token := range controls {
 		t.Run("the clean stop under "+token+" is refused", func(t *testing.T) {
 			role := "ses_daemon_control_" + id.New()
-			rig.register(t, role)
-			refused(t, rig.call(t, rig.handler, http.MethodDelete, token, cleanStopPath(role), ""), "the clean stop under "+token, role)
+			now := registeredBefore(t, rig, listener, role)
+			refused(t, rig.call(t, rig.handler, http.MethodDelete, token, cleanStopPath(role, now), ""), "the clean stop under "+token, role)
 		})
 	}
 }
@@ -223,6 +249,10 @@ func TestTheSenderLimitDoesNotCountTheDaemonsNotices(t *testing.T) {
 func TestATokenWithoutTheDaemonMarkIsNotADaemons(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
+	// The route judges the stop's moment against the listener's clock (daemonCleanStop), a fake
+	// here that each row stands an hour past its registration (registeredBefore).
+	listener := heldToTheGiveUp(t)
+	rig.deps.clock = listener
 	publish := func(t *testing.T, token, topic string) limitedAnswer {
 		t.Helper()
 		body := messageJSON(t, map[string]any{"topic": topic, "message": countedMessage}, nil)
@@ -241,11 +271,11 @@ func TestATokenWithoutTheDaemonMarkIsNotADaemons(t *testing.T) {
 		rig.broker.Says(tc.token, tc.answer)
 		t.Run(tc.name, func(t *testing.T) {
 			role := "ses_daemon_mark_" + id.New()
-			rig.register(t, role)
-			// The stop is dated after the registration was written, so the credential alone decides
-			// whether it removes the registration.
-			stop := rig.call(t, rig.handler, http.MethodDelete, tc.token, "/v1/sessions/"+role+"?if_not_registered_after="+strconv.FormatInt(time.Now().UnixMilli(), 10), "")
-			_, err := rig.deps.sessions.RefreshFromLeader(context.Background(), role)
+			// The stop is dated at the listener's now, after the registration was written, so the
+			// credential alone decides whether it removes the registration.
+			now := registeredBefore(t, rig, listener, role)
+			stop := rig.call(t, rig.handler, http.MethodDelete, tc.token, "/v1/sessions/"+role+"?if_not_registered_after="+strconv.FormatInt(now.UnixMilli(), 10), "")
+			_, err := rig.deps.sessions.RefreshFromLeader(testwait.Context(t), role)
 			registered := err == nil
 			// A wrong stop is reported with Errorf, so the sender limit's half below still runs.
 			if tc.daemon {

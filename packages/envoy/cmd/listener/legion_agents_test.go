@@ -40,8 +40,10 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 	return r
 }
 
-// newLegionListener gives store requests the shared give-up and holds each listing's idle bound.
-// The separate HTTP route bound in legionAgentReadContext is not controlled by these options.
+// newLegionListener gives store requests the shared give-up and holds each listing's idle bound,
+// and puts the /v1 routes on a fake nothing moves (holdRouteBounds), so the bound each registry
+// read arms there (legionAgentReadContext) ends no read a row needs answered. A row that asserts
+// that bound puts a fake of its own on deps.clock before its first request and moves it.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
 	sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
@@ -55,7 +57,7 @@ func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	deps := &listenerDeps{client: client, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)}
+	deps := holdRouteBounds(&listenerDeps{client: client, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", logging.New("test"))
 	return &legionListener{deps: deps, mux: mux}
@@ -418,8 +420,10 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	stored := before.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 
 	server.Stop(t)
-	// A read sent before the client sees the stop goes out on the dead link and waits out
-	// legionagents.ReadTimeout for the same 503.
+	// A read sent before the client sees the stop goes out on the dead link, where no bound of
+	// this listener ends it: its read bound is on the routes' held clock (newLegionListener) and
+	// the store's own waits run to the give-up. One sent after it fails on the transport at once,
+	// the bus buffering nothing while it reconnects, which is the 503 asserted below.
 	testwait.Until(t, "the client to see the stopped server", func() (string, bool) {
 		status := client.Conn.Status()
 		return status.String(), status != natsgo.CONNECTED
