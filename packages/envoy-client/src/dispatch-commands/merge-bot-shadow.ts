@@ -66,7 +66,11 @@ function runLines(run: MergeBotShadowRunV2): string[] {
       : `  beside the bot's group ${run.bot_group} at ${run.bot_group_at}: ` +
           `${run.bot_members?.map((number) => `#${number}`).join(", ") || "no member"}`
   );
-  lines.push(`  bot verdict: ${run.bot_verdict}`);
+  lines.push(
+    run.bot_verdict === "not_tested"
+      ? "  bot verdict: not_tested (this run did not test the proposed group)"
+      : `  bot verdict: ${run.bot_verdict}`
+  );
   if (run.cause !== null) {
     if (!run.cause.known) {
       lines.push("  cause unknown: no known cause recorded for this run and attempt");
@@ -74,7 +78,7 @@ function runLines(run: MergeBotShadowRunV2): string[] {
       const named = run.cause.named.map((number) => `#${number}`).join(", ") || "no member";
       const tests =
         run.cause.tests.length === 0 ? "" : `; failed tests: ${run.cause.tests.join(", ")}`;
-      lines.push(`  cause: ${run.cause.verdict}; names ${named}${tests}`);
+      lines.push(`  run cause: ${run.cause.verdict}; names ${named}${tests}`);
     }
     if (run.cause.cancelled) lines.push("  a sibling job was cancelled");
   }

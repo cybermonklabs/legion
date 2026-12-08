@@ -294,3 +294,52 @@ test("dispatch merge-bot-shadow prints each comparison difference with its reaso
     expect(result.output).toContain(line);
   expect(result.output).not.toContain("e2e private-name");
 });
+
+test("dispatch merge-bot-shadow keeps an actual run separate from an untested proposal", async () => {
+  for (const conclusion of ["success", "failure"]) {
+    const comparison = structuredClone(report);
+    comparison.runs = [comparison.runs[0]];
+    const actual = comparison.runs[0];
+    actual.conclusion = conclusion;
+    actual.bot_verdict = "not_tested";
+    actual.members = [{ number: 11, head: "h11", position: 1, outcome: null }];
+    actual.cause = conclusion === "success" ? null : actual.cause;
+    actual.differences = [
+      {
+        kind: "unknown",
+        number: 11,
+        github: "unknown",
+        bot: "not_tested",
+        reason: "outcome_not_recorded",
+      },
+      {
+        kind: "bot_only",
+        number: 12,
+        github: "absent",
+        bot: "member",
+        reason: "not_in_github_group",
+      },
+    ];
+    const result = await cli(
+      ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+      comparison
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `- run 101 at 2026-12-07T01:00:00Z, ${conclusion}, merge group`
+    );
+    expect(result.output).toContain(
+      "bot verdict: not_tested (this run did not test the proposed group)"
+    );
+    expect(result.output).toContain(
+      "bot_only #12: GitHub absent; bot member; reason: not_in_github_group"
+    );
+    if (conclusion === "failure") {
+      expect(result.output).toContain(
+        "run cause: leaves; names #11; failed tests: //packages/envoy:api_test"
+      );
+    }
+    expect(result.output).not.toContain("bot verdict: lands");
+    expect(result.output).not.toContain("bot verdict: leaves");
+  }
+});
