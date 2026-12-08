@@ -1259,16 +1259,23 @@ export function createChannelDelivery(input: {
                 await state.queueCommand(key)
                 return {
                   handoff: async () => {
-                    await state.startCommand(
-                      key,
-                      checkRecipient,
-                      () => {
-                        startHandoff()
-                        write.handoff()
-                      },
-                      async (start) => {
-                        await guardWrite(async () => start())
-                      },
+                    // Take the owner before joining the file-write chain: a Stop can persist its
+                    // withdrawal while an earlier action holds the attempt. The owned start reads
+                    // it after those writes and invokes the host without awaiting the command.
+                    await guardWrite(() =>
+                      actOnAttempt(key, () =>
+                        state.startCommand(
+                          key,
+                          () => {
+                            checkRecipient()
+                            return entry?.withdrawn !== true
+                          },
+                          () => {
+                            startHandoff()
+                            write.handoff()
+                          },
+                        ),
+                      ),
                     )
                     return entry?.withdrawn ? ("withdrawn" as const) : undefined
                   },

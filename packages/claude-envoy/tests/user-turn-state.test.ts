@@ -106,7 +106,6 @@ test("a relay that closes before a slash command can start refuses it without ha
     () => {
       throw new Error("the command reached the closed relay")
     },
-    async (start) => start(),
   )
   const closing = state.settleCommand(key, async () => {
     expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
@@ -148,11 +147,10 @@ test("a restarted started command retries its missing reply without running the 
   let handoffs = 0
   await running.startCommand(
     key,
-    () => undefined,
+    () => true,
     () => {
       handoffs++
     },
-    async (start) => start(),
   )
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])

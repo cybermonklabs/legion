@@ -46,12 +46,11 @@ import type { CodexInboxItem } from "./codex-inbox"
  * the words `../user-turn-router` says it in (`acceptLanded`, `replyWarning`, `btwAnswerWarning`
  * through `answerBtw`).
  *
- * Every refusal, reply, handoff decision and write receipt of an attempt is one action on the
- * attempt's owner (`actOnAttempt`), which a recovery pass's step for the attempt holds too: a
- * frame's admission refusal and its handoff decision take it, and the pass's handoff, its queue
- * call included, runs inside its own step. A frame's queue call runs under the frame's claim on
- * the attempt's handoff instead (`queueToCodex`), and the confirmation of the Send's native write
- * waits for whichever action holds the attempt.
+ * Every refusal, reply, handoff and write receipt of an attempt is one action on the attempt's
+ * owner (`actOnAttempt`), which a recovery pass's step holds too. A frame starts its native queue
+ * call inside its handoff's action, then releases the owner before waiting for the call to return.
+ * Its claim on the attempt's handoff lasts until the frame ends. The owner stays free for the
+ * confirmation of a Send Codex writes while the queue call is in flight.
  */
 export interface CodexUserTurnOptions {
   readonly sessionId: () => string
@@ -186,13 +185,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       : state.idle()
   }
 
-  /** Decides how an accepted Send reaches Codex, or refuses it where Codex's hook cannot take it,
-   *  and answers whether Codex's queue call (`queueToCodex`) is still to be made. Its caller holds
-   *  the attempt's owner: a frame takes it for this (`prepare`), and a recovery pass's step
-   *  already holds it. It reads the outcomes this session saved for the attempt
-   *  (`settleSavedOutcome`) before the admission check and again right after it, before any
-   *  refusal or queue: the check reads files and runs Codex, and Codex can write the Send, and
-   *  its write receipt be confirmed, meanwhile. A Send with a saved outcome is neither refused
+  /** Starts an accepted Send's native queue call, or settles its saved outcome or admission
+   *  refusal without another queue. Its caller holds the attempt's owner: a frame takes it
+   *  (`prepare`), and a recovery pass's step already holds it. It reads the saved outcomes
+   *  for the attempt (`settleSavedOutcome`) before the admission check and again right after it,
+   *  before any refusal or queue: the check reads files and runs Codex, and Codex can write the Send,
+   *  and its write receipt can be confirmed, meanwhile. A Send with a saved outcome is neither refused
    *  nor queued again, and neither is a Send Codex holds (`codexHolds`), read after the check
    *  too. A Send Codex holds is still expected on the live view, also in a process that
    *  restarted since it was queued, so its row confirms its write. A legacy accept's
@@ -205,21 +203,22 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const handoff = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
     check: () => void,
-  ): Promise<boolean> => {
+    eventId?: string,
+  ): Promise<{ readonly queued: Promise<void> } | undefined> => {
     check()
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     let settlement = settleSavedOutcome(accepted, key)
     if (settlement !== undefined) {
       await settlement
-      return false
+      return undefined
     }
     const reason = codexHolds(key) ? undefined : await unavailable()
     check()
     settlement = settleSavedOutcome(accepted, key)
     if (settlement !== undefined) {
       await settlement
-      return false
+      return undefined
     }
     if (reason !== undefined && !codexHolds(key)) {
       await refuse(
@@ -228,7 +227,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         check,
         accepted.receipt === "unwritten" ? state.confirmReceipt : undefined,
       )
-      return false
+      return undefined
     }
     options.expect(
       turn.body,
@@ -243,17 +242,19 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             },
           },
     )
-    if (codexHolds(key)) return false
-    return !(accepted.receipt === "legacy" && state.hostQueued(key))
+    if (codexHolds(key) || (accepted.receipt === "legacy" && state.hostQueued(key))) return undefined
+    const queued = queueToCodex(accepted, check, eventId)
+    void queued.catch(() => undefined)
+    // Return a non-thenable so the owner covers initiation, never the native completion wait.
+    return { queued }
   }
 
-  /** Puts an accepted Send into Codex's queue (`deliver`). Codex holds the Send (`submitted`) from
-   *  the call's start, so no refusal answers it while the call runs; a call that fails leaves it
-   *  to the next frame or pass. A recovery pass makes the call inside its step, which holds the
-   *  attempt's owner until the call returns. A frame makes it after its handoff's owned action:
-   *  the frame's claim on the attempt's handoff keeps every recovery pass and every other frame
-   *  of the attempt off it until the frame ends, and the owner stays free for the confirmation
-   *  of the write Codex makes meanwhile. */
+  /** Puts an accepted Send into Codex's queue (`deliver`). Its caller holds the attempt's owner
+   *  when starting the call, immediately after the saved-fact checks (`handoff`). Codex holds the
+   *  Send (`submitted`) from the call's start, so no refusal answers it while the call runs; a
+   *  call that fails leaves it to the next frame or pass. A recovery pass awaits it inside its
+   *  owned step. A frame returns the promise inside an object and waits after releasing the
+   *  owner, so a native write's confirmation can take the owner before the call completes. */
   const queueToCodex = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
     check: () => void,
@@ -313,7 +314,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             })
           } else {
             const check = (): void => checkActor(actorId)
-            if (await handoff(accepted, check)) await queueToCodex(accepted, check)
+            const started = await handoff(accepted, check)
+            await started?.queued
           }
         },
       },
@@ -441,8 +443,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           handoff: async () => {
             check()
             startHandoff()
-            if (await actOnAttempt(key, () => handoff(accepted, check)))
-              await queueToCodex(accepted, check, rendered.envelope?.event_id)
+            const started = await actOnAttempt(key, () =>
+              handoff(accepted, check, rendered.envelope?.event_id),
+            )
+            await started?.queued
           },
         }
       })

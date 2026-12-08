@@ -36,6 +36,7 @@ import {
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
+  actOnAttempt,
   resetUserTurnAcceptsForTests,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
@@ -1434,9 +1435,8 @@ for (const [failure, error] of [
     await state.queueCommand(key)
     await state.startCommand(
       key,
-      () => undefined,
+      () => true,
       () => prepared?.handoff(),
-      async (start) => start(),
     )
     expect(state.command(key)).toBe("queued")
     await until("the frame's refusal to fail", () => warnings.length > 0)
@@ -1467,9 +1467,8 @@ for (const status of ["started", "queued"] as const) {
     if (status === "started") {
       await died.startCommand(
         key,
+        () => true,
         () => undefined,
-        () => undefined,
-        async (start) => start(),
       )
     }
     const state = userTurnState(file, await readUserTurnState(file))
@@ -1742,6 +1741,108 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
     expect(deliveries).toBe(1)
   })
 }
+
+test("a Codex frame starts its native queue call before releasing the attempt owner, then frees the owner for the call's write confirmation without duplicate admission", async () => {
+  const file = userTurnStateFile(directory, "frame-owned-queue-start")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
+  const requests: string[] = []
+  const queued: CodexInboxItem[] = []
+  const queuing = Promise.withResolvers<void>()
+  const write = Promise.withResolvers<void>()
+  let native: ((row: string) => Promise<void>) | undefined
+  let observing: Promise<void> | undefined
+  let observed: { started: number; held: boolean } | undefined
+  const answer = {
+    body: "stored words",
+    delivery: "steer",
+    message_id: MESSAGE,
+    write_receipt: "pending",
+  }
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => true, held: () => false },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return answer
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return answer
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...answer, write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+    expect: (_text, _id, receipt) => {
+      if (receipt.receipt !== "unwritten") throw new Error("the Send needs a write receipt")
+      native = receipt.confirmWrite
+      // This action is next on the owner, after the frame's handoff decision. It must find both
+      // the actual host call and its live hold, not a decision whose host work has yet to start.
+      observing = actOnAttempt(key, () => {
+        observed = { started: queued.length, held: router.holdsAttempt(key) }
+      })
+    },
+    deliver: async (item) => {
+      queued.push(item)
+      queuing.resolve()
+      await write.promise
+      if (native === undefined) throw new Error("the queue call has no native receipt")
+      // The native call cannot complete until its write is confirmed through the same owner.
+      await native("native-row")
+    },
+    reply: async () => {
+      throw new Error("a queued Send needs no reply")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  const prepared = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  expect(prepared?.acceptedKind).toBe("plain")
+  const handing = prepared?.handoff()
+  try {
+    await queuing.promise
+    await observing
+    expect(observed).toEqual({ started: 1, held: true })
+    await router.recover()
+    await expect(
+      router.prepare(
+        frame("steer", "frame", "returned-while-queueing"),
+        () => undefined,
+        () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+    expect(requests).toEqual(["accept"])
+    expect(queued).toHaveLength(1)
+  } finally {
+    write.resolve()
+    await handing
+  }
+  expect(requests).toEqual(["accept", "written"])
+  expect(state.receiptConfirmed(key)).toBe(true)
+  expect((await readUserTurnState(file)).rows).toEqual([
+    { row: "native-row", message_id: MESSAGE },
+  ])
+  await router.recover()
+  const returned = await router.prepare(
+    frame("steer", "frame", "returned-after-write"),
+    () => undefined,
+    () => undefined,
+  )
+  await returned?.handoff()
+  expect(requests).toEqual(["accept", "written"])
+  expect(queued).toHaveLength(1)
+})
 
 // Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
 // Send Codex already wrote, whose receipt never reached Dispatch, is posted as written when

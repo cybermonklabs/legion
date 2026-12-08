@@ -705,6 +705,66 @@ for (const [name, body] of [
   })
 }
 
+test("a dropped prompt's error reply waits for the attempt owner, and a concurrent returned frame neither retries the prompt nor posts a second reply", async () => {
+  const key = `${MESSAGE}#1`
+  const release = Promise.withResolvers<void>()
+  let holding: Promise<void> | undefined
+  let stored = false
+  const requests: string[] = []
+  const mod = fakeMod({
+    "session.message": () => {
+      // The native request starts under the owner; this action takes it before the denial comes.
+      holding = actOnAttempt(key, () => release.promise)
+      return { as: "prompt", deny: "a UserPromptSubmit hook blocked it" }
+    },
+  })
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return { ...accepted("ship it"), write_receipt: "pending" }
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return { ...accepted("ship it"), write_receipt: "pending", answered: stored }
+        },
+      }) as unknown as DispatchClient,
+    posting: () => {
+      stored = true
+    },
+  })
+  expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
+  const returned = session.router.route(
+    frame(personSends("ship it", { eventId: "returned-dropped-prompt" })),
+  )
+  try {
+    await settled()
+    expect(session.replies).toEqual([])
+    expect(requests).toEqual(["accept"])
+  } finally {
+    release.resolve()
+    await holding
+  }
+  expect(await returned).toBe(true)
+  await session.recover()
+  expect(session.replies).toEqual([
+    {
+      delivery: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+      body: "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
+      followUp: false,
+    },
+  ])
+  expect(session.replySessions).toEqual([undefined])
+  expect(requests).toEqual(["accept", "recover"])
+  expect(mod.calls.map(({ call }) => call)).toEqual(["session.message"])
+  const saved = await readUserTurnState(session.stateFile)
+  expect(saved.rows).toEqual([])
+  expect(saved.receipt_states).toEqual([[key, "confirmed"]])
+})
+
 test("the body goes to the mod as the person's own message, and its row is recorded", async () => {
   const mod = fakeMod({ "session.message": () => ({ as: "row", uuid: "row-1" }) })
   const session = await harness({ link: mod.link, accept: () => accepted("look at this") })
@@ -3307,6 +3367,61 @@ for (const [name, dispatchHolds] of [
     expect(cards).toEqual([])
   })
 }
+
+// A `/` Send's start is one action on its attempt's owner, once the bridge queue lets it go: the
+// start reads the attempt's saved facts, records the command started and hands it to Claude Code
+// there, without yielding between the two. An action that holds the attempt then keeps the start
+// waiting, and a Stop that comes meanwhile withdraws the command without the owner: its record is
+// on disk and its answer names the command while that action still holds the attempt. The start,
+// once its turn comes, reads the withdrawal and never runs the command.
+test("a slash Send's start waits for the action that holds its attempt, and a Stop meanwhile keeps the command from running", async () => {
+  const key = `${MESSAGE}#1`
+  const requests: string[] = []
+  const posted: string[] = []
+  const cards: string[] = []
+  const release = Promise.withResolvers<void>()
+  let holding: Promise<void> | undefined
+  const client = turnDispatch({
+    requests,
+    posted,
+    body: () => "/compact",
+    // An action queued while the accept holds the attempt has it as soon as the accept ends.
+    accept: async () => {
+      holding = actOnAttempt(key, () => release.promise)
+    },
+  })
+  const mod = fakeMod({})
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: mod.link,
+    dispatch: async () => client,
+    posting: (result) => posted.push(result.error ?? result.body ?? ""),
+  })
+  const channel = paneChannel(session, cards, posted)
+  const command = sendOf(channel)
+  try {
+    await until("the command's receipt to be recorded", () => session.state.command(key))
+    await session.state.idle()
+    await settled()
+    expect(session.state.command(key)).toBe("queued")
+    expect(mod.madeOf("command.run")).toEqual([])
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect((await readUserTurnState(session.stateFile)).withdrawn).toEqual([[key, ""]])
+  } finally {
+    release.resolve()
+    await holding
+  }
+  expect(await command).toBe("withdrawn")
+  await session.state.idle()
+  await settled()
+  expect(session.state.command(key)).toBe("queued")
+  expect(mod.madeOf("command.run")).toEqual([])
+  expect(requests).toEqual([`accept ${MESSAGE}`])
+  expect(posted).toEqual([])
+  expect(cards).toEqual([])
+})
 
 // A Stop withdrew a Send Dispatch had accepted while it waited in this server's queue behind an
 // earlier Send at the bridge, and its record is on disk; the Stop's answer named the Send but

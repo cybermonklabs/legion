@@ -117,13 +117,9 @@ export interface UserTurnState {
   commandReplyPending(key: string): boolean
   /** Records a confirmed command before the channel releases the next accept. */
   queueCommand(key: string): Promise<void>
-  /** Waits for `guardStart`, then checks the relay, records the start and hands off without yielding. */
-  startCommand(
-    key: string,
-    checkRecipient: () => void,
-    handoff: () => void,
-    guardStart: (start: () => void) => Promise<void>,
-  ): Promise<void>
+  /** Called under the attempt owner. After earlier file writes, rechecks saved outcomes and
+   *  `mayStart`, then records the start and hands off without yielding. It waits for no host result. */
+  startCommand(key: string, mayStart: () => boolean, handoff: () => void): Promise<void>
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
    *  a queued one and the file records that fact. A command a Stop withdrew never ran: it is
    *  recorded answered with no reply, and its reservation stays for the recovery of the
@@ -400,21 +396,26 @@ export function userTurnState(
       rememberCommand(key, "queued")
       return write()
     },
-    startCommand(key, checkRecipient, handoff, guardStart) {
-      return afterWrites(() =>
-        guardStart(() => {
-          checkRecipient()
-          rememberCommand(key, "started")
-          try {
-            // Do not yield between recording the start and handing the command to the host.
-            writeAtomically(file, snapshot())
-          } catch (error) {
-            commands.set(key, "queued")
-            throw error
-          }
-          handoff()
-        }),
-      )
+    startCommand(key, mayStart, handoff) {
+      return afterWrites(() => {
+        if (
+          !mayStart() ||
+          withdrawals.has(key) ||
+          receipts.get(key) === "written" ||
+          receipts.get(key) === "confirmed" ||
+          commands.get(key) !== "queued"
+        )
+          return
+        rememberCommand(key, "started")
+        try {
+          // Do not yield between recording the start and handing the command to the host.
+          writeAtomically(file, snapshot())
+        } catch (error) {
+          commands.set(key, "queued")
+          throw error
+        }
+        handoff()
+      })
     },
     async settleCommand(key, reply) {
       const status = commands.get(key)
