@@ -52,12 +52,17 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { deliveryAttempts, withdrawnFromSession } from "../agents/attempts";
+import { deliveryAttempts, latestAttemptTo } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
-import { attemptOutcome, deliveryMode, noDeliveryLine } from "../conversation/delivery";
+import {
+  attemptOutcome,
+  deliveryMode,
+  deliveryOutcome,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { DeliveryStatus } from "../conversation/TargetedMessageCard";
@@ -723,20 +728,30 @@ function AgentThreadBody({
   }
   const newest = conversation.at(-1);
   const turn = (message: MessageWithTrees): ThreadTurn => {
-    const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
-    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
+    const latest = latestAttemptTo(message, sessionId);
     const answered = answeredParents.has(message.id);
-    const outcome = attemptOutcome(attempts.at(-1));
+    const outcome = attemptOutcome(latest === undefined ? undefined : deliveryOutcome(latest));
     let note: ReactNode;
-    if (withdrawn || outcome === "withdrawn") {
+    if (outcome === "withdrawn") {
       note = <LiveTurnNote sessionId={sessionId} withdrawn />;
     } else if (answered || outcome === "answered") {
       note = undefined;
     } else if (outcome === "legacy-accepted" || outcome === "written") {
       note = <LiveTurnNote sessionId={sessionId} withdrawn={false} />;
-    } else if (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused") {
+    } else if (
+      latest !== undefined &&
+      (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused")
+    ) {
+      // The status ends at this session's latest attempt: no later attempt is this session's.
+      const deliveries = message.deliveries ?? [];
       note = (
-        <DeliveryStatus deliveries={attempts} targetName={{ sessionId, storedTitle: undefined }} />
+        <DeliveryStatus
+          deliveries={deliveryAttempts(
+            deliveries.slice(0, deliveries.indexOf(latest) + 1),
+            sessionId
+          )}
+          targetName={{ sessionId, storedTitle: undefined }}
+        />
       );
     }
     return messageTurn(message, note);

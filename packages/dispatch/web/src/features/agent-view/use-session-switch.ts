@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
-import { deliveryAttempts } from "../agents/attempts";
-import { attemptOutcome, nativeWriteNotice, nativeWrittenText } from "../conversation/delivery";
+import { latestAttemptTo } from "../agents/attempts";
+import {
+  attemptOutcome,
+  deliveryOutcome,
+  nativeWriteNotice,
+  nativeWrittenText,
+} from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 /** How long the page waits for the session to answer a switch, from the moment Dispatch answered
@@ -91,9 +96,10 @@ const ANSWER_LOST =
 
 /**
  * The session's answer to the switch `messageId`, as the stored thread holds it: its reply, which
- * the line quotes as the one reader draws it, its latest failed attempt, or a positive native
- * receipt. Dispatch's expired write deadline is not a session refusal. A later stored reply
- * wins even after the switch ended, and native evidence replaces an earlier unconfirmed outcome.
+ * the line quotes as the one reader draws it, its latest failed attempt to the session, or a
+ * positive native receipt. Dispatch's expired write deadline is not a session refusal. A later
+ * stored reply wins even after the switch ended, and native evidence replaces an earlier
+ * unconfirmed outcome.
  */
 function storedAnswer(
   stored: readonly MessageRead[],
@@ -115,7 +121,8 @@ function storedAnswer(
   }
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
-  const attempt = deliveryAttempts(switched.deliveries ?? [], sessionId).at(-1);
+  const latest = latestAttemptTo(switched, sessionId);
+  const attempt = latest === undefined ? undefined : deliveryOutcome(latest);
   const outcome = attemptOutcome(attempt);
   switch (outcome) {
     case "written":

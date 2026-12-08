@@ -1580,6 +1580,85 @@ test("the live view shows a failed no-envelope pending receipt immediately and a
   expect(thread.queryByText(error, { exact: false })).toBeNull();
 });
 
+// Dispatch reads a message with every attempt it has. A message to a role reaches whichever
+// session holds the role, so once the role passes to another session, a Retry there adds an
+// attempt that names that session. This session's transcript reads its own latest attempt.
+test("the live view shows no failure of a Retry that the role's next holder took", async () => {
+  const error = `no live session ${OTHER}`;
+  const handed = message("role-send", "A Send to the planner role", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        attempt: 1,
+        created_at: "2026-09-27T21:16:16Z",
+        delivery: "steer",
+        envelope_id: "envelope-planner",
+        error: null,
+        message_id: "role-send",
+        reply_id: null,
+        session_id: SESSION,
+        state: "sent",
+      },
+      {
+        ...messageDeliveryFields(),
+        attempt: 2,
+        created_at: "2026-09-27T21:18:16Z",
+        delivery: "steer",
+        envelope_id: null,
+        error,
+        message_id: "role-send",
+        reply_id: null,
+        session_id: OTHER,
+        state: "failed",
+      },
+    ],
+    target: "role:planner",
+  });
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: handed, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(handed.body);
+  expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
+  expect(thread.queryByText(error, { exact: false })).toBeNull();
+});
+
+// An attempt written before any session was resolved names none, as a Send whose listener read
+// failed does. Dispatch sends it to the message's own target, so under a Send to this session
+// its failure is this session's.
+test("the live view shows the failure of a Send to this session whose attempt names no session", async () => {
+  const error = "envoy listener: connection refused";
+  const unresolved = message("unresolved-send", "A Send the listener never resolved", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        attempt: 1,
+        created_at: "2026-09-27T21:16:16Z",
+        delivery: "steer",
+        envelope_id: null,
+        error,
+        message_id: "unresolved-send",
+        reply_id: null,
+        session_id: "",
+        state: "failed",
+      },
+    ],
+  });
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: unresolved, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(
+    `Failed: ${error}`
+  );
+});
+
 // A Codex session that ended holding this Send accepted and unwritten resumes after Dispatch's own
 // expiry, and its plugin refuses the Send. The refusal is the more definite fact, so its words,
 // with the `/hooks` step they name, replace the warning that the Send may still arrive.

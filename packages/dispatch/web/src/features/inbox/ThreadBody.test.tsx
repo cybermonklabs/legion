@@ -442,6 +442,68 @@ test("Inbox shows a failed no-envelope pending receipt instead of Waiting and ke
   expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
 });
 
+// Dispatch reads a message with every attempt it has. A message to a role reaches whichever
+// session holds the role, so once the role passes from the planner to the reviewer, a Retry adds
+// an attempt that names the reviewer. Each session's Agent row reads its own latest attempt.
+for (const reader of ["planner", "reviewer"] as const) {
+  test(`the ${reader}'s Agent row reads its own attempt of a role's message the reviewer took over`, async () => {
+    const error = "no live session reviewer";
+    const attempt = {
+      ...messageDeliveryFields(),
+      delivery: "steer",
+      message_id: "message-1",
+      reply_id: null,
+    } as const;
+    spy("listAgents", [session, { ...session, session_id: "reviewer", title: "Reviewer" }]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Have a look at the build", {
+          deliveries: [
+            {
+              ...attempt,
+              attempt: 1,
+              created_at: "2026-10-12T01:00:01Z",
+              envelope_id: "envelope-1",
+              error: null,
+              session_id: "planner",
+              state: "sent",
+            },
+            {
+              ...attempt,
+              attempt: 2,
+              created_at: "2026-10-12T01:05:01Z",
+              envelope_id: null,
+              error,
+              session_id: "reviewer",
+              state: "failed",
+            },
+          ],
+          target: "role:planner",
+        }),
+        replies: [],
+      } satisfies MessageRead,
+    ]);
+    renderCard(
+      reader === "planner"
+        ? plannerAgentRow({ unread_reply_ids: [] })
+        : agentRow("message-1", {
+            ref: "/agents/reviewer/live",
+            session: { id: "reviewer", name: "Reviewer" },
+            subject: "Have a look at the build",
+            unread_reply_ids: [],
+          })
+    );
+    const body = await screen.findByTestId("inbox-thread-agent");
+    await waitFor(() => expect(body.textContent).toContain("Have a look at the build"));
+    if (reader === "planner") {
+      expect(body).not.toHaveTextContent(error);
+      expect(within(body).queryByText(/^Failed:/)).toBeNull();
+    } else {
+      expect(within(body).getByText(/^Failed:/)).toHaveTextContent(error);
+    }
+  });
+}
+
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(

@@ -3,22 +3,40 @@ import { attemptOutcome, deliveryMode, deliveryOutcome } from "../conversation/d
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-/** Whether a Stop withdrew the message from this session, by the same outcome classifier the
- *  card and live view read. A stored body or non-expiry error reply wins over withdrawal.
- *  Dispatch lists attempts in ascending order, and only the latest one to this session can mark
- *  the message. */
-export function withdrawnFromSession(
-  deliveries: readonly MessageDelivery[] | null | undefined,
+/** The latest attempt of `message` that went to `sessionId`. Dispatch reads a message with every
+ *  attempt it has, so after a role hands off, a later attempt can name another session. An
+ *  attempt goes to the session it names. One that names none was written before any session was
+ *  resolved, such as a send whose listener read failed, and Dispatch sends it to the message's
+ *  own target, so it goes to `sessionId` only when the message is addressed to that session.
+ *  Dispatch lists attempts in ascending order. */
+export function latestAttemptTo(
+  message: {
+    readonly deliveries?: readonly MessageDelivery[] | null;
+    readonly target: string | null;
+  },
   sessionId: string
-): boolean {
-  if (deliveries == null) return false;
+): MessageDelivery | undefined {
+  const deliveries = message.deliveries ?? [];
+  const addressed = message.target === `session:${sessionId}`;
   for (let index = deliveries.length - 1; index >= 0; index -= 1) {
     const attempt = deliveries[index];
-    if (attempt?.session_id === sessionId) {
-      return attemptOutcome(deliveryOutcome(attempt)) === "withdrawn";
+    if (attempt === undefined) continue;
+    if (attempt.session_id === sessionId || (addressed && attempt.session_id === "")) {
+      return attempt;
     }
   }
-  return false;
+  return undefined;
+}
+
+/** Whether a Stop withdrew the message from this session, by the same outcome classifier the
+ *  card and live view read. A stored body or non-expiry error reply wins over withdrawal. Only
+ *  the latest attempt to this session (`latestAttemptTo`) can mark the message. */
+export function withdrawnFromSession(
+  message: Parameters<typeof latestAttemptTo>[0],
+  sessionId: string
+): boolean {
+  const latest = latestAttemptTo(message, sessionId);
+  return latest !== undefined && attemptOutcome(deliveryOutcome(latest)) === "withdrawn";
 }
 
 /** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it

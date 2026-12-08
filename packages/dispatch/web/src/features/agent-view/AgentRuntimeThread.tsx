@@ -25,8 +25,8 @@ import {
   streamId,
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
-import { deliveryAttempts, withdrawnFromSession } from "../agents/attempts";
-import { attemptOutcome, nativeWriteNotice } from "../conversation/delivery";
+import { latestAttemptTo, withdrawnFromSession } from "../agents/attempts";
+import { attemptOutcome, deliveryOutcome, nativeWriteNotice } from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -244,26 +244,44 @@ function borrowStreamIds(
 }
 
 /** What the live view says under a person's stored Send about its latest attempt to this
- *  session, from the most definite fact Dispatch holds (`attemptOutcome`): a failure in the
- *  host's own words, else the receipt's notice. None for a deleted or withdrawn message, one the
- *  session answered, or one with no attempt here. */
+ *  session (`latestAttemptTo`), from the most definite fact Dispatch holds (`attemptOutcome`): a
+ *  failure in the host's own words, else the receipt's notice. None for a deleted or withdrawn
+ *  message, one the session answered, or one with no attempt here. */
 function storedDeliveryNotice(
   message: Message,
   sessionId: string,
   answered: ReadonlySet<string | null>
 ): string | undefined {
-  if (
-    postDeletion(message) !== null ||
-    withdrawnFromSession(message.deliveries, sessionId) ||
-    answered.has(message.id)
-  )
-    return undefined;
-  const latest = deliveryAttempts(message.deliveries ?? [], sessionId).at(-1);
+  if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
+  const latest = latestAttemptTo(message, sessionId);
   if (latest === undefined) return undefined;
-  const outcome = attemptOutcome(latest);
+  // A withdrawn attempt reads `withdrawn`, which has no notice (`nativeWriteNotice`).
+  const outcome = attemptOutcome(deliveryOutcome(latest));
   return outcome === "refused"
     ? `Failed: ${latest.error ?? "delivery failed"}`
     : nativeWriteNotice(outcome);
+}
+
+/** `storedDeliveryNotice` of each message against `stored`, the session's stored reads. A read
+ *  is a new array of messages that never change, so a message's notice is kept until the next
+ *  read or another session, and a streamed frame computes none again. */
+function storedDeliveryNotices(
+  stored: readonly AgentConversationMessage[],
+  sessionId: string
+): (message: Message) => string | undefined {
+  // The messages this session answered, whose rows carry no delivery notice.
+  const answered = new Set(
+    stored
+      .filter((message) => message.author.kind === "session" && message.author.id === sessionId)
+      .map((message) => message.in_reply_to)
+  );
+  const notices = new Map<Message, string | undefined>();
+  return (message) => {
+    if (notices.has(message)) return notices.get(message);
+    const notice = storedDeliveryNotice(message, sessionId, answered);
+    notices.set(message, notice);
+    return notice;
+  };
 }
 
 /** Match stored user messages with the streamed turns that reproduce their text or report
@@ -279,6 +297,7 @@ function mergeTranscript(
   stored: readonly AgentConversationMessage[],
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
+  deliveryNotice: (message: Message) => string | undefined,
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined
@@ -290,12 +309,6 @@ function mergeTranscript(
   const shellEchoes = new Map<string, ShellEcho>();
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
-  // The messages this session answered, whose rows carry no delivery notice.
-  const answered = new Set(
-    stored
-      .filter((message) => message.author.kind === "session" && message.author.id === sessionId)
-      .map((message) => message.in_reply_to)
-  );
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -314,7 +327,7 @@ function mergeTranscript(
   }
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
-    const sourceMarks = withdrawnFromSession(source.deliveries, sessionId)
+    const sourceMarks = withdrawnFromSession(source, sessionId)
       ? { ...marks, withdrawnBody: source.body }
       : marks;
     const slot = byMessage.get(source.id);
@@ -346,7 +359,7 @@ function mergeTranscript(
     const id = dispatchId(message.id);
     const corrected: DispatchMarks = {
       deleted: postDeletion(message) ?? undefined,
-      deliveryNotice: storedDeliveryNotice(message, sessionId, answered),
+      deliveryNotice: deliveryNotice(message),
       edited: message.edited_at ?? undefined,
     };
     if (message.author.kind === "session" && message.author.id === sessionId) {
@@ -619,6 +632,10 @@ export function AgentRuntimeThread({
     () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
     [rows.storedById, sessionId, storedRows]
   );
+  const deliveryNotice = useMemo(
+    () => storedDeliveryNotices(storedRows, sessionId),
+    [sessionId, storedRows]
+  );
   const merged = useMemo(
     () =>
       mergeTranscript(
@@ -627,11 +644,12 @@ export function AgentRuntimeThread({
         storedRows,
         previous.current?.transcript.messages,
         shellReports,
+        deliveryNotice,
         rows,
         sessionId,
         viewer
       ),
-    [rows, sessionId, shellReports, storedRows, stream, turns, viewer]
+    [deliveryNotice, rows, sessionId, shellReports, storedRows, stream, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
