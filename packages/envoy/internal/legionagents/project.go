@@ -8,7 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Project is a Legion project's answering record, the key project.<legion_project>, which the

@@ -20,7 +20,7 @@ go_library(
         "sweeper.go",
         "target.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/requests",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/answer",

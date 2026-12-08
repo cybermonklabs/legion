@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 // The sweep's pack of the loose refs under refs/jj of the issue clone. jj writes one

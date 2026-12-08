@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes/processestest"
 )
 
 // Live and the fleet reads use only registration rows on fresh schemas and both upgraded main

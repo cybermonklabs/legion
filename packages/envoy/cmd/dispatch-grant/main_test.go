@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // The document is natsgrant.Dispatch(machineID) at this commit: exactly the keys publish and

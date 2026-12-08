@@ -5,7 +5,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/cybermonklabs/legion/packages/envoy/testparallel"
 )
 
 // TestEveryMemoryTestCallsParallelOrSaysWhyNot holds every top-level test in the memory-tagged

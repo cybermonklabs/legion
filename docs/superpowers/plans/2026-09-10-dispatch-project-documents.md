@@ -6,7 +6,7 @@
 
 **Architecture:** One schema migration (`0009`) makes `artifacts.issue_key` nullable, adds `project_key`, a stored `ref_key` (`<owner>/<slug>`), and `last_seq`; `asks`, `comments`, and `events` gain an `artifact_id` owner alternative with an exactly-one-owner check. The Go API grows an `owner` abstraction (issue or unlinked artifact) that every collaboration handler, the event broker, the docs service, and the outbox route through; project routes reuse the issue handlers via `loadArtifactByRefKey`. A new `internal/dispatch/refs` package owns reference writing and the closure query. Contracts and the envoy-client tools accept `project` as the alternative owner. The SPA replaces the issue-list sidebar with projects, adds `/projects/:key[/documents[/:slug]]`, and keys the margin by owner.
 
-**Tech Stack:** Go 1.26 (`github.com/sjawhar/envoy`), Postgres 16 (pgx), `reearth/ygo`, Bun + TypeScript (contracts, envoy-client, SPA React 19 + TanStack Query + React Router 6, Playwright).
+**Tech Stack:** Go 1.26 (`github.com/cybermonklabs/legion/packages/envoy`), Postgres 16 (pgx), `reearth/ygo`, Bun + TypeScript (contracts, envoy-client, SPA React 19 + TanStack Query + React Router 6, Playwright).
 
 **Spec:** `docs/superpowers/specs/2026-09-10-dispatch-project-documents-design.md` (binding). Reference plan shape: `docs/superpowers/plans/2026-09-10-dispatch-tree-server.md` (PR 3).
 

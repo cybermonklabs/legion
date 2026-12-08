@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
 )
 
 // A stage that ends reads the lane order, and a stage that records writes the session's results,

@@ -4,7 +4,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 // TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife: slot wait is "the hours of

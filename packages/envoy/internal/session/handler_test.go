@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	session "github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/nats-io/nats.go"
-	session "github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 // resolvedEntry is the session record a caller of session.Resolve reads first: the registry's

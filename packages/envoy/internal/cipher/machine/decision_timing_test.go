@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // timeApprovalsEnv, set to anything, has this package's tests print how long each approval they

@@ -80,8 +80,8 @@ count() { grep -c -- "$2" <<<"$1" || true; }
 root="$work/root-run"
 mkdir -p "$root/packages/envoy/internal/smoke" "$root/packages/envoy/infra/internal/pulumitest" \
   "$root/packages/envoy/internal/cipher/proxyrules/lean"
-printf 'module github.com/sjawhar/envoy\n\ngo 1.27\n' > "$root/packages/envoy/go.mod"
-printf 'module github.com/sjawhar/envoy/infra\n\ngo 1.27\n' > "$root/packages/envoy/infra/go.mod"
+printf 'module github.com/cybermonklabs/legion/packages/envoy\n\ngo 1.27\n' > "$root/packages/envoy/go.mod"
+printf 'module github.com/cybermonklabs/legion/packages/envoy/infra\n\ngo 1.27\n' > "$root/packages/envoy/infra/go.mod"
 cat > "$root/packages/envoy/internal/smoke/listener_test.go" <<'GO'
 //go:build smoke
 
@@ -181,7 +181,7 @@ check "the smoke package's key has its tag" \
 echo "case: a package no module of the checkout holds stays its import path"
 list=$(python3 "$tool" --from-run "$run" --root "$work/root-run/packages/envoy/internal" 2> /dev/null) || true
 check "the import path is the test" \
-  "$(has "$list" "go${tab}github.com/sjawhar/envoy/internal/smoke tags=- race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
+  "$(has "$list" "go${tab}github.com/cybermonklabs/legion/packages/envoy/internal/smoke tags=- race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
 
 echo "case: a unittest log whose outcomes do not add up to its Ran line is unreadable"
 run=$(record run-outcome)
@@ -234,8 +234,8 @@ check "names the artifact" "$(contains "$(cat "$work/err")" "harness-times-1: jo
 # which no configuration sets (forced-order.sh passes it itself).
 root="$work/root-daily"
 mkdir -p "$root/packages/daemon/internal/daemon" "$root/packages/envoy/cmd/listener"
-printf 'module github.com/sjawhar/legion/daemon\n\ngo 1.27\n' > "$root/packages/daemon/go.mod"
-printf 'module github.com/sjawhar/envoy\n\ngo 1.27\n' > "$root/packages/envoy/go.mod"
+printf 'module github.com/cybermonklabs/legion/packages/daemon\n\ngo 1.27\n' > "$root/packages/daemon/go.mod"
+printf 'module github.com/cybermonklabs/legion/packages/envoy\n\ngo 1.27\n' > "$root/packages/envoy/go.mod"
 cat > "$root/packages/daemon/internal/daemon/step_models_live_test.go" <<'GO'
 //go:build e2e
 

@@ -397,7 +397,7 @@ Run from `packages/envoy`:
 ```bash
 go test ./internal/mcpbridge/...
 ```
-Expected: `ok github.com/sjawhar/envoy/internal/mcpbridge` — all existing tests pass unchanged.
+Expected: `ok github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge` — all existing tests pass unchanged.
 
 - [ ] **Step 4: Run lsp_diagnostics on changed files**
 
@@ -482,7 +482,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // Bridge manages multiple MCP server connections and publishes events to NATS.
@@ -662,7 +662,7 @@ Run from `packages/envoy`:
 ```bash
 go test ./internal/mcpbridge/...
 ```
-Expected: `ok github.com/sjawhar/envoy/internal/mcpbridge` — all existing tests pass.
+Expected: `ok github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge` — all existing tests pass.
 
 - [ ] **Step 5: Run lsp_diagnostics**
 
@@ -998,7 +998,7 @@ Run from `packages/envoy`:
 ```bash
 go test ./internal/mcpbridge/...
 ```
-Expected: `ok github.com/sjawhar/envoy/internal/mcpbridge` — all tests pass.
+Expected: `ok github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge` — all tests pass.
 
 - [ ] **Step 7: Run lsp_diagnostics**
 
@@ -1736,7 +1736,7 @@ Run from `packages/envoy`:
 ```bash
 go test ./internal/mcpbridge/...
 ```
-Expected: `ok github.com/sjawhar/envoy/internal/mcpbridge` — all tests pass (existing stdio + new HTTP).
+Expected: `ok github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge` — all tests pass (existing stdio + new HTTP).
 
 - [ ] **Step 6: Run lsp_diagnostics**
 
@@ -1818,7 +1818,7 @@ Run from `packages/envoy`:
 ```bash
 go test ./internal/mcpbridge/...
 ```
-Expected: `ok github.com/sjawhar/envoy/internal/mcpbridge` — all tests pass.
+Expected: `ok github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge` — all tests pass.
 
 - [ ] **Step 5: Run full package tests**
 
@@ -1922,7 +1922,7 @@ For each acceptance criterion:
 
 14. **No regression: all existing tests**
     - Action: `go test ./internal/mcpbridge/... -count=1`
-    - Expected: `ok github.com/sjawhar/envoy/internal/mcpbridge`
+    - Expected: `ok github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge`
     - Tool: Go test runner
 
 15. **Full package tests**
