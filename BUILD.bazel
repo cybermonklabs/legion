@@ -762,6 +762,7 @@ filegroup(
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
+        "//packages/envoy/dispatchwire/live:all_files",
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
