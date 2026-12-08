@@ -2782,8 +2782,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
 }) => {
   await createProject({ key: "VLS", name: "View landings" });
   const parent = await createIssue({ project: "VLS", title: "Parent" });
-  const issue = await createIssue({ parent: parent.key, project: "VLS", title: "No spec block" });
-  expect(issue.primary_artifact_id, "a spec would make the block a document address").toBeNull();
+  const issue = await createIssue({ parent: parent.key, project: "VLS", title: "Missing comment" });
   const reader = await asUser(browser, "alice");
   try {
     await withIssuePage(reader, "alice");
@@ -2800,11 +2799,14 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
       }
     );
     const traffic = watchApiRequests(page);
-    await gotoIssue(page, `${presetPath(issue.key, "spec")}#b-no-such-block`);
+    await gotoIssue(
+      page,
+      `${presetPath(issue.key, "spec")}?comment=00000000-0000-0000-0000-000000000000`
+    );
     await expect.poll(() => held).toBeGreaterThan(0);
     const view = issuePage(page).locator("[data-spec-body]");
     await expect(view).toBeAttached();
-    const absent = page.getByRole("heading", { name: "No row for this block" });
+    const absent = page.getByRole("heading", { name: "Comment not found" });
     await expect(absent).toHaveCount(0);
     await openDetails(page);
     await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
