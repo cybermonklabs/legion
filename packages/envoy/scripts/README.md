@@ -963,8 +963,8 @@ banner without its exports, the vanished control, writes that change nothing, wr
 effect while the broker only accepts each reread, a stack the session cannot be enrolled in, a
 machine without setsid, and on 1Password a full pass with `restore` refused, a `restore` that
 succeeds failing its row, the vault and token file unset (exit 2), the vanished control through
-`op`, and four refusals of the `Agent` vault: an id `op` names `Agent`, one it names ` aGeNt`, the
-name `Agent` itself, and a vault `op` cannot name.
+`op`, and four refusals of the `Agent` vault: an id `op` names `Agent`, one it names `aGeNt` with a
+space before it, the name `Agent` itself, and a vault `op` cannot name.
 
 ## aws-moto-check.sh
 
