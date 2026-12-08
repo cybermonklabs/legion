@@ -193,7 +193,7 @@ func (c *answerCalls) AnswerToolCall(_ context.Context, _ string, seq int) (stor
 // installedCheck is the path c answers, failing t where it answers none.
 func installedCheck(t *testing.T, c ghtool.LeakChecker) string {
 	t.Helper()
-	check, err := c.Check()
+	check, _, err := c.Check()
 	if err != nil {
 		t.Fatalf("the check is not installed: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestATransientFailureOfTheChecksReadBootsTheDaemonAndInstallsTheCheckInTheB
 
 			reader.failing.Store(false)
 			testwait.Eventually(t, "the install in the background lands", func() bool {
-				_, err := check.Check()
+				_, _, err := check.Check()
 				return err == nil
 			})
 			if got, want := installedCheck(t, check), filepath.Join(stateDir, "leak-check", leakguardtest.CheckName); got != want {

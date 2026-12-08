@@ -226,10 +226,12 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 // before the migrations the database has not applied run: for each pending migration the tables
 // it locks above ACCESS SHARE (CensusTables), with their total size, row count and the sessions
 // holding locks on them, and the count its own census answers; and every transaction open longer
-// than LongTransaction, or of an age it cannot see. A pending migration is one whose version
-// versionTable does not record, the rule the runners apply it by; a database without that table
-// records none. A fresh database, one that records no version and holds no table, has no row to
-// refuse and no holder to wait on, so Census checks nothing there (Report.Fresh).
+// than LongTransaction, or of an age it cannot see, an idle session's of unknown age only where
+// the age its transaction start shows, its upper bound, reaches LongTransaction. A pending
+// migration is one whose version versionTable does not record, the rule the runners apply it by;
+// a database without that table records none. A fresh database, one that records no version and
+// holds no table, has no row to refuse and no holder to wait on, so Census checks nothing there
+// (Report.Fresh).
 //
 // It refuses (MigrationCensus.Refusals, not an error):
 //   - a table the migration names above TableLimit, unless its statements only change the
@@ -238,7 +240,8 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     of it that touches the table is a bounded write of that table (boundedWrites); or a table
 //     the census cannot read within l's Timeout or the statement timeout;
 //   - a lock holder that can block the migration: a transaction at least LongTransaction old,
-//     one whose age Postgres hides or does not record, or an autovacuum Postgres may not cancel.
+//     one whose age Postgres hides or does not record, an idle session's of unknown age whose
+//     upper bound reaches LongTransaction, or an autovacuum Postgres may not cancel.
 //     The bound is l's firstLockTimeout (FirstLockTimeout) on a transactional migration's
 //     first-locked tables and l's IndexBuildTimeout on a non-transactional migration's table.
 //     Otherwise it is l's Timeout or the migration's own SET LOCAL lock_timeout, including for
@@ -539,23 +542,27 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		}
 		report.Pending = append(report.Pending, entry)
 	}
-	// A session waiting for its client outside a transaction (state = 'idle') holds no client
-	// transaction, yet Postgres can still report a non-null xact_start for it: an idle-time
-	// interrupt (ProcessCatchupEvent on a shared-invalidation catchup, or ProcessIncomingNotify on
-	// LISTEN/NOTIFY) starts an internal transaction without updating stmtStartTimestamp, so
-	// StartTransaction stamps xact_start with the start time of the session's last finished client
-	// statement, however long ago that was. Excluding state = 'idle' keeps those stale timestamps
-	// out of the long-transaction list as well as the skew below.
-	//
 	// A session whose transaction's age the census cannot see - another role's without
 	// pg_read_all_stats, which Postgres shows with no state, any with track_activities off, shown
 	// as disabled, or a WAL sender, whose xact_start Postgres never records - shows no xact_start,
 	// as one in no transaction does; the virtual transaction id every transaction locks tells the
-	// two apart. An idle session that shows no xact_start yet locks a virtual transaction id is
-	// one whose transaction began after Postgres read pg_stat_activity, within this query
+	// two apart. Only an idle session that shows no xact_start yet locks a virtual transaction id
+	// is one whose transaction began after Postgres read pg_stat_activity, within this query
 	// (holderRefusal says why idle is the one state that shows it): Postgres reads
 	// pg_stat_activity once per transaction and keeps it (freshActivity), so the census clears that
 	// copy first and such a transaction is younger than this query.
+	//
+	// An idle session can show an xact_start all the same: an idle-time interrupt
+	// (ProcessIncomingNotify for LISTEN, ProcessCatchupEvent for a shared-invalidation catchup)
+	// runs a transaction of its own, which StartTransaction stamps with the start of the session's
+	// last client statement, since the interrupt starts no statement. That transaction is real, and
+	// it can stay open while the session waits to write to its client, so a concurrent index build
+	// waits for it; but it began after the stamp, so the census reads no age for it, only the age
+	// the stamp shows as its upper bound (setShownAge). Such a session is listed where that bound
+	// reaches LongTransaction, as a transaction that old is, and only while it holds a virtual
+	// transaction id, granted, as every open transaction does: one whose interrupt's transaction,
+	// such as a catchup's of a moment, ended between this query's read of pg_stat_activity and its
+	// read of pg_locks is not listed.
 	if err := freshActivity(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -564,9 +571,10 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			clock_timestamp() - a.xact_start, coalesce(a.backend_type = 'autovacuum worker', false)
 		from pg_stat_activity a
 		where a.datname = current_database() and a.pid <> pg_backend_pid()
-			and a.state is distinct from 'idle'
 			and (clock_timestamp() - a.xact_start >= $1::interval
-				or a.xact_start is null
+					and (a.state is distinct from 'idle'
+						or exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'virtualxid' and l.granted))
+				or a.xact_start is null and a.state is distinct from 'idle'
 					and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'virtualxid'))
 		order by a.xact_start, a.pid`, options.LongTransaction)
 	if err != nil {
@@ -1016,7 +1024,8 @@ type lockHolder struct {
 // backend_type, when it runs as no role (a client session of another role shows its role); either
 // way only while every lock it reads for that holder is the SHARE UPDATE EXCLUSIVE a vacuum or an
 // analyze takes. A transaction's age is measured at the read (clock_timestamp()), not at the
-// census's own start, which can be minutes earlier.
+// census's own start, which can be minutes earlier, and an idle session's is only an upper bound
+// (setShownAge).
 func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32, query string) ([]lockHolder, error) {
 	if err := freshActivity(ctx, tx); err != nil {
 		return nil, err
@@ -1027,15 +1036,17 @@ func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32, query string) ([]lo
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (lockHolder, error) {
 		var h lockHolder
-		err := row.Scan(&h.PID, &h.User, &h.Application, &h.State, &h.XactAge, &h.Autovacuum, &h.antiWraparound)
+		var shown *time.Duration
+		err := row.Scan(&h.PID, &h.User, &h.Application, &h.State, &shown, &h.Autovacuum, &h.antiWraparound)
+		h.setShownAge(shown)
 		return h, err
 	})
 }
 
 // lockHoldersQuery is lockHolders' read of the sessions holding a granted lock on the table $1,
 // one row a session, in the order of a lockHolder's fields: pid, user, application, state, the
-// transaction's age, whether it is an autovacuum, and whether its activity marks it
-// anti-wraparound.
+// age its transaction start shows (setShownAge), whether it is an autovacuum, and whether its
+// activity marks it anti-wraparound.
 const lockHoldersQuery = lockHoldersSelect + lockHoldersGroup
 
 // These are the relation lock modes that conflict with SHARE UPDATE EXCLUSIVE. Ordinary access
@@ -1079,8 +1090,9 @@ func freshActivity(ctx context.Context, tx pgx.Tx) error {
 // or the migration's own lock_timeout otherwise), except an anti-wraparound one, which its
 // activity says it is, or, where its activity says nothing, which it may be while the table is
 // past its freeze age (pastFreezeAge), refusing a vacuum launched just before the table passed it
-// too. Any other session might, when its transaction is long open or the census cannot see how
-// long.
+// too. Any other session might, when its transaction is long open, when the census cannot see how
+// long, or, for an idle session whose transaction's age the census has only an upper bound of
+// (Session.XactAgeAtMost), when that bound reaches long.
 //
 // When the census's role may see a session with track_activities off, Postgres reports its state
 // as disabled, its activity text empty and its transaction start unrecorded. Without the ordinary
@@ -1111,13 +1123,16 @@ func holderRefusal(holder lockHolder, table string, pastFreezeAge bool, bound lo
 		return ""
 	}
 	switch {
-	case holder.State == idleState:
-		// Idle: pg_stat_activity, read afresh in the query that read pg_locks (lockHolders), saw
-		// it waiting for its client between transactions, so the transaction holding the lock
-		// began or ended within that one query, and is not old. An idle session can still show an
-		// xact_start while handling a catchup or notify interrupt (ProcessCatchupEvent,
-		// ProcessIncomingNotify), whose internal transaction stamps xact_start with the start time
-		// of the session's last finished client statement rather than a real transaction age.
+	case holder.XactAgeAtMost != nil && *holder.XactAgeAtMost >= long:
+		// Idle with a transaction start: pg_stat_activity, read in the query that read pg_locks
+		// (lockHolders), saw it inside a transaction an idle-time interrupt runs (Census says
+		// which), not between transactions as it sees an idle session that shows no start (below),
+		// and that transaction can stay open while the session waits to write to its client. It
+		// began after the start Postgres shows for it, at a time the census cannot read, so it
+		// may be as old as that start.
+		return fmt.Sprintf("%s holds a lock on %s, and its transaction's age is unknown, at most %s, since Postgres dates a transaction an idle session runs from the start of the session's last statement, so the census cannot rule out a transaction older than %s", holder.Session, table, *holder.XactAgeAtMost, long)
+	case holder.XactAgeAtMost != nil:
+		// Its transaction began after the start Postgres shows for it, so it is younger than long.
 		return ""
 	case holder.XactAge == nil && untracked:
 		return fmt.Sprintf("%s holds a lock on %s, and Postgres records no transaction start for it with track_activities off, so the census cannot rule out a transaction older than %s", holder.Session, table, long)
@@ -1127,10 +1142,10 @@ func holderRefusal(holder lockHolder, table string, pastFreezeAge bool, bound lo
 		// pg_read_all_stats; so here, and only here, the session runs as another role and the
 		// grant is what would let the census read the age.
 		return fmt.Sprintf("%s holds a lock on %s, and Postgres hides its transaction's age from the census's role, which is not the session's role, so the census cannot rule out a transaction older than %s; granting the census's role pg_read_all_stats lets the census read the age", holder.Session, table, long)
-	case holder.XactAge == nil:
-		// Idle is the one state that tells a session read between its transactions, handled above:
-		// one read while it waited for its client, before the transaction holding the lock began
-		// or after it ended, reads idle (as the census's stale copy read the holder
+	case holder.XactAge == nil && holder.State != idleState:
+		// Idle is the one state that tells a session read between its transactions, the skew the
+		// next arm passes: one read while it waited for its client, before the transaction holding
+		// the lock began or after it ended, reads idle (as the census's stale copy read the holder
 		// TestCensusReadsTheAgeOfAHolderOfItsOwnRoleWhoseTransactionBeganDuringTheCensus sets up),
 		// and a session other than a WAL sender shows xact_start whenever it holds a relation lock
 		// in a transaction (xact.c sets it before the transaction runs a statement and clears it
@@ -1142,6 +1157,11 @@ func holderRefusal(holder lockHolder, table string, pastFreezeAge bool, bound lo
 		// before it starts the transaction, and until it reports it idle after the commit),
 		// refuses here too: spuriously, and only at that instant, so a census taken again passes it.
 		return fmt.Sprintf("%s holds a lock on %s, and Postgres records no transaction start for it though its state is %s (it records none for a WAL sender, to any role), so the census cannot rule out a transaction older than %s", holder.Session, table, holder.State, long)
+	case holder.XactAge == nil:
+		// Idle with no transaction start: pg_stat_activity, read afresh in the query that read
+		// pg_locks (lockHolders), saw it waiting for its client between transactions, so the
+		// transaction holding the lock began or ended within that one query, and is not old.
+		return ""
 	case *holder.XactAge >= long:
 		return fmt.Sprintf("%s has held a lock on %s for %s, longer than %s", holder.Session, table, *holder.XactAge, long)
 	}
@@ -1410,8 +1430,8 @@ func integer(value any) (int64, bool) {
 	return 0, false
 }
 
-// sessions reads the sessions query names: pid, role, application, state, how long its transaction
-// has been open, and whether it is an autovacuum worker.
+// sessions reads the sessions query names: pid, role, application, state, how long ago its
+// transaction start shows it began (setShownAge), and whether it is an autovacuum worker.
 func sessions(ctx context.Context, tx pgx.Tx, query string, arg any) ([]Session, error) {
 	rows, err := tx.Query(ctx, query, arg)
 	if err != nil {
@@ -1421,12 +1441,29 @@ func sessions(ctx context.Context, tx pgx.Tx, query string, arg any) ([]Session,
 	var out []Session
 	for rows.Next() {
 		var s Session
-		if err := rows.Scan(&s.PID, &s.User, &s.Application, &s.State, &s.XactAge, &s.Autovacuum); err != nil {
+		var shown *time.Duration
+		if err := rows.Scan(&s.PID, &s.User, &s.Application, &s.State, &shown, &s.Autovacuum); err != nil {
 			return nil, err
 		}
+		s.setShownAge(shown)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// setShownAge gives s the age its xact_start shows at the read, shown, read beside its state. An
+// idle session that shows one runs a transaction of its own between its client's statements, an
+// idle-time interrupt's (Census says which), which Postgres dates from the start of the session's
+// last statement: that transaction began later, at a time the census cannot read, so its age is
+// unknown and shown is only its upper bound (XactAgeAtMost). Any other session's shown age is its
+// transaction's age (XactAge). Both of the census's readers of a session's age, sessions and
+// lockHolders, set it here, so no session carries both.
+func (s *Session) setShownAge(shown *time.Duration) {
+	if s.State == idleState && shown != nil {
+		s.XactAgeAtMost = shown
+		return
+	}
+	s.XactAge = shown
 }
 
 func humanBytes(n int64) string {

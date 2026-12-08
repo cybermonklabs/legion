@@ -95,7 +95,9 @@ func TestStoredPublishHeadersSurviveReadbackWithoutChangingTheMessageID(t *testi
 		{
 			name: "on a forward", subject: contracts.LegacyAgentSubject("ses_header_forward"), msgID: "forward-header",
 			publish: func(header nats.Header) (StoredAck, error) {
-				forward, err := client.StartRequestStoredToWithHeader(contracts.LegacyAgentSubject("ses_header_forward"), item, "forward-header", time.Minute, header)
+				forwardCtx, cancel := context.WithTimeout(ctx, time.Minute)
+				defer cancel()
+				forward, err := client.StartRequestStoredWithinWithHeader(forwardCtx, contracts.LegacyAgentSubject("ses_header_forward"), item, "forward-header", header)
 				if err != nil {
 					return StoredAck{}, err
 				}

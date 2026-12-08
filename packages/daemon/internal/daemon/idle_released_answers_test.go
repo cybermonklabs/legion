@@ -387,8 +387,8 @@ func releasedComment(actor intake.DispatchActor, id, body string) intake.Handoff
 		"payload": map[string]any{"id": id, "issue_key": releasedIssue, "body": body}})
 }
 
-// releasedAnswer is the person's answer to the implementer's ask, selecting B, with text.
-func releasedAnswer(text string) intake.Handoff {
+// personsAnswer is the person's answer to the implementer's ask, selecting B, with text.
+func personsAnswer(text string) intake.Handoff {
 	return releasedHandoff(map[string]any{"id": 34, "type": "ask.answered", "actor": releasedPerson, "issue_key": releasedIssue, "project": "LEGION",
 		"payload": map[string]any{"id": releasedAsk, "issue_key": releasedIssue, "kind": "question", "state": "answered",
 			"answer": map[string]any{"user": releasedPerson.ID, "selected": []string{"B"}, "text": text, "at": "2026-10-26T12:00:00Z"}}})
@@ -447,7 +447,7 @@ func TestIdleReleasedAgentsDecisionThatAlsoAsksWakesItOnceItsAnswerIsIn(t *testi
 				rowsBeforePost.Store(rows)
 			}
 			r.mu.Unlock()
-			decided := releasedAnswer("Use B. Why did you implement A?")
+			decided := personsAnswer("Use B. Why did you implement A?")
 			r.handOff(decided)
 			r.handOff(decided)
 			r.work()
@@ -692,7 +692,7 @@ func TestIdleReleasedAgentsDecisionReachesTheArchitectWhenItsClaimEndsBeforeItsW
 			t.Run(decision.name+", then "+end.name, func(t *testing.T) {
 				t.Parallel()
 				r := newReleasedRig(t, stopByIdleRelease)
-				r.handOff(releasedAnswer(decision.text))
+				r.handOff(personsAnswer(decision.text))
 				r.work()
 				if messages := r.agentMessages(); len(messages) != 1 || messages[0].Decision == nil || messages[0].Decision.ID != "dispatch:34" {
 					t.Fatalf("agent_message rows = %+v; want one, carrying the person's answer", messages)
@@ -717,7 +717,7 @@ func TestIdleReleasedAgentsDecisionReachesTheArchitectWhenItsClaimEndsBeforeItsW
 	t.Run("the control: the claim stays released", func(t *testing.T) {
 		t.Parallel()
 		r := newReleasedRig(t, stopByIdleRelease)
-		r.handOff(releasedAnswer(""))
+		r.handOff(personsAnswer(""))
 		if err := r.runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run the agent_message row: %v", err)
 		}
@@ -770,7 +770,7 @@ func TestIdleReleasedAgentsDecisionGoesOnOnceWhenItsRootIsParkedBeforeItsPass(t 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newReleasedRig(t, stopByIdleRelease)
-			decided := releasedAnswer(tc.text)
+			decided := personsAnswer(tc.text)
 			r.handOff(decided)
 			r.work()
 			if messages := r.agentMessages(); len(messages) != 1 || messages[0].Decision == nil || messages[0].Decision.Relayed {

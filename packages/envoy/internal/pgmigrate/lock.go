@@ -798,17 +798,26 @@ type LockWait struct {
 // session with track_activities off (untrackedState), and never records a WAL sender's
 // xact_start, to any role, though a replication=database connection runs SQL in transactions.
 // The census takes only an idle session (idleState) that shows none for one in no transaction,
-// and refuses any other lock holder whose age it cannot see, so a deployment that grants the
-// census's role pg_read_all_stats lets it read the age of a holder of another role instead; a
-// holder of the census's own role it sees, unless it is a WAL sender. Autovacuum is an autovacuum
-// worker, which the census tells apart however much Postgres hides (lockHolders).
+// and refuses any other lock holder whose age it can neither see nor bound (XactAgeAtMost), so a
+// deployment that grants the census's role pg_read_all_stats lets it read the age of a holder of
+// another role instead; a holder of the census's own role it sees, unless it is a WAL sender.
+//
+// XactAgeAtMost is the census's upper bound of an idle session's transaction age where it cannot
+// read that age, and nil for every other session. An idle session that shows an xact_start runs a
+// transaction of its own between its client's statements, which Postgres dates from the start of
+// the client's last statement (setShownAge), so the census gives it no XactAge and the age that
+// xact_start shows as XactAgeAtMost, which it judges the session by (holderRefusal). A session
+// carries XactAge, XactAgeAtMost or neither, never both, so a reader of xact_age never takes an
+// upper bound for an age. Autovacuum is an autovacuum worker, which the census tells apart however
+// much Postgres hides (lockHolders).
 type Session struct {
-	PID         uint32         `json:"pid"`
-	User        string         `json:"user"`
-	Application string         `json:"application"`
-	State       string         `json:"state"`
-	XactAge     *time.Duration `json:"xact_age"`
-	Autovacuum  bool           `json:"autovacuum"`
+	PID           uint32         `json:"pid"`
+	User          string         `json:"user"`
+	Application   string         `json:"application"`
+	State         string         `json:"state"`
+	XactAge       *time.Duration `json:"xact_age"`
+	XactAgeAtMost *time.Duration `json:"xact_age_at_most"`
+	Autovacuum    bool           `json:"autovacuum"`
 }
 
 // untrackedState is the state pg_stat_activity shows for a session with track_activities off,
@@ -821,7 +830,9 @@ const untrackedState = "disabled"
 // for one in no transaction (holderRefusal says why).
 const idleState = "idle"
 
-// String is the session as every message names it, saying which fields Postgres hid.
+// String is the session as every message names it, saying which fields Postgres hid, and, for a
+// session whose transaction's age the census has only an upper bound of (XactAgeAtMost), that the
+// age is unknown and that bound.
 func (s Session) String() string {
 	user := "user " + s.User
 	switch {
@@ -835,6 +846,8 @@ func (s Session) String() string {
 	switch {
 	case s.XactAge != nil:
 		age = "transaction open " + s.XactAge.String()
+	case s.XactAgeAtMost != nil:
+		age = "transaction age unknown, at most " + s.XactAgeAtMost.String()
 	case state == idleState:
 		age = "in no transaction when read"
 	}

@@ -87,7 +87,7 @@ func TestDuringAPauseAPersonsAnswerToItsAskWakesTheAgentThePauseStoppedOnlyAfter
 	for _, stop := range []stopBy{stopByPause, stopByIdleRelease} {
 		t.Run(string(stop), func(t *testing.T) {
 			r := newReleasedRig(t, stop)
-			r.handOff(releasedAnswer("Use B. Why did you implement A?"))
+			r.handOff(personsAnswer("Use B. Why did you implement A?"))
 			r.work()
 			r.wantAnswerSession(releasedSession, r.path)
 			posts, _ := r.requests()

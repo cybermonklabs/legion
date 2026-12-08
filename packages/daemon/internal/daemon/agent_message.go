@@ -94,9 +94,10 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload
 	if r.supervisor == nil {
 		return errors.New("agent message executor has no claim supervisor")
 	}
-	token, err := roleToken(r.project, row, payload.Role)
+	// The row names no claim (record.AgentMessage), so it stands for its role's own token.
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, "")
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "session", payload.Session}
 	var decision *answerloop.Decision

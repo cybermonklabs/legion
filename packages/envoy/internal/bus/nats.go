@@ -4112,14 +4112,9 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
 // package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
-	return c.StartRequestStoredToWithHeader(subject, item, msgID, timeout, nil)
-}
-
-// StartRequestStoredToWithHeader is StartRequestStoredTo with caller-supplied NATS headers.
-func (c *Client) StartRequestStoredToWithHeader(subject string, item contracts.Envelope, msgID string, timeout time.Duration, header nats.Header) (*PendingForward, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	forward, err := c.startStoredForward(ctx, subject, item, msgID, header)
+	forward, err := c.startStoredForward(ctx, subject, item, msgID, nil)
 	if err != nil {
 		return nil, err
 	}
