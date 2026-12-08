@@ -30,7 +30,7 @@ type BuildOptions struct {
 
 // Build reads the raw window directory rawDir, checks every file against raw.json's sha256
 // manifest, rebuilds the recorded timeline, resolved priorities, merge queue stays and git
-// verdicts, and returns the resulting Format-2 Window.
+// verdicts, and returns the resulting Window, of the format window.Format names.
 func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	data, err := readRawDir(rawDir)
 	if err != nil {
@@ -70,10 +70,10 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 	// The trace holds what the record says and the kills are matched: the daemon's own lines
-	// are read no further, and all that is left to read of them is whether the directory holds
-	// any at all, so they are released before the window is built.
-	hasLines := len(data.logLines) > 0
-	data.logLines = nil
+	// and the launcher's are read no further, and all that is left to read of them is whether
+	// the directory holds any at all, so they are released before the window is built.
+	hasLines, hasLauncher := len(data.logLines) > 0, len(data.launcher) > 0
+	data.logLines, data.launcher = nil, nil
 
 	w := window.Window{
 		Format:          window.Format,
@@ -194,10 +194,12 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 			w.Unreadable = append(w.Unreadable, unreadable...)
 			validationReasons = append(validationReasons, valReasons...)
 			// The repository is built and what the window holds of its inputs it holds itself:
-			// its pull requests, timelines, runs and git readings are released here, so that
-			// the build holds one repository's inputs at a time rather than every
-			// repository's at once. Its merges stay, which a cut history the collection
-			// recorded is weighed against once every repository is built.
+			// its pull requests, timelines, runs and git readings are released here. Every
+			// repository's inputs were read before the build began (readRawDir), and the
+			// renames and the head refs read them all, so the build starts holding them all;
+			// the release keeps every repository's inputs and every built repository from
+			// standing at once. Its merges stay, which a cut history the collection recorded is
+			// weighed against once every repository is built.
 			*repoData = rawRepoData{merges: repoData.merges}
 		}
 	}
@@ -229,8 +231,8 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	// Signals series: where the raw directory holds each signal, and the record of each.
 	w.Signals = buildSignals(
 		signalSpans(window.Span{From: reach, To: w.End()},
-			hasLines, len(data.launcher) > 0, data.provider),
-		data.provider, killMatch, signalAsks, data.launcher != nil)
+			hasLines, hasLauncher, data.provider),
+		data.provider, killMatch, signalAsks, hasLauncher)
 
 	// Validation section (only when removal reasons were matched/supplied).
 	if len(validationReasons) > 0 {

@@ -56,7 +56,7 @@ The collection reads the daemon's lines from local files, one JSON object a line
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
 Include the earlier gate history of trees that already exist when the reach begins.
 For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
-A root's generation starts at its first `todo` and at each `todo` after a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
+A root's generation starts at a `todo` that is its first status and at each `todo` written over a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
 It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
 `collect.json` names that carried file, and `raw.json` checks its digest.
 No other work before the reach enters the window.
@@ -157,7 +157,7 @@ It prints one line for each repository, commit and merge the clones given do not
   The commits of a pull request are its heads, and the commit GitHub records it merged as where the window holds no commit of its base branch: the first parent of that commit is the tip its heads are read against.
 
 - `merge <owner>/<repo> <a> <b>`: a merge the collection's git phase will make in a clone made without file contents, whose blobs the fetch below brings in.
-  Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and the tool refuses the clone without it.
+  Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and without it the tool refuses the clone and names nothing of any repository.
   `--merges-left` names them for every clone given, one holding its file contents and one made without them alike, and counts them on standard error by repository, the merges of a head with a base commit of its chain apart from those of a pair of heads: the merges the git phase of the `--raw` directory still has to make, which are the merges a `--resume` of it runs.
   With `--merges <N>` beside it, it names only the merges a collection of that directory under that cap makes, so a cap is counted before it is chosen (step 6).
 
@@ -188,19 +188,41 @@ The fetch only reads from GitHub, as the clone does: it brings those commits int
 A commit no fetch brings in stays an input the window lacks, which the collection counts and names.
 It is no failure of the collection.
 
-A repository too large to clone whole is cloned without its file contents, with the same three commands and the filter on each:
+A repository too large to clone whole is cloned without its file contents, with the filter on the clone and on the fetch of its pull requests' heads:
 
 ```sh
 git clone --bare --filter=blob:none "https://github.com/<owner>/<repo>.git" "git/<owner>__<repo>.git"
 git -C "git/<owner>__<repo>.git" fetch --filter=blob:none origin '+refs/pull/*/head:refs/pull/*/head'
+```
+
+Such a clone holds every commit and tree of the refs it fetched and no file contents, and it fetches a blob from GitHub as a command reads one.
+Leave it out of the `git-wants` above: without `--raw` the tool refuses a clone made without file contents, and then names nothing of any repository.
+With no `--git-dir` for it, the tool names the repository as `clone`, with each of its commits, every time it runs, so leave those lines out of the loop above, as `grep -v '^<owner>/<repo> ' wants.txt | awk …` does, and run the tool again until it names nothing else.
+Give the clone to the collection of step 6 with the others.
+The collection reaches no remote, so each commit the clone lacks is an input the window lacks, as it is of any clone, and so is each of its merges that reads a blob the clone lacks, of the reason `git-error`, naming the object git could not read.
+The commits and blobs such a clone lacks are fetched from what `git-wants --raw` names once that collection has written its raw directory, below.
+
+The merges the tool names rest on the window's own reading of the work the record holds, so it names them for a window whose reads of Dispatch and GitHub are done, with `--raw <the raw directory>` of that collection, which it reads and never writes:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
+  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
+  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
+  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' --raw raw/w1 > wants.txt
+```
+
+It then sends no request for a file that directory holds whole, and the merges it names are the ones the collection that carries that directory on will make: a repository whose git file that collection takes as it stands is a repository it names no merge of.
+It is held to that collection's own configuration, as a resume is, so give it the flags of that collection with the new clone added: a `--git-dir` the directory was collected with and this run is given none of refuses it, and so does a window of another span.
+It may be run while that collection still runs: it reads that directory and leaves every file of it, the ones a collection is part way through writing included.
+
+Of a clone made without file contents, fetch the commits it names first, with the loop above and the filter on that repository's fetch:
+
+```sh
 git -C "git/<owner>__<repo>.git" fetch --quiet --filter=blob:none origin $refspecs
 ```
 
-The third line is the fetch of the commits the tool names, in the loop above, with the filter added to it.
-Such a clone holds every commit and tree of the refs it fetched and no file contents, and it fetches a blob from GitHub as a command reads one.
-The collection reaches no remote, so each of its merges that reads a blob the clone lacks is an input the window lacks of the reason `git-error`, naming the object git could not read.
-The tool names those merges only once the clone holds the commits they are made of, so fetch the commits first and run it again.
-Fetch the blobs of the merges it then names before the collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
+It names the merges of such a clone only once the clone holds the commits they are made of, so run it again after that fetch.
+Fetch the blobs of the merges it then names before a `--resume` of that collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
 Each merge writes its own trees and blobs into an object directory of its own, whose packs — what the fetch brought in — go into the clone, and the rest is thrown away:
 
 ```sh
@@ -219,20 +241,7 @@ done
 `git merge-tree` ends with status 1 for a merge that conflicts, which is a verdict and no failure of the fetch.
 Every one of these steps only reads from GitHub: a clone, a fetch of refs, a fetch of the commits the tool names and a fetch of blobs, and no write of any kind.
 The tool names the merges the collection will make, which the fetch does not change: it names the same merges after the fetch, and the loop run again over them reads the clone alone and brings nothing in.
-
-The merges the tool names rest on the window's own reading of the work the record holds, so it names them for a window whose reads of Dispatch and GitHub are done, with `--raw <the raw directory>` of that collection, which it reads and never writes:
-
-```sh
-sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
-  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
-  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
-  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' --raw raw/w1 > wants.txt
-```
-
-It then sends no request for a file that directory holds whole, and the merges it names are the ones the collection that carries that directory on will make: a repository whose git file that collection takes as it stands is a repository it names no merge of.
-It is held to that collection's own configuration, as a resume is, so give it the flags of that collection with the new clone added: a `--git-dir` the directory was collected with and this run is given none of refuses it, and so does a window of another span.
-It may be run while that collection still runs: it reads that directory and leaves every file of it, the ones a collection is part way through writing included.
-So a repository cloned without file contents is collected in two passes: the first writes the raw directory and leaves each of its merges an input the window lacks of the reason `git-error`, and a `--resume` after the fetch reads every one of them again.
+So a repository cloned without file contents is collected in two passes: the first writes the raw directory and leaves each commit the clone lacks and each merge that reads a blob it lacks an input the window lacks, and a `--resume` after these fetches reads every one of them again.
 
 The collections of several windows may read one clone at the same time, and a collection writes nothing of its own into it that outlasts it: each merge makes a directory of its own under `sim-merge-objects` in the clone's git directory, writes its merged trees and blobs there, and removes that directory as it ends, with `sim-merge-objects` itself when no merge beside it holds one.
 
@@ -258,15 +267,22 @@ To measure that classifier, read the reasons once, outside the collection, and g
 
 ```sh
 query='query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:50,after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number repository{nameWithOwner} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}}'
-gh api graphql --paginate -f query="$query" -F q='repo:<owner>/<repo> is:pr updated:2026-11-21..2026-11-21' \
-  | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
-      | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
-  >> reasons.jsonl
+day=2026-11-21 today=$(date -u +%F)
+while :; do
+  gh api graphql --paginate -f query="$query" -F q="repo:<owner>/<repo> is:pr updated:$day..$day" \
+    | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
+        | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
+    >> reasons.jsonl
+  [ "$day" = "$today" ] && break
+  day=$(date -u -d "$day + 1 day" +%F)
+done
 jq -s '.' reasons.jsonl > reasons.json
 ```
 
 GitHub's search answers at most 1,000 results for one query, so read one day at a time; `--paginate` follows `endCursor` through the pages of each day.
-Query by `updated:` and not by `created:`: a pull request opened before the days you query and removed from a queue inside them is one the window holds, and `created:` would leave its reason out.
+Read every day from the window's first day through the day of the read, by `updated:`: it matches a pull request on the day of its last update alone, which for one removed from a queue inside the window is the day of that removal or a later one, up to the read itself.
+So each such pull request falls on one of the days read, and `created:` would leave out one opened before the window.
+The days are read in order, the day of the read last, so a pull request updated while the loop runs moves to a day still to come.
 The reasons reach a run as each removal's cause.
 `build` takes GitHub's reason wherever the file gives one and the reader's classifier everywhere else, and each removal of the window names which of the two it took.
 It keeps the comparison of the two apart, as the window's validation, so that a reader can measure the classifier against GitHub's own reasons.
@@ -315,8 +331,8 @@ It takes hours on a window of several days, mostly waiting on GitHub's quota.
 
 Most of those reads are the walk of each base branch the window's pull requests and merge groups stand on.
 The collection lists the branch's commits from the tip it has now back to a day before the inputs' reach, walks that listing from first parent to first parent, and reads the pull request GitHub records the merge of each commit as: the pull request the commit's squash suffix names, else the pull requests GitHub lists of the commit.
-The walk ends a day past the end of the window's inputs, `--to` plus `--after`: a commit the branch took after that is read in no way at all, since GitHub cannot record its merge inside the window, and the merges the collection writes end at the inputs' end.
-That bound is why a window of four days costs the same walk whether it is collected the day after it or a month later.
+The walk ends a day past the end of the window's inputs, `--to` plus `--after`: the collection reads the pull request of no commit the branch took after that, since GitHub cannot record its merge inside the window, and the merges the collection writes end at the inputs' end.
+That bound limits the reads of each commit alone: the listing still runs to the branch's current tip, and the collection drops the commits past the bound only once it has read every page of it, so the listing grows with the time since the window, and a window collected a month after its end lists a month more of each branch than one collected the day after.
 
 #### Resume a collection that stopped
 
@@ -436,8 +452,8 @@ An observation about an older UID never closes a newer pod.
 The pod lines `log.jsonl` lacks join it at their moments, after its lines of the same moment; those no file given holds leave it; and every other line of it stays where it stands, byte for byte.
 A copy of a line, in another file or with its members in another order, is that one line.
 Every other line of the files must be a line of `log.jsonl`, and every other line of `log.jsonl` that the reader reads must be a line of the files, `supervise: launched` among them: its incarnation places the pod, and the work with it.
-The pod lines may name no issue that no other line names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
-A refresh that breaks either rule is refused, naming the lines, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
+The pod lines may name no issue that no other line names, and may leave unnamed no issue that `log.jsonl` names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
+A refresh that breaks one of these rules is refused, naming the lines or the issues, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
 The refresh writes `carried/gates.jsonl` again from the gate facts it holds and those the files given hold, under the generation rule of step 1.
 A line it holds that the rule keeps stays as its bytes stand, and a registration that the rule of an earlier collector left out comes back where a file given holds it.
 Those facts change no git want, so cached git verdicts remain valid.

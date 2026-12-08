@@ -1198,7 +1198,7 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 		v.exit, v.left = at, true
 	}
 	if w := iss.openWait(window.WaitHeld); w != nil {
-		w.End, w.EndedBy = at, "left_workflow"
+		w.End, w.EndedBy = at, window.EndedByLeftWorkflow
 	}
 	if n := len(iss.mergeForwards); n > 0 && iss.mergeForwards[n-1].End.IsZero() {
 		iss.mergeForwards[n-1].End = at
@@ -1262,6 +1262,12 @@ func (b *traceBuilder) turnEnds(ref ClaimRef, at time.Time, by string, ownLine b
 }
 
 func (b *traceBuilder) finish() {
+	// The carried gate lines entered before every other fact, and a child's children wait reads
+	// its root's gates, whose key can sort after the child's: every issue's gates are in time
+	// order before any reader below takes them.
+	for _, iss := range b.t.issues {
+		slices.SortStableFunc(iss.gates, func(x, y window.GateEvent) int { return x.At.Compare(y.At) })
+	}
 	for _, key := range slices.Sorted(maps.Keys(b.reentering)) {
 		b.reenter(b.t.issues[key])
 	}
@@ -1274,7 +1280,6 @@ func (b *traceBuilder) finish() {
 	keys := slices.Sorted(maps.Keys(b.t.issues))
 	for _, key := range keys {
 		iss := b.t.issues[key]
-		slices.SortStableFunc(iss.gates, func(x, y window.GateEvent) int { return x.At.Compare(y.At) })
 		if len(iss.visits) > 0 && len(iss.dispatch) == 0 {
 			b.unplaced("entry", key, "%s runs in the workflow with no Dispatch events", key)
 		}
@@ -1392,9 +1397,9 @@ func (b *traceBuilder) slotKeptUntil(iss *issueTrace, from int) time.Time {
 // no slot, so it gives none. The slot runs from the later of the run's entry and the end of the
 // issue's last slot until the rule gives it back (slotKeptUntil, as inferSlots reads it); a slot
 // line after the start that gives the issue a slot before then shows it held none, and leaves it
-// without. An issue the slot puts in flight at the start has its link waits read again, since they
-// are read in flight alone, and one of them that stands at the start, which would have given the
-// slot back, takes it away again.
+// without. An issue whose flight the slot changes has its link waits read again, since they are
+// read in flight alone, and one of them that stands at the start, which would have given the slot
+// back, takes it away again.
 func (b *traceBuilder) inferStartSlots() {
 	from := b.t.from
 	rule := b.t.ruleAt(from)
@@ -1608,7 +1613,7 @@ func (b *traceBuilder) linkWaits(iss *issueTrace) {
 		if waiting != nil {
 			switch {
 			case !flying:
-				waiting.End, waiting.EndedBy = at, "left_workflow"
+				waiting.End, waiting.EndedBy = at, window.EndedByLeftWorkflow
 			case len(open) == 0:
 				waiting.End, waiting.EndedBy = at, window.EndedByBlockerDone
 				if st := b.dispatchStateAt(iss, at); st != nil {
@@ -1710,13 +1715,13 @@ func (b *traceBuilder) personWaitEnds(iss *issueTrace) {
 			}
 		}
 		if exit, left := iss.visitExitAfter(w.Start); !exit.IsZero() && (w.End.IsZero() || exit.Before(w.End)) {
-			w.End, w.EndedBy = exit, "moved_on"
+			w.End, w.EndedBy = exit, window.EndedByMovedOn
 			if left {
-				w.EndedBy = "left_workflow"
+				w.EndedBy = window.EndedByLeftWorkflow
 			}
 		}
 		if next := iss.nextWaitStart(w); !next.IsZero() && (w.End.IsZero() || next.Before(w.End)) {
-			w.End, w.EndedBy = next, "moved_on"
+			w.End, w.EndedBy = next, window.EndedByMovedOn
 		}
 	}
 }

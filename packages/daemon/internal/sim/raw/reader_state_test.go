@@ -3,15 +3,22 @@ package raw
 import (
 	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
+// readerState is the window of the reader-state fixture, built once for the tests that read it,
+// none of which changes it.
+var readerState = sync.OnceValues(func() (window.Window, error) {
+	return Build(rawFixture("reader-state"), BuildOptions{})
+})
+
 func TestChildrenWaitIsReadWithoutANewNotice(t *testing.T) {
 	t.Parallel()
-	w, err := Build(rawFixture("reader-state"), BuildOptions{})
+	w, err := readerState()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +30,7 @@ func TestChildrenWaitIsReadWithoutANewNotice(t *testing.T) {
 
 func TestReadmissionNoticeDoesNotMoveAChildrenWaitOn(t *testing.T) {
 	t.Parallel()
-	w, err := Build(rawFixture("reader-state"), BuildOptions{})
+	w, err := readerState()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +42,7 @@ func TestReadmissionNoticeDoesNotMoveAChildrenWaitOn(t *testing.T) {
 
 func TestAnArchitectWorkingWithoutASlotHasALinkWait(t *testing.T) {
 	t.Parallel()
-	w, err := Build(rawFixture("reader-state"), BuildOptions{})
+	w, err := readerState()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +90,7 @@ func TestAPodEndsAtUIDFencedReplacementOrAbsenceEvidence(t *testing.T) {
 		{"round all answered", "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			gone := func(clock string) string {
 				return fmt.Sprintf(`{"time":"2001-03-05T%sZ","level":"INFO","msg":%q,%s}`, clock, row.msg, row.attrs)
 			}
@@ -127,6 +135,7 @@ func TestATreeWithoutRegistrationListsItsUnreadGateHistory(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"todo", "in_progress"} {
 		t.Run(status, func(t *testing.T) {
+			t.Parallel()
 			dir := writeRawDir(t, shortWindow(t), map[string]string{
 				RawLogFile: jsonLines(bootLine,
 					`{"time":"2001-03-05T10:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`),

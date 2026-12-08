@@ -550,9 +550,9 @@ type PodGone struct {
 
 // ParseLogLine reads one daemon log line as the daemon's JSON handler writes it (one JSON object of
 // time, level, msg and the attributes; a Cloud Logging export's jsonPayload) as the type of its
-// kind. A line of a msg the reader does not keep (Keeps) is nil with no error. A line that is not
-// one JSON object, or has no time, is refused, and so is a line of a kind it keeps that lacks an
-// attribute its type reads or carries one of another JSON type. The attributes whose absence a
+// kind. A line of a msg the reader does not keep (logKindOf) is nil with no error. A line that is
+// not one JSON object, or has no time, is refused, and so is a line of a kind it keeps that lacks
+// an attribute its type reads or carries one of another JSON type. The attributes whose absence a
 // field's doc gives a meaning are the exceptions: TurnStarted.Delivery, TurnEnded.Outcome and
 // GuardKill.Cause, and ProcessEnded.DeathCause.
 //

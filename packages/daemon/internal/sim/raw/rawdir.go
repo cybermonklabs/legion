@@ -442,12 +442,12 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			return nil
 		})
 	case RawCarriedGatesFile:
+		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			_, parsed, err := ParseCarriedGateLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
-			reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
 			if !d.manifest.From.IsZero() && !parsed.Head().Time.Before(reach) {
 				return fmt.Errorf("line %d: carried gate is not before log reach %s", lineNo, reach)
 			}

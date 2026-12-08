@@ -130,8 +130,9 @@ func pullIssues(project string, trace *traceResult, renames repoRenames, heads m
 func headRefs(data *rawDirData) map[PullKey]string {
 	refs := make(map[PullKey]string)
 	for name, repo := range data.repos {
+		lower := strings.ToLower(name)
 		for number, pull := range repo.pulls {
-			refs[PullKey{Repo: strings.ToLower(name), Number: number}] = pull.HeadRef
+			refs[PullKey{Repo: lower, Number: number}] = pull.HeadRef
 		}
 	}
 	return refs

@@ -10,14 +10,15 @@ body: |-
     credential comes from the secrets broker runs it with no token file; with `--resume` it
     carries on a collection that stopped and sends no request again for a file it already wrote, and
     with `--refresh-logs` beside it reads the gathered logs again for the pod starts and teardowns
-    they lacked, keeping every other line, answer and git verdict it holds. `build` writes the
-    window file, and `score` reads each measure from the record with no simulation. `run` runs the
-    window under rules named as `main+cap=150+p0bound=20`, and `rules` lists every rule with the
-    parameters it takes. `fit` and `forecast` hold one window out and forecast it from models fitted
-    on the other windows. Each run names the assumptions its measures rest on, and the new page "The
-    simulator" says how to collect a window, how to run, fit and forecast it, what each measure means,
-    and what each assumption is, with the evidence for it, the direction it moves each measure in if
-    it is wrong, and the reading of a window that would test it.
+    they lacked and for the earlier gate history, keeping every other line of `log.jsonl` and every
+    answer and git verdict it holds. `build` writes the window file, and `score` reads each measure
+    from the record with no simulation. `run` runs the window under rules named as
+    `main+cap=150+p0bound=20`, and `rules` lists every rule with the parameters it takes. `fit` and
+    `forecast` hold one window out and forecast it from models fitted on the other windows. Each run
+    names the assumptions its measures rest on, and the new page "The simulator" says how to collect a
+    window, how to run, fit and forecast it, what each measure means, and what each assumption is,
+    with the evidence for it, the direction it moves each measure in if it is wrong, and the reading
+    of a window that would test it.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

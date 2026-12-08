@@ -339,6 +339,39 @@ func TestARootReopenedInsideItsLingerWaitsForItsChildrenAfterwards(t *testing.T)
 	}
 }
 
+// A child of a tree reads the tree's gate from the root's facts in time order, whatever order its
+// key and the root's sort in: the root's carried registration, which the reader takes before any
+// other line, opened the gate after the older verdict that asked for changes, so the child that
+// files a child of its own under that open gate waits for it.
+func TestAChildReadsItsRootsGateInTimeOrderPastACarriedRegistration(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawCarriedGatesFile: jsonLines(
+			`{"sourceSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","line":{"time":"2001-03-05T08:40:00Z","level":"INFO","msg":"workflow: design gate registered","issue":"ACME-9","artifact":"art-1","version":1,"open":true,"changes_requested":false,"step":"spec","gated_steps":["spec"]}}`,
+		),
+		RawEventsDir + "/ACME-9.jsonl": jsonLines(
+			`{"id":901,"seq":1,"issue_key":"ACME-9","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:00:00Z","payload":{"key":"ACME-9","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":902,"seq":2,"issue_key":"ACME-9","project":"ACME","type":"artifact.changes_requested","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:30:00Z","payload":{"artifact_id":"art-1","name":"spec.md","version":1,"reason":"another reading"}}`,
+		),
+		RawEventsDir + "/ACME-10.jsonl": jsonLines(
+			`{"id":1001,"seq":1,"issue_key":"ACME-10","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"ACME-10","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}`,
+		),
+		RawEventsDir + "/ACME-11.jsonl": jsonLines(
+			`{"id":1101,"seq":1,"issue_key":"ACME-11","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:10:00Z","payload":{"key":"ACME-11","project":"ACME","status":"todo","rank":"c0","priority":1,"labels":["legion"],"parent":"ACME-10","blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.Wait{{Kind: "children", Start: mustAt(t, "2001-03-05T10:10:00Z"), EndedBy: "open", On: []string{"ACME-11"}}}
+	if got := w.Issues["ACME-10"].Timeline.Waits; !reflect.DeepEqual(got, want) {
+		t.Errorf("Waits =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
 // A merger's move back out of merging reads as a conflict from the post that names one only where
 // the project's daemon wrote the post: the same words from a person leave the move the send-back
 // the line gives.

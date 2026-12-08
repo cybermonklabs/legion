@@ -273,8 +273,10 @@ const (
 )
 
 // next is the earliest moment the queue has work at, and what that work is: a group's run
-// ending comes first of the work of one instant, then a merge falling due, then the next try at
-// building, which is the order GitHub's own queue takes them in.
+// ending comes first of the work of one instant, then a group of another project's entry
+// ending, which frees its build slot, then a merge falling due, then the next try at building,
+// which is the order GitHub's own queue takes them in. The two walks of the entries stay apart
+// to keep the first two in that order.
 func (s *state) next() (time.Time, what) {
 	when, work := time.Time{}, whatNone
 	take := func(moment time.Time, kind what) {

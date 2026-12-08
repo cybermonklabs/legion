@@ -65,11 +65,24 @@ func (b *traceBuilder) gateLine(line LogLine) {
 	}
 }
 
-func (b *traceBuilder) unreadGateHistory() {
-	steps := b.t.gateSteps
-	if len(steps) == 0 {
-		steps = []string{DesignStepSpec}
+// requiredGateSteps is the design steps the deployment gates, the spec step where it names none.
+func (t *traceResult) requiredGateSteps() []string {
+	if len(t.gateSteps) == 0 {
+		return []string{DesignStepSpec}
 	}
+	return t.gateSteps
+}
+
+// registeredStep is the design step a registration registers, the spec step where it names none.
+func registeredStep(g window.GateEvent) string {
+	if g.Step == "" {
+		return DesignStepSpec
+	}
+	return g.Step
+}
+
+func (b *traceBuilder) unreadGateHistory() {
+	steps := b.t.requiredGateSteps()
 	for _, key := range slices.Sorted(maps.Keys(b.t.issues)) {
 		root := b.t.issues[key]
 		entry := root.entryAt(b.t.start)
@@ -80,11 +93,7 @@ func (b *traceBuilder) unreadGateHistory() {
 		}
 		for _, step := range steps {
 			if slices.ContainsFunc(root.gates, func(g window.GateEvent) bool {
-				shownStep := g.Step
-				if shownStep == "" {
-					shownStep = DesignStepSpec
-				}
-				return g.Kind == "registered" && shownStep == step && !g.At.Before(entry.At) && !g.At.After(b.t.start)
+				return g.Kind == "registered" && registeredStep(g) == step && !g.At.Before(entry.At) && !g.At.After(b.t.start)
 			}) {
 				continue
 			}

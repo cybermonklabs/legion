@@ -58,8 +58,7 @@ func StretchEnds(iss *window.Issue) []StretchEnd {
 		if !open.IsZero() && endsStretch(move) {
 			out = append(out, StretchEnd{
 				Phase: in, Opened: open, Move: move,
-				Conflict: Trigger(move.Trigger) == TriggerConflict || IsConflict(move.Cause) ||
-					mergedForward(iss, open, move.At),
+				Conflict: conflictMove(move) || mergedForward(iss, open, move.At),
 			})
 			open = time.Time{}
 		}
@@ -80,13 +79,19 @@ func IsConflict(cause string) bool {
 	return cause == CauseConflict || cause == CauseRedChecksOrConflict
 }
 
+// conflictMove says whether a conflict made the move: its trigger is the conflict trigger, or
+// its cause is one a conflicting head makes (IsConflict).
+func conflictMove(move window.PhaseMove) bool {
+	return Trigger(move.Trigger) == TriggerConflict || IsConflict(move.Cause)
+}
+
 // endsStretch says whether the move ends the stretch the issue stood in: the merge that closes
 // it, a move the conflict trigger or a conflicting head made, any move back, and a move into a
 // phase outside the stretch's that is not a hold.
 func endsStretch(move window.PhaseMove) bool {
 	from, to := Phase(move.From), Phase(move.To)
 	switch {
-	case to == PhaseDone, Trigger(move.Trigger) == TriggerConflict, IsConflict(move.Cause):
+	case to == PhaseDone, conflictMove(move):
 		return true
 	case movesBack(from, to):
 		return true
@@ -126,7 +131,7 @@ func buildStretchReads(w *window.Window) {
 				continue
 			}
 			answer := window.MergeableMergeable
-			if Trigger(end.Move.Trigger) == TriggerConflict || IsConflict(end.Move.Cause) {
+			if conflictMove(end.Move) {
 				answer = window.MergeableConflicting
 			}
 			base := repo.BranchOf(pull)

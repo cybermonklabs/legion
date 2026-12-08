@@ -159,10 +159,7 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 	if entry := root.entryAt(at); entry != nil {
 		since = entry.At
 	}
-	steps := b.t.gateSteps
-	if len(steps) == 0 {
-		steps = []string{DesignStepSpec}
-	}
+	steps := b.t.requiredGateSteps()
 	type row struct {
 		artifact         string
 		version          int
@@ -193,11 +190,7 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 		}
 		switch g.Kind {
 		case "registered":
-			step := g.Step
-			if step == "" {
-				step = DesignStepSpec
-			}
-			if i := slices.Index(steps, step); i >= 0 {
+			if i := slices.Index(steps, registeredStep(g)); i >= 0 {
 				rows[i] = row{g.Artifact, g.Version, true, g.Open}
 				aggregated = false
 			}

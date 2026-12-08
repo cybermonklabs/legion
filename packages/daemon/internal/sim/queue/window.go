@@ -71,8 +71,7 @@ func indexOf(record *window.Repository) *recordIndex {
 		}
 		// Successful checks and review comments cannot change approved's verdict.
 		for _, review := range pull.Reviews {
-			switch strings.ToLower(review.State) {
-			case "approved", "changes_requested", "dismissed":
+			if _, counts := reviewWord(review.State); counts {
 				moments = append(moments, review.At, review.Dismissed)
 			}
 		}
@@ -162,10 +161,9 @@ type reading struct {
 	last   map[int]int
 	places map[int][]int
 	unique bool
-	// readyOf is each number's readiness, its last place's, and ready marks each place whose
-	// number is ready, which the conflict questions walk in the order of pulls. watched marks
-	// each place whose work stands short of its next fact.
-	readyOf map[int]bool
+	// ready marks each place whose number is ready, as its last place reads it, which the
+	// conflict questions walk in the order of pulls. watched marks each place whose work
+	// stands short of its next fact.
 	ready   placeSet
 	watched placeSet
 	// heads is the places of the unmerged pull requests by the head they stand on, in order.
@@ -416,7 +414,6 @@ func (r *reading) reset() {
 	r.states = make([]pullState, len(r.pulls))
 	r.last = make(map[int]int, len(r.pulls))
 	r.places = make(map[int][]int, len(r.pulls))
-	r.readyOf = map[int]bool{}
 	r.ready, r.watched = make(placeSet, words), make(placeSet, words)
 	r.heads = map[string][]int{}
 	clear(r.queued)
@@ -464,17 +461,16 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 			r.ordering++
 		}
 	}
-	wasReady := r.readyOf[pull.Number]
+	wasReady := r.ready.has(place)
 	ready := !pull.Merged && (r.queued[pull.Number] || approved(r.index, pull, at))
 	readyMoved := ready != state.ready
 	state.ready = ready
-	if r.last[pull.Number] == place && r.readyOf[pull.Number] != ready {
-		r.readyOf[pull.Number] = ready
+	if readyMoved && r.last[pull.Number] == place {
 		for _, each := range r.places[pull.Number] {
 			r.ready.set(each, ready)
 		}
 	}
-	isReady := r.readyOf[pull.Number]
+	isReady := r.ready.has(place)
 	lendMoved = r.ordering > 0 && (fresh || predsMoved || mergedMoved || rankMoved || readyMoved)
 	holdsMoved = fresh || predsMoved || queuedMoved || wasReady != isReady ||
 		((wasReady || isReady) && (rankMoved || headMoved)) ||
@@ -587,7 +583,7 @@ func (r *reading) readHold(q sim.Queue, number int, at time.Time) keptHold {
 	}
 	place := r.rankOf(number)
 	for _, member := range share {
-		if each := r.pulls[member].Number; r.readyOf[each] && r.rankOf(each) < place {
+		if each := r.pulls[member].Number; r.ready.has(member) && r.rankOf(each) < place {
 			place = r.rankOf(each)
 		}
 	}
@@ -820,9 +816,15 @@ func reviewState(review window.Review, head string, reached time.Time) (string, 
 	if came(review.Dismissed, reached) {
 		return "dismissed", true
 	}
-	for _, state := range []string{"approved", "changes_requested", "dismissed"} {
-		if lowerIs(review.State, state) {
-			return state, true
+	return reviewWord(review.State)
+}
+
+// reviewWord is the state a review was given in, read in lower case, and whether it is one
+// that gives or takes back an approval.
+func reviewWord(state string) (string, bool) {
+	for _, word := range []string{"approved", "changes_requested", "dismissed"} {
+		if lowerIs(state, word) {
+			return word, true
 		}
 	}
 	return "", false
@@ -891,7 +893,7 @@ func (r *reading) nextFact() (time.Time, []int) {
 func init() {
 	mustRegister(sim.Rule[sim.MergeRule]{
 		Name:   "merge-window",
-		Doc:    "the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, or an explicit predecessor, holds entry",
+		Doc:    "the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, a conflict with an entry already in the queue at any rank, or an explicit predecessor, holds entry",
 		Params: queueParams(),
 		New: func(given sim.Params) (sim.MergeRule, error) {
 			queue, err := newGitHub(given)
