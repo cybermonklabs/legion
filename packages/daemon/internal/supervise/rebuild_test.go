@@ -304,6 +304,11 @@ var rebuildFields = map[string]string{
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"wakeClass":              "kept: the issue observation, independent of a claim write",
+	"wakePriority":           "kept: the issue observation, independent of a claim write",
+	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
+	"priorityMu":             "kept: the lock of the issue observation, taken without mu",
+	"classPlaces":            "kept: the waiting places the issue observation moves, a boot-held place among them",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
@@ -843,7 +848,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
-		probe := h.deps.WakePace.Pacer.Join(wakepace.Second)
+		probe := h.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 		defer probe.Leave()
 		if next := probe.Estimate(); !next.Equal(waiting.At) {
 			t.Fatalf("the next place in the pacing is due at %s, want the refresh wake's, %s: its place was not given up", next, waiting.At)

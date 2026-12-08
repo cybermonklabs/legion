@@ -188,6 +188,11 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
+	// every paced release falls an exact interval after the one before it and
+	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
+	// limiter's random draw. It is a test seam for the fixed-rate booted proofs.
+	noWakeJitter bool
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -608,21 +613,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// would let their wakes out on the same instants, and the organization they share would see
 	// both bursts in one minute.
 	//
-	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
-	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
-	// or the relaunch of a role whose own process died, goes ahead of a restart's backlog
-	// (dispatch://INFRA-5682), and the pacer draws each turn from the limiter, so the rate stays
-	// the daemon's one rate. wakeInterval is what one wake of the limiter costs, which the gate
-	// reads how late a place the boot took may run at once by (supervise.WakePace.Interval). A
-	// rate of zero is the pacing off, and each lane is handed no pacer at all rather than one that
-	// paces nothing, which is how both read the pacing off (workflow.Config.HoldCatchUp,
-	// supervise.WakePace.Pacer).
+	// Every paced wake waits in front of that limiter in one of the pacer's queues, on the machines'
+	// own clock (wakepace.NewPacer, plan.clock): a wake of a P0 issue takes three turns in four while
+	// wakes below P0 wait, and inside each class a wake for a role with an
+	// Envoy message waiting, or the relaunch of a role whose own process died, goes ahead of a
+	// restart's backlog (dispatch://INFRA-5682). The pacer draws each turn from the limiter, so the
+	// rate stays the daemon's one rate. wakeInterval is what one wake of the limiter costs, which
+	// the gate reads how late a place the boot took may run at once by
+	// (supervise.WakePace.Interval). A rate of zero is the pacing off, and each lane is handed no
+	// pacer at all rather than one that paces nothing, which is how both read the pacing off
+	// (workflow.Config.HoldCatchUp, supervise.WakePace.Pacer).
 	var (
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
 	)
 	if cfg.WorkerWakesPerMinute > 0 {
-		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, rand.N[time.Duration])
+		jitter := rand.N[time.Duration]
+		if o.noWakeJitter {
+			jitter = nil
+		}
+		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
@@ -2711,13 +2721,12 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // daemon that cannot supervise refuses before it is ready: before a daemon without the workflow
 // records its boot, and after one with it did, which then stamps that boot (Run).
 //
-// pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch and catch-up takes a place in, and nil while the operator
-// paces nothing, which is the gate's reading
-// of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
-// come from the same limiter: the gate reads how late a place the boot took may run at once by it
-// (supervise.WakePace). The rate and the burst go with them for the line every wake writes, never
-// for that decision.
+// pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow): the
+// queues, two in each class, every paced launch and catch-up takes a place in, and nil while the
+// operator paces nothing, which is the gate's reading of the pacing off (supervise's reserveWake).
+// interval is that limiter's Interval, and it must come from the same limiter: the gate reads how
+// late a place the boot took may run at once by it (supervise.WakePace). The rate and the burst go
+// with them for the line every wake writes, never for that decision.
 //
 // refreshGate is the daemon's one stale-plugin refresh gate, threaded exactly as pacer is and
 // from the same place (run builds both, from the one rate): it goes on the machines' Deps, so
@@ -2756,6 +2765,25 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	records := ProjectRecords(cfg.Project)
+	sup.readPriority = func(ctx context.Context, key string) (issueWakePriority, error) {
+		return store.ReadOnly(ctx, st.Pool(), "read the issue priority for a claim machine", func(ctx context.Context, tx pgx.Tx) (issueWakePriority, error) {
+			return readWakePriority(ctx, tx, records, key)
+		})
+	}
+	sup.readPriorities = func(ctx context.Context, keys []string) (map[string]issueWakePriority, error) {
+		return store.ReadOnly(ctx, st.Pool(), "read the issue priorities for the boot's claim machines", func(ctx context.Context, tx pgx.Tx) (map[string]issueWakePriority, error) {
+			issues, err := records.IssuesOf(ctx, tx, cfg.Project, keys)
+			if err != nil {
+				return nil, err
+			}
+			observations := make(map[string]issueWakePriority, len(issues))
+			for _, issue := range issues {
+				observations[issue.Key] = wakePriorityOf(issue)
+			}
+			return observations, nil
+		})
+	}
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
 	if err != nil {
@@ -4220,6 +4248,10 @@ type projectRecords struct {
 	wake     func(issue string, kind record.OutboxKind)
 	live     func()
 	catchUps *catchUpPacing
+	// priorityChanged (workflowRuntime.priorityChanged) is told each issue PutIssue writes, once its
+	// transaction commits, and at once for a write outside a commit scope (afterCommit); nil tells
+	// nothing.
+	priorityChanged func(record.Issue)
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -4236,6 +4268,9 @@ func ProjectRecords(project string) record.Store {
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
 		return err
+	}
+	if s.priorityChanged != nil {
+		s.afterCommit(ctx, func() { s.priorityChanged(issue) })
 	}
 	s.liveOnCommit(ctx)
 	return nil
@@ -4280,18 +4315,24 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	return released, nil
 }
 
-// liveOnCommit asks for a read of the live records once the transaction that wrote one commits
-// (store.OnCommit), and at once for a write outside a commit scope, whose read then finds the
-// write or a later one does.
+// liveOnCommit asks for a read of the live records once the transaction that wrote one commits,
+// and at once for a write outside a commit scope (afterCommit), whose read then finds the write or
+// a later one does.
 func (s projectRecords) liveOnCommit(ctx context.Context) {
-	if s.live == nil {
-		return
+	if s.live != nil {
+		s.afterCommit(ctx, s.live)
 	}
+}
+
+// afterCommit runs fn once the transaction of ctx commits (store.OnCommit), and at once outside a
+// commit scope, where there is no commit to wait for. wakeOnCommit takes the same step and also
+// logs a write made outside a scope, so it does not call this.
+func (s projectRecords) afterCommit(ctx context.Context, fn func()) {
 	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, s.live)
+		store.OnCommit(ctx, fn)
 		return
 	}
-	s.live()
+	fn()
 }
 
 // Issue is the record of key where it is a record of the daemon's project, and nil otherwise.

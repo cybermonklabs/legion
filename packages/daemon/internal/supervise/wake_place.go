@@ -8,6 +8,7 @@ package supervise
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -47,18 +48,33 @@ func (w *wake) leave() {
 	}
 }
 
-// WakeQueue is the queue a paced wake of c waits in, and the one statement of the rule that sorts
-// them (dispatch://INFRA-5682 R1, R2): the first queue (wakepace.First) for a claim whose message
-// mark stands (Claim.MessageMarked) — a wake for a role with an Envoy message waiting, which Envoy
-// drops once it has kept it an hour — and for one that holds a charged death (Claim.chargedDeath),
-// the relaunch of a role whose own process died; the second (wakepace.Second) for every other. A
-// displaced relaunch charges no death, and neither does the relaunch of an end from outside the
-// pod, though its decision writes Claim.DeathCharged (decidedFromOutside), so each waits in the
-// second queue with the rest of a restart's backlog, which the pacer still lets out one turn in
-// four. The gate reads it for the place it joins (placeFor), a mark that comes while the wake
-// waits moves the wake by it (markMessage), the release of a launch a pause held joins it
-// (letOutHeldLaunch), and the boot reads it for the places it takes (internal/daemon's
-// placeRelaunches), so none of them sorts a claim apart.
+// WakeQueue is the queue a paced wake of c waits in inside its issue's class, and the one
+// statement of the rule that sorts them (dispatch://INFRA-5682 R1, R2): the first queue
+// (wakepace.First) for a claim whose message mark stands (Claim.MessageMarked) — a wake for a role
+// with an Envoy message waiting, which Envoy drops once it has kept it an hour — and for one that
+// holds a charged death (Claim.chargedDeath), the relaunch of a role whose own process died; the
+// second (wakepace.Second) for every other. A displaced relaunch charges no death, and neither
+// does the relaunch of an end from outside the pod, though its decision writes Claim.DeathCharged
+// (decidedFromOutside), so each waits in the second queue with the rest of a restart's backlog,
+// which the pacer still lets out one turn in four of its class. Every joiner reads it: the gate
+// for the place it joins (placeFor), a mark that comes while the wake waits moves the wake by it
+// (markMessage), the release of a launch a pause held joins it (letOutHeldLaunch), and the boot
+// reads it for the places it takes (internal/daemon's placeRelaunches), so none of them sorts a
+// claim apart.
+//
+// The class is the issue's resolved priority, P0 or below P0 (SetWakePriority): P0 takes three
+// turns then below P0 takes one while both classes wait, and each class independently gives
+// Second one turn in four while both its queues wait.
+// A First wake below P0 is let out within 4(k+2+floor(k/3)) total turns of the moment it entered
+// First in its class — its join, a later message mark (markMessage), or a change of its issue's
+// class (SetWakePriority) — while it stays in that class and queue, where k counts the First
+// places of its class let out in that interval, returned kept places among them; a change of
+// class starts the count again, and a wake whose class changes before each of its turns has no
+// bound (wakepace.Pacer). Below's Second gets at least 1/16 of turns while all four queues wait.
+// Suspension or stop keeps a waiting launch's sequence, queue and old join time in memory; its
+// next launch rejoins before later joins in that class/queue, using the issue's then-current
+// class, and keeps that sequence through a later change of class. The line its let-out writes
+// still counts its wait and turns from the original join.
 func WakeQueue(c *Claim) wakepace.Queue {
 	if c.MessageMarked() || c.chargedDeath() {
 		return wakepace.First
@@ -66,32 +82,51 @@ func WakeQueue(c *Claim) wakepace.Queue {
 	return wakepace.Second
 }
 
-// placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
-// for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states, and
-// otherwise a place joined now at the back of the queue the claim's class names (WakeQueue). A
-// carried place that waits in the second queue while the claim's class is the first moves there
-// (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage). A carried place the pacer
-// let out an interval or more before now is not run at once: the launch joins its queue afresh,
-// and the gate says so.
+// placeFor takes carried, the caller's place (RequestSpawn.Place,
+// RecordedDeath.Place), or rejoins a kept launch position, or joins the back of
+// WakeQueue in the issue's current class. A kept First survives a cleared death;
+// the claim's own First rule wins over a kept Second. A waiting carried place
+// receives the current priority and a standing message mark. A carried place
+// let out an interval or more ago joins afresh rather than releasing a wave of
+// late launches at once. The place it answers is one of the claim's class places
+// (classify), so an observation the daemon applies while it waits moves it.
 func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
-	queue := WakeQueue(&m.claim)
+	place, late := m.classedPlace(carried, WakeQueue(&m.claim), now)
+	if late != nil {
+		m.log.Warn("supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took; it joins its queue afresh",
+			"letOut", late.At, "late", now.Sub(late.At), "queue", place.Queue().String(), "due", place.Estimate())
+	}
+	return place
+}
+
+// classedPlace is placeFor's choice of place, made under priorityMu, so that no observation is
+// applied between the read of the claim's class and the place's entry among its class places.
+// late is the let-out of a carried place it joined afresh for, and nil otherwise.
+func (m *Machine) classedPlace(carried *wakepace.Place, queue wakepace.Queue, now time.Time) (*wakepace.Place, *wakepace.Let) {
+	m.priorityMu.Lock()
+	defer m.priorityMu.Unlock()
+	pacer := m.deps.WakePace.Pacer
 	if carried == nil {
-		return m.deps.WakePace.Pacer.Join(queue)
+		if kept := m.keptPlace; kept != nil {
+			if kept.Queue == wakepace.First {
+				queue = wakepace.First
+			}
+			return m.classify(kept.Rejoin(m.wakeClass, queue, m.wakePriority)), nil
+		}
+		return m.classify(pacer.Join(m.wakeClass, queue, m.wakePriority)), nil
 	}
 	let, out := carried.Let()
 	if !out {
+		m.classify(carried)
 		if queue == wakepace.First {
 			carried.Mark()
 		}
-		return carried
+		return carried, nil
 	}
 	if now.Sub(let.At) < m.deps.WakePace.Interval {
-		return carried
+		return carried, nil
 	}
-	place := m.deps.WakePace.Pacer.Join(queue)
-	m.log.Warn("supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took; it joins its queue afresh",
-		"letOut", let.At, "late", now.Sub(let.At), "queue", queue.String(), "due", place.Estimate())
-	return place
+	return m.classify(pacer.Join(m.wakeClass, queue, m.wakePriority)), &let
 }
 
 // bindWake hands place the release that fires this machine's TimerWake when the pacer lets the
@@ -174,9 +209,18 @@ func (m *Machine) detachWake() {
 //
 // Nothing is told the daemon here: the wake still waits in a queue, which it was told at the end
 // of the decision that parked it (tellWakeQueue), and its let-out is told when it comes (wakeNow).
+//
+// Both places wait for this claim's launch, and both are its class places, the carried one since
+// the boot took it (JoinWakePlace, HoldWakePlace): an observation applied while both waited moved
+// both. carried is held again before the comparison all the same, so a carried place the boot did
+// not hold for this claim is compared in the claim's class too, as the pacer will let it out.
 func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	w := m.pacedWake()
-	if carried == nil || w == nil || w.place == nil || !m.placeBefore(carried, w.place) {
+	if carried == nil || w == nil || w.place == nil {
+		return false
+	}
+	m.HoldWakePlace(carried)
+	if !m.placeBefore(carried, w.place) {
 		return false
 	}
 	m.log.Info("supervise: the relaunch a report of the recorded death parked takes the place the boot took for it",
@@ -252,4 +296,92 @@ func (m *Machine) markMessage(at time.Time) {
 	}
 	m.log.Info("supervise: a waiting Envoy message marks this claim; its paced wake moves to the message queue",
 		"kind", w.kind, "markedAt", c.MessageMarkAt, "wasDue", was, "due", w.place.Estimate())
+}
+
+// SetWakePriority applies a committed issue observation: one older than the observation the
+// machine holds (Priority.Seq) changes nothing. Every class place of the claim that still waits
+// moves to the observation's class, at the back of the same queue or at a kept place's sequence
+// (wakepace.Place.Reclassify); a place let out keeps the turn it had. It takes priorityMu alone,
+// never mu, so it neither waits for a decision nor deadlocks inside one: the daemon calls it from
+// the hook of the commit that wrote the issue, which may be a fact this machine's own decision
+// applies (internal/daemon's priorityChanged, terminal).
+func (m *Machine) SetWakePriority(class wakepace.Class, priority wakepace.Priority) {
+	m.priorityMu.Lock()
+	defer m.priorityMu.Unlock()
+	if priority.Seq < m.wakePriority.Seq {
+		return
+	}
+	m.wakeClass, m.wakePriority = class, priority
+	m.reclassify()
+}
+
+// WakePriority is the issue observation this machine's scheduler has applied.
+func (m *Machine) WakePriority() (wakepace.Class, wakepace.Priority) {
+	m.priorityMu.Lock()
+	defer m.priorityMu.Unlock()
+	return m.wakeClass, m.wakePriority
+}
+
+// JoinWakePlace joins the back of queue in this claim's class for the claim's next launch, as the
+// boot takes a place before it hands the launch to the machine (internal/daemon's placeRelaunches,
+// RequestSpawn.Place, RecordedDeath.Place), and holds it as one of the claim's class places. The
+// read of the class and the join are one step under priorityMu, so an observation applied at the
+// same time moves the place rather than missing it.
+func (m *Machine) JoinWakePlace(queue wakepace.Queue) *wakepace.Place {
+	m.priorityMu.Lock()
+	defer m.priorityMu.Unlock()
+	return m.classify(m.deps.WakePace.Pacer.Join(m.wakeClass, queue, m.wakePriority))
+}
+
+// HoldWakePlace makes place, which the boot holds for this claim's next launch, one of the claim's
+// class places: it moves to the observation the machine holds now, and with each later one, for
+// as long as it waits, whoever has it in hand meanwhile. It answers whether place still waits: a
+// place the pacer let out, or one that left, is not held.
+func (m *Machine) HoldWakePlace(place *wakepace.Place) bool {
+	m.priorityMu.Lock()
+	defer m.priorityMu.Unlock()
+	m.classify(place)
+	return slices.Contains(m.classPlaces, place)
+}
+
+// ReleaseWakePlace takes place out of this claim's class places, for the boot that hands a place
+// it held for this claim to another claim's launch (placeRelaunches): from then on only the other
+// claim's observations move it.
+func (m *Machine) ReleaseWakePlace(place *wakepace.Place) {
+	m.priorityMu.Lock()
+	defer m.priorityMu.Unlock()
+	m.classPlaces = slices.DeleteFunc(m.classPlaces, func(held *wakepace.Place) bool { return held == place })
+}
+
+// classify makes place one of the claim's class places and moves every one of them to the
+// observation the machine holds (reclassify). It answers place. The caller holds priorityMu.
+func (m *Machine) classify(place *wakepace.Place) *wakepace.Place {
+	if !slices.Contains(m.classPlaces, place) {
+		m.classPlaces = append(m.classPlaces, place)
+	}
+	m.reclassify()
+	return place
+}
+
+// reclassify moves each class place to the observation the machine holds and drops each that no
+// longer waits: one let out keeps its turn as the pacer gave it, and one that left or was kept
+// holds no turn at all (wakepace.Place.Reclassify). The caller holds priorityMu.
+func (m *Machine) reclassify() {
+	m.classPlaces = slices.DeleteFunc(m.classPlaces, func(place *wakepace.Place) bool {
+		return !place.Reclassify(m.wakeClass, m.wakePriority)
+	})
+}
+
+// keepWakePlace runs before letGo clears a suspension's or stop's wake and its
+// charged death. Keep and a racing turn are decided by the same pacer lock.
+func (m *Machine) keepWakePlace() {
+	if w := m.wake; w != nil && w.place != nil && StartsProcess(w.kind) {
+		if kept, waiting := w.place.Keep(); waiting {
+			m.keptPlace = &kept
+		} else if _, out := w.place.Let(); out {
+			// The turn may have beaten the suspension while its TimerWake
+			// still waits in the machine's inbox. That old position is spent.
+			m.keptPlace = nil
+		}
+	}
 }

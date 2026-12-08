@@ -133,7 +133,7 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	clock := stillClock{}
 	limiter.Reserve(clock.Now())
 	pacer := supervise.NewPacer(limiter, clock)
-	if waiting := pacer.Join(wakepace.Second); !waiting.Estimate().After(clock.Now()) {
+	if waiting := pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{}); !waiting.Estimate().After(clock.Now()) {
 		t.Fatalf("the pacer lets a place out at %s over a spent queue, want a moment after %s", waiting.Estimate(), clock.Now())
 	}
 	h.supervisor.deps.WakePace = supervise.WakePace{Pacer: pacer, Interval: limiter.Interval(), Rate: 1, Burst: 1}

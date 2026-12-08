@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// A relaunch the pause's gate held joins, at the pause's release, the queue its claim's class
-// names (letOutHeldLaunch, WakeQueue): a charged death's the pacing's first queue, and that of an
+// A relaunch the pause's gate held joins, at the pause's release, the queue WakeQueue names for
+// the claim (letOutHeldLaunch): a charged death's the pacing's first queue, and that of an
 // end from outside the pod, which charges no death though its decision writes Claim.DeathCharged,
 // the second, as a displaced relaunch does (dispatch://INFRA-5682 R2). Each row stands the claim
 // in a turn of its task, pauses the project and reports the claim's process gone, so the gate

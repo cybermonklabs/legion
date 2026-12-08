@@ -72,7 +72,7 @@ func (r *priorityWakeRig) open() {
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
 		project: "legion", dispatchProject: "LEGION", now: r.clock.Now}
-	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
+	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{}).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
 }
@@ -106,7 +106,8 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 }
 
 // start seeds a released implementer and runs the start row a wake of kind queues for it
-// (runStart), which resumes it by rule: a paced launch that waits in the queue its class names.
+// (runStart), which resumes it by rule: a paced launch that waits in the queue WakeQueue names for
+// the claim.
 func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	r.t.Helper()
 	c := r.seed(supervise.StateSuspended)
