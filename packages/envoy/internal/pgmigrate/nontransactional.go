@@ -35,10 +35,11 @@ type concurrentStatement struct {
 const (
 	buildShape = "CREATE INDEX CONCURRENTLY IF NOT EXISTS"
 	dropShape  = "DROP INDEX CONCURRENTLY IF EXISTS <one index>"
-	// oneStatementRefusal is the refusal of a text that holds no statement or more than one, as
-	// concurrentIndexOf and scanConcurrentIndex both give it.
-	oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
 )
+
+// oneStatementRefusal begins the refusal of a text that holds no statement or more than one, in
+// concurrentIndexOf and scanConcurrentIndex alike.
+const oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
 
 // concurrentIndex accepts exactly one idempotent concurrent index statement: a non-unique build of
 // one index, or a drop of one index. A UNIQUE build validates existing rows and must not receive

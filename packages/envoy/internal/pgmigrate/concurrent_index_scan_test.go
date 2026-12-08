@@ -14,9 +14,8 @@ import (
 // marked is sql as a marked migration's file holds it: the marker on its first line.
 func marked(sql string) string { return nonTransactionalMarker + "\n" + sql }
 
-// scannerReadsAlike requires both readers to admit sql and return the same statement, including
-// every CREATE identity field and flag. A DROP has only its discriminator and a zero Build.
-// The reader parameter lets negative controls exercise this same comparison.
+// scannerReadsAlike requires both readers to admit sql and return the same statement. The reader
+// is a parameter, scan, so negative controls exercise this same comparison.
 func scannerReadsAlike(sql string, scan func(string) (concurrentStatement, error)) (concurrentStatement, error) {
 	want, err := concurrentIndex(sql)
 	if err != nil {
@@ -41,8 +40,8 @@ func readsAlike(t *testing.T, sql string) concurrentStatement {
 	return got
 }
 
-// scannerRefusesAlike first establishes the typed reader's refusal, then checks the scanner.
-// It checks no handwritten SQL grammar and is shared with the over-admission controls.
+// scannerRefusesAlike requires concurrentIndex to refuse sql, and scan to refuse it with a refusal
+// that says "non-transactional migration".
 func scannerRefusesAlike(sql string, scan func(string) (concurrentStatement, error)) error {
 	if got, err := concurrentIndex(sql); err == nil {
 		return fmt.Errorf("concurrentIndex reads %q as %+v: want a refusal", sql, got)
@@ -149,9 +148,7 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 		t.Parallel()
 		sql := marked(`create index concurrently if not exists "Things Kind" on "My Schema"."My Table" (kind)`)
 		// Both readers admit sql alike, so an error below can only be the disagreement each change makes.
-		if _, err := scannerReadsAlike(sql, scanConcurrentIndex); err != nil {
-			t.Fatal(err)
-		}
+		readsAlike(t, sql)
 		for name, change := range map[string]func(*concurrentStatement){
 			"index name": func(s *concurrentStatement) { s.Build.Idxname = "another_index" },
 			"schema":     func(s *concurrentStatement) { s.Build.Relation.Schemaname = "another_schema" },
@@ -243,12 +240,18 @@ func TestTheScannerRefusesEachShapeConcurrentIndexRefuses(t *testing.T) {
 	}
 	t.Run("control: admitting an unsafe DROP fails refusal", func(t *testing.T) {
 		t.Parallel()
-		scan := func(string) (concurrentStatement, error) {
+		admit := func(string) (concurrentStatement, error) {
 			return concurrentStatement{Drop: true}, nil
 		}
-		err := scannerRefusesAlike(marked(`drop index concurrently if exists "My Schema"."My Index", other`), scan)
-		if err == nil {
-			t.Fatal("DROP-admitting control: want over-admission detected")
+		for _, name := range []string{"a drop of two indexes", "a drop with cascade", "a drop without concurrently"} {
+			text := marked(cases[name])
+			// The real scanner passes first, so concurrentIndex's refusal of text is established.
+			if err := scannerRefusesAlike(text, scanConcurrentIndex); err != nil {
+				t.Fatal(err)
+			}
+			if err := scannerRefusesAlike(text, admit); err == nil || !strings.Contains(err.Error(), "scanner admits") {
+				t.Fatalf("%s: DROP-admitting control: refusal error = %v, want the scanner's admission detected", name, err)
+			}
 		}
 	})
 }
