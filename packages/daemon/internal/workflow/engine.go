@@ -5128,11 +5128,7 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 	}
 	return record.EntryWorker(project, s.issue.Key, s.issue.Generation, role, entry, func() (record.PlanStep, bool) {
 		w := s.walk
-		var task string
-		if w.Stored {
-			task = w.Task
-		}
-		place, placed := record.RunPlaceAt(role, task, w.Place, w.Steps, w.Merges, w.placePhase())
+		place, placed := record.RunPlaceAt(role, storedTask(w), w.Place, w.Steps, w.Merges, w.placePhase())
 		if !placed {
 			return record.PlanStep{}, false
 		}

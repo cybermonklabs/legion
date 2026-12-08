@@ -210,16 +210,18 @@ func TestTheRouteRefusesATurnOfARolesOtherStep(t *testing.T) {
 
 // After reviewer-2 requests changes at step 4, the task returns to step 1.
 // Its completion still reports step 4's run, not the first reviewer's nearer step 2.
-// A third reviewer claim works neither step and must still fail the worker fence.
+// The first reviewer's claim, which ran step 2, serving step 4's entry reports step 4's run too,
+// whose worker is reviewer-2, so the worker fence refuses it: the fence reads the run the
+// completion reports, not the completing claim's own run nor the role's nearest step.
 func TestALateCompletionIsFencedAgainstItsReportedStepsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		agent claim.Agent
+		agent claim.Agent // "" for the first reviewer's claim, which ran step 2
 		taken bool
 	}{
 		{"reviewer-2 reports step 4 after the return to step 1", "reviewer-2", true},
-		{"a claim that works neither reviewer step is refused", "reviewer-3", false},
+		{"the claim that ran step 2 reporting step 4 is refused", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const key = "LEGION-208"
@@ -236,17 +238,22 @@ func TestALateCompletionIsFencedAgainstItsReportedStepsAgent(t *testing.T) {
 			seedEndedRun(t, h, key, 4, second, 4)
 			// The change-request event has already ended step 4 and returned the task.
 			runTaskAt(t, h, key, 1)
-			token, err := claim.AgentToken(testProject, key, tc.agent)
-			if err != nil {
-				t.Fatal(err)
+			reviewer := first
+			if tc.agent != "" {
+				token, err := claim.AgentToken(testProject, key, tc.agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reviewer = liveClaimOnRole(t, h, key, token, claim.RoleReviewer)
 			}
-			reviewer := liveClaimOnRole(t, h, key, token, claim.RoleReviewer)
 			takeTask(t, h, reviewer.token, "outbox:77", "review "+key, 4, 1)
 			written := reviewer.writeHandoff("review", 2)
 			answer := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "changes requested",
 				HandoffID: written, HandoffVersion: 2})
 			if !tc.taken {
-				refused(t, answer, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
+				if message := refused(t, answer, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER"); !strings.Contains(message, string(second)+" works its step") {
+					t.Fatalf("refusal = %q, want it to name %s, step 4's worker", message, second)
+				}
 				if got := facts.recorded(); len(got) != 0 {
 					t.Fatalf("facts after the refused claim = %#v, want none", got)
 				}

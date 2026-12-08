@@ -1715,12 +1715,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // stepRunRow raises the row of the entered step. Each agent carries ReviewedHead only from
 // the rows of its own runs (record.AgentRows, over the issue's latest runs), on this task. One
 // key at two review steps therefore carries its latest review across both; a second agent's
-// first round carries none. The row of the entered step that no run has had yet is the row of
-// the run this entry starts, so what was written on it stands among this agent's: a write before
-// the role's first step reaches that step's row (roleRowIn), and no other agent ran there. A row
-// of this agent keeps its LastHandoff, including a stopped step's spent record. A new row or a
-// row of another agent takes this agent's latest record instead. The role's row of no step that a
-// task giving the role no place reads (record.RowNow) is kept as it stands, and reads no runs.
+// first round carries none. The reviewed commit written on the entered step's row before any run
+// of that step counts among this agent's: a write before the role's first step reaches that step's
+// row (roleRowIn), no other agent ran there, and the run this entry starts is its first. A row of
+// this agent (record.AgentRows) keeps its LastHandoff, including a stopped step's spent record. A
+// new row, a row of the step that no run has had and a row of another agent take this agent's
+// latest record instead. The role's row of no step that a task giving the role no place reads
+// (record.RowNow) is kept as it stands, and reads no runs.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, entries []record.Run, runs latestRuns,
 	now record.PhaseRow, role claim.Role, worker claim.Token,
 ) (record.PhaseRow, error) {
