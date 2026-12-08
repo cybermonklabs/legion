@@ -23,6 +23,7 @@ go_test(
     ],
     embed = [":dashboard"],
     deps = [
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
