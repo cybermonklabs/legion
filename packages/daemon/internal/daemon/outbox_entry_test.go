@@ -206,6 +206,98 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	}
 }
 
+// Two tasks of one plan each stand at a tester's step, each step on a claim of its own: task a's on
+// the tester's own claim, its step's row at entry 2, and task b's on tester-2's claim, its row at
+// entry 3. A start carries the entry its task is of and the plan task whose step it starts
+// (record.SuperviseRequest.Entry, PlanTask), and the executor fences it on the row of that step,
+// the step its claim works on that task (record.StepRowOfClaim). So task a's start of entry 2
+// starts task a's claim with that entry's task, though task b's row stands higher, and task b's
+// start of entry 3 starts task b's claim with its own. A start of task a at entry 1, which entry 2
+// of its own step superseded, still delivers nothing and starts no role.
+//
+// The fault: the fence read the role's row now, the row with the highest entry, which is task b's.
+// So task a's start of entry 2 was taken for a start below its role's entry, and task a's claim was
+// never started.
+func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	r.member(reconcileRoot, "", phase.Testing)
+	// Every agent of the root took the version the gate stands approved at, so no start carries news.
+	r.told(reconcileRoot, record.AudienceHolder, 5)
+	steps := r.runningPlan(runningTask{id: "a", steps: "implementer tester", at: 2}, runningTask{id: "b", steps: "implementer tester", at: 2})
+	tokens := map[string]claim.Token{}
+	for task, entry := range map[string]int64{"a": 2, "b": 3} {
+		tokens[task] = agentToken(t, steps[task][1].RunsAsAgent())
+		r.stepRow(claim.RoleTester, tokens[task], task, 2, entry)
+	}
+	if own := mustClaimToken(t, reconcileRoot, claim.RoleTester); tokens["a"] != own || tokens["b"] == own {
+		t.Fatalf("the testers run on %s and %s, want task a's on the tester's own claim %s and task b's on another: the case's premise",
+			tokens["a"], tokens["b"], own)
+	}
+
+	type start struct {
+		task  string
+		entry int64
+		text  string
+	}
+	stale := start{task: "a", entry: 1, text: "Test task a at entry 1."}
+	starts := []start{{task: "a", entry: 2, text: "Test task a at entry 2."}, {task: "b", entry: 3, text: "Test task b at entry 3."}}
+	r.inTx(func(tx pgx.Tx) error {
+		for _, s := range append([]start{stale}, starts...) {
+			named, err := record.SuperviseClaimNamed("legion", reconcileRoot, claim.RoleTester, tokens[s.task])
+			if err != nil {
+				return err
+			}
+			row, err := record.NewOutboxRow(reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester,
+				Claim: named, Task: s.text, PlanTask: s.task, Generation: 1, Phase: phase.Testing, Entry: s.entry}, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if err := r.records.Enqueue(r.ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	rows := map[start]record.OutboxRow{}
+	for _, queued := range roleStartRows(t, r.pool, reconcileRoot, claim.RoleTester) {
+		rows[start{task: queued.request.PlanTask, entry: queued.request.Entry, text: queued.request.Task}] = queued.row
+	}
+	if len(rows) != 3 {
+		t.Fatalf("the tester's start rows = %+v, want the three this case queued: the case's premise", rows)
+	}
+
+	if err := r.runner.execute(r.ctx, rows[stale]); err != nil {
+		t.Fatalf("run task a's start of entry 1: %v", err)
+	}
+	if machine, found := r.sup.Machine(tokens["a"]); found {
+		t.Fatalf("task a's start of entry 1 left its claim %+v, want none: entry 2 of its own step superseded it", machine.Claim())
+	}
+	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 {
+		t.Fatalf("task a's start of entry 1 made %d spawns, want none: it delivers nothing and starts no role", spawns)
+	}
+
+	for _, s := range starts {
+		if err := r.runner.execute(r.ctx, rows[s]); err != nil {
+			t.Fatalf("run task %s's start of entry %d: %v", s.task, s.entry, err)
+		}
+	}
+	for _, s := range starts {
+		machine, found := r.sup.Machine(tokens[s.task])
+		if !found {
+			t.Fatalf("task %s's start of entry %d created no claim %s, want it started: the row of its own step stands at that entry",
+				s.task, s.entry, tokens[s.task])
+		}
+		machine.Wait()
+		got := machine.Claim()
+		if got.Pending == nil || got.Pending.Entry != s.entry || got.Pending.Task != s.text || got.Pending.PlanTask != s.task ||
+			got.GivenEntry != s.entry {
+			t.Fatalf("the claim %s after task %s's start of entry %d = %+v, want it queued that entry's task %q of task %s and given entry %d",
+				tokens[s.task], s.task, s.entry, got, s.text, s.task, s.entry)
+		}
+	}
+}
+
 // A start row is a message, and the work it carries is a fact of the record: the transition wrote
 // the entry and that entry's task on the role's phases row in its own transaction
 // (record.PhaseRow.Entry and EntryTask). A row deleted from the outbox before a lane runs it

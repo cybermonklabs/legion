@@ -2736,6 +2736,13 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 // The answer supervise asks for before it sends a queued task: is the issue still in the phase
 // and run the task was queued for. The role is not what is compared — one role runs several
 // phases — and a task of no phase never reaches this answer at all, which is supervise's own rule.
+//
+// A task of an entry is held to the entry of its claim's own step (record.StepRowOfClaim). Where
+// two tasks of one plan each stand at an implementer's step on a claim of its own, task a's on the
+// implementer's own claim at entry 2 and task b's on implementer-2's at entry 3, task a's task of
+// entry 2 holds though task b's row stands higher, task b's of entry 3 holds, and task a's of entry
+// 1, which entry 2 of its own step superseded, is dropped. The fault: the entry was weighed against
+// the role's row now, task b's, so task a's task of entry 2 was dropped.
 func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2777,7 +2784,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		{name: "a task of the entry the role stands at", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
+			got, err := holds(context.Background(), supervise.Claim{Token: mustClaimToken(t, tc.issue, claim.RoleImplementer), Project: "legion",
+				Issue: tc.issue, Role: claim.RoleImplementer},
 				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
@@ -2799,6 +2807,70 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	}
 	if implementing {
 		t.Fatal("the implementing task still holds after the issue reached testing")
+	}
+
+	const planned = "LEGION-209"
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: planned, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: planned, Project: "LEGION", Title: "two tasks",
+		Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "00001",
+	})
+	roles := record.BuiltinDeployment.Roles
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range []string{"a", "b"} {
+		tasks = append(tasks, record.PlanTask{Issue: planned, Generation: 2, Task: task, PlanVersion: 1, BlockText: "Build " + task + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		for i, role := range []string{"implementer", "tester"} {
+			steps = append(steps, record.PlanStep{Issue: planned, Generation: 2, Task: task, Position: i + 1, Role: role, Type: roles[role].Type})
+		}
+	}
+	steps = record.NameAgents(nil, nil, nil, steps)
+	version := record.PlanVersion{Issue: planned, Generation: 2, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, planned, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPlan(ctx, tx, version, tasks, steps)
+	}); err != nil {
+		t.Fatalf("write the plan of %s: %v", planned, err)
+	}
+	tokens := map[string]claim.Token{}
+	for _, step := range steps {
+		if claim.Role(step.Role) != claim.RoleImplementer {
+			continue
+		}
+		token, err := claim.AgentToken("legion", planned, step.RunsAsAgent())
+		if err != nil {
+			t.Fatalf("the claim token of task %s's implementer: %v", step.Task, err)
+		}
+		tokens[step.Task] = token
+	}
+	if own := mustClaimToken(t, planned, claim.RoleImplementer); tokens["a"] != own || tokens["b"] == own {
+		t.Fatalf("the implementers run on %s and %s, want task a's on the implementer's own claim %s and task b's on another: the case's premise",
+			tokens["a"], tokens["b"], own)
+	}
+	for task, entry := range map[string]int64{"a": 2, "b": 3} {
+		putPhaseRow(t, pool, records, record.PhaseRow{Issue: planned, Role: claim.RoleImplementer, Claim: tokens[task], StepTask: task,
+			StepPlace: 1, Entry: entry})
+	}
+	for _, tc := range []struct {
+		name  string
+		task  string
+		entry int64
+		want  bool
+	}{
+		{name: "task a's task of its own step's entry, below task b's", task: "a", entry: 2, want: true},
+		{name: "task b's task of its own step's entry", task: "b", entry: 3, want: true},
+		{name: "task a's task of an entry its own step superseded", task: "a", entry: 1, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := holds(context.Background(), supervise.Claim{Token: tokens[tc.task], Project: "legion", Issue: planned, Role: claim.RoleImplementer},
+				supervise.Delivery{ID: "outbox:41", Phase: phase.Implementing, Generation: 2, Entry: tc.entry, PlanTask: tc.task})
+			if err != nil {
+				t.Fatalf("phaseHolds: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("phaseHolds of task %s's task of entry %d on %s = %v, want %v", tc.task, tc.entry, tokens[tc.task], got, tc.want)
+			}
+		})
 	}
 }
 

@@ -166,6 +166,12 @@ var roleForReaders = map[readerSite]roleForReader{
 	// tester+reviewer, whose step stands at the join's phase, testing. No row reads admitted: no
 	// step, retro or merge runs as it (plan.RunsAs).
 	{file: "internal/record/record.go", fn: "stepOfRow"}: {calls: 3, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps", "TestAJoinKeepsEachReportUntilItsTaskMoves"}},
+	// The role of each later step of the join a running step stands at, read by stepOfRow's rule
+	// (one call of roleAt, at the phase the step's own role runs as), to find that step's own place,
+	// whose row and claim hold its news and fence its start (record.PhaseHolder,
+	// record.StepRowOfClaim). A join holds the tester and the reviewer alone (plan's joinRole), so
+	// each step it reads runs as testing or reviewing, never as a phase the architect works.
+	{file: "internal/record/news_holders.go", fn: "joinedPlace"}: {calls: 1, tests: []string{"TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"}},
 	// Whether a review round is open where the issue stands: a running step of the reviewer at the
 	// issue's phase (ReviewOpen), or at the phase it stands at while held (ReviewStands), as the
 	// reviewer of tester+reviewer runs at testing. It answers false at each phase the architect

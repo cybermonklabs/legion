@@ -67,6 +67,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	// The one running step that a start's own claim runs, chosen by that claim's worker (the rule
+	// PhaseHolder names a step's holder by) and the plan task the start names: the step whose row
+	// fences the start's entry, weighs a news-only start's claim, and holds the claim's queued task
+	// to its entry at the send (StepRowOfClaim, the daemon's phaseHolds).
+	{file: "internal/record/news_holders.go", fn: "StepRowOfClaim"}: {calls: 1, tests: []string{
+		"TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask", "TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry",
+		"TestPhaseHoldsAnswersFromTheIssuesCurrentPhase"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},

@@ -3572,10 +3572,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRow is the role's phases row, read once for the entry fence below; the design gate's
-	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
-	// does not read it for keeps the zero row.
-	var roleRow record.PhaseRow
+	// stepRow is the phases row of the start's own step (phaseRow), read once for the entry fence
+	// below; the design gate's fence of a first phase reads its move from the same row
+	// (firstPhaseStart). A start the fence does not read it for keeps the zero row.
+	var stepRow record.PhaseRow
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
@@ -3627,12 +3627,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
-		// role's phases row names the entry its phase is on now (record.PhaseRow.Entry). A row
-		// below that number carries work a later entry of the same phase has superseded, and that
-		// entry's own start carries that entry's task, so running this one would hand the worker
-		// work the record has moved past. Finishing it here is what lets a start row be a message
-		// with no state of its own: a row that outlives its entry is harmless rather than
-		// something to rewrite.
+		// phases row of its own step names the entry that step is on now (record.PhaseRow.Entry):
+		// the running step of its role that its claim works on the plan task it names (phaseRow,
+		// record.StepRowOfClaim), so a start of one task's step is never held to the entry of
+		// another task's step of the same role. A row below that number carries work a later entry
+		// of the same step has superseded, and that entry's own start carries that entry's task, so
+		// running this one would hand the worker work the record has moved past. Finishing it here
+		// is what lets a start row be a message with no state of its own: a row that outlives its
+		// entry is harmless rather than something to rewrite.
 		//
 		// Only a row that carries an entry and names a phase is held to it: a production check's
 		// look carries neither and is fenced on its check above, every start of no entry
@@ -3643,12 +3645,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// a delivery of an entry it was already queued a task of queues no second one
 		// (supervise.Claim.GivenEntry).
 		if payload.Entry > 0 && payload.Phase != "" {
-			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
+			if stepRow, err = r.phaseRow(ctx, issue, payload.Role, payload.PlanTask, token); err != nil {
 				return err
 			}
-			if !entryHolds(payload.Entry, roleRow.Entry) {
-				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
-					"phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
+			if !entryHolds(payload.Entry, stepRow.Entry) {
+				r.log.Info("outbox start serves an entry its step has left; finished without acting", "row", row.ID, "issue", issue.Key,
+					"phase", payload.Phase, "entry", payload.Entry, "current", stepRow.Entry, "role", payload.Role)
 				return nil
 			}
 		}
@@ -3760,7 +3762,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
-		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
+		news, finished, err := r.startNewsOf(ctx, row, issue, payload, stepRow, machine, found, token)
 		if err != nil || finished {
 			return err
 		}
@@ -5997,14 +5999,18 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //
 //  1. A start queued for news alone (record.SuperviseRequest.News) reaches only a claim such a
 //     start may reach as the claim stands now (newsOnlyRefusal): one that exists and was given the
-//     entry its role's phases row names, has not ended, and that no suspension that holds (the
-//     operator's or the controller's) is over. A root's architect is read so too,
-//     since it holds a phases row that states the work it is owed, as a phase worker does
-//     (dispatch://INFRA-2614): an architect behind its row's entry is owed that entry's start,
-//     which carries its summary. It never creates a claim, revives one or resumes an agent such a
-//     suspension holds, and one it may not reach finishes it, since the start that brings that
-//     agent back carries the news. The generation, the phase, the workflow and the linger have
-//     fenced it before this, as they fence any start.
+//     entry of its own step's phases row, has not ended, and that no suspension that holds (the
+//     operator's or the controller's) is over. That row is read fresh here (phaseRow): the row of
+//     the running step of the start's role that the start's claim works on the plan task the
+//     start names, the row the reconcile weighed the claim at (record.ReadOwedHolders), so where
+//     two claims of one role work steps of two tasks, each is weighed at its own step's entry. A
+//     root's architect is read so too, at its role's row now, since it holds a phases row that
+//     states the work it is owed, as a phase worker does (dispatch://INFRA-2614): an architect
+//     behind its row's entry is owed that entry's start, which carries its summary. It never
+//     creates a claim, revives one or resumes an agent such a suspension holds, and one it may not
+//     reach finishes it, since the start that brings that agent back carries the news. The
+//     generation, the phase, the workflow and the linger have fenced it before this, as they fence
+//     any start.
 //  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
 //     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
 //     claim finishes rather than waits: a merger's start waits too while its news is not recorded
@@ -6015,19 +6021,19 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //     owed. A news-only start the record owes nothing now finishes. Any other start carries its
 //     own text alone.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	roleRow record.PhaseRow, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
+	stepRow record.PhaseRow, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
-		entry, err := r.phaseEntry(ctx, row.Issue, payload.Role)
+		own, err := r.phaseRow(ctx, issue, payload.Role, payload.PlanTask, token)
 		if err != nil {
 			return startNews{}, false, err
 		}
-		if why := newsOnlyRefusal(machine, found, entry); why != "" {
+		if why := newsOnlyRefusal(machine, found, own.Entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "why", why)
 			return startNews{}, true, nil
 		}
 	}
-	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow); err != nil {
+	if err := r.designGateHoldsStart(ctx, issue, payload, stepRow); err != nil {
 		return startNews{}, false, err
 	}
 	if !payload.News && payload.Entry == 0 {
@@ -6048,13 +6054,13 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 // nil for every other start, and for one the gate lets act. Those starts are a merger's start,
 // which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
 // approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRow, the role's phases row the executor read), which the waiting line gives only while the
-// gate is open (record.Waiting), and which waits here while the record reads it closed
-// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
-// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
-// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
-// in progress only the merge waits on a closed gate, so no other start reads the gate here.
-func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow) error {
+// stepRow, the phases row of the start's own step that the executor read), which the waiting line
+// gives only while the gate is open (record.Waiting), and which waits here while the record reads
+// it closed (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A
+// merger's start queued for news alone (record.SuperviseRequest.News) is a merger already at work,
+// which reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the
+// work in progress only the merge waits on a closed gate, so no other start reads the gate here.
+func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, stepRow record.PhaseRow) error {
 	switch {
 	case payload.Role == claim.RoleMerger && payload.News:
 		_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
@@ -6062,7 +6068,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	case payload.Role == claim.RoleMerger:
 		return r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role)
 	}
-	if !firstPhaseStart(payload, roleRow) {
+	if !firstPhaseStart(payload, stepRow) {
 		return nil
 	}
 	snapshot, err := r.readGateSnapshot(ctx, issue, true)
@@ -6076,15 +6082,16 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 }
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
-// phase, by a rule over row, the role's phases row, rather than a field of the start (R4 of
-// dispatch://INFRA-6065): a start that names a phase and the entry its task is of, that hands the
-// role no entry its row already named (record.SuperviseRequest.ResendEntry, the held phase's
-// retry), and whose role's row stands on that entry, raised by the move out of admitted
-// (record.PhaseRow.EntryFrom), which StartFirstPhase's transition (workflow's TriggerGateOpened)
-// alone makes. A later phase's start was raised from the phase before it, the return out of
-// awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
-// start of no entry raises none, so none of them is a first phase. The executor reads row for
-// every start that names a phase and an entry (its entry fence), so this reads nothing.
+// phase, by a rule over row, the phases row of the start's own step (phaseRow), rather than a
+// field of the start (R4 of dispatch://INFRA-6065): a start that names a phase and the entry its
+// task is of, that hands the role no entry its row already named
+// (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose row stands on that
+// entry, raised by the move out of admitted (record.PhaseRow.EntryFrom), which StartFirstPhase's
+// transition (workflow's TriggerGateOpened) alone makes. A later phase's start was raised from the
+// phase before it, the return out of awaiting_children from that wait, a re-admitted mid-phase
+// member's start from no phase, and a start of no entry raises none, so none of them is a first
+// phase. The executor reads row for every start that names a phase and an entry (its entry
+// fence), so this reads nothing.
 func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool {
 	if payload.Phase == "" || payload.Entry == 0 || payload.ResendEntry {
 		return false
@@ -6769,30 +6776,24 @@ func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt tim
 	return check, nil
 }
 
-// phaseEntry is the phase entry role's phases row of issue names (record.PhaseRow.Entry), read in
-// a transaction of its own just before the executor acts on a row, and 0 for a role whose row
-// holds no entry and for one the record has no row of at all. The transition writes that number
-// in its own transaction before the start it queues can run (workflow.Engine.enter), so a start
-// reading a number above its own is reading a later entry of the same phase.
-func (r *outbox) phaseEntry(ctx context.Context, issue string, role claim.Role) (int64, error) {
-	row, err := r.phaseRow(ctx, issue, role)
-	return row.Entry, err
-}
-
-// phaseRow is role's phases row of issue (record.PhaseRowOf), read in a transaction of its own
-// just before the executor acts on a row: the row the executor fences a start's entry on, whose
-// move firstPhaseStart reads as well, and the row phaseEntry reads the entry of.
-func (r *outbox) phaseRow(ctx context.Context, issue string, role claim.Role) (record.PhaseRow, error) {
+// phaseRow is the phases row of the step a start of role on issue serves, read in a transaction
+// of its own just before the executor acts on a row (record.StepRowOfClaim): the row of the
+// running step of role that token's claim works on the plan task task names, by the rule its
+// holder is named by (record.PhaseHolder), and the role's row now where no running step matches.
+// issue is the record the executor read for the row, whose running steps name the step. It is the
+// row the executor fences a start's entry on, whose move firstPhaseStart reads as well, and the
+// row a news-only start weighs its claim's entry against (startNewsOf). The transition writes the
+// step's entry in its own transaction before the start it queues can run (workflow.Engine.enter),
+// so a start reading a number above its own is reading a later entry of its own step, never an
+// entry of another task's step of the same role.
+func (r *outbox) phaseRow(ctx context.Context, issue record.Issue, role claim.Role, task string, token claim.Token) (record.PhaseRow, error) {
 	var row record.PhaseRow
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.records.Phases(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		row = record.PhaseRowOf(rows, role)
-		return nil
+		var err error
+		row, err = record.StepRowOfClaim(ctx, tx, r.records, r.project, issue, role, task, token)
+		return err
 	}); err != nil {
-		return record.PhaseRow{}, fmt.Errorf("read the phase entry of %s's %s: %w", issue, role, err)
+		return record.PhaseRow{}, fmt.Errorf("read the phase entry of %s's %s: %w", issue.Key, role, err)
 	}
 	return row, nil
 }

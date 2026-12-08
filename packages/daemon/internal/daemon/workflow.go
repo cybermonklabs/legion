@@ -1825,7 +1825,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
-	var rows []record.PhaseRow
+	var row record.PhaseRow
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
@@ -1837,7 +1837,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 			}
 		}
 		if d.Entry > 0 && d.Phase != "" {
-			rows, err = w.records.Phases(ctx, tx, c.Issue)
+			row, err = record.StepRowOfClaim(ctx, tx, w.records, c.Project, *issue, c.Role, d.PlanTask, c.Token)
 		}
 		return err
 	}); err != nil {
@@ -1853,12 +1853,17 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	} else if !record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation) {
 		return false, nil
 	}
-	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
-	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
-	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
-	// the phases rows read above name the role's entry now. It closes the window between that fence's
-	// read and the delivery: a move that raises the entry between them leaves the task dropped.
-	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
+	// A task of an entry its claim's own step has left is dropped rather than sent, the rule the
+	// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
+	// fence reads it at (the outbox's start): only a task that carries an entry and names a phase is
+	// held to it. Its row is the delivering claim's own step's row, read above as the fence reads it
+	// (record.StepRowOfClaim): the running step of the claim's role that the claim works on the plan
+	// task the delivery names (supervise.Delivery.PlanTask), and the role's row now where no running
+	// step matches. So where two claims of one role work steps of two tasks, each task is weighed at
+	// its own step's entry, never at the other task's. It closes the window between that fence's read
+	// and the delivery: a move that raises the entry of that step between them leaves the task
+	// dropped.
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, row.Entry) {
 		return false, nil
 	}
 	return true, nil
