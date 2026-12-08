@@ -40,6 +40,16 @@ body: |-
     merging, but later starts do not. The walk stops at the recorded tree root. Under `main`, a
     parent held before retro for its children is not accepted and cannot deadlock their starts.
     Ancestor state follows simulated work where available and recorded phases otherwise.
+    Under every built-in rule, `main` included, both read retro and merging as the accepted
+    phases from the simulator's own list, and so does `main`'s hold of a parent before its retro.
+    Under `main`, an ancestor's recorded hold for the reason `children` is not accepted, by a word
+    the simulator also keeps itself, and an open child holds a started parent in planning,
+    implementing, testing, reviewing or accepting, not `step`, from a list the simulator keeps
+    too. A change of the daemon's own list or word changes none of them. A test compares the
+    simulator with the daemon's waiting line under every stand of an ancestor, and fails where
+    the accepted phases or the `children` reason differ from the daemon's. Another compares a
+    started parent in each of those worker phases and in `step` with the daemon's judgement of the
+    started parents an open child holds, and fails where the simulator's list differs from it.
     Saved input has no next-change identity, so assumption 7 discloses the unavailable
     `OnNextChange` exemption instead of claiming full native parity. Opaque caller rules keep
     their existing ancestor-hold behavior. The ancestor-hold fixture corrects only native

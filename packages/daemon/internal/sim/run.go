@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
@@ -1588,7 +1587,7 @@ func (r *run) acceptedAncestorHold(iss *issueRun, tree string) (time.Time, bool)
 	return time.Time{}, false
 }
 
-// ancestorAcceptedSince reads AcceptedPhase of the ancestor's actual simulated stand, or
+// ancestorAcceptedSince reads acceptedPhase of the ancestor's actual simulated stand, or of
 // the existing recorded phase reader where no simulated generation supplies it. The reader
 // already folds the old awaiting_merge into merging. A held record stands at HoldSpan.From.
 // Main excludes a parent held before retro for its children (record.Accepted); the recorded
@@ -1599,7 +1598,7 @@ func (r *run) ancestorAcceptedSince(iss *issueRun) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	if iss.inStage(r.now) {
-		if iss.standsAtAdmitted() || !record.AcceptedPhase(iss.standsAt()) {
+		if iss.standsAtAdmitted() || !acceptedPhase(iss.standsAt()) {
 			return time.Time{}, false
 		}
 		if _, held := r.retroHold(iss); held {
@@ -1643,14 +1642,30 @@ func (r *run) ancestorAcceptedSince(iss *issueRun) (time.Time, bool) {
 		if !standing(hold.Start, hold.End, r.now) {
 			continue
 		}
-		if r.rule.openChildHoldsAcceptance && hold.Reason == string(record.HoldForChildren) {
+		if r.rule.openChildHoldsAcceptance && hold.Reason == holdForChildren {
 			return time.Time{}, false
 		}
 		at, since = phase.Phase(hold.From), hold.Start
 		break
 	}
-	return since, record.AcceptedPhase(at)
+	return since, acceptedPhase(at)
 }
+
+// acceptedPhase says whether an issue standing at at has been accepted: retro or merging, the
+// phases past the daemon's acceptance of an issue's head (record.AcceptedPhase). The simulator
+// holds this set itself, beside the fixed choices of admission.go, so every built-in rule, main
+// included, counts retro and merging as accepted for an ancestor's simulated and recorded stand
+// alike and for a parent held before its retro (retroHold), whatever the daemon's helper later
+// names.
+func acceptedPhase(at phase.Phase) bool {
+	return at == phase.Retro || at == phase.Merging
+}
+
+// holdForChildren is the reason a recorded hold carries where the daemon holds a parent before
+// its retro for the issues beneath it (record.HoldForChildren). The simulator holds the word
+// itself, beside acceptedPhase, so the recorded stand of an ancestor held for its children reads
+// as not accepted under main whatever the daemon's constant later names.
+const holdForChildren = "children"
 
 // ancestorPhaseCourse computes a recorded ancestor's immutable phase history once, including
 // where it is empty. Simulated generations never take their standing phase from this course.
@@ -1692,17 +1707,30 @@ func (r *run) nativeAncestorFacts(iss *issueRun, take func(time.Time)) {
 // and whether they hold it at the run's moment, tree being the tree the daemon's record names it
 // in. Only a rule whose children wait stops the phase under way holds such a parent at all
 // (run.holdsStarted), as the daemon's own move into awaiting_children does; it holds one that
-// stands past admitted in a phase whose start an open child holds (record.OpenChildHolds:
-// planning through accepting, so neither retro nor merging) and whose tree has not stopped,
+// stands past admitted in a phase whose start an open child holds (openChildHolds: planning
+// through accepting, so neither retro nor merging) and whose tree has not stopped,
 // whatever its tree's gate reads (record.StartedParents, admit's childrenWaits). Under each
 // recorded release no open child holds a parent whose phases have started: it keeps the slot its
 // phase keeps and starts its later work as it falls due.
 func (r *run) startedHold(iss *issueRun, tree string) (time.Time, bool) {
 	if !r.holdsStarted || iss.current() == nil || iss.standsAtAdmitted() ||
-		!record.OpenChildHolds(iss.standsAt()) || r.treeStopped(tree) {
+		!openChildHolds(iss.standsAt()) || r.treeStopped(tree) {
 		return time.Time{}, false
 	}
 	return r.openChildSince(iss, time.Time{})
+}
+
+// openChildHolds says whether an open child holds the start of a phase p of a parent whose
+// phases have started: planning, implementing, testing, reviewing and accepting, the phases
+// record.OpenChildHolds names, and not step. The simulator holds this set itself, beside the
+// fixed choices of admission.go, so the phases an open child holds stay these five whatever
+// the daemon's helper later names.
+func openChildHolds(p phase.Phase) bool {
+	switch p {
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting:
+		return true
+	}
+	return false
 }
 
 // firstPhaseHold is when the open children of an issue standing at admitted under its tree's open

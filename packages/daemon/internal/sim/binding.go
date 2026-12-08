@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // This file holds the binding of an issue's slot to the approving review of its head, which the
@@ -143,7 +142,7 @@ func (r *run) retroHold(iss *issueRun) (time.Time, bool) {
 	if stage == nil || iss.piece >= len(stage.pieces) {
 		return time.Time{}, false
 	}
-	if !record.AcceptedPhase(stage.pieces[iss.piece].phase) || record.AcceptedPhase(stage.pieces[iss.piece-1].phase) {
+	if !acceptedPhase(stage.pieces[iss.piece].phase) || acceptedPhase(stage.pieces[iss.piece-1].phase) {
 		return time.Time{}, false
 	}
 	if _, open := r.openChildSince(iss, iss.ended); !open {
