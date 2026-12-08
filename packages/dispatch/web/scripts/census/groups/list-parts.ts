@@ -14,29 +14,48 @@
  *  prop other than `key`, `aria-*` and `data-*` (`<TruncatedText children>`). The climb from
  *  the words to such a place passes through expressions, fragments and functions, and on from a
  *  `return` to the function it returns from; it draws nothing where it meets a tag, an intrinsic
- *  element's attribute, any other statement, or a component's prop after passing a function,
- *  which the component calls (a callback such as `optionLabel`). Nothing is drawn inside the
- *  children of a component that resolves to one of the part's files, wrappers and render
- *  callbacks included. A value carries the words where it calls one of the part's words sources,
- *  calls a function of its own file that returns them (one the file declares, a local name bound
- *  to an arrow or a function expression or to useCallback of one, or useMemo's function), or
- *  reads a local name bound to a value that carries them: what it starts with, what an assignment
- *  writes to it, what the calls of a useState setter write to the state, or what is written
- *  inside its object, by an assignment or by Object.assign, also through another name holding
- *  that object or a field of it (a write through an object that holds the value in one of its
- *  fields reaches the value only inside that field). Words anywhere in a value count, outside
- *  blocks, JSX and functions: a function, written in place, named or made with useCallback,
- *  carries nothing until it is called, so a callback handed to a prop draws nothing. Where the
- *  words may reach a drawing through a call it does not read, it refuses the drawing as an
- *  unread transfer and names the call (`may reach <span> through an unread call of useWords`):
- *  a call it does not follow that is handed a function of its file whose returns carry the words
+ *  element's attribute or property other than the `__html` of `dangerouslySetInnerHTML`, any
+ *  other statement, or a component's prop after passing a function, which the component calls
+ *  (a callback such as `optionLabel`). The `__html` of an intrinsic element's
+ *  dangerouslySetInnerHTML draws the words (`<div dangerouslySetInnerHTML>`), set as an
+ *  attribute or by a spread of an object written in place, even after passing a function; its
+ *  other properties are not rendered, and a whole payload is judged by its `__html` alone.
+ *  Nothing is drawn inside the children of a component that resolves to one of the part's
+ *  files, wrappers and render callbacks included. A value carries the words where it calls one
+ *  of the part's words sources, calls a function of its own file that returns them (one the file
+ *  declares, a local name bound to an arrow or a function expression or to useCallback of one,
+ *  or useMemo's function), or reads a local name bound to a value that carries them: what it
+ *  starts with, what an assignment writes to it, what the calls of a useState setter write to
+ *  the state, or what is written inside its object, by an assignment or by Object.assign, also
+ *  through another name holding that object or a field of it (a write through an object that
+ *  holds the value in one of its fields reaches the value only inside that field). Words
+ *  anywhere in a value count, outside blocks, JSX, functions and verdicts: a function, written in
+ *  place, named or made with useCallback, carries nothing until it is called, so a callback
+ *  handed to a prop draws nothing, and a comparison, `in`, `instanceof`, `!`, `typeof`, `void`
+ *  or `delete` never returns the words it evaluates. Where the words may
+ *  reach a drawing through a call it does not read, it refuses the drawing as an unread
+ *  transfer and names the call (`may reach <span> through an unread call of useWords`): a call
+ *  it does not follow that is handed a function of its file whose returns carry the words
  *  (judged as any value is, JSX left to where it draws); or a call handed the drawn local name,
  *  as an argument (also inside an object or array literal) or as the receiver of a method,
- *  beside another argument that carries the words, where the name's values are not all primitive
- *  literals and the call is neither React's nor Object.assign with the name as its target. It
- *  does not follow a function of another file, so words such a function returns are out of its
- *  view unless they reach a drawing in the member's own code; nor does it see a setter handed to
- *  another component or a write to the DOM. It is no complete analysis of JavaScript.
+ *  beside another argument that carries the words, where the name's values are not all
+ *  primitive literals and the call is neither React's nor Object.assign with the name as its
+ *  target. A call of a function from the same call result as a local value is also an unread
+ *  transfer into that value when an argument carries the words. The result is the call a
+ *  variable starts with, reached from the value's own variable, or its pattern's, through each
+ *  variable that starts with a name or a field read off one (`const shown = box.value`). A name
+ *  holding part of that result counts: one its pattern binds at any depth, and one holding a
+ *  part of such a name through an alias, a destructuring or a field read (`const {set} = box`).
+ *  So do a call of such a name (`send(…)`) and a call of a method read off one, also through
+ *  `!`, `as` and nested members (`box!.set(…)`, `box.api.set(…)`, `box[key](…)`); two calls are
+ *  two results. These transfers are read whenever the value is read, including through an
+ *  alias; a useReducer dispatch or a custom hook's updater counts whatever the hook is named.
+ *  React's useState setter keeps its precise reading as a write of the argument's value, and
+ *  proven words win over an unread transfer. It does not follow a function of another file, so
+ *  words such a function returns are out of its view unless they reach a drawing in the
+ *  member's own code; nor does it see a spread of a named object (`<div {...props}/>`), a
+ *  setter handed to another component or an imperative write to a DOM node. It is no complete
+ *  analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
@@ -574,15 +593,25 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
   /** Whether two paths into one value agree as far as both go, so one holds the other. */
   const overlap = (one: Key[], other: Key[]): boolean =>
     one.slice(0, other.length).every((field, index) => same(field, other[index]));
-  /** The places of its file that stand for the local `symbol`. */
+  const usesMemo = new Map<ts.Symbol, ts.Identifier[]>();
+  /** The places of its file that stand for the local `symbol`, read once per symbol. */
   const uses = (symbol: ts.Symbol): ts.Identifier[] => {
+    const saved = usesMemo.get(symbol);
+    if (saved !== undefined) return saved;
     const declaration = symbol.declarations?.[0];
-    return declaration
+    const found = declaration
       ? spelled(declaration.getSourceFile(), symbol.name).filter(
           (node) => symbolOf(node) === symbol
         )
       : [];
+    usesMemo.set(symbol, found);
+    return found;
   };
+  /** The calls of the local `symbol` itself (`send(…)`). */
+  const callsOf = (symbol: ts.Symbol): ts.CallExpression[] =>
+    uses(symbol).flatMap((node) =>
+      ts.isCallExpression(node.parent) && node.parent.expression === node ? [node.parent] : []
+    );
   /** A call a name's value is handed to, which may change that value where this reader cannot
    *  see: the path of the part of the value it is handed, and the argument that hands it, or none
    *  where the call is a method of that part. */
@@ -873,10 +902,7 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
       setter && ts.isBindingElement(setter) && ts.isIdentifier(setter.name)
         ? symbolOf(setter.name)
         : undefined;
-    if (symbol)
-      for (const node of uses(symbol))
-        if (ts.isCallExpression(node.parent) && node.parent.expression === node)
-          values.push(...given(node.parent.arguments[0]));
+    if (symbol) for (const call of callsOf(symbol)) values.push(...given(call.arguments[0]));
     return values;
   };
   /** Whether a declaration declares a local name: a variable, a parameter or a name a pattern
@@ -991,7 +1017,103 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
     handedMemo.set(symbol, calls);
     return calls;
   };
-  return { origin, bound, callees, functionsOf, handed, reactName };
+  const resultCallsMemo = new Map<ts.Symbol, ts.CallExpression[]>();
+  /** The calls of a function that comes from the same call result as a local name's value.
+   *  - The result is the call a variable starts with (through parentheses, `!`, `as` and
+   *    `satisfies`), reached from the name's own variable, or the variable of the pattern that
+   *    binds it, through each variable that starts with a name or a field read off one
+   *    (`const shown = box.value`, `const [label, send] = result`). A name with no such call
+   *    has no result calls, and two calls are two results.
+   *  - The family of the result is every name its variable or pattern binds, at any depth, and
+   *    every name holding a part of a member (`writesOf`'s holders: an alias, a destructuring, a
+   *    field read), transitively.
+   *  - The result calls are each call of a member that does not hold the name's own value whole
+   *    (`send(…)`, `set(…)`), and each call of a method read off a member, through wrappers and
+   *    nested fields (`box!.set(…)`, `box.api.set(…)`, `box[key](…)`: `writesOf`'s calls with no
+   *    argument). */
+  const resultCalls = (name: ts.Identifier): ts.CallExpression[] => {
+    const symbol = symbolOf(name);
+    if (!symbol) return [];
+    const saved = resultCallsMemo.get(symbol);
+    if (saved !== undefined) return saved;
+    const calls: ts.CallExpression[] = [];
+    resultCallsMemo.set(symbol, calls);
+    // The names met on the way to the result that hold the name's own value whole: a variable
+    // that starts with a bare name holds all of that name's value.
+    const wholes = new Set([symbol]);
+    const climbed = new Set<ts.Symbol>();
+    let root: ts.VariableDeclaration | undefined;
+    for (let at: ts.Symbol | undefined = symbol; at && !climbed.has(at); ) {
+      climbed.add(at);
+      const declaration = at.declarations?.[0];
+      const owner =
+        declaration && ts.isBindingElement(declaration)
+          ? ts.walkUpBindingElementsAndPatterns(declaration)
+          : declaration;
+      if (!owner || !ts.isVariableDeclaration(owner) || !owner.initializer) break;
+      const start = unwrapped(owner.initializer);
+      if (ts.isCallExpression(start)) {
+        root = owner;
+        break;
+      }
+      let base = start;
+      while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base))
+        base = unwrapped(base.expression);
+      if (!ts.isIdentifier(base)) break;
+      const next = symbolOf(base);
+      if (next && base === start && owner === declaration && wholes.has(at)) wholes.add(next);
+      at = next;
+    }
+    if (!root) return calls;
+    // Each member of the family, and whether it holds the name's own value whole.
+    const family = new Map<ts.Symbol, boolean>();
+    const hold = (member: ts.Symbol, whole: boolean): void => {
+      if (family.has(member)) return;
+      family.set(member, whole);
+      for (const { symbol: holder, at, from } of writesOf(member).holders)
+        hold(holder, wholes.has(holder) || (whole && at.length === 0 && from.length === 0));
+    };
+    const bind = (target: ts.BindingName): void => {
+      if (!ts.isIdentifier(target)) {
+        for (const element of target.elements) if (ts.isBindingElement(element)) bind(element.name);
+        return;
+      }
+      const member = symbolOf(target);
+      if (member) hold(member, wholes.has(member));
+    };
+    bind(root.name);
+    for (const [member, whole] of family) {
+      if (!whole) calls.push(...callsOf(member));
+      for (const { call, argument } of writesOf(member).calls)
+        if (argument === undefined) calls.push(call);
+    }
+    return calls;
+  };
+  /** What the field `field` of a local name's value may hold: for each value bound to it that is
+   *  an object literal, its property of that name (a shorthand's name) and each spread in the
+   *  literal, whole; every other value bound to it, whole; and each write into the name at that
+   *  field or at a field not spelled. */
+  const payload = (name: ts.Identifier, field: string): ts.Expression[] => {
+    const values = bound(name);
+    const symbol = symbolOf(name);
+    if (values.length === 0 || !symbol) return values;
+    const into = writesInto(symbol, new Set());
+    return values.flatMap((value) => {
+      const paths = into.filter((write) => write.value === value).map(({ path }) => path);
+      if (paths.length > 0) return paths.some((path) => same(path[0], field)) ? [value] : [];
+      const written = unwrapped(value);
+      if (!ts.isObjectLiteralExpression(written)) return [value];
+      return written.properties.flatMap((property) => {
+        if (ts.isSpreadAssignment(property)) return [property.expression];
+        if (ts.isPropertyAssignment(property) && same(fieldOf(property.name), field))
+          return [property.initializer];
+        if (ts.isShorthandPropertyAssignment(property) && same(fieldOf(property.name), field))
+          return [property.name];
+        return [];
+      });
+    });
+  };
+  return { origin, bound, callees, functionsOf, handed, payload, reactName, resultCalls };
 }
 
 function labelsArray(input: ts.Expression): boolean {
@@ -1047,11 +1169,20 @@ function within(node: ts.Node, name: string): boolean {
  *  children hold it, which draws it as text unless it is an <option>, whose words its native
  *  control draws, or at a component's prop, which draws it unless the prop is `key`, `aria-*` or
  *  `data-*` or the climb passed a function, which the component calls (a callback such as
- *  `optionLabel`). A tag, an intrinsic element's attribute and any other statement draw nothing. */
+ *  `optionLabel`). An intrinsic element draws only the `__html` of its `dangerouslySetInnerHTML`,
+ *  set as an attribute or by a spread of an object written in place, even after a function:
+ *  through the property `__html`, or, where the climb passes no property on the way, as the
+ *  whole payload, of which only the field `__html` is judged (`field`). A tag, any other
+ *  intrinsic attribute or property, a comparison or other `verdict` whose result is drawn in
+ *  place of the words, and any other statement draw nothing. */
 function drawnIn(
   node: ts.Node
-): { element: ts.JsxElement | ts.JsxOpeningLikeElement; place: string } | undefined {
+):
+  | { element: ts.JsxElement | ts.JsxOpeningLikeElement; place: string; field?: string }
+  | undefined {
   let called = false;
+  // The object-literal properties the climb passes, innermost first.
+  const fields: (string | undefined)[] = [];
   for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
     if (ts.isReturnStatement(parent)) {
       const fn: ts.SignatureDeclaration | undefined = ts.findAncestor(
@@ -1064,23 +1195,32 @@ function drawnIn(
     } else if (ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent)) {
       const element = parent.parent.parent;
       const tag = element.tagName.getText();
-      if (intrinsic(tag) || called) return undefined;
-      if (ts.isJsxSpreadAttribute(parent)) return { element, place: `<${tag} {...}>` };
+      if (intrinsic(tag)) {
+        // A spread written in place sets the attribute its outermost property names.
+        const name = ts.isJsxAttribute(parent) ? parent.name.getText() : fields[fields.length - 1];
+        const inner = ts.isJsxAttribute(parent) ? fields : fields.slice(0, -1);
+        if (name !== "dangerouslySetInnerHTML") return undefined;
+        const place = `<${tag} dangerouslySetInnerHTML>`;
+        if (inner.length === 0) return { element, place, field: "__html" };
+        return inner[inner.length - 1] === "__html" ? { element, place } : undefined;
+      }
+      if (ts.isJsxSpreadAttribute(parent))
+        return called ? undefined : { element, place: `<${tag} {...}>` };
       const name = parent.name.getText();
-      return name === "key" || /^(?:aria|data)-/.test(name)
+      return called || name === "key" || /^(?:aria|data)-/.test(name)
         ? undefined
         : { element, place: `<${tag} ${name}>` };
     } else if (ts.isJsxElement(parent)) {
       const tag = parent.openingElement.tagName.getText();
       return tag === "option" ? undefined : { element: parent, place: `<${tag}>` };
-    } else if (opening(parent)) return undefined;
+    } else if (opening(parent) || verdict(parent)) return undefined;
     else if (ts.isFunctionLike(parent)) called = true;
+    else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent))
+      fields.push(fieldOf(parent.name));
     else if (
       !(
         ts.isExpression(parent) ||
         ts.isJsxExpression(parent) ||
-        ts.isPropertyAssignment(parent) ||
-        ts.isShorthandPropertyAssignment(parent) ||
         ts.isSpreadAssignment(parent) ||
         ts.isTemplateSpan(parent)
       )
@@ -1095,6 +1235,29 @@ type Carried = true | ts.CallExpression | undefined;
 /** Two findings as one: the words win, then the first unread transfer. */
 function combined(one: Carried, other: Carried): Carried {
   return one === true || other === true ? true : (one ?? other);
+}
+const verdictOperators = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.LessThanToken,
+  ts.SyntaxKind.GreaterThanToken,
+  ts.SyntaxKind.LessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanEqualsToken,
+  ts.SyntaxKind.InKeyword,
+  ts.SyntaxKind.InstanceOfKeyword,
+]);
+/** Whether an expression cannot return the words it evaluates: a comparison, `in`, `instanceof`,
+ *  `!`, `typeof`, `void` or `delete`. */
+function verdict(node: ts.Node): boolean {
+  return (
+    (ts.isBinaryExpression(node) && verdictOperators.has(node.operatorToken.kind)) ||
+    (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) ||
+    ts.isTypeOfExpression(node) ||
+    ts.isVoidExpression(node) ||
+    ts.isDeleteExpression(node)
+  );
 }
 
 const group: CensusGroup = {
@@ -1124,23 +1287,25 @@ const group: CensusGroup = {
     const owner = new Map(
       table.parts.flatMap((part) => part.files.map((file) => [moduleKey(file), part.part] as const))
     );
-    const { origin, bound, callees, functionsOf, handed, reactName } = bindingReader(
-      sources,
-      new Set(owner.keys())
-    );
+    const { origin, bound, callees, functionsOf, handed, payload, reactName, resultCalls } =
+      bindingReader(sources, new Set(owner.keys()));
     /** What a drawn node carries of `words` (`Carried`). A value carries the words where it is a
      *  call of one of them, a call of a function this rule follows (`callees`), which carries what
      *  that function returns, or a local name bound to a value that carries them (`bound`), and
-     *  where they are written anywhere inside it outside blocks, JSX and functions: JSX's own
-     *  words are judged where that JSX draws them, and a function carries nothing until it is
-     *  called, as React's `useCallback` of one does not call it. What a function returns is read
-     *  once; a function met again while it is being read returns nothing more there, and only the
-     *  head of such a cycle keeps what it read. Where the words may reach the value through a call
-     *  this rule does not read, the value carries that call as an unread transfer: a call it does
-     *  not follow handed a function whose returns carry the words; and, for the drawn local name
-     *  itself where its values are not all primitive literals, a call its value is handed to
-     *  (`handed`) whose other arguments carry them. */
-    const carrier = (words: Signal[]): ((node: ts.Node) => Carried) => {
+     *  where they are written anywhere inside it outside blocks, JSX, functions and verdicts: JSX's
+     *  own words are judged where that JSX draws them, a function carries nothing until it is
+     *  called, as React's `useCallback` of one does not call it, and a comparison, `in`,
+     *  `instanceof`, `!`, `typeof`, `void` or `delete` cannot return its input words (`verdict`).
+     *  What a function returns is read once; a function met again while it is being read returns
+     *  nothing more there, and only the head of such a cycle keeps what it read. Where the words
+     *  may reach the value through a call this rule does not read, the value carries that call as
+     *  an unread transfer: a call it does not follow handed a function whose returns carry the
+     *  words; for a local name, a call of a function that comes from the same call result as its
+     *  value (`resultCalls`) whose arguments carry them; and, for the drawn local name itself where
+     *  its values are not all primitive literals, a call its value is handed to (`handed`) whose
+     *  other arguments carry them. A drawn name that is a whole `dangerouslySetInnerHTML` payload
+     *  is judged by its `field` alone (`payload`). */
+    const carrier = (words: Signal[]): ((node: ts.Node, field?: string) => Carried) => {
       const returnsMemo = new Map<ts.Node, Carried>();
       // The functions whose returns are being read, outermost first, and the shallowest of them
       // met again since the innermost began.
@@ -1185,6 +1350,15 @@ const group: CensusGroup = {
         functionsOf(argument).some((fn) => returns(fn) !== undefined)
           ? call
           : carry(argument, seen);
+      // Whether a call hands the words in any argument but `except`.
+      const handsWords = (
+        call: ts.CallExpression,
+        seen: Set<ts.Node>,
+        except?: ts.Expression
+      ): boolean =>
+        call.arguments.some(
+          (argument) => argument !== except && argumentCarries(argument, call, seen) !== undefined
+        );
       const callCarries = (call: ts.CallExpression, seen: Set<ts.Node>): Carried => {
         if (spoken(call)) return true;
         if (reactName(call) === "useCallback") return undefined;
@@ -1198,15 +1372,19 @@ const group: CensusGroup = {
           );
         return found;
       };
-      const nameCarries = (name: ts.Identifier, seen: Set<ts.Node>): Carried => {
+      const nameCarries = (
+        name: ts.Identifier,
+        seen: Set<ts.Node>,
+        values?: ts.Expression[]
+      ): Carried => {
         if (!reference(name) || seen.has(name)) return undefined;
         seen.add(name);
         let found: Carried;
-        for (const value of bound(name)) {
+        for (const value of values ?? bound(name)) {
           found = combined(found, carry(value, seen));
           if (found === true) return found;
         }
-        return found;
+        return found ?? resultCalls(name).find((call) => handsWords(call, seen));
       };
       const carry = (value: ts.Node, seen: Set<ts.Node>): Carried => {
         if (
@@ -1215,7 +1393,8 @@ const group: CensusGroup = {
           ts.isJsxSelfClosingElement(value) ||
           ts.isJsxFragment(value) ||
           ts.isArrowFunction(value) ||
-          ts.isFunctionExpression(value)
+          ts.isFunctionExpression(value) ||
+          verdict(value)
         )
           return undefined;
         if (ts.isCallExpression(value)) return callCarries(value, seen);
@@ -1227,18 +1406,17 @@ const group: CensusGroup = {
         });
         return found;
       };
-      return (node) => {
+      return (node, field) => {
         const seen = new Set<ts.Node>();
-        const found = carry(node, seen);
+        const found =
+          field !== undefined && ts.isIdentifier(node)
+            ? nameCarries(node, seen, payload(node, field))
+            : carry(node, seen);
         if (found !== undefined || !ts.isIdentifier(node)) return found;
         // A primitive is copied, so no call it is handed changes it.
         const values = bound(node);
         if (values.length > 0 && values.every(primitive)) return undefined;
-        return handed(node).find(({ call, argument }) =>
-          call.arguments.some(
-            (other) => other !== argument && argumentCarries(other, call, seen) !== undefined
-          )
-        )?.call;
+        return handed(node).find(({ call, argument }) => handsWords(call, seen, argument))?.call;
       };
     };
     const wordCarriers = table.parts
@@ -1338,7 +1516,7 @@ const group: CensusGroup = {
           if (drawn)
             for (const { part, carries } of wordParts) {
               if (owned(drawn.element, part.part)) continue;
-              const carried = carries(node);
+              const carried = carries(node, drawn.field);
               if (carried !== undefined)
                 add(
                   file,

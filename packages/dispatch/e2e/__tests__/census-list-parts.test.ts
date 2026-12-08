@@ -863,6 +863,15 @@ const cases: {
       'import {useEffect, useReducer} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [label, send] = useReducer((_, next) => next, ""); useEffect(() => { send(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
     hits: ["outside-the-set status"],
   },
+  // Status words in dangerouslySetInnerHTML's __html reach displayed content.
+  {
+    name: "status words a status member draws through dangerouslySetInnerHTML fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <div dangerouslySetInnerHTML={{__html: statusLabel(status)}} />;',
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <div dangerouslySetInnerHTML>",
+  },
   // What the status words rule accepts, and the transfers it cannot read, which it names.
   {
     name: "a status member's status words in a TruncatedText inside StatusPill are no hit",
@@ -946,6 +955,159 @@ const cases: {
       'import {statusLabel} from "../project/board-model"; function a(s) { return s ? b(s) : statusLabel(s); } function b(s) { return a(s); } export const First = ({x}) => <span>{a(x)}</span>;\nexport const Second = ({x}) => <span>{b(x)}</span>;',
     hits: ["outside-the-set status"],
     outputHas: "Consumer.tsx:4: outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "status words handed to a custom hook's updater fail as an unread transfer",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect} from "react"; import {useLabel} from "../shared/useLabel"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [label, update] = useLabel(); useEffect(() => { update(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of update",
+  },
+  {
+    name: "status words handed to a member of a call result reach an alias of its drawn value",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect} from "react"; import {useBox} from "../shared/useBox"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = useBox(); const shown = box.value; useEffect(() => { box.set(statusLabel(status)); }, [status]); return <span>{shown}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of box.set",
+  },
+  {
+    name: "a reducer's dispatch handed only a literal does not transfer status words",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect, useReducer} from "react"; export function Head({status}) { const [label, send] = useReducer((_, next) => next, ""); useEffect(() => { send("plain"); }, [status]); return <span>{label}</span>; }',
+  },
+  {
+    name: "literal dangerouslySetInnerHTML beside status words in an intrinsic aria-label is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <div dangerouslySetInnerHTML={{__html: "plain"}} aria-label={statusLabel(status)} />;',
+  },
+  // A function from the same call result, found through aliases, destructurings, field reads,
+  // wrappers and nested members of the result.
+  ...[
+    [
+      "an alias of a hook's updater",
+      'import {useLabel} from "../shared/useLabel"; export function Head({status}) { const [label, update] = useLabel(); const send = update; useEffect(() => { send(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+      "send",
+    ],
+    [
+      "separately selected fields of a hook's tuple",
+      'import {useLabel} from "../shared/useLabel"; export function Head({status}) { const pair = useLabel(); const label = pair[0]; const send = pair[1]; useEffect(() => { send(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+      "send",
+    ],
+    [
+      "a destructuring of a name holding a hook's result",
+      'import {useStore} from "../shared/useStore"; export function Head({status}) { const store = useStore(); const {value, set} = store; useEffect(() => { set(statusLabel(status)); }, [status]); return <span>{value}</span>; }',
+      "set",
+    ],
+    [
+      "a destructuring of a hook's result drawn by its own field",
+      'import {useBox} from "../shared/useBox"; export function Head({status}) { const box = useBox(); const {set} = box; useEffect(() => { set(statusLabel(status)); }, [status]); return <span>{box.value}</span>; }',
+      "set",
+    ],
+    [
+      "an alias of a hook's result calling a member",
+      'import {useBox} from "../shared/useBox"; export function Head({status}) { const box = useBox(); const shown = box.value; const other = box; useEffect(() => { other.set(statusLabel(status)); }, [status]); return <span>{shown}</span>; }',
+      "other.set",
+    ],
+    [
+      "a member called through a non-null assertion",
+      'import {useBox} from "../shared/useBox"; export function Head({status}) { const box = useBox(); const shown = box.value; useEffect(() => { box!.set(statusLabel(status)); }, [status]); return <span>{shown}</span>; }',
+      "box!.set",
+    ],
+    [
+      "a member called through a type assertion",
+      'import {useBox} from "../shared/useBox"; export function Head({status}) { const box = useBox(); const shown = box.value; useEffect(() => { (box as Box).set(statusLabel(status)); }, [status]); return <span>{shown}</span>; }',
+      "(box as Box).set",
+    ],
+    [
+      "a nested member",
+      'import {useBox} from "../shared/useBox"; export function Head({status}) { const box = useBox(); const shown = box.value; useEffect(() => { box.api.set(statusLabel(status)); }, [status]); return <span>{shown}</span>; }',
+      "box.api.set",
+    ],
+    [
+      "a sibling's member beside a nested pattern",
+      'import {useStore} from "../shared/useStore"; export function Head({status}) { const {state: {label}, actions} = useStore(); useEffect(() => { actions.set(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+      "actions.set",
+    ],
+    [
+      "a computed member",
+      'import {useBox} from "../shared/useBox"; export function Head({status, key}) { const box = useBox(); const shown = box.value; useEffect(() => { box[key](statusLabel(status)); }, [status, key]); return <span>{shown}</span>; }',
+      "box[key]",
+    ],
+    [
+      "a pattern over a name holding a reducer's result",
+      'import {useReducer} from "react"; export function Head({status}) { const result = useReducer((_, next) => next, ""); const [label, send] = result; useEffect(() => { send(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+      "send",
+    ],
+  ].map(([form, source, callee]) => ({
+    name: `status words handed to ${form} fail as an unread transfer`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {useEffect} from "react"; import {statusLabel} from "../project/board-model"; ${source}`,
+    hits: ["outside-the-set status"],
+    outputHas: `through an unread call of ${callee}`,
+  })),
+  // Only the __html of dangerouslySetInnerHTML is rendered.
+  ...[
+    [
+      "a whole dangerouslySetInnerHTML payload",
+      "export function Head({status}) { const html = {__html: statusLabel(status)}; return <div dangerouslySetInnerHTML={html} />; }",
+    ],
+    [
+      "a dangerouslySetInnerHTML set by a spread written in place",
+      "export const Head = ({status}) => <div {...{dangerouslySetInnerHTML: {__html: statusLabel(status)}}} />;",
+    ],
+    [
+      "a dangerouslySetInnerHTML __html reached through a function",
+      'export const Head = ({statuses}) => <div dangerouslySetInnerHTML={{__html: statuses.map((status) => statusLabel(status)).join(", ")}} />;',
+    ],
+  ].map(([form, source]) => ({
+    name: `status words in ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {statusLabel} from "../project/board-model"; ${source}`,
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <div dangerouslySetInnerHTML>",
+  })),
+  {
+    name: "status words only in a dangerouslySetInnerHTML payload's other properties are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const html = {__html: "plain", metadata: statusLabel(status)}; return <><div dangerouslySetInnerHTML={html} /><div dangerouslySetInnerHTML={{__html: "plain", metadata: statusLabel(status)}} /></>; }',
+  },
+  {
+    name: "a reducer's dispatch handed a value that carries no status words is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect, useReducer} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [label, send] = useReducer((_, next) => next, ""); useEffect(() => { send(status); }, [status]); return <span aria-label={statusLabel(status)}>{label}</span>; }',
+  },
+  {
+    name: "a comparison of status words in a sibling's call is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useIssue} from "../shared/useIssue"; import {statusLabel} from "../project/board-model"; export function Head({query}) { const {issue, statuses} = useIssue(); const known = statuses.some((s) => statusLabel(s) === query); return <span>{issue.title}</span>; }',
+  },
+  {
+    name: "status words handed to one call's result do not reach another call's drawn result",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect} from "react"; import {useBox} from "../shared/useBox"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const first = useBox(); const second = useBox(); useEffect(() => { first.set(statusLabel(status)); }, [status]); return <span>{second.value}</span>; }',
+  },
+  {
+    name: "status words a useState setter writes are read as a drawing, not as an unread call",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useEffect, useState} from "react"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [label, setLabel] = useState(""); useEffect(() => { setLabel(statusLabel(status)); }, [status]); return <span>{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+    noHit: "unread",
+  },
+  {
+    name: "status words compared inside an intrinsic element's text are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status, query}) => <span>{statusLabel(status) === query ? "match" : "other"}</span>;',
   },
 ];
 for (const row of cases)
