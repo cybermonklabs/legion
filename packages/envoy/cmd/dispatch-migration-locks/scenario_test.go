@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -104,5 +107,182 @@ func TestEachKeptTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
 	}
 	if !result.Applied {
 		t.Errorf("the migration did not apply to the progressing schema after its runs")
+	}
+}
+
+func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
+	// Not parallel: the existing-target row holds a writer through real retry bounds and pauses.
+	for _, row := range []struct {
+		name   string
+		absent bool
+	}{
+		{"absent_namesake", true},
+		{"existing_quoted_target", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			const index = `"Drop.Schema"."1.index""part"`
+			const namesake = `"1.index""part"`
+			const table = `"Drop.Schema"."Table.Name"`
+			setup := `create schema "Drop.Schema";
+				create table ` + table + `(id int);
+				create index ` + namesake + ` on messages(body);`
+			if !row.absent {
+				setup += `create index ` + namesake + ` on ` + table + `(id);`
+			}
+			sql := "-- pgmigrate:non-transactional\n" + "drop index concurrently if exists " + index + ";\n"
+			result, c, template, added := judgeAddedWithSetup(t, files(migration("20261207170000_drop_qualified_index.up.sql"), sql), setup)
+			if !result.Report.passed() || !result.Applied {
+				var out bytes.Buffer
+				result.Report.write(&out)
+				t.Fatalf("the qualified concurrent drop did not pass and progress the schema:\n%s", out.String())
+			}
+			if row.absent {
+				if len(result.Runs) != 1 || result.Runs[0].Options.Kind != "discovery" || len(result.Selection.Touched) != 0 {
+					t.Errorf("an absent target made holder runs or selected tables: runs %+v, selection %+v", result.Runs, result.Selection)
+				}
+			} else {
+				var proof *runResult
+				for i := range result.Runs {
+					if result.Runs[i].Options.Kind == "retry proof" {
+						proof = &result.Runs[i]
+					}
+				}
+				if proof == nil || !proof.Retried || proof.Options.Relation.Name != table ||
+					proof.Retry == nil || !slices.Equal(proof.Retry.Phases, []string{phaseConcurrentDrop}) {
+					t.Fatalf("the exact schema target has no completed concurrent-drop retry proof: %+v", proof)
+				}
+				if len(proof.Retry.Bounds) != 1 || !proof.Retry.Bounds[0].Known || proof.Retry.Bounds[0].Bound != proofIndexBuildTimeout {
+					t.Errorf("the qualified drop's invocation bounds = %+v, want the proof's one second", proof.Retry.Bounds)
+				}
+				for _, audit := range proof.Audit {
+					if audit.LockType == "index target" {
+						t.Errorf("a drop used a CREATE INDEX audit: %+v", audit)
+					}
+				}
+			}
+			conn, err := c.server.connect(ctx, template)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(ctx)
+			recorded := added.RecordedIdentity()
+			var absent, namesakePresent bool
+			var complete int
+			if err := conn.QueryRow(ctx, `select to_regclass($1) is null, to_regclass($2) is not null,
+				(select count(*) from `+versionTable+` where version = $3 and name = $4 and checksum = $5
+					and applied_checksum = $6 and applied_at is not null)`,
+				index, namesake, added.Version, recorded.Name, recorded.Checksum, added.Checksum).Scan(&absent, &namesakePresent, &complete); err != nil {
+				t.Fatal(err)
+			}
+			if !absent || !namesakePresent || complete != 1 {
+				t.Errorf("qualified target absent=%t, public namesake present=%t, complete version rows=%d; want true, true, 1", absent, namesakePresent, complete)
+			}
+		})
+	}
+}
+
+func TestConcurrentDropLogUsesItsInvocationBound(t *testing.T) {
+	t.Parallel()
+	const migration = "20261207180000_drop_index.up.sql"
+	reason := (&pgmigrate.LockTimeoutError{
+		Migration: migration, NonTransactional: true, Drop: true, Timeout: time.Second,
+	}).Error()
+	line, err := json.Marshal(map[string]any{
+		"migration": migration, "attempt": 1, "lock_timeout": "1000ms", "reason": reason,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, final := readChildLog(string(line))
+	if len(attempts) != 1 || attempts[0].Phase != phaseConcurrentDrop || attempts[0].Reason != reason || final != "" {
+		t.Fatalf("concurrent-drop log = %+v, final %q; want the runner's error in its concurrent-drop phase", attempts, final)
+	}
+	target := &target{
+		Migration:  pgmigrate.Migration{Name: migration, NonTransactional: true},
+		Statements: []pgmigrate.StatementLock{statementOf("drop index concurrently if exists things_idx", "things", "ShareUpdateExclusiveLock", pgmigrate.IndexBuildLockTimeout)},
+	}
+	retry := readRetry(target, runOptions{Relation: relationInfo{Name: "things"}}, childRun{Attempts: attempts, Exit: 1})
+	if !slices.Equal(retry.Phases, []string{phaseConcurrentDrop}) || len(retry.Bounds) != 1 ||
+		!retry.Bounds[0].Known || retry.Bounds[0].Bound != time.Second || !slices.Equal(retry.RunnerLogged, []string{"1000ms"}) {
+		t.Errorf("concurrent-drop evidence = %+v; want the logged invocation's one second, not the static five minutes", retry)
+	}
+}
+
+func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
+	// Not parallel: the retry proof holds a real lock through the runner's bounds and pauses.
+	ctx := testwait.Context(t)
+	const target = "missing_trigger_target"
+	setup := `create function absent_drop_effect() returns event_trigger language plpgsql as $effect$
+		begin
+			insert into things(kind) values ('absent drop effect');
+			create table if not exists drop_effect_created(id int);
+		end $effect$;
+		create event trigger absent_drop_effect on ddl_command_start when tag in ('DROP INDEX')
+			execute function absent_drop_effect();`
+	sql := "-- pgmigrate:non-transactional\ndrop index concurrently if exists " + target + ";\n"
+	result, c, template, added := judgeAddedWithSetup(t, files(migration("20261207190000_absent_drop_effect.up.sql"), sql), setup)
+	if !result.Report.passed() || !result.Applied {
+		var out bytes.Buffer
+		result.Report.write(&out)
+		t.Fatalf("the absent-target statement's effects did not pass and apply:\n%s", out.String())
+	}
+	if !result.Selection.keptNames()["things"] {
+		t.Fatalf("the absent target hid the event trigger's existing table: %+v", result.Selection)
+	}
+	kinds := map[string]bool{}
+	var proof *runResult
+	for i := range result.Runs {
+		run := &result.Runs[i]
+		if run.Options.Relation.Name == "things" {
+			kinds[run.Options.Kind] = true
+		}
+		if run.Options.Kind == "retry proof" {
+			proof = run
+		}
+	}
+	if !kinds["holder"] || !kinds["unheld"] || !kinds["retry proof"] {
+		t.Errorf("the event trigger's table got runs %v; want holder, unheld and retry proof", kinds)
+	}
+	if proof == nil || !proof.Retried || len(proof.Failures) != 0 ||
+		proof.Options.Relation.Name != "things" || !slices.Equal(proof.Options.Holders, []string{holdAccessExclusive}) {
+		t.Fatalf("no successful retry proof blocked the event trigger's own SQL: %+v", proof)
+	}
+	if proof.Retry == nil || proof.Retry.Attempts != pgmigrate.LockTimeoutAttempts ||
+		!slices.Equal(proof.Retry.Phases, []string{phaseConcurrentDrop}) || len(proof.Retry.Bounds) != 1 ||
+		!proof.Retry.Bounds[0].Known || proof.Retry.Bounds[0].Bound != proofIndexBuildTimeout {
+		t.Errorf("the event trigger's retries = %+v; want all attempts in the concurrent-drop invocation under one second", proof.Retry)
+	}
+	if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 {
+		t.Errorf("the event-trigger proof's children = %+v; want failed attempts, then fresh completion", proof.Children)
+	}
+	for _, run := range result.Runs {
+		for i, child := range run.Children {
+			want := time.Duration(0)
+			if run.Options.Kind == "retry proof" && i == 0 {
+				want = proofIndexBuildTimeout
+			}
+			if child.IndexBuildTimeout != want {
+				t.Errorf("%s child %d set index timeout %s, want %s", run.Options.label(), i, child.IndexBuildTimeout, want)
+			}
+		}
+	}
+	conn, err := c.server.connect(ctx, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	recorded := added.RecordedIdentity()
+	var absent, created bool
+	var effects, complete int
+	if err := conn.QueryRow(ctx, `select to_regclass($1) is null, to_regclass('drop_effect_created') is not null,
+		(select count(*) from things where kind = 'absent drop effect'),
+		(select count(*) from `+versionTable+` where version = $2 and name = $3 and checksum = $4
+			and applied_checksum = $5 and applied_at is not null)`,
+		target, added.Version, recorded.Name, recorded.Checksum, added.Checksum).Scan(&absent, &created, &effects, &complete); err != nil {
+		t.Fatal(err)
+	}
+	if !absent || !created || effects != 1 || complete != 1 {
+		t.Errorf("target absent=%t, trigger-created table=%t, effect rows=%d, complete version rows=%d; want true, true, 1, 1", absent, created, effects, complete)
 	}
 }

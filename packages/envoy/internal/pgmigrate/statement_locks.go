@@ -32,6 +32,14 @@ type RelationLockRequest struct {
 	Through  string
 }
 
+// ConcurrentIndexDrop identifies the one index of an admitted DROP INDEX CONCURRENTLY IF EXISTS.
+// Name keeps the typed identifier's quoting, or the catalog's regclass spelling when resolved.
+// Absent is true only when the catalog confirms IF EXISTS has no target.
+type ConcurrentIndexDrop struct {
+	Name   string
+	Absent bool
+}
+
 // StatementLock keeps each statement's source and effects together. Requests retain their own
 // bounds because code called by one statement can request locks under a different setting.
 type StatementLock struct {
@@ -45,6 +53,7 @@ type StatementLock struct {
 	CreatedRelations []string
 	Timeout          EffectiveLockTimeout
 	Reasons          []string
+	ConcurrentDrop   ConcurrentIndexDrop
 }
 
 // StatementLocks reads without executing any migration statement. A zero runnerTimeout means
@@ -132,6 +141,8 @@ type rawLockEffects struct {
 	calls    []functionCall
 	created  []string
 	unknown  string
+
+	concurrentDrop string
 }
 
 // childReach is which inheritance children of its relation an operation reaches as well, where
@@ -221,6 +232,9 @@ func rawStatementLocks(s statement) rawLockEffects {
 	if !ok {
 		out.unknown = "unreadable statement " + firstLine(s.text)
 		return out
+	}
+	if drop := s.tree.GetDropStmt(); drop != nil && concurrentDropRefusal(drop) == nil {
+		out.concurrentDrop = identifierName(names(drop.GetObjects()[0].GetList().GetItems()))
 	}
 	targets := map[*pg_query.RangeVar]bool{}
 	var multiArrayUnnests map[*pg_query.FuncCall]bool

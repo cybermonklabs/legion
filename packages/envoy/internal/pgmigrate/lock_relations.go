@@ -125,6 +125,9 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 	if raw.unknown != "" {
 		return w.fallback(entry, bound, raw.unknown)
 	}
+	if !called && raw.concurrentDrop != "" {
+		entry.ConcurrentDrop.Name = raw.concurrentDrop
+	}
 	for _, name := range raw.created {
 		exists := false
 		if w.r.q != nil {
@@ -307,12 +310,30 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	}
 	name, kind, hasChildren, partitionOf := request.name, "", false, ""
 	if request.index {
-		if table := w.indexes[name]; table != "" {
+		if table := w.indexes[name]; table != "" && entry.ConcurrentDrop.Name != name {
 			name = table
 		} else if w.r.q != nil {
-			table, err := indexTable(w.ctx, w.r.q, name)
-			if err != nil {
-				return err
+			var table string
+			if entry.ConcurrentDrop.Name == name {
+				var target string
+				err := w.r.q.QueryRow(w.ctx, `select c.oid::regclass::text, coalesce(i.indrelid::regclass::text, '')
+					from pg_class c left join pg_index i on i.indexrelid = c.oid
+					where c.oid = to_regclass($1)`, name).Scan(&target, &table)
+				if errors.Is(err, pgx.ErrNoRows) {
+					entry.ConcurrentDrop.Absent = true
+					return nil
+				}
+				if err != nil {
+					return fmt.Errorf("resolve concurrent-drop target %s: %w", name, err)
+				}
+				entry.ConcurrentDrop.Name = strings.TrimPrefix(target, "public.")
+				table = strings.TrimPrefix(table, "public.")
+			} else {
+				var err error
+				table, err = indexTable(w.ctx, w.r.q, name)
+				if err != nil {
+					return err
+				}
 			}
 			if table == "" {
 				return w.fallback(entry, bound, "unresolved index "+name)

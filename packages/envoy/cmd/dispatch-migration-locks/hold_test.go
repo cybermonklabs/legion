@@ -398,7 +398,7 @@ func TestTheHoldBracket(t *testing.T) {
 		observed := readCaptured(t, "concurrent_index.txt")
 		reduced := reduceTimeline([]observation{observed}, nil, "")
 		cat := catalog{byOID: map[uint32]relationInfo{thingsOID: {OID: thingsOID, Name: "captured", Kind: "r"}}, byName: map[string]relationInfo{}}
-		named := nameTransactions("holder captured", reduced, cat, nil, nil)
+		named := nameTransactions("holder captured", reduced, cat, nil, nil, 0)
 		if len(named) != 1 {
 			t.Fatalf("the captured build holds %d transactions, want one: %+v", len(named), named)
 		}
@@ -425,7 +425,157 @@ func judgementOf(reduced []reducedTransaction, probes []probeResult) judgement {
 		RunnerTimeout: pgmigrate.LockTimeout,
 		Kept:          map[string]bool{"things": true},
 		List:          everyPageList{"messages": {Relation: "messages", Source: "test"}},
-		Transactions:  nameTransactions("synthetic", reduced, cat, nil, nil),
+		Transactions:  nameTransactions("synthetic", reduced, cat, nil, nil, 0),
 		Probes:        probes,
 	}
+}
+
+func TestOnlyTheConcurrentDropsFinalIndexLockKeepsItsOwnName(t *testing.T) {
+	t.Parallel()
+	const droppedOID, liveOID = uint32(17001), uint32(17002)
+	cat := catalog{byOID: map[uint32]relationInfo{
+		thingsOID:  {OID: thingsOID, Name: "things", Kind: "r"},
+		droppedOID: {OID: droppedOID, Name: "dropped_idx", Kind: "i", Parent: thingsOID},
+		liveOID:    {OID: liveOID, Name: "live_idx", Kind: "i", Parent: thingsOID},
+	}}
+	for _, row := range []struct {
+		name             string
+		dropped, locked  uint32
+		mode             string
+		relation, object string
+	}{
+		{"ordinary_index_access_exclusive", 0, droppedOID, "AccessExclusiveLock", "things", "dropped_idx"},
+		{"dead_target_final_access_exclusive", droppedOID, droppedOID, "AccessExclusiveLock", "dropped_idx", ""},
+		{"other_live_index_access_exclusive", droppedOID, liveOID, "AccessExclusiveLock", "things", "live_idx"},
+		{"target_other_mode", droppedOID, droppedOID, "ShareLock", "things", "dropped_idx"},
+		{"table_access_exclusive", droppedOID, thingsOID, "AccessExclusiveLock", "things", ""},
+		{"table_oid_cannot_be_exempted", thingsOID, thingsOID, "AccessExclusiveLock", "things", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, granted := range []bool{false, true} {
+				lock := reducedLock{
+					Relation: row.locked, LockType: "relation", Mode: row.mode, Granted: granted,
+					WaitStart: atPointer(0), WaitSeenEnd: atPointer(10),
+					GrantAfter: at(10), GrantBy: at(20), Hold: 800 * time.Millisecond, Source: "polls",
+
+					DropTargetNonblocking: true,
+				}
+				reduced := []reducedTransaction{{PID: 7, Transaction: "3/19", End: at(810), Committed: true, Locks: []reducedLock{lock}}}
+				named := nameTransactions("index lock", reduced, cat, nil, nil, row.dropped)
+				if len(named) != 1 || len(named[0].Locks) != 1 {
+					t.Fatalf("index lock evidence = %+v, want one transaction retaining its physical lock", named)
+				}
+				want := observedLock{
+					Relation: row.relation, Object: row.object, Mode: lock.Mode, Granted: lock.Granted,
+					WaitStart: lock.WaitStart, WaitSeenEnd: lock.WaitSeenEnd,
+					GrantAfter: lock.GrantAfter, GrantBy: lock.GrantBy, Hold: lock.Hold, Source: lock.Source,
+				}
+				if got := named[0].Locks[0]; got != want {
+					t.Errorf("granted=%t: named lock = %+v, want %+v with all physical evidence intact", granted, got, want)
+				}
+				j := judgementOf(nil, nil)
+				j.Statements = []pgmigrate.StatementLock{statementOf("drop index concurrently if exists dropped_idx", "things", "ShareUpdateExclusiveLock", pgmigrate.IndexBuildLockTimeout)}
+				j.List = everyPageList{"things": {Relation: "things", Source: "test"}}
+				j.Transactions = named
+				report := judge(j)
+				attributed := row.relation == "things"
+				if report.EveryPageList.passed() != (!attributed || row.mode != "AccessExclusiveLock") ||
+					report.HoldTimer.passed() != (!attributed || !granted) || report.WriteBound.passed() != !attributed {
+					t.Errorf("granted=%t: every-page pass=%t, hold pass=%t, write pass=%t; only the dead target's final ACCESS EXCLUSIVE may avoid table verdicts",
+						granted, report.EveryPageList.passed(), report.HoldTimer.passed(), report.WriteBound.passed())
+				}
+			}
+		})
+	}
+}
+
+func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
+	t.Parallel()
+	const droppedOID = uint32(17001)
+	cat := catalog{byOID: map[uint32]relationInfo{
+		thingsOID:  {OID: thingsOID, Name: "things", Kind: "r"},
+		droppedOID: {OID: droppedOID, Name: "dropped_idx", Kind: "i", Parent: thingsOID},
+	}}
+	for _, row := range []struct {
+		name        string
+		states      []dropTargetState
+		audit       bool
+		nonblocking bool
+	}{
+		{"dead_only", []dropTargetState{dropTargetDead}, false, true},
+		{"absent_only", []dropTargetState{dropTargetAbsent}, false, true},
+		{"dead_then_absent", []dropTargetState{dropTargetDead, dropTargetAbsent}, false, true},
+		{"live_then_dead", []dropTargetState{dropTargetLive, dropTargetDead}, false, false},
+		{"unknown_then_dead", []dropTargetState{"", dropTargetDead}, false, false},
+		{"dead_then_live", []dropTargetState{dropTargetDead, dropTargetLive}, false, false},
+		{"dead_then_unknown", []dropTargetState{dropTargetDead, ""}, false, false},
+		{"uncorrelated_commit_audit", []dropTargetState{dropTargetDead}, true, false},
+		{"audit_alone_is_unknown", nil, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			// Deliberately unordered: the reducer must keep the association between each
+			// sample's lock and state while ordering the observations.
+			polls := []observation{syntheticPoll(100, 101)}
+			for i, state := range row.states {
+				lock := relationRow(7, "3/19", droppedOID, "AccessExclusiveLock", true)
+				lock.DropTargetState = state
+				start := float64(i * 10)
+				polls = append(polls, syntheticPoll(start, start+1, open(7, "3/19"), lock))
+			}
+			var audit []auditRow
+			if row.audit {
+				audit = []auditRow{{At: at(50), PID: 7, Transaction: "3/19",
+					Relation: droppedOID, LockType: "relation", Mode: "AccessExclusiveLock", Granted: true}}
+			}
+			reduced := reduceTimeline(polls, audit, "")
+			lock := lockOf(t, reduced, "3/19", droppedOID, "AccessExclusiveLock")
+			if lock.DropTargetNonblocking != row.nonblocking {
+				t.Errorf("reduced nonblocking=%t for states %v, audit=%t; want %t", lock.DropTargetNonblocking, row.states, row.audit, row.nonblocking)
+			}
+			named := nameTransactions("correlated drop state", reduced, cat, nil, nil, droppedOID)
+			if len(named) != 1 || len(named[0].Locks) != 1 {
+				t.Fatalf("correlated lock evidence = %+v, want one retained lock", named)
+			}
+			wantRelation, wantObject := "things", "dropped_idx"
+			if row.nonblocking {
+				wantRelation, wantObject = "dropped_idx", ""
+			}
+			got := named[0].Locks[0]
+			if got.Relation != wantRelation || got.Object != wantObject || !got.Granted ||
+				got.Mode != lock.Mode || got.GrantAfter != lock.GrantAfter || got.GrantBy != lock.GrantBy || got.Hold != lock.Hold {
+				t.Errorf("named correlated lock = %+v; want relation %s, object %s with its physical evidence unchanged", got, wantRelation, wantObject)
+			}
+			j := judgementOf(nil, nil)
+			j.Statements = []pgmigrate.StatementLock{statementOf("drop index concurrently if exists dropped_idx", "things", "ShareUpdateExclusiveLock", pgmigrate.IndexBuildLockTimeout)}
+			j.List = everyPageList{"things": {Relation: "things", Source: "test"}}
+			j.Transactions = named
+			report := judge(j)
+			if report.EveryPageList.passed() != row.nonblocking || report.WriteBound.passed() != row.nonblocking {
+				t.Errorf("every-page pass=%t, write pass=%t for states %v, audit=%t; want both %t",
+					report.EveryPageList.passed(), report.WriteBound.passed(), row.states, row.audit, row.nonblocking)
+			}
+		})
+	}
+	t.Run("later_transaction_does_not_reclassify_earlier_one", func(t *testing.T) {
+		t.Parallel()
+		earlier := relationRow(7, "3/19", droppedOID, "AccessExclusiveLock", true)
+		earlier.DropTargetState = dropTargetLive
+		later := relationRow(7, "3/20", droppedOID, "AccessExclusiveLock", true)
+		later.DropTargetState = dropTargetDead
+		polls := []observation{
+			syntheticPoll(0, 1, open(7, "3/19"), earlier),
+			syntheticPoll(10, 11),
+			syntheticPoll(20, 21, open(7, "3/20"), later),
+			syntheticPoll(30, 31),
+		}
+		named := nameTransactions("two drop transactions", reduceTimeline(polls, nil, ""), cat, nil, nil, droppedOID)
+		if len(named) != 2 || len(named[0].Locks) != 1 || len(named[1].Locks) != 1 {
+			t.Fatalf("two-transaction evidence = %+v, want a lock in each transaction", named)
+		}
+		if named[0].Locks[0].Relation != "things" || named[1].Locks[0].Relation != "dropped_idx" {
+			t.Errorf("the later dead sample changed an earlier live lock's attribution: %+v", named)
+		}
+	})
 }

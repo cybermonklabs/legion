@@ -31,8 +31,10 @@ const queryPrefixLength = 256
 // with its transaction's start and its query's; each such backend's relation locks in this
 // database, its transaction's virtualxid, which marks the transaction as open, and every
 // lock it waits for; and which of probes, the probes' backends, wait for a lock (lockwaittest's
-// predicate, read here for each pid, since a command imports no test support).
-func observerSQL(application string, probes []int32) string {
+// predicate, read here for each pid, since a command imports no test support). For the admitted
+// concurrent-drop target alone, its ACCESS EXCLUSIVE rows include the catalog state read in this
+// same observation, never a later lookup used to excuse an earlier lock.
+func observerSQL(application string, probes []int32, droppedOID uint32) string {
 	pids := "'{}'::int[]"
 	if len(probes) > 0 {
 		texts := make([]string, len(probes))
@@ -40,6 +42,13 @@ func observerSQL(application string, probes []int32) string {
 			texts[i] = strconv.Itoa(int(pid))
 		}
 		pids = "array[" + strings.Join(texts, ",") + "]::int[]"
+	}
+	targetState := ""
+	if droppedOID != 0 {
+		targetState = fmt.Sprintf(`, 'drop_target_state',
+			case when l.locktype = 'relation' and l.relation = %d::oid and l.mode = 'AccessExclusiveLock'
+				then coalesce((select case when i.indislive then 'live' else 'dead' end
+					from pg_index i where i.indexrelid = l.relation), 'absent') end`, droppedOID)
 	}
 	return fmt.Sprintf(`with migration as (
 	select a.pid, a.xact_start, a.query_start, left(a.query, %d) as query, a.state
@@ -52,7 +61,7 @@ select statement_timestamp(),
 	coalesce((select json_agg(m order by m.pid) from migration m), '[]'),
 	coalesce((select json_agg(json_build_object('pid', l.pid, 'transaction', l.virtualtransaction,
 			'locktype', l.locktype, 'relation', l.relation::bigint, 'mode', l.mode, 'granted', l.granted,
-			'waitstart', l.waitstart) order by l.pid, l.virtualtransaction, l.locktype, l.relation, l.mode)
+			'waitstart', l.waitstart%s) order by l.pid, l.virtualtransaction, l.locktype, l.relation, l.mode)
 		from pg_locks l join migration m on m.pid = l.pid
 		where (l.locktype = 'virtualxid' and l.granted)
 			or (l.locktype = 'relation' and l.relation >= 16384
@@ -60,7 +69,7 @@ select statement_timestamp(),
 			or not l.granted), '[]'),
 	coalesce((select json_agg(distinct l.pid) from pg_locks l where l.pid = any(%s) and not l.granted), '[]'),
 	clock_timestamp()`,
-		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKey>>32, store.MigrationLockKey&0xffffffff, pids)
+		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKey>>32, store.MigrationLockKey&0xffffffff, targetState, pids)
 }
 
 // backendState is the runner's backend as one observation read it.
@@ -72,6 +81,14 @@ type backendState struct {
 	State      string     `json:"state"`
 }
 
+type dropTargetState string
+
+const (
+	dropTargetLive   dropTargetState = "live"
+	dropTargetDead   dropTargetState = "dead"
+	dropTargetAbsent dropTargetState = "absent"
+)
+
 // lockRow is one pg_locks row of the runner's backend.
 type lockRow struct {
 	PID         int32      `json:"pid"`
@@ -81,6 +98,9 @@ type lockRow struct {
 	Mode        string     `json:"mode"`
 	Granted     bool       `json:"granted"`
 	WaitStart   *time.Time `json:"waitstart"`
+
+	// The zero value is unknown, including captures made without a concurrent-drop target.
+	DropTargetState dropTargetState `json:"drop_target_state"`
 }
 
 // observation is one poll: the server's clock before and after its read, and what it read. Client
@@ -110,10 +130,10 @@ func decodeObservation(start, end time.Time, backends, locks, probes []byte) (ob
 }
 
 // observe sends one observation on conn.
-func observe(ctx context.Context, conn *pgx.Conn, application string, probes []int32) (observation, error) {
+func observe(ctx context.Context, conn *pgx.Conn, application string, probes []int32, droppedOID uint32) (observation, error) {
 	var start, end time.Time
 	var backends, locks, waiting []byte
-	if err := conn.QueryRow(ctx, observerSQL(application, probes), pgx.QueryExecModeSimpleProtocol).Scan(&start, &backends, &locks, &waiting, &end); err != nil {
+	if err := conn.QueryRow(ctx, observerSQL(application, probes, droppedOID), pgx.QueryExecModeSimpleProtocol).Scan(&start, &backends, &locks, &waiting, &end); err != nil {
 		return observation{}, fmt.Errorf("observe the runner's locks: %w", err)
 	}
 	o, err := decodeObservation(start, end, backends, locks, waiting)
@@ -210,6 +230,10 @@ type reducedLock struct {
 	GrantBy     time.Time
 	Hold        time.Duration
 	Source      string
+
+	// Every observation of this lock must confirm the target dead or absent. A live, unknown
+	// or uncorrelated audit observation keeps the whole lock conservatively table-attributed.
+	DropTargetNonblocking bool
 }
 
 // reducedTransaction is one transaction of the runner's backend, by its pid and virtual
@@ -265,6 +289,8 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 		waitStart    *time.Time
 		lastWaiting  int
 		waitSeenEnd  *time.Time
+
+		dropTargetNonblocking bool
 	}
 	type txTrack struct {
 		key       transactionKey
@@ -318,10 +344,12 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			for lk, row := range rows {
 				l := tx.locks[lk]
 				if l == nil {
-					l = &lockTrack{key: lk, firstGranted: -1, lastWaiting: -1}
+					l = &lockTrack{key: lk, firstGranted: -1, lastWaiting: -1, dropTargetNonblocking: true}
 					tx.locks[lk] = l
 					tx.order = append(tx.order, lk)
 				}
+				l.dropTargetNonblocking = l.dropTargetNonblocking &&
+					(row.DropTargetState == dropTargetDead || row.DropTargetState == dropTargetAbsent)
 				if row.Granted {
 					if l.firstGranted < 0 {
 						l.firstGranted = i
@@ -428,6 +456,9 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			for _, lk := range tx.order {
 				l := tx.locks[lk]
 				reduced := reducedLock{Relation: lk.relation, LockType: lk.locktype, Mode: lk.mode, WaitStart: l.waitStart, WaitSeenEnd: l.waitSeenEnd, Source: "observations"}
+				reduced.DropTargetNonblocking = l.dropTargetNonblocking && !slices.ContainsFunc(rows, func(row auditRow) bool {
+					return lockKey{row.Relation, row.LockType, row.Mode} == lk
+				})
 				if l.firstGranted >= 0 {
 					reduced.Granted = true
 					reduced.GrantBy = polls[l.firstGranted].End
@@ -475,8 +506,11 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 // a relation the catalog does not hold (one this run made, which no old build holds), the job's own
 // audit objects (audit), and the runner's bookkeeping, its locks on its version table, though never
 // a mode the migration's own statements request there (requestsVersionTable), which stays the
-// migration's.
-func nameTransactions(run string, reduced []reducedTransaction, cat catalog, audit map[uint32]bool, requestsVersionTable map[string]bool) []observedTransaction {
+// migration's. Only the admitted concurrent drop's own final ACCESS EXCLUSIVE stays named by its
+// index, and only when every observation of that lock confirms the index dead or absent. A later
+// dead sample never excuses an earlier live or unknown sample. All other locks keep their table
+// attribution.
+func nameTransactions(run string, reduced []reducedTransaction, cat catalog, audit map[uint32]bool, requestsVersionTable map[string]bool, droppedOID uint32) []observedTransaction {
 	var named []observedTransaction
 	for _, r := range reduced {
 		tx := observedTransaction{Run: run, PID: r.PID, Transaction: r.Transaction, End: r.End, Committed: r.Committed}
@@ -498,11 +532,15 @@ func nameTransactions(run string, reduced []reducedTransaction, cat catalog, aud
 			if !ok {
 				continue
 			}
+			self := cat.byOID[l.Relation]
+			if l.Relation == droppedOID && self.Kind == "i" && l.Mode == "AccessExclusiveLock" && l.DropTargetNonblocking {
+				owner = self
+			}
 			if owner.Name == versionTable && !requestsVersionTable[l.Mode] {
 				continue
 			}
 			lock.Relation = owner.Name
-			if self := cat.byOID[l.Relation]; self.Name != owner.Name {
+			if self.Name != owner.Name {
 				lock.Object = self.Name
 			}
 			tx.Locks = append(tx.Locks, lock)

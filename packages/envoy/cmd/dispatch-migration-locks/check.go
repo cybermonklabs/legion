@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// proofIndexBuildTimeout is the index build bound of a concurrent build's retry proof alone: one
-// second, so three attempts under a held writer take seconds, not production's three five-minute
-// waits. The proof shows the attempts, the failed exit and the restart; it does not measure the
-// production bound, which every safety run keeps.
+// proofIndexBuildTimeout is the per-invocation bound of a concurrent build or drop's retry proof
+// alone: one second, so three attempts under a held writer take seconds, not production's three
+// five-minute waits. The proof shows the attempts, the failed exit and the restart; it does not
+// measure the production bound, which every safety run keeps.
 const proofIndexBuildTimeout = time.Second
 
 // checker is one check of a change: its inputs, the server its databases live on and its output.
@@ -203,7 +203,7 @@ func (c *checker) applyOnce(ctx context.Context, database, set, label string) (c
 }
 
 // staticTimeout is the runner bound the typed reader gives a statement that sets none: the
-// runner's Timeout, or for a concurrent build, its index build bound, which no SET replaces.
+// runner's Timeout, or for a concurrent build or drop, its index build bound, which no SET replaces.
 func staticTimeout(m pgmigrate.Migration, runner time.Duration) time.Duration {
 	if m.NonTransactional {
 		return pgmigrate.IndexBuildLockTimeout
@@ -287,6 +287,15 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 	var result migrationResult
 	t.Statements, t.Catalog = statements, cat
 	j.Statements = statements
+	t.Dropped = relationInfo{}
+	if drop := t.concurrentDrop(); drop.Name != "" && !drop.Absent {
+		index, ok := cat.byName[drop.Name]
+		if !ok || index.Kind != "i" {
+			j.Failures = append(j.Failures, fmt.Sprintf("the concurrent-drop target %s is not an existing ordinary index in the template catalog", drop.Name))
+			return result
+		}
+		t.Dropped = index
+	}
 	t.VersionModes = map[string]bool{}
 	for _, s := range statements {
 		for _, r := range s.Requests {
@@ -357,8 +366,10 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 // retryProof proves the runner's bounded retry once for the migration, with a session still holding
 // a lock: three attempts, a failed exit, no partial row, and a fresh process on the same database
 // running the migration's SQL and committing its version once the lock is released. A concurrent
-// build always has its own proof, under a one-second index build bound, holding a writer on its
-// table. A transactional migration has it from a holder run that already exhausted its attempts.
+// build or existing concurrent drop always has its own proof, under a one-second index build
+// bound, holding a writer on its table. An absent index keeps the statement's other effects: a
+// holder blocks their SQL on an existing touched relation instead. A transactional migration has
+// its proof from a holder run that already exhausted its attempts.
 // Where release traffic blocks none of its statements, a session blocks the statement itself
 // where the migration's shape allows one (renamedIndex), and otherwise holds ACCESS EXCLUSIVE on
 // an existing relation it touches, which may block the runner's first lock on it: the attempts
@@ -368,22 +379,54 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 // migration's attempt, never stand in for it (run fails a run whose holders blocked them).
 func (c *checker) retryProof(ctx context.Context, t *target, result migrationResult) (*runResult, string) {
 	if t.Migration.NonTransactional {
-		for _, s := range t.Statements {
-			for _, r := range s.Requests {
-				if r.Created || r.Mode != "ShareUpdateExclusiveLock" {
-					continue
+		var table relationInfo
+		phase, shape := phaseIndexBuild, "concurrent build"
+		holder := holdWrite
+		if drop := t.concurrentDrop(); drop.Name != "" {
+			if drop.Absent {
+				holder = holdAccessExclusive
+				for _, effect := range result.Selection.Touched {
+					if effect.Name == versionTable {
+						continue
+					}
+					if _, ok := holderStatement(holder, effect); ok {
+						table = effect
+						break
+					}
 				}
-				if table, ok := t.Catalog.ownerByName(r.Relation); ok {
-					proof := c.run(ctx, t, runOptions{Kind: "retry proof", Relation: table, Holders: []string{holdWrite},
-						IndexBuildTimeout: proofIndexBuildTimeout, ExpectRetries: true, ExpectPhase: phaseIndexBuild})
-					proof.Notes = append(proof.Notes, fmt.Sprintf("retry proof %s: safety_index_timeout=%s proof_index_timeout=%s (the proof's alone; every safety run keeps production's bound, and this does not measure it)",
-						table.Name, pgmigrate.IndexBuildLockTimeout, proofIndexBuildTimeout))
-					return &proof, ""
+				if table.OID == 0 {
+					if len(result.Selection.Touched) > 0 {
+						failed := runResult{Options: runOptions{Kind: "retry proof"}, Failures: []string{"retry proof: the absent-target drop has existing effects, but no SQL blocker distinct from the runner's version-table preparation"}}
+						return &failed, ""
+					}
+					note := fmt.Sprintf("retry proof: IF EXISTS target %s was absent, and discovery found no existing touched relation a session can hold; the complete statement, including any called effects, applied and recorded its complete version", drop.Name)
+					if t.absentDropWithoutEffects() {
+						note += "; no other effects were discovered and the schema stayed unchanged"
+					}
+					return nil, note
+				}
+			} else {
+				table, _ = t.Catalog.owner(t.Dropped.OID)
+			}
+			phase, shape = phaseConcurrentDrop, "concurrent drop"
+		} else {
+			for _, s := range t.Statements {
+				for _, r := range s.Requests {
+					if table.OID == 0 && !r.Created && r.Mode == "ShareUpdateExclusiveLock" {
+						table, _ = t.Catalog.ownerByName(r.Relation)
+					}
 				}
 			}
 		}
-		failed := runResult{Options: runOptions{Kind: "retry proof"}, Failures: []string{"retry proof: the concurrent build's statement names no existing table to hold a writer on"}}
-		return &failed, ""
+		if table.OID == 0 {
+			failed := runResult{Options: runOptions{Kind: "retry proof"}, Failures: []string{fmt.Sprintf("retry proof: the %s's statement names no existing table to hold a writer on", shape)}}
+			return &failed, ""
+		}
+		proof := c.run(ctx, t, runOptions{Kind: "retry proof", Relation: table, Holders: []string{holder},
+			IndexBuildTimeout: proofIndexBuildTimeout, ExpectRetries: true, ExpectPhase: phase})
+		proof.Notes = append(proof.Notes, fmt.Sprintf("retry proof %s: safety_index_timeout=%s proof_index_timeout=%s (the proof's alone; every safety run keeps production's bound, and this does not measure it)",
+			table.Name, pgmigrate.IndexBuildLockTimeout, proofIndexBuildTimeout))
+		return &proof, ""
 	}
 	for _, r := range result.Runs {
 		if r.Retried {

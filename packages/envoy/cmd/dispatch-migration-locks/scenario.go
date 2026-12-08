@@ -62,23 +62,26 @@ const (
 )
 
 // The phases of a runner's attempt that can time out: its SHARE UPDATE EXCLUSIVE first lock,
-// before it sends any of the migration's SQL; the migration's own SQL; and a concurrent build or
-// the drop of its leftover.
+// before it sends any migration SQL; the migration's own SQL; a concurrent build or the drop of
+// its leftover; and a marked concurrent drop.
 const (
-	phaseFirstLock  = "first-lock"
-	phaseSQL        = "migration-SQL"
-	phaseIndexBuild = "index-build"
+	phaseFirstLock      = "first-lock"
+	phaseSQL            = "migration-SQL"
+	phaseIndexBuild     = "index-build"
+	phaseConcurrentDrop = "concurrent-drop"
 )
 
 // attemptPhase is the phase in which a timed-out attempt waited, as the runner's own error names
-// the bound the wait ran under (pgmigrate.LockTimeoutError: "the first lock's" for FirstLock, "the
-// index build's" for a concurrent build, the migration's Timeout otherwise).
+// the bound the wait ran under (pgmigrate.LockTimeoutError): the first lock's, the index build's,
+// the concurrent drop's, or the migration's Timeout otherwise.
 func attemptPhase(reason string) string {
 	switch {
 	case strings.Contains(reason, "(the first lock's "):
 		return phaseFirstLock
 	case strings.Contains(reason, "(the index build's "):
 		return phaseIndexBuild
+	case strings.Contains(reason, "(the concurrent drop's "):
+		return phaseConcurrentDrop
 	}
 	return phaseSQL
 }
@@ -170,9 +173,9 @@ type runResult struct {
 	Failures     []string
 	// Retry is the first child's evidence where it exhausted its attempts under the holders.
 	Retry *retryEvidence
-	// Retried says the child exhausted its attempts under the holders, recorded no row and left no
-	// schema change, and a fresh child then ran the migration's SQL and committed its version on
-	// the same database.
+	// Retried says the child exhausted its attempts under the holders and recorded no row, and a
+	// fresh child then ran the migration's SQL and committed its version on the same database.
+	// Transactional failures leave no schema change; concurrent drops leave their target present.
 	Retried bool
 }
 
@@ -183,9 +186,29 @@ type target struct {
 	Template   string
 	Statements []pgmigrate.StatementLock
 	Catalog    catalog
+	// Dropped is the exact existing index of an admitted marked concurrent drop, in the template
+	// catalog whose OIDs every run's file copy preserves. An initially absent target has no OID.
+	Dropped relationInfo
 	// VersionModes are the modes the migration's own statements request on the version table,
 	// which are never taken for the runner's bookkeeping.
 	VersionModes map[string]bool
+}
+
+func (t *target) concurrentDrop() pgmigrate.ConcurrentIndexDrop {
+	if !t.Migration.NonTransactional || len(t.Statements) != 1 {
+		return pgmigrate.ConcurrentIndexDrop{}
+	}
+	return t.Statements[0].ConcurrentDrop
+}
+
+// An absent index does not make DDL event-trigger calls or their effects disappear. Only a
+// statement with no other discovered effects is checked as an unchanged-schema absence.
+func (t *target) absentDropWithoutEffects() bool {
+	if !t.concurrentDrop().Absent {
+		return false
+	}
+	s := t.Statements[0]
+	return len(s.Requests) == 0 && len(s.Functions) == 0 && len(s.CreatedRelations) == 0 && len(s.Reasons) == 0
 }
 
 // child is a started apply process.
@@ -599,7 +622,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		if p != nil {
 			pids = p.pids()
 		}
-		poll, err := observe(ctx, observer, application, pids)
+		poll, err := observe(ctx, observer, application, pids, t.Dropped.OID)
 		if err != nil {
 			w.observe = err
 			cancel()
@@ -703,7 +726,9 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		return result
 	}
 	defer control.Close(context.WithoutCancel(ctx))
-	if _, err := control.Exec(ctx, auditSQL(t.Migration.NonTransactional)); err != nil {
+	drop := t.concurrentDrop()
+	build := t.Migration.NonTransactional && drop.Name == ""
+	if _, err := control.Exec(ctx, auditSQL(build)); err != nil {
 		fail("install the lock audit (a concurrent build's audit is an event trigger, which needs a superuser): %v", err)
 		return result
 	}
@@ -761,30 +786,51 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	}
 	if len(result.Failures) == 0 && result.Children[len(result.Children)-1].Exit == 0 {
 		c.checkApplied(ctx, t, &result, control)
+		if t.absentDropWithoutEffects() {
+			after, err := schemaFingerprint(ctx, control)
+			switch {
+			case err != nil:
+				fail("%v", err)
+			case after != before:
+				fail("IF EXISTS target %s was read as absent, but the completed child changed the schema", drop.Name)
+			default:
+				result.Notes = append(result.Notes, fmt.Sprintf("%s: IF EXISTS target %s was absent; the completed child left the schema unchanged", label, drop.Name))
+			}
+		}
+	}
+	if len(result.Failures) > 0 {
+		result.Retried = false
 	}
 	audit, err := readAudit(ctx, control)
 	if err != nil {
 		fail("%v", err)
 	}
 	if result.Retried {
-		// Failed attempts commit nothing, so the one commit that recorded the version, and for a
-		// concurrent build the one build that finished, are the fresh child's.
-		committed := slices.ContainsFunc(audit, func(a auditRow) bool { return a.Version == int64(t.Migration.Version) })
-		built := !t.Migration.NonTransactional || slices.ContainsFunc(audit, func(a auditRow) bool { return a.LockType == "index target" })
-		if committed && built {
+		// The failed child recorded no version. A build must finish its CREATE INDEX. An existing
+		// drop target must survive the failure and disappear after restart; an initially absent
+		// target can still have called SQL that the holder blocked.
+		committed := slices.ContainsFunc(audit, func(a auditRow) bool {
+			return a.Version == int64(t.Migration.Version) && a.LockType == "relation"
+		})
+		built := build && slices.ContainsFunc(audit, func(a auditRow) bool { return a.LockType == "index target" })
+		if committed && (!build || built) {
 			read := "the commit audit"
-			if t.Migration.NonTransactional {
+			if build {
 				read += " and the index build's event audit"
+			} else if drop.Absent {
+				read += fmt.Sprintf(" and the catalog: initially absent IF EXISTS target %s is absent after the fresh child; the retry holder blocked the statement's other SQL effects on %s", drop.Name, o.Relation.Name)
+			} else if drop.Name != "" {
+				read += fmt.Sprintf(" and the catalog: target %s (oid %d) present after the failed child, absent after the fresh child", drop.Name, t.Dropped.OID)
 			}
 			result.Notes = append(result.Notes, fmt.Sprintf("%s: the fresh child ran the migration's SQL on the same database and committed version %d (read by %s)", label, t.Migration.Version, read))
 		} else {
-			fail("the fresh child exited 0, but the audit read no commit of version %d (%t) or no finished build (%t): nothing shows it ran the migration's SQL", t.Migration.Version, committed, built)
+			fail("the fresh child's completion proof is missing: commit audit of version %d=%t, finished build required=%t, finished build=%t", t.Migration.Version, committed, build, built)
 			result.Retried = false
 		}
 	}
 	result.Audit = audit
 	result.Polls = len(polls)
-	result.Transactions = nameTransactions(label, reduceTimeline(polls, audit, t.Migration.SQL), t.Catalog, auditOIDs, t.VersionModes)
+	result.Transactions = nameTransactions(label, reduceTimeline(polls, audit, t.Migration.SQL), t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
 	return result
 }
 
@@ -803,11 +849,11 @@ type retryEvidence struct {
 	Exit         int
 }
 
-// phaseBound is one effective bound the attempts waited under. In the first-lock and index-build
-// phases it is the runner's own lock_timeout for the phase (FirstLockTimeout, the invocation's
-// index build bound), which its log names. In the migration-SQL phase it is the typed reader's
-// effective lock_timeout of one of the migration's requests on the held relation's table: the
-// runner's log names its own Timeout there, which the migration's own SET LOCAL replaces.
+// phaseBound is one effective bound the attempts waited under. In the first-lock, index-build
+// and concurrent-drop phases it is the runner's own lock_timeout for that invocation and phase,
+// which its log names. In the migration-SQL phase it is the typed reader's effective lock_timeout
+// of one of the migration's requests on the held relation's table: the runner's log names its own
+// Timeout there, which the migration's own SET LOCAL replaces.
 type phaseBound struct {
 	Phase  string
 	Known  bool
@@ -841,6 +887,8 @@ func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 			source := "the runner's first lock, as its log names it"
 			if phase == phaseIndexBuild {
 				source = "this invocation's index build bound, as the runner's log names it"
+			} else if phase == phaseConcurrentDrop {
+				source = "this invocation's concurrent-drop bound, as the runner's log names it"
 			}
 			e.Bounds = append(e.Bounds, phaseBound{Phase: phase, Known: err == nil, Bound: bound, Source: source})
 			continue
@@ -881,9 +929,10 @@ func (e retryEvidence) note(label string) string {
 	return note
 }
 
-// restart checks what a child that exhausted its attempts left: no row of its version, and, for a
-// transactional migration, no change of the schema. It then releases the holders and runs a fresh
-// child on that same database, which must complete. The database is neither copied nor reset.
+// restart checks what a child that exhausted its attempts left: no row of its version; for a
+// transactional migration, no schema change; for an existing concurrent-drop target, the original
+// index still present, possibly INVALID. It releases the holders and runs a fresh child on that
+// same database, neither copied nor reset, which must complete.
 func (c *checker) restart(ctx context.Context, t *target, result *runResult, control *pgx.Conn, before string, h *holders, polls *[]observation) {
 	label := result.Options.label()
 	failures := len(result.Failures)
@@ -908,6 +957,18 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 			fail("the failed child left a change of the schema behind")
 		}
 	}
+	drop := t.concurrentDrop()
+	if drop.Name != "" && !drop.Absent {
+		var present bool
+		if err := control.QueryRow(ctx, "select exists (select 1 from pg_index where indexrelid = $1)", t.Dropped.OID).Scan(&present); err != nil {
+			fail("read concurrent-drop target %s (oid %d) after the failed child: %v", drop.Name, t.Dropped.OID, err)
+			return
+		}
+		if !present {
+			fail("the failed child left no original concurrent-drop target %s (oid %d); a fresh IF EXISTS drop would prove nothing", drop.Name, t.Dropped.OID)
+			return
+		}
+	}
 	h.release()
 	restarted := c.watch(ctx, t, result.Database, label+" restart", nil, nil, runOptions{})
 	*polls = append(*polls, restarted.polls...)
@@ -921,14 +982,22 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 		return
 	}
 	result.Retried = len(result.Failures) == failures
-	result.Notes = append(result.Notes, fmt.Sprintf("%s: the failed child left no row of version %d and no change of the schema; once the holders were released, a fresh child on the same database completed", label, t.Migration.Version))
+	left := "no change of the schema"
+	if drop.Name != "" && !drop.Absent {
+		left = fmt.Sprintf("the original concurrent-drop target %s (oid %d) present, possibly INVALID", drop.Name, t.Dropped.OID)
+	} else if drop.Absent {
+		left = fmt.Sprintf("its called-code state for the fresh child to retry (IF EXISTS target %s was initially absent)", drop.Name)
+	} else if t.Migration.NonTransactional {
+		left = "its partial concurrent-build state for the fresh child to retry"
+	}
+	result.Notes = append(result.Notes, fmt.Sprintf("%s: the failed child left no row of version %d and %s; once the holders were released, a fresh child on the same database completed", label, t.Migration.Version, left))
 }
 
 // checkApplied checks a run whose last child completed: one complete row of the migration's
 // version, recording what the runner records of it (pgmigrate.Record): the name and checksum of
 // its RecordedIdentity, the first identity a replaces line declares or else its own, and the
-// checksum of the text it applied, the file's own. For a concurrent build, it checks too that its
-// index is valid and no index was left INVALID.
+// checksum of the text it applied, the file's own. For a concurrent drop, it requires the specific
+// target's absence by original OID and name. A concurrent build must leave no INVALID index.
 func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult, control *pgx.Conn) {
 	label := result.Options.label()
 	recorded := t.Migration.RecordedIdentity()
@@ -943,6 +1012,18 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 			label, rows, t.Migration.Version, complete, recorded, t.Migration.Checksum))
 	}
 	if !t.Migration.NonTransactional {
+		return
+	}
+	if drop := t.concurrentDrop(); drop.Name != "" {
+		var present bool
+		if err := control.QueryRow(ctx, `select to_regclass($1) is not null
+			or exists (select 1 from pg_class where oid = $2)`, drop.Name, t.Dropped.OID).Scan(&present); err != nil {
+			result.Failures = append(result.Failures, fmt.Sprintf("%s: read completed concurrent-drop target %s: %v", label, drop.Name, err))
+		} else if present {
+			result.Failures = append(result.Failures, fmt.Sprintf("%s: the concurrent drop completed but target %s (original oid %d) is still present", label, drop.Name, t.Dropped.OID))
+		} else {
+			result.Notes = append(result.Notes, fmt.Sprintf("%s: the catalog confirms concurrent-drop target %s (original oid %d) is absent", label, drop.Name, t.Dropped.OID))
+		}
 		return
 	}
 	var invalid string

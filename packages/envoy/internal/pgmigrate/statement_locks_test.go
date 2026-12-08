@@ -263,6 +263,89 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 	})
 }
 
+func TestStatementLocksKeepsConcurrentDropIdentityAndAbsentNoop(t *testing.T) {
+	t.Parallel()
+	conn := lockReaderCatalog(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `create table things(id int);
+		create table others(id int);
+		create index things_idx on things(id);
+		create index "1.index""part" on others(id);
+		create schema "Drop.Schema";
+		create table "Drop.Schema"."Table.Name"(id int);
+		create index "1.index""part" on "Drop.Schema"."Table.Name"(id)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, target, table string
+		absent              bool
+	}{
+		{"existing", "things_idx", "things", false},
+		{"public_qualified", "public.things_idx", "things", false},
+		{"quoted_public", `"1.index""part"`, "others", false},
+		{"quoted_schema", `"Drop.Schema"."1.index""part"`, `"Drop.Schema"."Table.Name"`, false},
+		{"absent", "missing_idx", "", true},
+		{"absent_qualified_namesake", `"Drop.Schema".things_idx`, "", true},
+		{"absent_quoted_schema", `"Drop.Schema"."Missing.Index"`, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, "drop index concurrently if exists "+row.target, IndexBuildLockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(statements) != 1 {
+				t.Fatalf("read %d statements, want one", len(statements))
+			}
+			statement := statements[0]
+			wantName := strings.TrimPrefix(row.target, "public.")
+			if statement.ConcurrentDrop != (ConcurrentIndexDrop{Name: wantName, Absent: row.absent}) {
+				t.Errorf("concurrent-drop identity = %+v, want name %s absent %t", statement.ConcurrentDrop, wantName, row.absent)
+			}
+			if len(statement.Reasons) != 0 {
+				t.Errorf("the known target selected fallback reasons %v", statement.Reasons)
+			}
+			if row.absent {
+				if len(statement.Requests) != 0 {
+					t.Errorf("an absent IF EXISTS target requests locks %+v, want none", statement.Requests)
+				}
+				return
+			}
+			if len(statement.Requests) != 1 {
+				t.Fatalf("concurrent-drop requests = %+v, want its table alone", statement.Requests)
+			}
+			request := statement.Requests[0]
+			if request.Relation != row.table || request.Mode != "ShareUpdateExclusiveLock" || request.Created ||
+				!request.Timeout.Known || request.Timeout.Duration != IndexBuildLockTimeout {
+				t.Errorf("concurrent-drop request = %+v, want SHARE UPDATE EXCLUSIVE on %s under %s", request, row.table, IndexBuildLockTimeout)
+			}
+		})
+	}
+	for _, sql := range []string{
+		"drop index if exists missing_idx",
+		"drop index concurrently missing_idx",
+		"drop index concurrently if exists things",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(statements) != 1 || len(statements[0].Reasons) == 0 {
+				t.Fatalf("an unresolved or wrong-kind target lost its conservative fallback: %+v", statements)
+			}
+			for _, table := range []string{"things", "others"} {
+				_, request, ok := MatchStatementLock(statements, table, "AccessExclusiveLock")
+				if !ok || request.Timeout.Known {
+					t.Errorf("unresolved target's fallback for %s = %+v, found %t; want an unknown ACCESS EXCLUSIVE request", table, request, ok)
+				}
+			}
+			if statements[0].ConcurrentDrop.Absent {
+				t.Errorf("an unresolved or wrong-kind target was marked absent: %+v", statements[0].ConcurrentDrop)
+			}
+		})
+	}
+}
+
 // Descendant requests keep the operation's mode, bound and effects, ONLY excludes them, and each
 // operation reaches the children PostgreSQL gives it: an INSERT or COPY routes into partitions but
 // never into an ordinary parent's children; an index, a row trigger or a key's reference recurses
