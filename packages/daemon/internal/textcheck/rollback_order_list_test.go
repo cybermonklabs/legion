@@ -48,9 +48,8 @@ type rollbackOrderUnit struct {
 }
 
 var (
-	numberedRollbackItem = regexp.MustCompile(`^[0-9]+[.)][ \t]+(.*)$`)
-	rollbackOrderLink    = regexp.MustCompile("^\\[`([^`]+)`\\]\\(([^()[:space:]]+)\\)$")
-	rollbackOrderGroup   = regexp.MustCompile(`^Group: \[[^\]]+\]\(([^()[:space:]]+)\)$`)
+	rollbackOrderLink  = regexp.MustCompile("^\\[`([^`]+)`\\]\\(([^()[:space:]]+)\\)$")
+	rollbackOrderGroup = regexp.MustCompile(`^Group: \[[^\]]+\]\(([^()[:space:]]+)\)$`)
 	// wayBackDeclaration is the line directly above a fenced block that names the migrations whose
 	// way back the block holds, in the order the block runs them.
 	wayBackDeclaration = regexp.MustCompile("^Way back of (`[^`]+`(?:(?:, | and )`[^`]+`)*):$")
@@ -197,9 +196,6 @@ func rollbackOrderEntryLink(pages *rollbackOrderPages, sections map[string]strin
 		}
 		return nil
 	}
-	if member {
-		return nil
-	}
 	if heading, exists := sections[entry.Name]; exists {
 		wantPage, err := sectionPage(pages.text, heading)
 		if err != nil {
@@ -253,7 +249,6 @@ type rollbackOrderPages struct {
 	reaches map[string]rollbackOrderReach
 }
 
-// newRollbackOrderPages holds text, each page's text by its path, with nothing of it read yet.
 func newRollbackOrderPages(text map[string]string) *rollbackOrderPages {
 	return &rollbackOrderPages{text: text, parsed: make(map[string]markdownPage), reaches: make(map[string]rollbackOrderReach)}
 }
@@ -269,7 +264,6 @@ type rollbackOrderReach struct {
 	blocks [][]string
 }
 
-// reach is the text that a link to page, one of the pages, and to anchor reaches.
 func (p *rollbackOrderPages) reach(page, anchor string) rollbackOrderReach {
 	key := page + "#" + anchor
 	if reach, read := p.reaches[key]; read {
@@ -329,7 +323,6 @@ type declaredBlock struct {
 	names []string
 }
 
-// byteRange is the bytes of a source from start up to stop.
 type byteRange struct{ start, stop int }
 
 // readMarkdownPage parses text, a Markdown page, once, as CommonMark reads it, and reads the page
@@ -422,17 +415,14 @@ func hiddenRanges(root ast.Node, source []byte) []byteRange {
 	return hidden
 }
 
-// lineOf is the index of the page's line that holds the byte at offset.
 func (p markdownPage) lineOf(offset int) int {
 	return sort.SearchInts(p.starts, offset+1) - 1
 }
 
-// hiddenFrom is the index of the first of the page's hidden runs that stops past offset.
 func (p markdownPage) hiddenFrom(offset int) int {
 	return sort.Search(len(p.hidden), func(i int) bool { return p.hidden[i].stop > offset })
 }
 
-// hides is whether a comment hides the byte at offset of the page.
 func (p markdownPage) hides(offset int) bool {
 	i := p.hiddenFrom(offset)
 	return i < len(p.hidden) && p.hidden[i].start <= offset
@@ -524,8 +514,6 @@ func namesMigration(text string, migration migrations.Migration) bool {
 	return strings.Contains(text, name) || version.MatchString(text)
 }
 
-// headerDeletesItsVersion is whether the header of migration holds the delete of its own version
-// row, which a way back of the header runs.
 func headerDeletesItsVersion(migration migrations.Migration) bool {
 	statement := "delete from schema_version where version = " + strconv.Itoa(migration.Version) + ";"
 	for _, line := range strings.Split(migration.SQL, "\n") {
@@ -579,8 +567,6 @@ func readRollbackOrderList(text string) ([]rollbackOrderUnit, error) {
 	return units, nil
 }
 
-// readRollbackOrderUnit reads item, a numbered item of the list: an entry, or a group and its
-// members, with the marks of each.
 func (p markdownPage) readRollbackOrderUnit(item ast.Node) (rollbackOrderUnit, error) {
 	opening, lines, members, err := p.readListItem(item)
 	if err != nil {
@@ -620,7 +606,6 @@ func (p markdownPage) readRollbackOrderUnit(item ast.Node) (rollbackOrderUnit, e
 	return unit, nil
 }
 
-// readRollbackOrderMember reads member, an item of a list inside a group's item, and its mark.
 func (p markdownPage) readRollbackOrderMember(member ast.Node) (rollbackOrderEntry, error) {
 	opening, lines, items, err := p.readListItem(member)
 	if err != nil {
@@ -663,7 +648,6 @@ func (p markdownPage) readListItem(item ast.Node) (opening string, lines []gmtex
 	return opening, lines, items, nil
 }
 
-// shownItems is each item of list that no comment hides.
 func (p markdownPage) shownItems(list *ast.List) []ast.Node {
 	var items []ast.Node
 	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
@@ -674,8 +658,6 @@ func (p markdownPage) shownItems(list *ast.List) []ast.Node {
 	return items
 }
 
-// malformed is the error that why gives for the list's line that holds offset, quoted as the page
-// shows it.
 func (p markdownPage) malformed(offset int, why string) error {
 	line := p.lineOf(offset)
 	start, stop := p.starts[line], len(p.source)
