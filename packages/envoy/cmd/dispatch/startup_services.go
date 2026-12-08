@@ -119,10 +119,11 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the two GitHub clients of the process that call with an installation token
+	// kind, which the three GitHub clients of the process that call with an installation token
 	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook
-	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
+	// importer and the delivery intakes and reconcile share, the CI reconcile's, and the merge-group
+	// cancel App's (mergeGroupCancelClient), whose installation the reading lists no line of. The
+	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
 

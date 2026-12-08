@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
@@ -84,6 +85,7 @@ var checkKinds = map[string]checkClass{
 	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
+	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.ChecksRequested and cancel.Destroyed, as selected by delivery.recordMergeGroupCancel", func() []string { return []string{string(cancel.ChecksRequested), string(cancel.Destroyed)} }, false),
 	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
 	"message_deliveries.message_deliveries_connected_only_check":               words("model.ConnectedOnlyMarks", goWords(&model.ConnectedOnlyMarks), true),
 	"message_deliveries.message_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
@@ -222,6 +224,16 @@ var checkKinds = map[string]checkClass{
 	"legion_reads.legion_reads_check":                                                 rowInvariant,
 	"machine_login_revocations.machine_login_revocations_email_check":                 canonicalText,
 	"merge_window_verdicts.merge_window_verdicts_conclusion_check":                    onlySQL("mergewindow assigns the conclusion as the string literals success and failure inline; no Go set or constants hold them"),
+	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":                   onlySQL("cancel.recordAttempt, cancel.RecordAnswer and cancel.markUnknown assign attempting, answered and unknown as SQL literals; cancel.CallState constants interpret stored rows, not a Go validation or write set"),
+	"merge_group_cancel_calls.merge_group_cancel_calls_check":                         onlySQL("cancel.RecordAttempt and cancel.RecordAnswer set state and http_status together in SQL; no Go predicate checks their null pairing"),
+	"merge_group_cancel_calls.merge_group_cancel_calls_check1":                        onlySQL("cancel.RecordAnswer writes answered_at with the answered state; no Go predicate checks that a stored answered call has an answer time"),
+	"merge_group_cancel_calls.merge_group_cancel_calls_check2":                        onlySQL("cancel.RecordAttempt clears answered_at in SQL; no Go predicate checks that an attempting call has no answer time"),
+	"merge_group_cancel_events.merge_group_cancel_events_check":                       onlySQL("cancel.snapshotColumns writes all three first-snapshot columns together; no Go predicate validates partial stored snapshots"),
+	"merge_group_cancel_events.merge_group_cancel_events_check1":                      onlySQL("cancel.snapshotColumns writes all three second-snapshot columns together; no Go predicate validates partial stored snapshots"),
+	"merge_group_cancel_events.merge_group_cancel_events_check2":                      onlySQL("cancel.Claim, cancel.Decide and cancel.Release set or clear the owner and its two deadlines together in SQL; no Go predicate validates their null pairing"),
+	"merge_group_cancel_events.merge_group_cancel_events_check3":                      onlySQL("cancel.Wait and the claim/release statements set waiting_worker under an owner or clear it in SQL; no Go predicate validates stored waiting ownership"),
+	"merge_group_cancel_events.merge_group_cancel_events_check4":                      onlySQL("cancel.Decide writes decided_at and outcome together in SQL; cancel.Outcome.valid checks the outcome word, not this null pairing"),
+	"merge_group_cancel_events.merge_group_cancel_events_check5":                      onlySQL("cancel.Decide clears ownership in SQL when deciding; no Go predicate checks that decided rows have no owner"),
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
 	"messages.messages_issue_or_target":                                               rowInvariant,
