@@ -2765,6 +2765,33 @@ This section is a file of its own: [`docs/rollbacks/20261117034837_issue_plans.m
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`](rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md#rolling-back-the-release-that-records-each-tasks-needs).
 
+#### Rolling back the release that records each wake's priority class
+
+This release stores a catch-up's pacing turn in `record.Notice.PacedLet`, under the outbox payload key `paced_let`.
+The record keeps the class, waiting counts, run count and priority observation used when the pacing released the catch-up.
+It stays unchanged if publication is delayed or retried.
+The existing `paced_at`, `paced_from`, `paced_turns`, `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late` keys remain, and the turn's lateness stays in `paced_late` alone.
+The earlier daemon rejects unknown payload keys, so a queued notice with `paced_let` would fail decoding and retry indefinitely.
+This change adds no schema migration or column.
+
+Stop the project's daemon before rollback.
+Before the earlier daemon starts, run this statement with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+Replace `<PROJECT>` with the project whose daemon rolls back.
+The statement changes only that project's catch-up notices and keeps their due times and every other key.
+It leaves `paced_at` as written: each release that carries `20261205212853_claim_launch_failure_times` writes the actual release time there and reads a notice released after no turn (`paced_turns` 0) as no wait, as this release does.
+A rollback past that migration runs its way back next ([Rolling back the release that holds a claim to its failed launches within the hour](rollbacks/20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour)).
+A second run changes nothing: the statement changes only notices that still hold `paced_let`, and it removes that key.
+
+```sql
+update outbox set payload = payload - 'paced_let'
+  where kind = 'notice' and payload->>'kind' = 'catch-up'
+    and split_part(issue, '-', 1) = '<PROJECT>' and payload ? 'paced_let';
+```
+
+The earlier daemon can then decode those notices and publish them with its existing wake log fields.
+The rollback discards the class, the waiting counts, the run count and the priority observation of each turn.
+It does not delete a notice or change a claim's session.
+
 #### Rolling back the release that wakes a role on a followed topic
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md#rolling-back-the-release-that-wakes-a-role-on-a-followed-topic).
@@ -11014,32 +11041,67 @@ each issue's pod (every role of it alike) and the image probe's.
   nothing is paced then and no bound of this kind holds, which is what the live proofs under `scripts/e2e` set.
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
-- **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
-  The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
-  The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
-  At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
-  No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
-  The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
-  A start of the daemon's boot (`ruleResume`) writes no mark of its own, whatever its wake kind, since no message raised it (the boot's start of a closed tree's root architect that a project release stopped takes the kind of the retro's wake it restarts, `role_message`), and a mark the claim already holds, or one a listener's report writes while that start waits, still places it in the first queue.
-  Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
-  A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
+- **The order those wakes go out in** is the daemon's: each paced wake waits in a queue in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
+  Each paced wake has a class: `p0` when Dispatch resolves its issue to P0, directly or by inheritance, and `below` otherwise.
+  While both classes hold wakes, P0 takes three consecutive turns and the class below P0 takes the fourth.
+  A class that waits alone takes every turn.
+  A committed change of the issue's resolved priority moves its waiting launches, plugin refreshes and catch-ups to the same queue of the new class.
+  A wake already released keeps the observation used at its turn.
+
+  - Each class has its own first and second queue.
+    The first holds wakes for roles with an Envoy message waiting, relaunches after their own process died, and the merger's start after an architect signs off an issue.
+    A relaunch after an end from outside the pod charges no death and waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
+    The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
+    Within each class, the first queue takes three consecutive turns and the second takes the fourth while both hold wakes.
+    No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
+
+  - A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
+    The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
+    A start of the daemon's boot (`ruleResume`) writes no mark of its own, whatever its wake kind, since no message raised it (the boot's start of a closed tree's root architect that a project release stopped takes the kind of the retro's wake it restarts, `role_message`), and a mark the claim already holds, or one a listener's report writes while that start waits, still places it in the first queue.
+    Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
+
+  - The bound for a first-queue wake below P0 is `4(k + 2 + floor(k/3))` turns.
+    Count from its latest entry into that class and queue: a join, rejoin, message mark or class change.
+    The bound holds only while the wake stays in that class and queue until release.
+    `k` counts first-queue wakes of its class released ahead during that interval, including returned kept places.
+    Repeated class changes before each turn have no bound.
+    The log's `joinedAt` and `turnsWaited` still refer to the original join.
+    The second queue below P0 receives at least one turn in sixteen while all four queues hold wakes.
+
+  - The machine keeps a waiting launch's queue, join sequence and original join time when the controller or operator suspends or stops it.
+    A resume, retry or fresh session returns its next launch before later joins of the same class and queue.
+    A charged-death relaunch keeps the first queue after its death record clears.
+    If the issue's priority changes while suspended, the launch returns at its old sequence in the current class.
+    The kept place is memory-only and ends at the next release or ready agent.
+    A daemon restart instead restores launches in the existing order of their owed work.
+    An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
-  A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
+  A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, across both classes and their queues as they stand.
   The estimate counts each turn ahead at the limiter's mean spacing (`Limiter.Pace`): the interval plus the mean of the jitter, which is a uniform draw from zero to one interval, so one and a half intervals at a burst of 1, from the first turn of a fresh limiter on; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
-  A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
-  A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
-  The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's join to its let-out.
-  A wake the first queue let out also names its `reason`: `sign-off`, `message` or `death`; a wake of the second queue names none.
-  For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that the wake's work started, read from the daemon's clock as the work starts rather than at the pacing's let-out, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up.
-  A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
-  A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
-  A `catch-up` that waited names the same fields, `laterThanDue` counted to the moment the outbox publishes it.
-  A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
-  The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
-  A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
+  A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it that leaves moves it earlier, and a wake that joins ahead of it under the share rules, a P0 wake or a first-queue wake of its class, moves it later.
+  A message mark, a priority change or a returned kept place moves it too.
+
+  - A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `class`, `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths over both classes (`messageQueue`, `otherQueue`).
+    A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
+    The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
+
+  - The line `supervise: wake ran` records `class`, `p0Waiting`, `belowWaiting` and `p0Run` from the turn, before its release.
+    It also records `queue` (`message` or `other`), `turnsWaited`, the turns the pacing ran from the wake's join to its let-out, `joinedAt`, `letOutAt`, `resolvedPriority` and `prioritySeq`.
+    A wake the first queue let out also names its `reason`: `sign-off`, `message` or `death`; a wake of the second queue names none.
+    A launch that returns to a kept place also records `keptPlace`.
+    For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that the wake's work started, read from the daemon's clock as the work starts rather than at the pacing's let-out, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up.
+    A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
+    A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
+    A message wake that the pacing lets out more than 45 minutes after its mark writes its line as a warning, with `lateForMessage`.
+
+  - A catch-up stores its release metadata with its notice, so delayed or retried publication does not use a later priority observation.
+    A `catch-up` that waited names the same fields, `laterThanDue` counted to the moment the outbox publishes it.
+    A catch-up already released by an older daemon has no full turn record.
+    Its line names `legacyPacing: true` and keeps the stored `letOutAt` and `turnsWaited`.
+    It omits class, queue, priority observations, pre-turn counts and `joinedAt` instead of inferring them from the current issue.
+    A missing turn count means zero, so a zero-turn copy written by the previous daemon logs no wait.
+    The line also keeps `turnLate` when the stored turn delay plus the time until publication exceeds one pacing interval.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

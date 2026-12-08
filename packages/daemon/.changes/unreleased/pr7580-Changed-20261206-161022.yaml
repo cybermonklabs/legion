@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Wake pacing gives P0 issues three turns in four while wakes of both priority classes wait.
+  Wakes below P0 keep the fourth turn, and a class that waits alone takes every turn.
+  Each class keeps the existing share between its message and other queues, with no change to the configured rate or burst.
+  A committed priority change moves waiting launches, plugin refreshes and catch-ups to their new class.
+
+  A waiting launch keeps its place across suspend/resume, stop/retry and fresh-session operations.
+  Its return uses the current priority class and keeps its original join time and its position before later joins.
+  The operator's direct retry of a launch that still waits runs immediately.
+
+  Wake logs record the release's class, waiting counts, P0 run count, applied priority and original join time.
+  Catch-up logs keep that release record when publication is delayed or retried.
+  On publications soon after an upgrade, `legacyPacing` marks catch-ups released by the previous daemon.
+  These lines keep the stored release time and turn count and omit the class and priority fields that the previous daemon did not store.
+  A missing turn count means zero, as in the previous release, so an old re-held zero-turn catch-up logs no wait.
+  Legacy catch-up lines keep `turnLate`, calculated from the stored turn delay and the time until publication.
+time: 2026-12-06T16:10:22Z
+custom:
+  Issue: pr7580

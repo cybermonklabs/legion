@@ -8,6 +8,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -427,6 +428,52 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	}
 }
 
+// TestALegacyCatchUpLineNamesTheLatenessItsTurnStored checks the line of a catch-up whose turn the
+// previous release's pacing let out (LegacyWakeRanFields), written as the daemon's outbox writes
+// it: it names turnLate by the rule every wake's line does, from the turn's lateness that release
+// stored and the time from the let-out it stored to the publish, and only past one interval of the
+// rate.
+//
+//   - A stored lateness of half an interval and a publish half an interval and a nanosecond after
+//     the let-out, each under one interval, pass one interval together, and the line names their
+//     sum.
+//   - A stored lateness and a publish gap that make exactly one interval together are the clock's
+//     own grain, and the line names no turnLate.
+//
+// The negative control is LegacyWakeRanFields calling appendTurnLate over the zero Let: the first
+// line then has no turnLate.
+func TestALegacyCatchUpLineNamesTheLatenessItsTurnStored(t *testing.T) {
+	letOutAt := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name        string
+		stored, ran time.Duration
+		named       bool
+	}{
+		{name: "past one interval", stored: wakeInterval / 2, ran: wakeInterval/2 + time.Nanosecond, named: true},
+		{name: "one interval", stored: wakeInterval / 2, ran: wakeInterval / 2, named: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := &logRecords{}
+			log := slog.New(logRecorder{Handler: slog.NewTextHandler(io.Discard, nil), records: records})
+			wait := WakeWait{RanAt: letOutAt.Add(row.ran)}
+			log.Info(WakeRanMessage, LegacyWakeRanFields(0, wakeRate, 1, wait, wakepace.Let{At: letOutAt, Late: row.stored, Turns: 0})...)
+			lines := records.of(WakeRanMessage)
+			if len(lines) != 1 {
+				t.Fatalf("the legacy catch-up wrote wake ran lines %+v, want 1", lines)
+			}
+			late, named := lines[0].attr("turnLate")
+			if named != row.named {
+				t.Fatalf("the line of a legacy turn stored %s late and published %s after its let-out names turnLate %t, want %t: %+v",
+					row.stored, row.ran, named, row.named, lines[0].attrs)
+			}
+			if want := row.stored + row.ran; named && late.Duration() != want {
+				t.Fatalf("the line of a legacy turn stored %s late and published %s after its let-out names turnLate=%s, want %s",
+					row.stored, row.ran, late.Duration(), want)
+			}
+		})
+	}
+}
+
 // TestEveryLoggedJoinThatNeverRunsWritesOneDropLine checks the drop
 // line: a launch that wrote its join line and is abandoned before it runs writes one line naming
 // the due time it was given and the cause, whichever way it is abandoned.
@@ -504,7 +551,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	var firstDue time.Time
 	if err := h.insideDecision(replaced, func() error {
 		park := func() (*wake, error) {
-			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
+			place := replaced.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 			if _, out := replaced.bindWake(place); out {
 				return nil, errors.New("the place behind the waiting ones was let out at its join")
 			}
@@ -637,8 +684,8 @@ func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
 	// wait: one that leaves while the relaunch waits at the boot's place, the boot's place itself,
 	// and three the boot's pass took for other deaths, which the report's relaunch joins behind.
 	queueAhead(h, 1)
-	leaving := pacer.Join(wakepace.First)
-	boot := pacer.Join(wakepace.First)
+	leaving := pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
+	boot := pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
 	firstAhead(pacer, 3)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 	joins := h.linesOf(h.token, joinFields...)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // OutboxKind names one durable side effect.
@@ -644,15 +645,27 @@ type Notice struct {
 	// each other: created_at is the database's now() at the start of the fact's transaction
 	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
 	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads, so the commit
-	// that came between the write and the join is not read as a wait; its PacedAt is still the
-	// real let-out moment (ReleaseHeldCatchUp).
+	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads (the daemon's
+	// catchUpWaited), so the commit that came between the write and the join, or a restart between
+	// an old hold and its join, is not read as a wait; its PacedAt is still the real let-out moment
+	// (ReleaseHeldCatchUp).
 	PacedFrom time.Time `json:"paced_from,omitzero"`
 	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
 	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
 	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy.
+	// at the publish, kept on a re-held copy. The JSON leaves a zero count out, so a re-held copy
+	// of a zero-turn release, this release's or the previous one's, has no paced_turns, and an
+	// absent count reads as zero turns, as it did in the previous release: a wait is read only for
+	// a count above zero (the daemon's catchUpWaited).
 	PacedTurns int `json:"paced_turns,omitempty"`
+	// PacedLet is the immutable scheduler turn, including its applied priority
+	// observation. It is kept on a re-held copy and dropped at publish with the
+	// older paced fields. Rows written before this field have none: no reader
+	// invents a queue, class or priority observation for them. Its turn's lateness
+	// is PacedLate, which is not stored twice. Earlier releases decode strictly;
+	// rollback removes paced_let before they start, as the pacing rollback section
+	// of docs/kubernetes.md describes.
+	PacedLet *wakepace.Let `json:"paced_let,omitempty"`
 	// PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate are the account of a held catch-up's
 	// wait that a machine's paced launch keeps of its own (supervise.WakeWait): the moment the
 	// pacer estimated for the row's place as it joined
@@ -1258,14 +1271,14 @@ func (n Notice) Published(id int64) (Notice, string) {
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the
-// catch-up out and the moment its hold began, the turns it waited, and the due time its join was
-// given with what moved it (PacedAt, PacedFrom, PacedTurns, PacedDue, PacedPassedBy,
-// PacedLeftAhead, PacedLate). It is the one statement of which fields that account is, for the
-// publish that strips it (Published, from the zero notice) and the re-hold that puts it back on
-// the copy (the daemon's noticeAnswered), so a field added to the account is stripped and carried
-// alike.
+// catch-up out and the moment its hold began, the turns it waited, the turn itself, and the due
+// time its join was given with what moved it (PacedAt, PacedFrom, PacedTurns, PacedLet, PacedDue,
+// PacedPassedBy, PacedLeftAhead, PacedLate). It is the one statement of which fields that account
+// is, for the publish that strips it (Published, from the zero notice) and the re-hold that puts it
+// back on the copy (the daemon's noticeAnswered), so a field added to the account is stripped and
+// carried alike.
 func (n Notice) WithPacingOf(from Notice) Notice {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
+	n.PacedAt, n.PacedFrom, n.PacedTurns, n.PacedLet = from.PacedAt, from.PacedFrom, from.PacedTurns, from.PacedLet
 	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
 	return n
 }
