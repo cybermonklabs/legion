@@ -10,6 +10,7 @@ import { sessionClaim } from "../issue-page/issue-fixtures";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuesListPage } from "./IssuesListPage";
 import type { ListIssue } from "./list-order";
+import type { DeliveryRankAnswer } from "./list-rank";
 
 // The page at `/issues` over its own reads of `GET /api/v2/issues`, each answered here
 // (`api.listIssuesV2`): its loading, empty and error states, the columns of a row, and the read
@@ -88,6 +89,20 @@ function drawList(answer: (offset: number) => Promise<ListIssuesV2Page>) {
     return answer(offset);
   });
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  // Rank reads are schema-valid setup here, not evidence of server rank behavior.
+  const ranks = spyOn(api, "readDeliveryRank").mockImplementation(
+    async (keys): Promise<DeliveryRankAnswer> => ({
+      order: keys.map((key) => ({
+        issue: key,
+        inherits: false,
+        rank_chain: [],
+        rank_inputs: [],
+        done_boundary: [],
+      })),
+      stack_lending: [],
+      read_at: "2026-09-10T00:00:00Z",
+    })
+  );
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -117,6 +132,7 @@ function drawList(answer: (offset: number) => Promise<ListIssuesV2Page>) {
     client.clear();
     list.mockRestore();
     agents.mockRestore();
+    ranks.mockRestore();
     for (const [name, descriptor] of [
       ["clientHeight", height],
       ["offsetHeight", offset],
@@ -227,7 +243,11 @@ test("a row shows its status, key, title, labels, project, priority, holder and 
     "href",
     "/issues/CORE-1"
   );
-  expect(cell("title")).toHaveTextContent(/^Work CORE-1$/);
+  const title = within(cell("title")).getByRole("link", {
+    name: `${claimed.key} ${claimed.title}`,
+  });
+  expect(title.textContent).toBe(claimed.title);
+  expect(title).toHaveAttribute("href", `/issues/${claimed.key}`);
   expect(cell("labels")).toHaveTextContent("api");
   expect(cell("labels")).toHaveTextContent("ready");
   expect(cell("project")).toHaveTextContent(/^CORE$/);
