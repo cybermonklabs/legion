@@ -182,8 +182,6 @@ func TestDrainOverBoundCountsEach200AtItsArrival(t *testing.T) {
 	}
 }
 
-// TestLastAdmissionReportNamesNoTimeForASampleNeverAdmitted checks both revocation reports' words
-// and detail value: a sample never admitted has no elapsed time.
 func TestLastAdmissionReportNamesNoTimeForASampleNeverAdmitted(t *testing.T) {
 	t.Parallel()
 	sent := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
