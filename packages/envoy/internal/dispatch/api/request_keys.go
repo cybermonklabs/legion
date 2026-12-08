@@ -41,9 +41,10 @@ import (
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
 // and both retry a failed fetch, a timeout, a 5xx, a 408, a 429 and a 409 KEY_IN_FLIGHT under it
 // (retriesUnderKey in packages/contracts), none of which says whether the first attempt ran.
-// keyedWrites, which register wraps around every route keyedMethod keys - every POST and PATCH,
-// and every PUT and DELETE of a route the rules of /api/v2 bind (apiRoute.v2Bound) - makes that
-// retry safe with one request_keys row per key (migration 0137):
+// keyedWrites, which register wraps around every route keyedMethod keys - of the routes not
+// declared with NoRequestKey, every POST and PATCH, and every PUT and DELETE of a route the rules
+// of /api/v2 bind (apiRoute.v2Bound) - makes that retry safe with one request_keys row per key
+// (migration 0137):
 //
 //   - The row is inserted in flight, in a statement of its own, before the handler runs, and on a
 //     context the client's cancellation does not reach. A repeat that finds it answers from it
