@@ -86,10 +86,11 @@ declare global {
  *  hold starts just before the hash change; every unrelated timer keeps its real clock. */
 async function installPulseHold(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const realSetTimeout = window.setTimeout.bind(window);
+    const browserWindow: Window = window;
+    const realSetTimeout = browserWindow.setTimeout.bind(browserWindow);
     const held: (() => void)[] = [];
     window.__heldPulseEnds = held;
-    window.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+    browserWindow.setTimeout = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
       if (
         window.__holdPulseEnd === true &&
         typeof handler === "function" &&
