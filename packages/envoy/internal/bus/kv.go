@@ -1265,8 +1265,7 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
 // subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
 // watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good. kvwatch's scans and the watchers kvwatch stops read theirs
-// through it.
+// subscription's goroutine for good.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {
 	}

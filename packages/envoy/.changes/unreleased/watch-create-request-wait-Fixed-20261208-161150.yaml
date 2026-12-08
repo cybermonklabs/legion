@@ -14,7 +14,8 @@ body: |-
   Discarded watchers use the existing one-second drain bound after their stop returns.
   Key and write scans return their result or caller cancellation without waiting for consumer deletion.
   Retirement drains while deletion runs and cancels the watch context after the stop.
-  The existing post-stop bound and clock remain unchanged.
+  After the stop returns, a scan's retirement now drains for at most the same one-second bound, on the scan's idle clock.
+  Before, a scan's drain ended only when nats.go closed the watcher's updates.
 time: 2026-12-08T16:11:50Z
 custom:
     Issue: watch-create-request-wait

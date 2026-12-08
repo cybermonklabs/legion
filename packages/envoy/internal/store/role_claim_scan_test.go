@@ -1357,7 +1357,7 @@ func (g *scanGate) end(run int) { g.watcher(run).change(func(w *gatedWatcher) { 
 func (g *scanGate) close(run int) { g.watcher(run).change(func(w *gatedWatcher) { w.closing = true }) }
 
 // gatedWatcher is the watch a scanGate hands a run. Its Stop stops the real watcher and closes its
-// own updates, so the drain a scan leaves behind (bus.DrainWatcher) ends.
+// own updates, so the scan's retirement drain (kvwatch.drainAfterStop) ends.
 type gatedWatcher struct {
 	jetstream.KeyWatcher
 
