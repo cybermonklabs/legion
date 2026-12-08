@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# No broker, database or builds: run the shared parsers against real test2json captures.
+# No broker, database or builds: run the shared parsers against real test2json captures, and the
+# release-inventory, image-label and capture-slot helpers against git repositories and an image
+# label of the test's own.
 # Captured in audit-fixture on 2026-12-06 with go test -json -count=1
 # -run '^TestPasses$|^TestSkips$|^TestFails$' . (exit 1), and
 # -run '^TestMissingName$' . (exit 0). Tests log/pass, skip, and fail respectively.
@@ -7,7 +9,8 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites; do
+for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites \
+	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -141,5 +144,152 @@ status=0
 bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --broker-only --checks c-export-fence >"$work/usage" 2>&1 || status=$?
 check 'a broker-only build takes no --checks' test "$status" = 2
 check 'the broker-only argument check, not a later one, refused that build' grep -q '^usage: audit-check.sh build' "$work/usage"
+check 'a capture that failed writer-compatibility fails the writer scenario' test "$(capture_exit writer 1; echo "status=$?")" = $'FAIL: head writer-compatibility (a real release capture failed it)\nstatus=1'
+check 'a capture that failed leaves backfill UNKNOWN' test "$(capture_exit backfill 1; echo "status=$?")" = 'status=3'
+check 'a capture that did not pass for another reason leaves writer UNKNOWN' test "$(capture_exit writer 3; echo "status=$?")" = 'status=3'
+
+# The release inventories run git in repositories of the test's own, from the test's own directory,
+# under a home of the test's and with no git, jj, Legion, GitHub, SSH or session-store variable of
+# the process, and with no directory on PATH whose git is a pod's git wrapper
+# (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md). A docker on PATH
+# prints the fixture image's revision label, so no container runtime runs.
+while IFS= read -r name; do
+	case "$name" in GIT_* | JJ_* | LEGION_* | GH_* | GITHUB_* | OMP_SESSION_* | SSH_AUTH_SOCK | SSH_ASKPASS) unset "$name" ;; esac
+done < <(compgen -e)
+fixture_path=""
+IFS=: read -r -a path_dirs <<<"$PATH"
+for dir in "${path_dirs[@]}"; do
+	[[ "$(readlink -f "$dir/git" 2>/dev/null)" == /opt/legion/bin/git ]] || fixture_path="${fixture_path:+$fixture_path:}$dir"
+done
+export PATH="$fixture_path"
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_STATE_HOME="$work/home/.state" \
+	GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 \
+	GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.com
+mkdir -p "$HOME" "$work/bin"
+cd "$work"
+inventory_path=packages/envoy/internal/cipher/store/audit_writer_test.go
+commit_file() { # <repository> <file> <content> <message>: commits content as file and prints the commit
+	mkdir -p "$(dirname "$1/$2")" && printf '%s' "$3" >"$1/$2" && git -C "$1" add -- "$2" && git -C "$1" commit -q -m "$4" && git -C "$1" rev-parse HEAD
+}
+sha_of() { # <text>: prints the SHA-256 of text
+	local hash
+	hash="$(printf '%s' "$1" | sha256sum)" && printf '%s\n' "${hash%% *}"
+}
+inventory_text=$'package store\n\nvar everyAuditRow = []auditRow{\n\t{"grant.moved", "enroll.moveHeld", "{from,to}"},\n}\n'
+without_text=$'package store\n\nvar unrelated = 1\n'
+# A file that names everyAuditRow only in a comment and a string declares no inventory: the driver
+# reads past it to the next recorded file (writerReleaseInventory).
+mentioned_text=$'// everyAuditRow arrives in a later commit.\npackage store\n\nvar planned = "everyAuditRow"\n'
+git init -q -b main "$work/origin"
+git -C "$work/origin" config uploadpack.allowFilter true
+git -C "$work/origin" config uploadpack.allowReachableSHA1InWant true
+mkdir -p "$work/origin/.github/scripts"
+cp -- "$script_dir/../../../.github/scripts/fetch-depth-if-shallow.sh" "$work/origin/.github/scripts/"
+git -C "$work/origin" add -- .github/scripts/fetch-depth-if-shallow.sh
+predates="$(commit_file "$work/origin" README 'one' 'before any inventory file')"
+without="$(commit_file "$work/origin" "$inventory_path" "$without_text" 'the file, naming no inventory')"
+mentioned="$(commit_file "$work/origin" "$inventory_path" "$mentioned_text" 'the file, naming the inventory only in a comment and a string')"
+earliest="$(commit_file "$work/origin" "$inventory_path" "$inventory_text" 'the inventory')"
+commit_file "$work/origin" README 'two' 'a later change' >/dev/null
+git -C "$work/origin" checkout -q -b release "$predates"
+release="$(commit_file "$work/origin" README 'release' 'a release made before the inventory')"
+git -C "$work/origin" checkout -q main
+# A clone without file contents holds every commit of the test's repository, and git fetches each
+# file from it as it reads one.
+git clone -q --filter=blob:none "file://$work/origin" "$work/whole"
+printf 'package store\n\nvar everyAuditRow = []auditRow{{"k", "s", "v"}}\n' >"$work/head-catalog.go"
+check 'a commit that holds the inventory file has it copied' test "$(inventory_file "$work/whole" "$earliest" "$work/copy.go")" = present
+check 'the copy is that commit'"'"'s file' cmp -s "$work/copy.go" <(printf '%s' "$inventory_text")
+check 'a file that names everyAuditRow only in a comment and a string is copied for the driver to read' test "$(inventory_file "$work/whole" "$mentioned" "$work/copy.go")" = present
+check 'a commit with no such file has none' test "$(inventory_file "$work/whole" "$predates" "$work/copy.go")" = absent
+check 'a commit git cannot read is no commit without the file' refused inventory_file "$work/whole" 0000000000000000000000000000000000000001 "$work/copy.go"
+head_sha="$(sha256sum "$work/head-catalog.go")"
+head_sha="${head_sha%% *}"
+# The files of main's first-parent line, oldest first, and the head's: the driver reads them after
+# the release's own, and takes the first that declares everyAuditRow. Here that is the earliest
+# commit's, after the file that names no inventory and the one that names it only in a comment.
+main_files="$(jq -cn --arg without "$without" --arg wsha "$(sha_of "$without_text")" --arg mentioned "$mentioned" --arg msha "$(sha_of "$mentioned_text")" \
+	--arg earliest "$earliest" --arg esha "$(sha_of "$inventory_text")" \
+	'[{origin:"earliest-main",commit:$without,sha256:$wsha},{origin:"earliest-main",commit:$mentioned,sha256:$msha},{origin:"earliest-main",commit:$earliest,sha256:$esha}]')"
+head_file="$(jq -cn --arg sha "$head_sha" '{origin:"head",commit:"head-fixture",sha256:$sha}')"
+recorded() { # <inventory.json> <expected entries JSON>: the record lists exactly those files, each copied under its directory
+	jq -e --argjson want "$2" --arg files "$(dirname "$1")/files/" \
+		'.state == "resolved" and [.candidates[] | {origin,commit,sha256}] == $want and all(.candidates[]; .file | startswith($files))' "$1" >/dev/null &&
+		jq -r '.candidates[] | "\(.sha256)  \(.file)"' "$1" | sha256sum --check --status
+}
+check 'the build records the file of its own release commit' release_inventory "$work/whole" "$earliest" "$work/head-catalog.go" head-fixture "$work/inventory-own"
+check 'a release'"'"'s own file comes first, then main'"'"'s files and the head'"'"'s' recorded "$work/inventory-own/inventory.json" \
+	"$(jq -cn --arg release "$earliest" --arg sha "$(sha_of "$inventory_text")" --argjson main "$main_files" --argjson head "$head_file" '[{origin:"own",commit:$release,sha256:$sha}] + $main + [$head]')"
+check 'the own record names its release commit' jq -e --arg release "$earliest" '.release_commit == $release' "$work/inventory-own/inventory.json"
+check 'the build records the file of a release that names the inventory only in a comment' release_inventory "$work/whole" "$mentioned" "$work/head-catalog.go" head-fixture "$work/inventory-mentioned"
+check 'that release'"'"'s file comes first, and main'"'"'s declaration is still recorded after it' recorded "$work/inventory-mentioned/inventory.json" \
+	"$(jq -cn --arg release "$mentioned" --arg sha "$(sha_of "$mentioned_text")" --argjson main "$main_files" --argjson head "$head_file" '[{origin:"own",commit:$release,sha256:$sha}] + $main + [$head]')"
+check 'the build records main'"'"'s files for a release that predates the file' release_inventory "$work/whole" "$predates" "$work/head-catalog.go" head-fixture "$work/inventory-earliest"
+check 'a release with no file of its own records main'"'"'s files and the head'"'"'s' recorded "$work/inventory-earliest/inventory.json" \
+	"$(jq -cn --argjson main "$main_files" --argjson head "$head_file" '$main + [$head]')"
+git init -q -b main "$work/origin-none"
+git -C "$work/origin-none" config uploadpack.allowFilter true
+none="$(commit_file "$work/origin-none" README 'one' 'a history with no inventory')"
+git clone -q --filter=blob:none "file://$work/origin-none" "$work/whole-none"
+check 'the build records the head'"'"'s file while main has none' release_inventory "$work/whole-none" "$none" "$work/head-catalog.go" head-fixture "$work/inventory-head"
+check 'the head'"'"'s file is then the only one' recorded "$work/inventory-head/inventory.json" "[$head_file]"
+git clone -q --depth 1 --single-branch --branch release "file://$work/origin" "$work/shallow"
+check 'the shallow fixture lacks main and the release commit'"'"'s parents' test "$(git -C "$work/shallow" rev-parse --is-shallow-repository)" = true
+check 'the build records main'"'"'s files from a shallow checkout' release_inventory "$work/shallow" "$release" "$work/head-catalog.go" head-fixture "$work/inventory-shallow"
+check 'a shallow checkout fetches main whole before it lists main'"'"'s files' recorded "$work/inventory-shallow/inventory.json" \
+	"$(jq -cn --argjson main "$main_files" --argjson head "$head_file" '$main + [$head]')"
+git clone -q --depth 1 --single-branch --branch release "file://$work/origin" "$work/shallow-missing"
+check 'the missing-release fixture is shallow' test "$(git -C "$work/shallow-missing" rev-parse --is-shallow-repository)" = true
+check 'the fixture origin holds the missing release commit' git -C "$work/origin" rev-parse --verify -q "$earliest^{commit}"
+check 'the shallow fixture cannot read the release commit before its fetch' refused git -C "$work/shallow-missing" rev-parse --verify -q "$earliest^{commit}"
+check 'the build fetches a missing release commit through the repository helper' release_inventory "$work/shallow-missing" "$earliest" "$work/head-catalog.go" head-fixture "$work/inventory-fetched"
+check 'the fetched release'"'"'s own inventory file precedes main'"'"'s files and the head'"'"'s' recorded "$work/inventory-fetched/inventory.json" \
+	"$(jq -cn --arg release "$earliest" --arg sha "$(sha_of "$inventory_text")" --argjson main "$main_files" --argjson head "$head_file" '[{origin:"own",commit:$release,sha256:$sha}] + $main + [$head]')"
+check 'the fetched record names its release commit' jq -e --arg release "$earliest" '.release_commit == $release' "$work/inventory-fetched/inventory.json"
+check 'a release commit git can neither read nor fetch records no inventory' release_inventory "$work/whole" 0000000000000000000000000000000000000001 "$work/head-catalog.go" head-fixture "$work/inventory-missing"
+check 'an unreadable release commit is UNKNOWN, never a stand-in' jq -e '.state == "unknown" and (.reason | length > 0) and has("candidates") == false' "$work/inventory-missing/inventory.json"
+check 'a release that names no full commit records no inventory' release_inventory "$work/whole" "${earliest:0:12}" "$work/head-catalog.go" head-fixture "$work/inventory-short"
+check 'a short release id is UNKNOWN' jq -e '.state == "unknown"' "$work/inventory-short/inventory.json"
+cat >"$work/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+# The fixture image's metadata: what `docker image inspect --format` prints of its revision label,
+# or docker's failure for an image it does not hold.
+[[ "$1 $2" == "image inspect" && -f "$AUDIT_FIXTURE_LABEL" ]] || exit 1
+cat "$AUDIT_FIXTURE_LABEL"
+EOF
+chmod +x "$work/bin/docker"
+export PATH="$work/bin:$PATH" AUDIT_FIXTURE_LABEL="$work/label"
+printf '%s\n' "$earliest" >"$work/label"
+check 'the pinned image'"'"'s revision label names its commit' test "$(image_revision fixture-image)" = "$earliest"
+for row in 'empty:' 'short:abc1234' 'no commit id:main'; do
+	printf '%s\n' "${row#*:}" >"$work/label"
+	check "an image revision label that is ${row%%:*} is refused" refused image_revision fixture-image
+done
+rm -f "$work/label"
+check 'an image docker cannot inspect has no revision' refused image_revision fixture-image
+
+# A capture slot is reused only when its record and corpus hold the expected release, catalog,
+# driver and inventory provenance and a complete corpus of the current version, held to one of
+# the release's recorded inventory files.
+expected="$(jq -cn '{release:"previous",source:"fixture-image",broker_sha256:"b",agent_secrets_sha256:"a",catalog_sha256:"c",driver_sha256:"d",
+	inventory:{release_commit:"r",candidates:[{origin:"earliest-main",commit:"m",sha256:"n"},{origin:"earliest-main",commit:"s",sha256:"h"},{origin:"head",commit:"hd",sha256:"hh"}]}}')"
+publish() { # <slot> <corpus JSON>: publishes the corpus in slot as a capture of the expected provenance
+	local hash
+	mkdir -p "$1" && printf '%s\n' "$2" >"$1/corpus.json" && hash="$(sha256sum "$1/corpus.json")" &&
+		jq --arg corpus "${hash%% *}" '. + {corpus_sha256:$corpus}' <<<"$expected" >"$1/capture.json"
+}
+corpus='{"version":2,"complete":true,"source":"fixture-image","broker_sha256":"b","catalog_sha256":"c","cases":[{"case":"x"}],"inventory":{"release_commit":"r","source_commit":"s","sha256":"h","origin":"earliest-main","rows":[]}}'
+mkdir -p "$work/slots"
+publish "$work/slots/kept" "$corpus"
+check 'a slot of the expected release, held to one of its recorded inventory files, is reused' fill_capture_slot previous "$work" "$work/driver" "$work/attempt-kept" "$work/slots" "$work/slots/kept" "$expected"
+publish "$work/slots/other" "$(jq -c '.inventory.source_commit = "another"' <<<"$corpus")"
+check 'a slot whose corpus was held to a file the record does not list is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-other" "$work/slots" "$work/slots/other" "$expected"
+publish "$work/slots/release" "$(jq -c '.inventory.release_commit = "another"' <<<"$corpus")"
+check 'a slot whose corpus names another release commit is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-release" "$work/slots" "$work/slots/release" "$expected"
+publish "$work/slots/old" "$(jq -c '.version = 1' <<<"$corpus")"
+check 'a slot of corpus version 1 is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-old" "$work/slots" "$work/slots/old" "$expected"
+publish "$work/slots/changed" "$corpus"
+jq -c '.cases = [{"case":"y"}]' <<<"$corpus" >"$work/slots/changed/corpus.json"
+check 'a slot whose corpus changed after its record was written is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-changed" "$work/slots" "$work/slots/changed" "$expected"
 if [[ "$failed" != 0 ]]; then printf 'audit-check.test: %s failed\n' "$failed"; exit 1; fi
 echo 'audit-check.test: passed'

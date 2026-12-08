@@ -242,13 +242,13 @@ func readMetric(ctx context.Context, client *http.Client, addr, metric string) (
 	return metricSample(string(body), metric)
 }
 
-// gaugeSample is one 100-ms scrape of a broker's cipher_grant_log_pages_building: when its answer
-// arrived and its value, Read false for a scrape that answered no value.
+// gaugeSample is one 100-ms scrape of a broker's cipher_grant_log_pages_building: when it was
+// sent, when its answer arrived and its value, Read false for a scrape that answered no value.
 type gaugeSample struct {
-	Slot  int
-	At    time.Time
-	Value float64
-	Read  bool
+	Slot     int
+	Sent, At time.Time
+	Value    float64
+	Read     bool
 }
 
 // pageLoad is the page load of c-export-fence's timed cases, in each broker the rig started: every
@@ -272,6 +272,7 @@ type pageLoad struct {
 	mu          sync.Mutex
 	answers     []pageAnswer
 	gauge       []gaugeSample
+	runStarted  time.Time
 	refusedFrom map[int]float64
 	refusedTo   map[int]float64
 	probeHeld   map[int]int
@@ -309,12 +310,13 @@ func (l *pageLoad) sampleGauge(ctx context.Context, slot int) {
 	ticker := time.NewTicker(gaugeInterval)
 	defer ticker.Stop()
 	for {
+		sent := time.Now()
 		value, read := readMetric(ctx, client, l.metrics[slot], pagesBuildingSeries)
 		if ctx.Err() != nil {
 			return
 		}
 		l.mu.Lock()
-		l.gauge = append(l.gauge, gaugeSample{Slot: slot, At: time.Now(), Value: value, Read: read})
+		l.gauge = append(l.gauge, gaugeSample{Slot: slot, Sent: sent, At: time.Now(), Value: value, Read: read})
 		l.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -403,6 +405,9 @@ func (l *pageLoad) run(since, until time.Time) {
 	ctx, cancel := context.WithCancel(l.r.ctx)
 	l.cancel = cancel
 	q := grantLogPeriod(since, until)
+	l.mu.Lock()
+	l.runStarted = time.Now()
+	l.mu.Unlock()
 	for _, slot := range l.slots {
 		for account, token := range l.tokens {
 			l.pacers.Add(1)
@@ -429,20 +434,24 @@ func (l *pageLoad) run(since, until time.Time) {
 	}
 }
 
-// awaitFull waits up to within for the latest building sample of every broker to read the bound,
-// and reports whether it did.
+// awaitFull waits up to within for the latest building sample of every broker scraped after run
+// started to read the bound, and reports whether it did. A pre-run scrape's late answer counts
+// only in the gauge history, never toward readiness.
 func (l *pageLoad) awaitFull(within time.Duration) bool {
 	return auditWait(within, func() bool {
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		if l.runStarted.IsZero() {
+			return false
+		}
 		latest := map[int]gaugeSample{}
 		for _, s := range l.gauge {
-			if s.Read {
+			if !s.Sent.Before(l.runStarted) {
 				latest[s.Slot] = s
 			}
 		}
 		for _, slot := range l.slots {
-			if s, ok := latest[slot]; !ok || s.Value != pageBound {
+			if s, ok := latest[slot]; !ok || !s.Read || s.Value != pageBound {
 				return false
 			}
 		}

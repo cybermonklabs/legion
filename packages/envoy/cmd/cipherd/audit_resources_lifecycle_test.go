@@ -258,6 +258,51 @@ func runResourceCancellation(t *testing.T, r *resourceRig, e *auditEvidence, sel
 	resourceJudge(e, selected, "native-cancellation-observed", "real-broker-shutdown", signalCode == 0 && delivered && deferred && fetchOK && !manifest && clean && (rollback || !last.Present), "the broker's own cancel reaches the server during the active first span FETCH; that FETCH completes or ends in 57014; no output; confirmed ROLLBACK <=5s or a discarded backend; no temporary files", map[string]any{"signal_exit": signalCode, "cancel_delivered": delivered, "deferred_client_write": deferred, "fetch_outcome": fetchOutcome, "rollback_confirmed": rollback, "backend_gone": !last.Present, "clean": clean, "cleanup_ms": time.Since(cancelled).Milliseconds(), "held": held, "manifest": manifest})
 }
 
+// resourceOrphanLossPoint keeps silent loss on a simple-protocol MOVE. A FETCH uses
+// DescribeExec: by its Execute, Parse/Bind can already have made the backend active.
+// MOVE's argument-free Exec sends one Query, which the relay can withhold while the
+// backend is still idle after the preceding batch.
+func resourceOrphanLossPoint(loss pgrelay.Loss, sql string, batches int) bool {
+	move := strings.HasPrefix(sql, "move absolute ") && strings.HasSuffix(sql, " in "+auditFillCursor)
+	switch loss {
+	case pgrelay.LoseAfterSend:
+		return sql == "fetch forward 16 from "+auditFillCursor
+	case pgrelay.LoseBeforeSend:
+		fetch := strings.HasPrefix(sql, "fetch forward ") && strings.HasSuffix(sql, " from "+auditFillCursor)
+		return batches > 0 && (fetch || move)
+	case pgrelay.LoseSilently:
+		return batches > 0 && move
+	}
+	return false
+}
+
+func TestAuditResourceOrphanLossPoints(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		loss    pgrelay.Loss
+		sql     string
+		batches int
+		want    bool
+	}{
+		{"live full FETCH", pgrelay.LoseAfterSend, "fetch forward 16 from audit_projection_v1", 0, true},
+		{"live short FETCH", pgrelay.LoseAfterSend, "fetch forward 2 from audit_projection_v1", 0, false},
+		{"closed between FETCHes", pgrelay.LoseBeforeSend, "fetch forward 16 from audit_projection_v1", 1, true},
+		{"closed before a MOVE", pgrelay.LoseBeforeSend, "move absolute 20 in audit_projection_v1", 1, true},
+		{"closed before any batch", pgrelay.LoseBeforeSend, "move absolute 20 in audit_projection_v1", 0, false},
+		{"silent before a MOVE", pgrelay.LoseSilently, "move absolute 20 in audit_projection_v1", 1, true},
+		{"silent before any batch", pgrelay.LoseSilently, "move absolute 20 in audit_projection_v1", 0, false},
+		{"silent extended FETCH", pgrelay.LoseSilently, "fetch forward 16 from audit_projection_v1", 1, false},
+		{"silent header FETCH", pgrelay.LoseSilently, "fetch absolute 1 from audit_projection_v1", 1, false},
+		{"silent run MOVE", pgrelay.LoseSilently, "move absolute 20 in audit_projection_run_v1", 1, false},
+		{"silent run FETCH", pgrelay.LoseSilently, "fetch forward 16 from audit_projection_run_v1", 1, false},
+	} {
+		if got := resourceOrphanLossPoint(row.loss, row.sql, row.batches); got != row.want {
+			t.Errorf("%s: loss point = %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
 func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, suite *resourceSuite) {
 	cases := []struct {
 		name  string
@@ -271,7 +316,16 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 		r := newResourceRig(t, in, e, suite)
 		r.start()
 		r.warm()
-		f := auditFixture{Name: "orphan-" + row.name, Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("huge", fixtureString(auditFixturePart{"o", 16 << 20})))}
+		var huge auditFixtureValue
+		if row.loss == pgrelay.LoseSilently {
+			// The measured unfinished-header fixture scans beyond a FETCH window, then
+			// replays on the same portal through a real backward MOVE. Plain filler's
+			// same-window replays send no MOVE.
+			huge = auditRewindValue()
+		} else {
+			huge = fixtureString(auditFixturePart{"o", 16 << 20})
+		}
+		f := auditFixture{Name: "orphan-" + row.name, Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("huge", huge))}
 		stageAuditFixtures(t, r.ctx, r.admin, f)
 		p := publishAuditFixture(t, r.ctx, r.admin, f.Name)
 		var target atomic.Uint32
@@ -289,12 +343,9 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 				return pgrelay.Steering{}
 			}
 			large := q == "fetch forward 16 from audit_projection_v1"
-			// A live loss hits a FETCH of 16 full pieces once its answer streams. Between FETCHes, the
-			// same open portal has already answered at least one such batch, so its backend is idle.
-			// Only the per-row fill's own portal counts: the huge row leaves its run for that fill, and
-			// a later run on the same connection is no orphan point of it.
-			between := strings.HasPrefix(q, "fetch forward ") && strings.HasSuffix(q, " from "+auditFillCursor) || strings.HasPrefix(q, "move absolute ") && strings.HasSuffix(q, " in "+auditFillCursor)
-			fire := !fired && (row.loss == pgrelay.LoseAfterSend && large || row.loss != pgrelay.LoseAfterSend && spans[s.Conn] > 0 && between)
+			// Only this per-row portal counts, after a full batch for a between-statement
+			// loss. Silent loss must withhold a MOVE, not an extended-protocol FETCH.
+			fire := !fired && resourceOrphanLossPoint(row.loss, q, spans[s.Conn])
 			if large {
 				spans[s.Conn]++
 			}
@@ -351,7 +402,7 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 			case pgrelay.LoseBeforeSend:
 				point = s.Steered == pgrelay.ActionLoseBefore
 			default:
-				point = s.Steered == pgrelay.ActionLoseSilently
+				point = s.Steered == pgrelay.ActionLoseSilently && strings.HasPrefix(sourceSQL(s.SQL), "move absolute ")
 			}
 		}
 		if row.loss == pgrelay.LoseSilently {

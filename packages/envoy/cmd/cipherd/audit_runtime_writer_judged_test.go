@@ -93,9 +93,7 @@ func (r *writerRig) askJudged(j *judgedRig, label string, target bool, names ...
 		args = append(args, "--target", judgedTarget)
 	}
 	code, data := r.cli(j.pod, args...)
-	if code != cliExitPending {
-		r.t.Fatalf("judged CLI request %s exited %d (output withheld); want %d, pending", label, code, cliExitPending)
-	}
+	r.exited("judged CLI request "+label, code, cliExitPending)
 	a := r.asked(data, label)
 	if a.Record == nil {
 		r.t.Fatalf("judged request %s names no record", label)
@@ -128,19 +126,39 @@ func (r *writerRig) heldCall(j *judgedRig, label, secret string, between func())
 	return a
 }
 
-// judgedSites are the sites of the rows a judged request's step claims through writerRun.step: its
-// creation, its decision and, for a request cancelled while the judge holds it, its end.
-func judgedSites() map[string]string {
-	return writerSites("request.created", writerInsertSite, "request.granted", writerDecideSite, "request.denied", writerDecideSite,
-		"request.cancelled", writerCancelledSite)
+// writerJudgedSites places each row of a judged step: request.created, request.granted,
+// request.denied and request.cancelled by kind, and each request.judged row by its detail. A
+// decision's row (applyDecisionAttempt) has an applied boolean and no not_applied. A row with
+// not_applied in a flow whose decision's transaction handed the request over is that transaction's
+// (handOverSite); every other row is logJudged's shared with CommitVerdict (writerRun.claim).
+func writerJudgedSites(handOverSite string) writerSiteOf {
+	sites := writerSites("request.created", writerInsertSite, "request.granted", writerDecideSite, "request.denied", writerDecideSite,
+		"request.cancelled", writerCancelledSite, "policy.changed", "store.writePolicyChanges")
+	return func(row writerCapturedRow, d map[string]any) string {
+		if row.Kind != "request.judged" {
+			return sites(row, d)
+		}
+		_, decided := d["applied"].(bool)
+		_, why := d["not_applied"]
+		switch {
+		case decided && !why:
+			return writerDecideSite
+		case why && handOverSite == writerHandOverSite:
+			return writerHandOverSite
+		default:
+			return writerLogJudgedSite
+		}
+	}
 }
 
 func (w *writerRun) judgedFlows(t *testing.T) {
 	for _, c := range judgedCases {
 		w.run(t, "writer-judged-"+c.name, func(t *testing.T) {
 			r, j := w.writerJudgedRig(t, "")
+			// The rig's fatalf fails the request's check, so a capture's step ends at its release's
+			// own refusal of the CLI's request (driveObserved).
 			r.step("request-judged/"+c.name, "real CLI, cipher-judge serve posting its verdict, deterministic model and shared PostgreSQL relay; "+c.name,
-				judgedSites(), func() { j.driveObserved(t, w.evidence, c, false) })
+				writerJudgedSites(writerCommitSite), func() { j.driveObserved(t, w.evidence, c, r.fatalf, false) })
 			// Register identities from the actual request and its actual grant. This is an
 			// observation, not an INSERT or a replacement producer.
 			var id, recordID string
@@ -153,61 +171,55 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 			if grant != nil {
 				w.substitute(*grant, "@grant:judged-"+c.name)
 			}
-			w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1], writerCommitSite)
 		})
 	}
 	// The model leaves the key to its person: the posted verdict hands the request over with the
 	// call's verdict person.
 	w.run(t, "writer-judged-person", func(t *testing.T) {
 		r, j := w.writerJudgedRig(t, "")
-		r.step("request-judged/person", "real CLI; the model answers person; cipher-judge posts the hand-over", judgedSites(), func() {
+		r.step("request-judged/person", "real CLI; the model answers person; cipher-judge posts the hand-over", writerJudgedSites(writerCommitSite), func() {
 			r.ended(j, r.askJudged(j, "judged-person", true, writerJudgedPerson), "wrote")
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1], writerCommitSite)
 	})
 	// A request of more keys than cipher-judge's model-call bound: it posts the hand-over at once,
 	// its one check the bound, with no model call.
 	w.run(t, "writer-judged-bound", func(t *testing.T) {
 		r, j := w.writerJudgedRig(t, "")
-		r.step("request-judged/bound", "real CLI request of nine judge keys; cipher-judge posts the hand-over at its keys bound", judgedSites(), func() {
+		r.step("request-judged/bound", "real CLI request of nine judge keys; cipher-judge posts the hand-over at its keys bound", writerJudgedSites(writerCommitSite), func() {
 			r.ended(j, r.askJudged(j, "judged-bound", false, writerBoundKeys...), "wrote")
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1], writerCommitSite)
 	})
 	// The model grants with a reason whose first issue is another than the request's: cipherd
 	// takes no grant, 409 VERDICT_ISSUE_MISMATCH, and the decision's transaction hands it over.
 	w.run(t, "writer-judged-issue-mismatch", func(t *testing.T) {
 		r, j := w.writerJudgedRig(t, "")
-		r.step("request-judged/issue-mismatch", "real CLI; the model's grant names another issue first; cipherd hands the request over", judgedSites(), func() {
+		r.step("request-judged/issue-mismatch", "real CLI; the model's grant names another issue first; cipherd hands the request over", writerJudgedSites(writerHandOverSite), func() {
 			r.ended(j, r.askJudged(j, "judged-issue-mismatch", true, writerJudgedMismatch), "issue-mismatch")
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1], writerHandOverSite)
 	})
 	// The key's guidance moves while its model call is held: the grant cipher-judge posts names
 	// the policy revision it read, not the committed one, so cipherd takes no decision, 409
 	// SCOPE_CHANGED, and the decision's transaction hands the request to its person.
 	w.run(t, "writer-judged-scope-changed", func(t *testing.T) {
 		r, j := w.writerJudgedRig(t, "")
-		r.step("request-judged/scope-changed", "hold the real model call; reread a changed guidance; cipherd refuses the posted grant's scope", judgedSites(), func() {
+		r.step("request-judged/scope-changed", "hold the real model call; reread a changed guidance; cipherd refuses the posted grant's scope", writerJudgedSites(writerHandOverSite), func() {
 			a := r.heldCall(j, "judged-scope-changed", writerJudgedScope, func() {
 				r.retag(strings.ToLower(strings.ReplaceAll(writerJudgedScope, "_", "-")), policy.TagGuidance, "grant the audit scenario's requests, read again")
 			})
 			r.ended(j, a, "scope-changed")
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1], writerHandOverSite)
 	})
 	// The key's judge tag drops below the request's lifetime while its model call is held: cipherd
 	// cannot make the posted grant (record.MayJudge), so the verdict's row hands the request over
 	// with applied false and why not.
 	w.run(t, "writer-judged-not-applied", func(t *testing.T) {
 		r, j := w.writerJudgedRig(t, "")
-		r.step("request-judged/not-applied", "hold the real model call; reread a judge tag below the lifetime; cipherd cannot make the posted grant", judgedSites(), func() {
+		r.step("request-judged/not-applied", "hold the real model call; reread a judge tag below the lifetime; cipherd cannot make the posted grant", writerJudgedSites(writerCommitSite), func() {
 			a := r.heldCall(j, "judged-not-applied", writerJudgedLifetime, func() {
 				r.retag(strings.ToLower(strings.ReplaceAll(writerJudgedLifetime, "_", "-")), policy.TagJudge, "60")
 			})
 			r.ended(j, a, "wrote")
 		})
-		w.claimJudgedRows(t, &w.corpus.Cases[len(w.corpus.Cases)-1], writerCommitSite)
 	})
 	// A pending request the judge holds ends while cipher-judge reads its issue: the actual CLI
 	// cancel ends it (endPendingRequests), and the judge, which reads the record again before the
@@ -235,7 +247,7 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 			}
 		})
 		r, j := w.writerJudgedRig(t, dispatch.URL())
-		r.step("request-cancelled/judged", "hold cipher-judge's Dispatch issue read; actual CLI cancel; the judge posts nothing", judgedSites(), func() {
+		r.step("request-cancelled/judged", "hold cipher-judge's Dispatch issue read; actual CLI cancel; the judge posts nothing", writerJudgedSites(writerCommitSite), func() {
 			a := r.askJudged(j, "judged-cancelled", true, judgedCases[0].secret)
 			select {
 			case <-arrived:
@@ -245,43 +257,11 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 			}
 			code, _ := r.cli(j.pod, "cancel", a.ID)
 			close(release)
-			if code != 0 {
-				t.Fatalf("actual CLI cancel exited %d", code)
-			}
+			r.exited("actual CLI cancel", code, 0)
 			r.ended(j, a, "left-hold")
 			if n := r.count(`select count(*) from audit where request_id=$1 and kind='request.judged'`, a.ID); n != 0 {
 				t.Fatalf("the cancelled request has %d request.judged rows; want none, the judge having posted nothing", n)
 			}
 		})
 	})
-}
-
-// claimJudgedRows claims each request.judged row of c by the producer that wrote it. A row whose
-// applied is a boolean and that says nothing of why it was not applied is the decision's own
-// (applyDecisionAttempt): every other row of a fallible decision records not_applied, its
-// unknown form included. A row with not_applied in a flow whose decision's transaction handed the
-// request over (handOverSite handOverPosted) is that transaction's. Every other row is logJudged's,
-// which writes LogJudged's rows and, for a verdict cipher-judge posted, CommitVerdict's: a posted
-// verdict is the only way the broker writes it now, so such a row is claimed for both sites.
-func (w *writerRun) claimJudgedRows(t *testing.T, c *writerCaptureCase, handOverSite string) {
-	for _, row := range c.Rows {
-		if row.Kind != "request.judged" {
-			continue
-		}
-		var d map[string]any
-		writerDecode(t, row.Detail, &d)
-		_, decided := d["applied"].(bool)
-		_, why := d["not_applied"]
-		switch {
-		case decided && !why:
-			w.claim(c, row.Kind, writerDecideSite, row.Actor, d)
-		case why && handOverSite == writerHandOverSite:
-			w.claim(c, row.Kind, writerHandOverSite, row.Actor, d)
-		default:
-			w.claim(c, row.Kind, writerLogJudgedSite, row.Actor, d)
-			w.claim(c, row.Kind, writerCommitSite, row.Actor, d)
-		}
-	}
-	// A landed approval whose COMMIT answer was lost leaves that one row: logJudged answers
-	// JudgedAlreadyApplied and appends nothing, so no logJudged applied=true row exists to claim.
 }

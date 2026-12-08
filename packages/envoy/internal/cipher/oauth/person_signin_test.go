@@ -228,6 +228,7 @@ func signInForm(personToken, machineToken, session string) url.Values {
 // machine and the session asked for, held to no one project; and the sign-in the exchange
 // recorded names that person, that box key and that machine.
 func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	token := f.exchanged(t, signInForm(
@@ -272,6 +273,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 // recorded under the raw spelling would be found by no revoke and refused by no record of a
 // replaced account.
 func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureAt(t, "accounts.google.com")
 	key := newKey(t)
 	f.exchanged(t, signInForm(
@@ -289,6 +291,7 @@ func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *te
 // the same sign-in used again, and the person signing in on a second box records a second one,
 // so revoking either leaves the other to be decided on its own row.
 func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	first, second := newKey(t), newKey(t)
 	for _, c := range []struct {
@@ -323,6 +326,7 @@ func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T
 // the very next trade of it is invalid_grant and the refusal says what to run, while the
 // person's other box keeps trading.
 func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	revoked, kept := newKey(t), newKey(t)
 	trade := func(key *ecdsa.PrivateKey, session string) (int, map[string]any) {
@@ -358,6 +362,7 @@ func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
 // invalid_grant naming the command that makes a key of its own — not a 500, and not a quiet
 // move that would collide on every trade after it.
 func TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	f.exchanged(t, signInForm(
@@ -387,6 +392,7 @@ func TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand
 // longer holds the person's address says so and names the address, since signing in again as
 // that account fixes nothing. Neither mints anything.
 func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	trade := func() (int, map[string]any) {
@@ -435,6 +441,7 @@ func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
 // the other's audience, a machine no entry lists, and no actor token at all. Each gives its own
 // message, so the person reading it knows which of the five to fix.
 func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	said := map[string]string{}
@@ -517,10 +524,10 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 // type is registered, so the library refuses both by name before any handler of the broker's
 // runs and nothing of the sign-in path is reachable.
 func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
-	f := newSignInFixture(t)
-	plain := newExchangeFixtureWithoutPerson(t, f)
+	t.Parallel()
+	f := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) { id.personAudience = "" })
 	key := newKey(t)
-	status, body := plain.exchange(t, signInForm(
+	status, body := f.exchange(t, signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box"), key)
@@ -531,21 +538,6 @@ func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 	if !strings.Contains(description, oauthwire.SubjectTokenTypePerson) {
 		t.Errorf("the refusal reads %q, which does not name the type it refuses", description)
 	}
-}
-
-// newExchangeFixtureWithoutPerson is a second provider on a database of its own, listing the same
-// fleet and the same Google issuer as f and no device-flow audience at all.
-func newExchangeFixtureWithoutPerson(t *testing.T, f *signInFixture) *exchangeFixture {
-	t.Helper()
-	googleKeys, err := oidc.NewKeys(context.Background(), f.googleIssuer.URL())
-	if err != nil {
-		t.Fatalf("Google keys: %v", err)
-	}
-	return newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.MachineCredentials = recordCredential
-	}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}), func(id *identities) {
-		id.googleIssuer = issuer{URL: f.googleIssuer.URL(), Audience: machineAudience, Keys: googleKeys}
-	})
 }
 
 // recordCredential is oauth.ExchangeConfig.MachineCredentials over the fixture's own database:
@@ -681,6 +673,7 @@ func (f *signInFixture) decideApproveRequest(t *testing.T, box *ecdsa.PrivateKey
 }
 
 func TestAnApproveSignInsFirstTradeOpensOneRequestAndMintsPersonAlone(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	started := time.Now().Truncate(time.Second)
@@ -716,6 +709,7 @@ func TestAnApproveSignInsFirstTradeOpensOneRequestAndMintsPersonAlone(t *testing
 }
 
 func TestALaterTradeOfAPendingRequestAnswersItsStateAndNoCode(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	status, body := f.approveTrade(t, box, true)
@@ -727,6 +721,7 @@ func TestALaterTradeOfAPendingRequestAnswersItsStateAndNoCode(t *testing.T) {
 }
 
 func TestATradeWithoutTheFlagOpensNoRequestAndAnswersNone(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	status, body := f.approveTrade(t, newKey(t), false)
 	assertPersonAlone(t, f, status, body)
@@ -737,6 +732,7 @@ func TestATradeWithoutTheFlagOpensNoRequestAndAnswersNone(t *testing.T) {
 }
 
 func TestAConfirmedSignInMintsPersonApproveWithOrWithoutTheFlag(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	f.decideApproveRequest(t, box, true)
@@ -758,6 +754,7 @@ func TestAConfirmedSignInMintsPersonApproveWithOrWithoutTheFlag(t *testing.T) {
 }
 
 func TestAReadTradeOfAConfirmedSignInHoldsReadPersonAndNoApprove(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box, holder := newKey(t), newKey(t)
 	f.decideApproveRequest(t, box, true)
@@ -775,6 +772,7 @@ func TestAReadTradeOfAConfirmedSignInHoldsReadPersonAndNoApprove(t *testing.T) {
 }
 
 func TestASignInWhoseRequestWasRefusedOrExpiredMintsPersonAlone(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired} {
 		t.Run(state, func(t *testing.T) {
 			f := newApproveSignInFixture(t)
@@ -808,6 +806,7 @@ func TestASignInWhoseRequestWasRefusedOrExpiredMintsPersonAlone(t *testing.T) {
 }
 
 func TestTheFlagOnAPendingRequestWritesNoSecondOneAndMintsPersonAlone(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	status, body := f.approveTrade(t, box, true)
@@ -819,6 +818,7 @@ func TestTheFlagOnAPendingRequestWritesNoSecondOneAndMintsPersonAlone(t *testing
 }
 
 func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	status, body := f.approveTrade(t, box, false)
@@ -837,6 +837,7 @@ func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
 }
 
 func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(c *oauth.Config) {
 		c.Exchange.PersonSignIns = realSignIns(t)
 		c.Approve = approveSettings()
@@ -894,6 +895,7 @@ func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 }
 
 func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange.PersonSignIns = realSignIns(t)
 		c.VerificationURL = ""
@@ -907,6 +909,7 @@ func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
 }
 
 func TestAPendingSignInRevokedRefusesItsNextTradeNamingTheSignInCommand(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	status, body := f.approveTrade(t, box, true)
@@ -922,6 +925,7 @@ func TestAPendingSignInRevokedRefusesItsNextTradeNamingTheSignInCommand(t *testi
 }
 
 func TestRevokingAConfirmedSignInEndsItsApproveTokens(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	f.decideApproveRequest(t, box, true)
@@ -941,6 +945,7 @@ func TestRevokingAConfirmedSignInEndsItsApproveTokens(t *testing.T) {
 }
 
 func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
+	t.Parallel()
 	f := newApproveSignInFixture(t)
 	box := newKey(t)
 	f.decideApproveRequest(t, box, true)
@@ -1026,6 +1031,7 @@ func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 // refused; a DPoP-Holder on a trade that asks for no scope is refused. Once the sign-in is
 // revoked, its read token introspects not live.
 func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	tokenURL := f.url + "/token"
@@ -1159,6 +1165,7 @@ func blockedPID(t *testing.T, f *fixture, blocker uint32, like string) uint32 {
 // person's narrowed token introspects not live once the sign-in is revoked, and so does one whose
 // trade commits while the revoke waits on the sign-in's row lock, once the revoke commits.
 func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	machineRead := func(t *testing.T) (token, credential, subject string) {
@@ -1282,6 +1289,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 // nowhere to record the sign-in is refused at build, as one that takes a machine's and cannot
 // mint its credential is, since a sign-in nothing records could never be revoked.
 func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(*identities)

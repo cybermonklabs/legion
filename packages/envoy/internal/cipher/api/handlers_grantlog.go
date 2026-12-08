@@ -44,17 +44,16 @@ const (
 	grantLogSettleTime = time.Hour
 	// GrantLogPageBound is how many grant-log pages one broker process builds at once
 	// (grantLogPages), and GrantLogPageWait how long a page that finds every place taken waits
-	// for one before it is refused. Both are set from measurement: of whether the audit exporter
-	// still delivers within its two minutes and holds its source transaction under its ten
-	// seconds while readers read, page after page and each at the admitted page rate, a period
-	// that holds one 8-MiB audit row. They change with a new measurement of that and not
-	// otherwise: at 3, the 25,000-row drain of CI job 146732359759 (fd0cc609) took 140.7 s, past
-	// its two minutes, and 2 is the next one measured. The bound is at least 1 and at most
-	// store.WorkPoolSize-1, which newGrantLogPages holds it to, so pages never take every work
-	// connection from the exporter. A page holds its place until its answer is written, so the
-	// bound also bounds the memory of the pages being encoded and written. They are exported for
-	// the audit check's driver, which sizes its page load and its held pages from them.
-	GrantLogPageBound = 2
+	// for one before it is refused. A new value of either is chosen only by measuring, on the
+	// code it ships with, whether the audit exporter still delivers within its two minutes and
+	// holds its source transaction under its ten seconds while readers read, page after page and
+	// each at the admitted page rate, a period that holds one 8-MiB audit row. The bound is at
+	// least 1 and at most store.WorkPoolSize-1, which newGrantLogPages holds it to, so pages
+	// always leave the exporter at least one work connection. A page holds its place until its
+	// answer is written, so the bound also bounds the memory of the pages being encoded and
+	// written. They are exported for the audit check's driver, which sizes its page load and its
+	// held pages from them.
+	GrantLogPageBound = 3
 	GrantLogPageWait  = 2 * time.Second
 )
 

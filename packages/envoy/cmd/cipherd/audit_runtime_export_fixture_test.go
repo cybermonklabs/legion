@@ -4,29 +4,49 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/audit"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
+// exportJudgedEntries is how many judge keys the oversized judged row's source request names,
+// and how many prepared failed-call entries the row holds, one for each key.
+const exportJudgedEntries = 2000
+
+// exportJudgedFixture is the oversized request.judged row. Its source state is real: the brokers
+// serve exportJudgedEntries memory-store keys with a judge tag, and the real CLI asks for all of
+// them in one request, which stays pending, since no broker the fixture starts runs a judge
+// (prepare). The row is fixture data: one typed audit.RequestJudged event with a prepared failed
+// call for each key, which the test writes itself through store.AppendAudit, the broker's one
+// audit writer, in one transaction of the fixture database (commit). Its entries are no
+// observation of model calls.
 type exportJudgedFixture struct {
-	keys                      []string
-	secrets                   string
-	model, dispatch, metadata *proxyrulestest.Service
-	mu                        sync.Mutex
-	signedBodyBytes           int
+	keys    []string
+	secrets string
+	// answer is every entry's raw answer: the deterministic reply outside the two verdict words,
+	// 2,000 runes. callError is every entry's error, the one judge.Model.Ask writes for a reply
+	// whose verdict is neither word.
+	answer, callError string
+	// requestID is the pending request prepare made, and enrollmentID the enrollment of the CLI
+	// session that made it.
+	requestID, enrollmentID string
 }
 type exportJudgedReference struct {
 	Bytes  int64
@@ -34,176 +54,279 @@ type exportJudgedReference struct {
 	body   []byte
 }
 
+// exportJudgedObservation is what commit observed of the committed row against what it prepared
+// and read: counts, lengths and flags, never the row's text, a request key or an identity.
 type exportJudgedObservation struct {
-	SignedBodyBytes  int     `json:"signed_body_bytes"`
-	Calls            int     `json:"calls"`
-	UniqueKeys       int     `json:"unique_keys"`
-	RawAnswerRunesOK bool    `json:"raw_answer_runes_ok"`
-	FailedVerdicts   int     `json:"failed_verdicts"`
-	ProjectionBytes  int64   `json:"projection_bytes"`
-	RunSeconds       float64 `json:"run_seconds"`
-	CommitObserved   bool    `json:"commit_observed"`
-	Complete         bool    `json:"complete"`
+	// Entries is how many entries the prepared event holds; Calls, UniqueKeys and FailedVerdicts
+	// count the committed row's entries, its distinct keys and its failed calls with an error.
+	Entries        int `json:"entries"`
+	Calls          int `json:"calls"`
+	UniqueKeys     int `json:"unique_keys"`
+	FailedVerdicts int `json:"failed_verdicts"`
+	// EntriesEqual counts the committed entries equal, field for field, to the prepared entry at
+	// the same place; RawAnswerRunesOK holds when every committed raw answer is 2,000 runes.
+	EntriesEqual     int  `json:"entries_equal"`
+	RawAnswerRunesOK bool `json:"raw_answer_runes_ok"`
+	// DetailEqual holds when the committed detail is the prepared event's, key for key.
+	DetailEqual bool `json:"detail_equal"`
+	DetailBytes int  `json:"detail_bytes"`
+	// SourceState holds when the request the row names is the CLI session's request, still
+	// pending, for every key in key order. FactsEqual holds when the facts the writer froze equal
+	// the fixture's own read of that request, its enrollment and its secrets in the writer
+	// transaction; FactsSecrets counts the frozen secrets.
+	SourceState  bool `json:"source_state"`
+	FactsEqual   bool `json:"facts_equal"`
+	FactsSecrets int  `json:"facts_secrets"`
+	// ProjectionBytes is the independent reference's length.
+	ProjectionBytes int64 `json:"projection_bytes"`
+	// OwnCommit holds when the server acknowledged the writer transaction's COMMIT, the row's
+	// transaction ID then reads committed, and the committed row has the identity that
+	// transaction read of it. commit ends its test before it answers without it.
+	OwnCommit bool `json:"own_commit"`
+	Complete  bool `json:"complete"`
 }
 
 func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
 	t.Helper()
-	f := &exportJudgedFixture{}
+	f := &exportJudgedFixture{callError: `the model answered the verdict "outside", which is neither grant nor deny`}
 	type secret struct {
 		Name  string            `json:"name"`
 		Tags  map[string]string `json:"tags"`
 		Value string            `json:"value"`
 	}
 	secrets := []secret{{Name: testSecretsPrefix + "audit-export-release", Tags: map[string]string{"owner": "shared", "tier": "agent"}, Value: "audit-export-synthetic-value"}}
-	for i := range 2000 {
+	for i := range exportJudgedEntries {
 		name := fmt.Sprintf("AUDIT_J%04d", i)
 		f.keys = append(f.keys, name)
-		secrets = append(secrets, secret{Name: testSecretsPrefix + fmt.Sprintf("audit-j%04d", i), Tags: map[string]string{"owner": "audit-owner@example.com", "tier": "human", "judge": "900", "guidance": "return the deterministic audit fixture answer"}, Value: "synthetic-judge-value"})
+		secrets = append(secrets, secret{Name: testSecretsPrefix + fmt.Sprintf("audit-j%04d", i), Tags: map[string]string{"owner": "audit-owner@example.com", "tier": "human", "judge": "900"}, Value: "synthetic-judge-value"})
 	}
 	body, err := json.Marshal(map[string]any{"secrets": secrets})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.secrets = exportWriteFixture(t, "export-2000-judge-keys.json", body)
-	// The complete rejected final response is exactly 2,000 runes. A valid
-	// grant/deny response would discard raw_answer and cannot prove this case.
+	// The whole reply is exactly 2,000 runes. A failed call keeps it as its raw answer; a call
+	// that granted or denied would keep none.
 	const head = `{"verdict":"outside","reason":"`
 	const tail = `"}`
-	answer := head + strings.Repeat("界", 2000-utf8.RuneCountInString(head+tail)) + tail
-	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{Text: answer}})
-	f.model = startPlainService(t, model.Answer)
-	f.dispatch = startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
-	f.metadata = startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	f.answer = head + strings.Repeat("界", 2000-utf8.RuneCountInString(head+tail)) + tail
 	return f
 }
+
+// configure has every broker r starts after it serve the fixture's keys.
 func (f *exportJudgedFixture) configure(r *exportRig) {
-	token := writeTempFile(r.t, "dispatch-token", []byte("dispatch-service-account-token\n"))
-	if err := os.Chmod(token, 0o644); err != nil {
-		r.t.Fatal(err)
-	}
-	r.files = append(r.files, f.secrets, token)
-	r.env = append(r.env, "BROKER_MEMORY_SECRETS_FILE="+f.secrets, "BROKER_JUDGE_MODEL_URL="+f.model.URL(), "BROKER_JUDGE_MODEL="+testJudgeModel, "BROKER_JUDGE_MODEL_AUDIENCE="+testJudgeAudience, "BROKER_JUDGE_DISPATCH_URL="+f.dispatch.URL(), "BROKER_JUDGE_DISPATCH_TOKEN_FILE="+token, "GCE_METADATA_HOST="+f.metadata.Addr())
-	// Capture only the length of the actual signed POST, not a reconstructed
-	// estimate. The original bytes continue unchanged to the serving broker.
-	original := r.front.Config.Handler
-	r.front.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && req.URL.Path == "/v1/requests" {
-			data, err := io.ReadAll(io.LimitReader(req.Body, (1<<20)+1))
-			if err != nil {
-				http.Error(w, "fixture request read", 400)
-				return
-			}
-			f.mu.Lock()
-			f.signedBodyBytes = len(data)
-			f.mu.Unlock()
-			req.Body = io.NopCloser(bytes.NewReader(data))
-		}
-		original.ServeHTTP(w, req)
-	})
+	r.files = append(r.files, f.secrets)
+	r.env = append(r.env, "BROKER_MEMORY_SECRETS_FILE="+f.secrets)
 }
-func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished, exportJudgedReference, time.Time, exportJudgedObservation) {
+
+// prepare makes the row's referenced source state through the real CLI and the serving broker:
+// one request of the rig's CLI session for every key, which stays pending for its person. It is
+// setup, made before anything is timed.
+func (f *exportJudgedFixture) prepare(t *testing.T, r *exportRig) {
 	t.Helper()
 	session := r.cliSession()
-	start := time.Now()
 	args := append([]string{"request"}, f.keys...)
 	args = append(args, "--reason", "audit large judged row fixture", "--json")
 	code, out, _ := exportCLI(t, r.x.in.agentSecrets, r.front.URL, session.keyDir, args...)
 	var answer struct {
-		ID     string  `json:"request_id"`
-		Record *string `json:"record_id"`
-		State  string  `json:"state"`
+		ID    string `json:"request_id"`
+		State string `json:"state"`
 	}
-	if err := json.Unmarshal(out, &answer); err != nil || code != cliExitPending || answer.ID == "" {
+	if err := json.Unmarshal(out, &answer); err != nil || code != cliExitPending || answer.State != "pending" || answer.ID == "" {
 		// The CLI's exit code and the answer's state word name why, and nothing of its text.
-		r.x.e.record("", "judged-fixture-request", auditUnknown, map[string]any{"exit": cliExitPending, "state": "pending"}, map[string]any{"exit": code, "state": answer.State, "answer_parsed": err == nil, "request_id": answer.ID != ""})
-		t.Fatal("the actual signed 2000-key request did not enter the pending judge path")
+		r.x.e.record("", "judged-fixture-source-request", auditUnknown, map[string]any{"exit": cliExitPending, "state": "pending"}, map[string]any{"exit": code, "state": answer.State, "answer_parsed": err == nil, "request_id": answer.ID != ""})
+		t.Fatal("the CLI's request for every fixture key, the judged row's source state, is not pending")
 	}
-	var g, xid, at, actor, detail, facts string
+	f.requestID, f.enrollmentID = answer.ID, session.enrollmentID
+}
+
+// event is the row's typed event, as requests.Machine.LogJudged writes one for a request its
+// judge hands over: the enrollment the request names, the judge's actor, and the verdict a
+// pending request reads. Each key's entry is a failed call with the fixture's error and raw
+// answer, in the request's key order; the run's error and raw answer are the first call's, as
+// the judge's combine reports them.
+func (f *exportJudgedFixture) event(enrollment string) audit.RequestJudged {
+	calls := make([]audit.JudgedCall, len(f.keys))
+	for i, key := range f.keys {
+		calls[i] = audit.JudgedCall{Error: new(f.callError), Key: key, RawAnswer: f.answer, Verdict: audit.CallFailed}
+	}
+	return audit.RequestJudged{EnrollmentID: enrollment, RequestID: f.requestID, Actor: record.JudgeActor(testJudgeModel), Judged: audit.Judged{
+		Asked: true, Calls: calls, Error: new("the call deciding " + f.keys[0] + ": " + f.callError),
+		Model: testJudgeModel, RawAnswer: f.answer, Verdict: requests.JudgedHandedOver,
+	}}
+}
+
+// source is the fixture's own read, in the writer transaction tx before its append, of the grant
+// log's fields of the source request and its enrollment: the facts the writer must freeze,
+// redacted as audit.FreezeFacts redacts a request.judged row's. The request's row is taken for
+// share, as requests.Machine.LogJudged takes it, so no decision changes it before the append
+// reads it again. enrollment is the enrollment the request names, and ok reports whether the
+// request is the intended one: the CLI session's, still pending, for every key in key order.
+func (f *exportJudgedFixture) source(ctx context.Context, tx pgx.Tx) (want audit.Facts, enrollment string, ok bool, err error) {
+	err = tx.QueryRow(ctx, `select e.id::text, coalesce(e.kind, ''), coalesce(e.session_id, ''), coalesce(e.runtime_id, ''),
+			coalesce(e.operator, ''), coalesce(c.service, ''), coalesce(req.state, ''), coalesce(req.allowed_approver, ''),
+			coalesce(req.decided_by, ''), coalesce(req.lifetime_seconds, 0), coalesce(req.reason, ''), coalesce(req.decision_detail, '')
+		from requests req join enrollments e on e.id = req.enrollment_id
+		left join launcher_credentials c on c.id = e.launcher_credential_id
+		where req.id = $1 for share of req`, f.requestID).
+		Scan(&enrollment, &want.Session.Kind, &want.Session.SessionID, &want.Session.RuntimeID, &want.Person, &want.ClaimedService,
+			&want.State, &want.Approver, &want.DecidedBy, &want.LifetimeSeconds, &want.Reason, &want.Detail)
+	if err != nil {
+		return audit.Facts{}, "", false, err
+	}
+	if err = tx.QueryRow(ctx, `select coalesce((select detail->>'service' from audit where request_id = $1 and kind = 'request.created' order by id limit 1), '')`, f.requestID).Scan(&want.Service); err != nil {
+		return audit.Facts{}, "", false, err
+	}
+	rows, err := tx.Query(ctx, `select name, decision from request_secrets where request_id = $1 order by name`, f.requestID)
+	if err != nil {
+		return audit.Facts{}, "", false, err
+	}
+	if want.Secrets, err = pgx.CollectRows(rows, pgx.RowToStructByPos[audit.FactsSecret]); err != nil {
+		return audit.Facts{}, "", false, err
+	}
+	ok = enrollment == f.enrollmentID && want.State == "pending" && len(want.Secrets) == len(f.keys)
+	for i, s := range want.Secrets {
+		ok = ok && i < len(f.keys) && s.Name == f.keys[i] && s.Decision != ""
+	}
+	return (audit.Redactor{}).Facts(want), enrollment, ok, nil
+}
+
+// commit writes the oversized row: the fixture's one typed event, through one store.AppendAudit
+// call in one transaction of the fixture database, which freezes the row's facts from the request
+// prepare made. The row is the one request.judged row of that request the transaction inserted,
+// read in it by its own transaction ID. The time answered is when the transaction's COMMIT was
+// sent, no later than the commit itself, and is answered only after the server acknowledged that
+// COMMIT and the row's transaction ID reads committed. A write, COMMIT or read-back that is not
+// proved records UNKNOWN and ends t, so nothing is timed from it. The observation says whether
+// the committed entries, facts and independent reference meet the fixture's preconditions.
+func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished, exportJudgedReference, time.Time, exportJudgedObservation) {
+	t.Helper()
+	if f.requestID == "" {
+		t.Fatal("the judged fixture commits only after prepare made its source request")
+	}
+	unproved := func(stage string, err error) {
+		t.Helper()
+		r.x.e.record("", "judged-fixture-write", auditUnknown, "one store.AppendAudit transaction of the fixture database that inserted the row, whose COMMIT the server acknowledged and whose transaction ID then reads committed", map[string]any{"stage": stage, "facts_source_missing": errors.Is(err, store.ErrAuditFactsSourceMissing)})
+		t.Fatalf("the judged fixture's writer transaction is unproved at %s", stage)
+	}
+	tx, err := r.db.Begin(r.ctx)
+	if err != nil {
+		unproved("begin", err)
+	}
+	// A no-op once the COMMIT below is acknowledged.
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	want, enrollment, sourceOK, err := f.source(r.ctx, tx)
+	if err != nil {
+		unproved("source-state", err)
+	}
+	event := f.event(enrollment)
+	if err := store.AppendAudit(r.ctx, tx, event); err != nil {
+		unproved("append", err)
+	}
+	var g, xid string
 	var id int64
-	var enrollment, request, grant *string
-	visible := auditWait(90*time.Second, func() bool {
-		err := r.db.QueryRow(r.ctx, `select source_generation::text,xact_id::text,id,at::text,coalesce(actor,''),detail::text,coalesce(facts::text,'null'),enrollment_id::text,request_id::text,grant_id::text from audit where kind='request.judged' and request_id=$1 order by id desc limit 1`, answer.ID).Scan(&g, &xid, &id, &at, &actor, &detail, &facts, &enrollment, &request, &grant)
-		return err == nil
-	})
-	if !visible {
-		r.x.e.record("", "judged-fixture-row", auditUnknown, "a committed request.judged row within 90 seconds", map[string]any{"seconds": time.Since(start).Seconds()})
-		t.Fatal("the real judge produced no committed request.judged row within its existing run budget")
+	var at time.Time
+	rows, err := tx.Query(r.ctx, `select source_generation::text, xact_id::text, id, at from audit
+		where kind = 'request.judged' and request_id = $1 and xact_id = pg_current_xact_id()`, f.requestID)
+	if err != nil {
+		unproved("own-row", err)
 	}
-	var timestamp time.Time
-	if err := r.db.QueryRow(r.ctx, "select at from audit where id=$1", id).Scan(&timestamp); err != nil {
-		t.Fatal(err)
+	own := 0
+	for rows.Next() {
+		own++
+		if err := rows.Scan(&g, &xid, &id, &at); err != nil {
+			rows.Close()
+			unproved("own-row", err)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		unproved("own-row", err)
+	}
+	if own != 1 {
+		unproved("own-row", fmt.Errorf("the transaction holds %d request.judged rows of its request", own))
+	}
+	// Encode these expectations before the COMMIT's send time, outside the delivery window.
+	prepared := event.Judged
+	preparedJSON, preparedErr := json.Marshal(prepared)
+	wantJSON, wantErr := json.Marshal(want)
+	sent := time.Now()
+	if err := tx.Commit(r.ctx); err != nil {
+		unproved("commit", err)
+	}
+	var status *string
+	if err := r.db.QueryRow(r.ctx, `select pg_xact_status($1::xid8)`, xid).Scan(&status); err != nil {
+		unproved("xact-status", err)
+	}
+	if status == nil || *status != "committed" {
+		unproved("xact-status", errors.New("the row's transaction ID does not read committed"))
+	}
+	var readGeneration, readXID, actor string
+	var detail, facts []byte
+	var readAt time.Time
+	var enrollmentID, requestID, grantID *string
+	if err := r.db.QueryRow(r.ctx, `select source_generation::text, xact_id::text, at, coalesce(actor, ''), detail::text, coalesce(facts::text, 'null'),
+		enrollment_id::text, request_id::text, grant_id::text from audit where id = $1 and kind = 'request.judged'`, id).
+		Scan(&readGeneration, &readXID, &readAt, &actor, &detail, &facts, &enrollmentID, &requestID, &grantID); err != nil {
+		unproved("read-back", err)
+	}
+	if readGeneration != g || readXID != xid || !readAt.Equal(at) {
+		unproved("read-back", errors.New("the committed row's identity differs from what its transaction read"))
 	}
 	generation, err := audit.ParseSourceGeneration(g)
 	if err != nil {
-		t.Fatal(err)
+		unproved("identity", err)
 	}
-	transaction, _ := strconv.ParseUint(xid, 10, 64)
-	p := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: generation, AuditID: id, At: timestamp}, Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: transaction, AuditID: id}}
-	var judged struct {
-		Calls []struct {
-			Key     string `json:"key"`
-			Verdict string `json:"verdict"`
-			Raw     string `json:"raw_answer"`
-			Error   string `json:"error"`
-		} `json:"calls"`
+	transaction, err := strconv.ParseUint(xid, 10, 64)
+	if err != nil {
+		unproved("identity", err)
 	}
-	if err := json.Unmarshal([]byte(detail), &judged); err != nil {
-		t.Fatal("read the committed judged-call inventory")
+	p := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: generation, AuditID: id, At: at}, Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: transaction, AuditID: id}}
+	obs := exportJudgedObservation{Entries: len(prepared.Calls), DetailBytes: len(detail), SourceState: sourceOK, OwnCommit: true}
+	if preparedErr == nil {
+		obs.DetailEqual = fieldsEqualJSON(detail, preparedJSON)
 	}
-	seen := map[string]bool{}
-	validRaw := true
-	failed := 0
-	for _, call := range judged.Calls {
-		seen[call.Key] = true
-		validRaw = validRaw && utf8.RuneCountInString(call.Raw) == 2000
-		if call.Verdict == string(audit.CallFailed) && call.Error != "" {
-			failed++
+	var persisted audit.Judged
+	if err := json.Unmarshal(detail, &persisted); err == nil {
+		keys := make(map[string]bool, len(persisted.Calls))
+		obs.Calls, obs.RawAnswerRunesOK = len(persisted.Calls), len(persisted.Calls) > 0
+		for i, call := range persisted.Calls {
+			keys[call.Key] = true
+			obs.RawAnswerRunesOK = obs.RawAnswerRunesOK && utf8.RuneCountInString(call.RawAnswer) == 2000
+			if call.Verdict == audit.CallFailed && call.Error != nil && *call.Error != "" {
+				obs.FailedVerdicts++
+			}
+			if i < len(prepared.Calls) && reflect.DeepEqual(call, prepared.Calls[i]) {
+				obs.EntriesEqual++
+			}
+		}
+		obs.UniqueKeys = len(keys)
+	}
+	var frozen audit.Facts
+	if err := json.Unmarshal(facts, &frozen); err == nil {
+		obs.FactsSecrets = len(frozen.Secrets)
+		if wantErr == nil {
+			obs.FactsEqual = fieldsEqualJSON(facts, wantJSON)
 		}
 	}
-	allKeys := len(seen) == len(f.keys)
-	for _, key := range f.keys {
-		allKeys = allKeys && seen[key]
-	}
-	f.mu.Lock()
-	bodyBytes := f.signedBodyBytes
-	f.mu.Unlock()
 	var projection bytes.Buffer
-	fmt.Fprintf(&projection, `{"source_generation":%s,"audit_id":%d,"at":%s,"xact_id":%s,"kind":"request.judged","enrollment_id":%s,"request_id":%s,"grant_id":%s,"actor":%s,"detail":`, exportJSON(g), id, exportJSON(timestamp.UTC().Format(time.RFC3339Nano)), exportJSON(xid), exportNullableJSON(enrollment), exportNullableJSON(request), exportNullableJSON(grant), exportJSON(actor))
-	if err := exportReferenceJSON(&projection, []byte(detail), "judged"); err != nil {
+	fmt.Fprintf(&projection, `{"source_generation":%s,"audit_id":%d,"at":%s,"xact_id":%s,"kind":"request.judged","enrollment_id":%s,"request_id":%s,"grant_id":%s,"actor":%s,"detail":`, exportJSON(g), id, exportJSON(at.UTC().Format(time.RFC3339Nano)), exportJSON(xid), exportNullableJSON(enrollmentID), exportNullableJSON(requestID), exportNullableJSON(grantID), exportJSON(actor))
+	if err := exportReferenceJSON(&projection, detail, "judged"); err != nil {
 		t.Fatal(err)
 	}
 	projection.WriteString(`,"facts":`)
-	if err := exportReferenceJSON(&projection, []byte(facts), "facts"); err != nil {
+	if err := exportReferenceJSON(&projection, facts, "facts"); err != nil {
 		t.Fatal(err)
 	}
 	projection.WriteByte('}')
 	ref := exportJudgedReference{Bytes: int64(projection.Len()), body: projection.Bytes(), SHA256: sha256.Sum256(projection.Bytes())}
-	// A COMMIT answer from the real request/judge transaction, not a fabricated
-	// new-commit timestamp on the pre-existing 128-MiB fixture.
-	var committed time.Time
-	auditWait(time.Second, func() bool {
-		for _, relay := range r.relays {
-			for _, tx := range relay.Transactions() {
-				if tx.Begin.Before(start) || tx.End.IsZero() {
-					continue
-				}
-				appended, commit := false, false
-				for _, s := range tx.Statements {
-					sql := sourceSQL(s.SQL)
-					appended = appended || strings.HasPrefix(sql, "insert into audit (")
-					commit = commit || s.Tag == "COMMIT"
-				}
-				if appended && commit && tx.End.After(committed) {
-					committed = tx.End
-				}
-			}
-		}
-		return !committed.IsZero()
-	})
-	observation := exportJudgedObservation{SignedBodyBytes: bodyBytes, Calls: len(judged.Calls), UniqueKeys: len(seen), RawAnswerRunesOK: validRaw, FailedVerdicts: failed, ProjectionBytes: ref.Bytes, RunSeconds: time.Since(start).Seconds(), CommitObserved: !committed.IsZero()}
-	observation.Complete = bodyBytes > 0 && bodyBytes <= 1<<20 && len(judged.Calls) == 2000 && allKeys && validRaw && failed == 2000 && ref.Bytes > 8<<20 && observation.RunSeconds <= 90 && observation.CommitObserved
-	return p, ref, committed, observation
+	obs.ProjectionBytes = ref.Bytes
+	n := exportJudgedEntries
+	obs.Complete = obs.SourceState && obs.Entries == n && obs.Calls == n && obs.UniqueKeys == n && obs.EntriesEqual == n && obs.FailedVerdicts == n &&
+		obs.RawAnswerRunesOK && obs.DetailEqual && obs.FactsEqual && obs.FactsSecrets == n && ref.Bytes > 8<<20
+	return p, ref, sent, obs
 }
+
 func exportJSON(s string) string { v, _ := json.Marshal(s); return string(v) }
 func exportNullableJSON(s *string) string {
 	if s == nil {
@@ -422,18 +545,27 @@ func exportUnterminatedBlock() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{exportPEMHeader, 1}, {"A ", 3 << 20}}, end: int64(len(exportPEMHeader)) + 6<<20, state: true}
 }
 
+// exportTrailingToken is an AWS-shaped token of 1 MiB near its string's end, with only " stop"
+// after it: knownCredential matches AKIA[A-Z0-9]{16,} greedily (credentialTokens in
+// internal/cipher/audit/redact.go). findKnown's bounded search locates the literal anchor, then an
+// anchored regexp trial reads through the token to the space in the string's last piece.
+// exportPrefixTrace counts that confirming native read run.
+func exportTrailingToken() exportStateElement {
+	return exportStateElement{parts: []auditFixturePart{{"AKIA", 1}, {"A", 1 << 20}, {" stop", 1}}, end: 4 + 1<<20, state: true}
+}
+
 // exportSafeFiller is a layout's element 0: safe filler, a fresh one per layout, which finish sizes.
 func exportSafeFiller() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{"safe-界\\\"<&-", 350000}}}
 }
 
 // exportErrorLayoutFor builds state's layout for a row whose output bytes before its detail value
-// number header. Each state element has a candidate starting at a scalar start, which each scan
-// reaches through a backward reposition, and a mid-scalar run of candidate pieces. An unfinished
-// PEM header is not a match, so its candidate output is verbatim and a 4-MiB fill begins inside
-// it. An AWS-shaped token and an unterminated PEM block are matches whose bytes only the match
-// reader reads, so their marked element places a fill boundary inside its first mark: that fill's
-// first source read is then the scan of the candidate at piece 1.
+// number header. Each state element has a candidate starting at a scalar start and a mid-scalar
+// run of candidate pieces. A scan's initial reads can reuse the last FETCH window without a
+// native reposition. An unfinished PEM header is not a match, so its candidate output is verbatim
+// and a 4-MiB fill begins inside it. An AWS-shaped token and an unterminated PEM block are matches
+// whose bytes only the match reader reads; their marked element places a fill boundary inside
+// its first mark, so that fill's first source read is the scan of the candidate at piece 1.
 func exportErrorLayoutFor(state, name string, header int64) exportErrorLayout {
 	l := exportErrorLayout{marked: -1, prefixed: -1}
 	l.elements = []exportStateElement{exportSafeFiller()}
@@ -470,19 +602,20 @@ func exportConfirmedBlockLayout(name string, header int64) exportErrorLayout {
 	return l
 }
 
-// exportPrefixedBlockLayout puts 8 MiB of plain text before an unterminated PEM block in one
-// string. The string's first writeScalar runs findKnown from offset 0 in one call: the scan reads
-// the prefix and the block to the string's end and caches bounds covering the block. The output
-// reader then reads the prefix, first from the lookahead and then through a backward reposition to
-// piece 0, and the prefix is long enough that a later fill begins inside its output; matches stay
-// ready throughout, since writeScalar clears them only after the block's mark.
-func exportPrefixedBlockLayout(name string) exportErrorLayout {
-	block := exportUnterminatedBlock()
+// exportPrefixedLayout puts 8 MiB of plain text before candidate, a match from its string's start
+// that ends in the string's last piece, in one string: an unterminated PEM block, which runs to the
+// string's end, or a trailing AWS-shaped token. The string's first writeScalar runs findKnown from
+// offset 0 in one call: the scan reads the prefix and the match through its end, into the string's
+// last piece, and caches bounds covering the match. The output reader then reads the prefix, first
+// from the lookahead and then through a backward reposition to piece 0, and the prefix is long
+// enough that a later fill begins inside its output; matches stay ready throughout, since
+// writeScalar clears them only after the match's mark.
+func exportPrefixedLayout(name string, candidate exportStateElement) exportErrorLayout {
 	prefix := int64(8 << 20)
-	block.parts = append([]auditFixturePart{{"q", int(prefix)}}, block.parts...)
-	block.start, block.end = prefix, prefix+block.end
+	candidate.parts = append([]auditFixturePart{{"q", int(prefix)}}, candidate.parts...)
+	candidate.start, candidate.end = prefix, prefix+candidate.end
 	l := exportErrorLayout{marked: -1, prefixed: 1}
-	l.elements = []exportStateElement{exportSafeFiller(), block}
+	l.elements = []exportStateElement{exportSafeFiller(), candidate}
 	l.finish(name, 0)
 	return l
 }

@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
 
-func writerSites(pairs ...string) map[string]string {
-	out := map[string]string{}
+// writerSites places each row of a step by its kind alone: kind, site, kind, site, ...
+func writerSites(pairs ...string) writerSiteOf {
+	sites := map[string]string{}
 	for i := 0; i < len(pairs); i += 2 {
-		out[pairs[i]] = pairs[i+1]
+		sites[pairs[i]] = pairs[i+1]
 	}
-	return out
+	return func(row writerCapturedRow, _ map[string]any) string { return sites[row.Kind] }
 }
 
 const (
@@ -135,11 +136,22 @@ func (r *writerRig) api(method, path string, body any) (int, []byte) {
 	return writerHTTP(r.t, http.DefaultClient, method, r.front.URL+path, "application/json", map[string]string{"Authorization": "Bearer " + token}, data)
 }
 
+// decide decides a's record as ada on the broker's approval page, as ciphertest.Decide does. The
+// page answers a decision with redirects and its page, never a 4xx: in a capture's step, the
+// release's own 4xx answer to one of the browser's requests, the very answer the browser received
+// (refusal), ends the step as its refusal before the browser fails the test.
 func (r *writerRig) decide(a writerAsk, approve bool) {
 	if a.Record == nil {
 		r.t.Fatal("human decision needs a real pending record")
 	}
-	ciphertest.Decide(r.t, r.front.URL, r.issuer, ada, *a.Record, approve)
+	b := ciphertest.NewBrowser(r.t, r.front.URL, http.DefaultTransport, r.issuer)
+	b.Check = func(_ *testing.T, req *http.Request, res ciphertest.Response) {
+		if answer, ok := r.refusal(); ok && answer == (writerResponse{Method: req.Method, Path: req.URL.Path, Status: res.Status}) {
+			panic(writerRefusal{answer})
+		}
+	}
+	b.SignIn(r.t, *a.Record, ciphertest.Person(ada))
+	b.Decide(r.t, *a.Record, approve)
 	var grant *string
 	if err := r.db.QueryRow(context.Background(), `select (select id::text from grants where request_id=$1)`, a.ID).Scan(&grant); err != nil {
 		r.t.Fatal(err)
@@ -227,9 +239,7 @@ func (w *writerRun) requestFlows(t *testing.T) {
 			}
 			r.step("grant-used/session-"+name, "real agent-secrets exec; values fetched before command execution", writerSites("grant.used", "requests.Machine.auditGrantUsed"), func() {
 				code, _ := r.cli(cli, "WRITER_AUTO", "--reason", reason, "--", "sh", "-c", "test -n \"$WRITER_AUTO\"")
-				if code != 0 {
-					t.Fatalf("real CLI exec exited %d (output withheld)", code)
-				}
+				r.exited("real CLI exec", code, 0)
 			})
 		}
 		p := r.enroll(by, "writer-request-pod", "", "", "", false)
@@ -237,7 +247,7 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		r.step("request-created/pending", "POST signed request; no person, service present", writerSites("request.created", writerInsertSite), func() { pending = r.ask(p, "cancel-pending", "WRITER_HUMAN") })
 		r.step("request-cancelled/session", "session POST /v1/requests/{id}/cancel -> Machine.Cancel", writerSites("request.cancelled", "requests.endPendingRequests via requests.Machine.Cancel"), func() {
 			status, _ := r.call(http.MethodPost, "/v1/requests/"+pending.ID+"/cancel", nil, &p, nil)
-			writerStatus(t, status, 200)
+			r.status(status, 200)
 		})
 		pending = r.ask(p, "expire-pending", "WRITER_HUMAN")
 		r.step("request-expired/sweeper", "sweeper expirePending after test-arranged pending deadline", writerSites("request.expired", "requests.endPendingRequests via requests.Machine.expirePending"), func() {
@@ -246,10 +256,10 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		})
 		// Deny an otherwise served source by its current requester rule, not by a fake audit row.
 		r.retag("writer-auto", "requesters", ada)
-		r.step("request-created/denied", "real agent-secrets request refused by requester policy", writerSites("request.created", writerInsertSite), func() {
+		r.step("request-created/denied", "real agent-secrets request refused by requester policy", writerSites("request.created", writerInsertSite, "grant.revoked", "requests.Machine.endGrant"), func() {
 			a := r.askCLI(cli, "cli-denied", "WRITER_AUTO")
 			if a.State != "denied" {
-				t.Fatal("requester policy did not deny")
+				r.fatalf("requester policy did not deny")
 			}
 		})
 		r.retag("writer-auto", "requesters", "")
@@ -278,22 +288,24 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		a = r.ask(p, "session-revoke", "WRITER_AUTO")
 		r.step("grant-revoked/session", "POST /v1/grants/{id}/revoke signed by its session", writerSites("grant.revoked", "requests.Machine.RevokeGrant"), func() {
 			if a.Grant == nil {
-				t.Fatal("no grant to revoke")
+				r.fatalf("no grant to revoke")
 			}
 			status, _ := r.call(http.MethodPost, "/v1/grants/"+*a.Grant+"/revoke", nil, &p, nil)
-			writerStatus(t, status, 200)
+			r.status(status, 200)
 		})
 		p = r.enroll(by, "writer-release-recheck", "", "", "", false)
 		a = r.ask(p, "release-recheck", "WRITER_AUTO")
 		r.retag("writer-auto", "requesters", ada)
 		r.step("grant-revoked/release-recheck", "release rereads the changed requester policy -> endGrant", writerSites("grant.revoked", "requests.Machine.endGrant"), func() {
 			if a.Grant == nil {
-				t.Fatal("no grant to recheck")
+				r.fatalf("no grant to recheck")
 			}
 			status, _ := r.call(http.MethodPost, "/v1/grants/"+*a.Grant+"/values", nil, &p, nil)
 			if status == 200 {
-				t.Fatal("rechecked release returned a value")
+				r.fatalf("rechecked release returned a value")
 			}
+			// Any other answer is the refused release this step expects, never a refusal of its flow.
+			r.forget()
 		})
 		r.retag("writer-auto", "requesters", "")
 		pending = r.ask(p, "signin-off-pending", "WRITER_HUMAN")
@@ -347,26 +359,22 @@ func (w *writerRun) withholdFlows(t *testing.T) {
 					status, _ := r.call(http.MethodPost, "/v1/grants/"+*a.Grant+"/revoke", nil, &p, nil)
 					writerStatus(t, status, 200)
 				}
-				// withhold and revokeJudged share grant.revoked. Split the two rows by their grant
-				// identity after the response, rather than counting one row as both producers.
-				before := len(w.corpus.Cases)
-				r.step("approver-withhold/"+name, "operator launcher revoke -> revokeJudged -> withholdOnSession -> withhold", writerSites("grant.withheld", writerRevokeSite), func() {
+				// withhold and revokeJudged share grant.revoked: the step places each such row by
+				// its grant identity, rather than counting one row as both producers.
+				sites := writerSites("grant.withheld", writerRevokeSite)
+				r.step("approver-withhold/"+name, "operator launcher revoke -> revokeJudged -> withholdOnSession -> withhold", func(row writerCapturedRow, d map[string]any) string {
+					switch {
+					case row.Kind != "grant.revoked":
+						return sites(row, d)
+					case row.GrantID == *sibling.Grant:
+						return "requests.withhold"
+					default:
+						return writerRevokeSite
+					}
+				}, func() {
 					status, _ := r.call(http.MethodPost, "/v1/operator/grants/"+*a.Grant+"/revoke", &by, nil, nil)
-					writerStatus(t, status, 200)
+					r.status(status, 200)
 				})
-				c := &w.corpus.Cases[before]
-				for _, row := range c.Rows {
-					if row.Kind != "grant.revoked" {
-						continue
-					}
-					var d map[string]any
-					writerDecode(t, row.Detail, &d)
-					site := writerRevokeSite
-					if row.GrantID == *sibling.Grant {
-						site = "requests.withhold"
-					}
-					w.claim(c, row.Kind, site, row.Actor, d)
-				}
 			})
 		}
 	}
@@ -393,7 +401,7 @@ func (w *writerRun) withholdFlows(t *testing.T) {
 			}
 			r.step("approver-revoke/"+name, "named human approver revoke; no operator withholding", writerSites("grant.revoked", writerRevokeSite), func() {
 				status, _ := r.api(http.MethodPost, "/v1/grants/"+grant+"/revoke-by-approver", map[string]string{"approver": ada})
-				writerStatus(t, status, 200)
+				r.status(status, 200)
 			})
 		}
 	})

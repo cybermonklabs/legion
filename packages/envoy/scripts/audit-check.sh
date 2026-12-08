@@ -24,11 +24,16 @@ the broker extracted from the pinned production image. A property that needs a
 missing previous serving broker is UNKNOWN.
 writer and backfill capture the integration base and pinned previous image when
 captures are not supplied, once per build into the build's captures directory, and
-reuse a capture there only when it holds this run's release, catalog and driver
-provenance; only they take --writer-catalog, --compat-base and
+reuse a capture there only when it holds this run's release, inventory, catalog and
+driver provenance; only they take --writer-catalog, --compat-base and
 --compat-previous. build --integration-base selects the integration-base source
-explicitly. --capture-baseline is writer's alone: capture-only writer runs the real
-producers without head-only assertions or controls.
+explicitly. build records with git each release's producer inventory files
+(everyAuditRow): the integration base's at its commit and the pinned image's at the
+commit its org.opencontainers.image.revision label names, then each file of main's
+first-parent line and the head's; the driver holds the capture to the first that
+declares everyAuditRow. A release whose files git cannot read is UNKNOWN. --capture-baseline is
+writer's alone: capture-only writer runs the real producers without head-only
+assertions or controls, held to the inventory its binary manifest records.
 build --checks builds and declares only the controls whose `# check:` header the list
 names, and every control without it; a scenario but schema whose check has no control in
 the manifest is UNKNOWN. A --checks list of export, export-large and reader-resources checks
@@ -161,6 +166,118 @@ patch_headers() {
 		 must_fail: [.[] | select(startswith("# must fail: ")) | ltrimstr("# must fail: ")],
 		 must_pass: [.[] | select(startswith("# must pass: ")) | ltrimstr("# must pass: ")],
 		 seed: ([.[] | select(startswith("# seed: ")) | ltrimstr("# seed: ")] | if length == 1 then .[0] else "" end)}' <"$1"
+}
+
+# image_revision prints the commit the pulled image's org.opencontainers.image.revision label
+# names. A missing or empty label, or one that is no full commit id, fails.
+image_revision() { # <image>
+	local revision
+	revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1")" || return 1
+	[[ "$revision" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+	printf '%s\n' "$revision"
+}
+
+# inventory_unknown records that the producer inventory of a release could not be read, and why.
+inventory_unknown() { # <output directory> <release commit> <reason>
+	mkdir -p "$1" && jq -n --arg release "$2" --arg reason "$3" '{state:"unknown",release_commit:$release,reason:$reason}' >"$1/inventory.json"
+}
+
+# inventory_file copies the producer inventory's file at a commit to <file> and prints "present",
+# or prints "absent" when the commit's tree holds no such file. Whether a copy declares
+# everyAuditRow is the driver's to read (writerReleaseInventory). It fails when git cannot read the
+# commit's tree or the file, so an unreadable commit never reads as one without the file.
+inventory_file() { # <repository> <commit> <file>
+	local listing path=packages/envoy/internal/cipher/store/audit_writer_test.go
+	listing="$(git -C "$1" ls-tree -r --full-tree "$2" -- "$path")" || return 1
+	if [[ -z "$listing" ]]; then echo absent; return 0; fi
+	git -C "$1" cat-file blob "$2:$path" >"$3" || return 1
+	echo present
+}
+
+# inventory_entry prints the JSON list <entries> with one more inventory file: its origin, its
+# commit, its path and its SHA-256.
+inventory_entry() { # <entries JSON> <origin> <commit> <file>
+	local hash
+	hash="$(sha256sum "$4")" || return 1
+	jq -c --arg origin "$2" --arg commit "$3" --arg file "$4" --arg sha256 "${hash%% *}" \
+		'. + [{origin:$origin,commit:$commit,sha256:$sha256,file:$file}]' <<<"$1"
+}
+
+# main_history makes origin's main readable with every commit of its first-parent line. In a
+# shallow repository, such as CI's checkout, it fetches main's whole history without file contents,
+# which git fetches as it reads each file; in a whole one, a plain fetch, which keeps the clone
+# whole and full. It fails while a commit of that line is still a shallow commit, whose parents git
+# does not hold, so no earlier commit's inventory file goes unread.
+main_history() { # <repository>
+	local shallow shallow_file all uncut
+	local -a cut_off=()
+	shallow="$(git -C "$1" rev-parse --is-shallow-repository)" || return 1
+	case "$shallow" in
+	true) git -C "$1" fetch --filter=blob:none --unshallow --no-tags origin '+refs/heads/main:refs/remotes/origin/main' >&2 || return 1 ;;
+	false) git -C "$1" fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main' >&2 || return 1 ;;
+	*) return 1 ;;
+	esac
+	shallow_file="$(git -C "$1" rev-parse --path-format=absolute --git-path shallow)" || return 1
+	[[ -s "$shallow_file" ]] || return 0
+	mapfile -t cut_off <"$shallow_file" || return 1
+	all="$(git -C "$1" rev-list --count --first-parent refs/remotes/origin/main)" &&
+		uncut="$(git -C "$1" rev-list --count --first-parent refs/remotes/origin/main --not "${cut_off[@]}")" || return 1
+	[[ "$all" == "$uncut" ]]
+}
+
+# release_inventory writes <output>/inventory.json, the record of the producer inventory files that
+# one release's writer capture may be held to, each copied under <output>/files, in the order the
+# driver reads them (writerReleaseInventory): the release's own file at the release commit (origin
+# own), the file at each commit of main's first-parent line that changed it, oldest first
+# (earliest-main), and the head's (head). The driver holds the capture to the first that declares
+# everyAuditRow, as its Go parser reads it: the release's own, or for a source that predates it, the
+# earliest such commit of main's, or the head's while no commit of main declares it. So main's
+# history is read for a release with its own file too. Each entry names its origin, its commit,
+# its file and the file's SHA-256. A release commit that git can neither read nor fetch, a file it
+# cannot read and an incomplete history of main are state "unknown" with the reason, never a
+# stand-in.
+release_inventory() { # <repository> <release commit> <head catalog file> <head commit> <output directory>
+	local repo="$1" release="$2" catalog="$3" head="$4" out="$5" entries='[]' state listing commit n=0
+	local path=packages/envoy/internal/cipher/store/audit_writer_test.go
+	rm -rf -- "$out" && mkdir -p "$out/files" || return 1
+	if [[ ! "$release" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+		inventory_unknown "$out" "$release" 'the release names no full commit id'
+		return
+	fi
+	# CI's checkout is shallow: a release commit it lacks is fetched through the repository's route.
+	if ! git -C "$repo" rev-parse --verify -q "$release^{commit}" >/dev/null; then
+		if ! (cd "$repo" && .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$release") >&2 ||
+			! git -C "$repo" rev-parse --verify -q "$release^{commit}" >/dev/null; then
+			inventory_unknown "$out" "$release" "git can neither read nor fetch release commit $release"
+			return
+		fi
+	fi
+	if ! state="$(inventory_file "$repo" "$release" "$out/files/own.go")"; then
+		inventory_unknown "$out" "$release" "git cannot read the inventory file of release commit $release"
+		return
+	fi
+	if [[ "$state" == present ]]; then entries="$(inventory_entry "$entries" own "$release" "$out/files/own.go")" || return 1; fi
+	if ! main_history "$repo" || ! listing="$(git -C "$repo" log --reverse --first-parent --format=%H refs/remotes/origin/main -- "$path")"; then
+		inventory_unknown "$out" "$release" "the whole first-parent history of origin's main cannot be read"
+		return
+	fi
+	for commit in $listing; do
+		n=$((n + 1))
+		if ! state="$(inventory_file "$repo" "$commit" "$out/files/main-$n.go")"; then
+			inventory_unknown "$out" "$release" "git cannot read the inventory file of main commit $commit"
+			return
+		fi
+		if [[ "$state" == present ]]; then entries="$(inventory_entry "$entries" earliest-main "$commit" "$out/files/main-$n.go")" || return 1; fi
+	done
+	cp -- "$catalog" "$out/files/head.go" && entries="$(inventory_entry "$entries" head "$head" "$out/files/head.go")" || return 1
+	jq -n --arg release "$release" --argjson candidates "$entries" '{state:"resolved",release_commit:$release,candidates:$candidates}' >"$out/inventory.json"
+}
+
+# manifest_inventory adds a release's inventory record to its binary manifest, where its capture
+# slot's provenance reads it (build_capture).
+manifest_inventory() { # <manifest> <inventory record>
+	local merged
+	merged="$(jq --slurpfile inventory "$2" '. + {inventory:$inventory[0]}' "$1")" && printf '%s\n' "$merged" >"$1"
 }
 
 build_mode() (
@@ -304,6 +421,24 @@ build_mode() (
 			base_binaries="$out/base/head"
 		fi
 		if [[ "$shared_inputs" == true ]]; then
+			# Each release capture is held to the first of its recorded inventory files that declares
+			# everyAuditRow (release_inventory): the release's own, the integration base's at the base
+			# commit and the pinned image's at the commit that the pulled image's revision label names,
+			# or the stand-in after it.
+			local head_catalog="$module/internal/cipher/store/audit_writer_test.go" revision
+			if [[ -n "$base_binaries" ]]; then
+				release_inventory "$source_root" "$integration_base" "$head_catalog" "$head" "$out/base/inventory" &&
+					manifest_inventory "$base_binaries/manifest.json" "$out/base/inventory/inventory.json" || return 1
+			fi
+			if [[ -n "$previous" ]]; then
+				if revision="$(image_revision "$image")"; then
+					release_inventory "$source_root" "$revision" "$head_catalog" "$head" "$out/previous/inventory" || return 1
+				else
+					rm -rf -- "$out/previous/inventory" &&
+						inventory_unknown "$out/previous/inventory" "" "the pinned image $image has no org.opencontainers.image.revision label that names a full commit" || return 1
+				fi
+				manifest_inventory "$out/previous/manifest.json" "$out/previous/inventory/inventory.json" || return 1
+			fi
 			# The build owns its release captures (build_capture). A reused --out must not keep another
 			# build's captures.
 			rm -rf -- "$out/captures" && mkdir -p "$out/captures" || return 1
@@ -345,7 +480,7 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
 		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" AUDIT_PREVIOUS_BROKER="$previous" \
-		AUDIT_SEED="$seed" AUDIT_ARCHITECTURE_MANIFEST="${architecture_manifest:-}" \
+		AUDIT_SEED="$seed" AUDIT_ARCHITECTURE_MANIFEST="${architecture_manifest:-}" AUDIT_RELEASE_INVENTORY="${inventory_record:-}" \
 		AUDIT_WRITER_CATALOG="${catalog:-}" AUDIT_COMPAT_BASE="${compat_base:-}" AUDIT_COMPAT_PREVIOUS="${compat_previous:-}" \
 		AUDIT_SOURCE_CHECK="${source_check:-}" AUDIT_SOURCE_ID="$source_id" AUDIT_CAPTURE_BASELINE="${capture:-}" \
 		AUDIT_CAPTURE_COMMAND="audit-check.sh writer --binaries $(dirname "$broker") --driver $driver --writer-catalog ${catalog:-} --capture-baseline ${capture:-}" \
@@ -358,38 +493,52 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 	rm -rf "$work"
 }
 
-# The same unchanged writer child captures both real releases. A missing producer observation
-# leaves an incomplete corpus and cannot become compatibility evidence.
+# The same unchanged writer child captures both real releases, each held to the inventory record
+# its binary manifest holds (release_inventory): the corpus must name the release commit and one
+# of the record's files, which the driver chose. A capture passes only when every flow ran to its
+# end or stopped at a step its release's own route refused with a 4xx answer, failing no
+# expectation, and its rows claim every variant both that inventory and the head's catalog name.
+# Any other flow (a failed expectation, a transport error, a 5xx answer or a crash) fails
+# writer-compatibility: the function returns 1 then, and 3 for any other capture that did not pass.
 capture_writer() { # <binary directory> <driver> <capture output>
-	local binaries="$1" driver="$2" capture="$3" manifest broker client source identity
+	local binaries="$1" driver="$2" capture="$3" manifest broker client source identity inventory_record
 	manifest="$binaries/manifest.json"
 	[[ "$binaries" == /* && -s "$manifest" ]] || { echo 'UNKNOWN: real capture build manifest missing'; return 3; }
 	broker="$(jq -er .broker.path "$manifest")" && client="$(jq -er .agent_secrets.path "$manifest")" &&
 		source="$(jq -er .broker.source_root "$manifest")" && identity="$(jq -er .head "$manifest")" || return 3
+	inventory_record="$(jq -ce '.inventory | select(.state == "resolved")' "$manifest")" || return 3
 	binary_matches "$(jq -c .broker "$manifest")" && binary_matches "$(jq -c .agent_secrets "$manifest")" || return 3
 	run_child "$broker" "$client" "$driver" capture "$capture/run" "$source" TestAuditRuntimeWriter writer-catalog,writer-compatibility "" "$identity" || return 3
-	[[ "$CHILD_VERDICT" == pass ]] && jq -e '.complete == true and (.cases | length > 0)' "$capture/corpus.json" >/dev/null || return 3
+	[[ "$(property_status "$capture/run/evidence.jsonl" capture writer-compatibility)" != FAIL ]] || return 1
+	[[ "$CHILD_VERDICT" == pass ]] && jq -e --argjson record "$inventory_record" '.version == 2 and .complete == true and (.cases | length > 0) and
+		(.inventory as $held | $held.release_commit == $record.release_commit and
+			any($record.candidates[]; {origin,commit,sha256} == {origin:$held.origin,commit:$held.source_commit,sha256:$held.sha256}))' "$capture/corpus.json" >/dev/null || return 3
 	[[ "$(property_status "$capture/run/evidence.jsonl" capture writer-catalog)" == PASS &&
 		"$(property_status "$capture/run/evidence.jsonl" capture writer-compatibility)" == PASS ]] || return 3
-	jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$capture/run/evidence.jsonl" >/dev/null
+	jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$capture/run/evidence.jsonl" >/dev/null || return 3
 }
 
 # A build captures each real release once, for every writer and backfill run of it. The slot's
-# name is the digest of the provenance it must hold: the release's source and binary hashes from
-# its manifest and this run's catalog and driver hashes, so no other head, catalog or driver can
-# reuse it. A run takes the slot's lock (flock) before it looks at the slot, so of runs beside
-# each other one captures and the others wait, then find the slot published. The lock is this
-# shell's open descriptor, which no child of the capture inherits, so it ends when this run
-# releases it or exits.
+# name is the digest of the provenance it must hold: the release's source and binary hashes and its
+# inventory's release commit and recorded files (origin, commit and SHA-256 of each) from its
+# manifest, and this run's catalog and driver hashes, so no other head, inventory, catalog or driver
+# can reuse it. A release whose inventory the build could not read is UNKNOWN before any capture. A
+# run takes the slot's lock (flock) before it looks at the slot, so of runs beside each other one
+# captures and the others wait, then find the slot published. The lock is this shell's open
+# descriptor, which no child of the capture inherits, so it ends when this run releases it or exits.
 build_capture() { # <base|previous> <release binary directory> <driver> <attempt directory> <build capture directory>
 	local release="$1" binaries="$2" driver="$3" attempt="$4" slots="$5" manifest expected slot hash lock status=0
 	BUILD_CAPTURE=""
 	manifest="$binaries/manifest.json"
 	if [[ "$binaries" != /* || ! -s "$manifest" || "$slots" != /* || ! -d "$slots" ]]; then echo "UNKNOWN: real $release capture build manifest or build capture directory missing"; return 3; fi
 	binary_matches "$(jq -c .broker "$manifest")" && binary_matches "$(jq -c .agent_secrets "$manifest")" || { echo "UNKNOWN: real $release binaries missing or different from their manifest"; return 3; }
+	if ! jq -e '.inventory.state == "resolved"' "$manifest" >/dev/null 2>&1; then
+		echo "UNKNOWN: the real $release capture has no producer inventory: $(jq -r '.inventory.reason // "the build recorded none"' "$manifest" 2>/dev/null)"; return 3
+	fi
 	expected="$(jq -cn --arg release "$release" --arg catalog "$(sha256sum <"$catalog")" --arg driver "$(sha256sum <"$driver")" --slurpfile built "$manifest" '
 		{release:$release,source:$built[0].head,broker_sha256:$built[0].broker.sha256,agent_secrets_sha256:$built[0].agent_secrets.sha256,
-		 catalog_sha256:($catalog | split(" ")[0]),driver_sha256:($driver | split(" ")[0])}')" || return 3
+		 catalog_sha256:($catalog | split(" ")[0]),driver_sha256:($driver | split(" ")[0]),
+		 inventory:($built[0].inventory | {release_commit,candidates:[.candidates[] | {origin,commit,sha256}]})}')" || return 3
 	hash="$(sha256sum <<<"$expected")" || return 3
 	slot="$slots/$release-${hash%% *}"
 	exec {lock}>"$slot.lock" || { echo "UNKNOWN: build capture lock $slot.lock cannot be opened"; return 3; }
@@ -405,12 +554,22 @@ build_capture() { # <base|previous> <release binary directory> <driver> <attempt
 # fill_capture_slot runs under the slot's lock. With no slot published, it captures the release in
 # this run's own evidence with capture_writer and publishes the passed corpus by one atomic rename
 # of a staged directory. It uses a slot only when its record equals the expected provenance and
-# its corpus still hashes as recorded, is complete and names the same source, broker and catalog.
-# A failed or incomplete capture is never published and stays in its run's evidence.
+# its corpus still hashes as recorded, is a complete corpus of the current version and names the
+# same source, broker and catalog, the release commit and one of the recorded inventory files. A
+# failed or incomplete capture is never published and stays in its run's evidence; one that failed
+# writer-compatibility returns 1.
 fill_capture_slot() { # <release> <release binary directory> <driver> <attempt directory> <build capture directory> <slot> <expected provenance JSON>
-	local release="$1" binaries="$2" driver="$3" attempt="$4" slots="$5" slot="$6" expected="$7" staged hash captured=false
+	local release="$1" binaries="$2" driver="$3" attempt="$4" slots="$5" slot="$6" expected="$7" staged hash captured=false status
 	if [[ ! -e "$slot" ]]; then
-		capture_writer "$binaries" "$driver" "$attempt" || { echo "UNKNOWN: the real $release capture did not pass; its evidence is $attempt"; return 3; }
+		capture_writer "$binaries" "$driver" "$attempt" || {
+			status=$?
+			if [[ "$status" == 1 ]]; then
+				echo "FAIL: the real $release capture failed writer-compatibility: a flow failed, or stopped other than at the release's own 4xx refusal; its evidence is $attempt"
+				return 1
+			fi
+			echo "UNKNOWN: the real $release capture did not pass; its evidence is $attempt"
+			return 3
+		}
 		captured=true
 		staged="$(mktemp -d "$slots/.$release.XXXXXX")" || return 3
 		if ! hash="$(sha256sum "$attempt/corpus.json")" || ! cp "$attempt/corpus.json" "$staged/corpus.json" ||
@@ -419,8 +578,10 @@ fill_capture_slot() { # <release> <release binary directory> <driver> <attempt d
 	fi
 	hash="$(sha256sum "$slot/corpus.json" 2>/dev/null)" || hash=""
 	if ! jq -e --argjson expected "$expected" --arg corpus "${hash%% *}" '. == ($expected + {corpus_sha256:$corpus})' "$slot/capture.json" >/dev/null 2>&1 ||
-		! jq -e --argjson expected "$expected" '.complete == true and (.cases | length > 0) and .source == $expected.source and
-			.broker_sha256 == $expected.broker_sha256 and .catalog_sha256 == $expected.catalog_sha256' "$slot/corpus.json" >/dev/null 2>&1; then
+		! jq -e --argjson expected "$expected" '.version == 2 and .complete == true and (.cases | length > 0) and .source == $expected.source and
+			.broker_sha256 == $expected.broker_sha256 and .catalog_sha256 == $expected.catalog_sha256 and
+			(.inventory as $held | $held.release_commit == $expected.inventory.release_commit and
+				any($expected.inventory.candidates[]; . == {origin:$held.origin,commit:$held.source_commit,sha256:$held.sha256}))' "$slot/corpus.json" >/dev/null 2>&1; then
 		echo "UNKNOWN: build capture $slot does not hold the expected $release provenance"; return 3
 	fi
 	if [[ "$captured" == false ]]; then
@@ -429,10 +590,21 @@ fill_capture_slot() { # <release> <release binary directory> <driver> <attempt d
 	BUILD_CAPTURE="$slot/corpus.json"
 }
 
+# capture_exit is a scenario's status after a release capture that did not pass, given
+# build_capture's status: writer fails when the capture failed writer-compatibility, and is
+# otherwise UNKNOWN, as backfill always is.
+capture_exit() { # <mode> <build_capture status>
+	if [[ "$1" == writer && "$2" == 1 ]]; then
+		echo 'FAIL: head writer-compatibility (a real release capture failed it)'
+		return 1
+	fi
+	return 3
+}
+
 scenario_mode() {
 	local mode="$1"; shift
 	local binaries="" driver="" controls="" out="" previous="" check test properties child_timeout=15m
-	local catalog="" compat_base="" compat_previous="" capture="" source_check="" architecture_manifest=""
+	local catalog="" compat_base="" compat_previous="" capture="" source_check="" architecture_manifest="" inventory_record=""
 	# groups, where a mode names them, splits its head into runs of the unchanged driver, each
 	# `<name>=<properties>`; properties is then their union.
 	local -a groups=()
@@ -452,7 +624,7 @@ scenario_mode() {
 	partitions) check=c-keep-rows; test=TestAuditRuntimePartitions; properties=partition-keeps-rows,partition-parent-key,partition-secondary-index,partition-privileges,sequence-progress,every-partition-refuses,partition-runtime-paths,partition-backfill-immutable ;;
 	architecture) check=c-component-file; test=TestAuditRuntimeArchitecture; properties=validity,parse,coverage ;;
 	export) check=c-export-fence; test=TestAuditRuntimeExport; child_timeout=30m; properties=once-across-histories,sealed-drain,held-xid-not-skipped,replay-reconciles,adopt-validates-identity,coverage-validation,skipped-rotation-diagnostic,lag-includes-held,rc-rotation-race,source-xact-within-premise,source-xact-no-xid,batch-bounds,backlog-drain,actual-winner-fresh-snapshot,rotation-fence,no-source-during-output,work-pool-release,release-availability,metrics-enabled,two-minute-delivery,drain-operations,open-fill-horizon,archive-only-rows,run-bytes-identical,page-bound-holds,page-bound-refusal,page-bound-before-connection ;;
-	export-large) check=c-export-large; test=TestAuditRuntimeExportLarge; child_timeout=60m; properties=no-partial-progress,manifest-last,complete-content,one-logical-row,witness-refused,sentinel-across-cuts,positional-conflict,source-error-not-eof,verifier-error-not-eof,judged-over-8m,legacy-over-128m,large-object-bounds,large-two-minute-delivery,projection-version,no-source-during-output,concurrent-large-row,drain-operations,source-xact-within-premise,source-xact-no-xid,page-bound-holds,page-bound-refusal ;;
+	export-large) check=c-export-large; test=TestAuditRuntimeExportLarge; child_timeout=60m; properties=no-partial-progress,manifest-last,complete-content,one-logical-row,witness-refused,sentinel-across-cuts,positional-conflict,source-error-not-eof,confirmed-match-no-rewind,verifier-error-not-eof,judged-over-8m,legacy-over-128m,large-object-bounds,large-two-minute-delivery,projection-version,no-source-during-output,concurrent-large-row,drain-operations,source-xact-within-premise,source-xact-no-xid,page-bound-holds,page-bound-refusal ;;
 	# The 19 full 60-second export rounds of the reader-resources head do not fit one child, so
 	# each family runs as a head group of its own (TestAuditResourceGroupsRunOneFamilyEach).
 	reader-resources) check=c-reader-resources; test=TestAuditRuntimeReaderResources; child_timeout=30m
@@ -518,17 +690,19 @@ scenario_mode() {
 		fi
 		[[ "$catalog" == /* && -f "$catalog" ]] || { echo 'UNKNOWN: head producer catalog missing'; return 3; }
 		if [[ -n "$capture" ]]; then
+			# A capture-only run holds its release to the inventory record of its binary manifest.
 			properties=writer-catalog,writer-compatibility
+			inventory_record="$(jq -c '.inventory // {}' "$binaries/manifest.json")" || return 3
 		else
 			[[ "$mode" != writer ]] || binary_matches "$(jq -c .source_check "$binaries/manifest.json")" || { echo 'UNKNOWN: prebuilt source invariant missing or changed'; return 3; }
 			if [[ -z "$compat_base" ]]; then
 				build_capture base "$(jq -r '.writer.base_binaries // ""' "$binaries/manifest.json")" "$driver" "$out/captures/base" \
-					"$(jq -r '.writer.captures // ""' "$binaries/manifest.json")" || return 3
+					"$(jq -r '.writer.captures // ""' "$binaries/manifest.json")" || { capture_exit "$mode" "$?"; return; }
 				compat_base="$BUILD_CAPTURE"
 			fi
 			if [[ -z "$compat_previous" ]]; then
 				build_capture previous "$(jq -r '.writer.previous_binaries // ""' "$binaries/manifest.json")" "$driver" "$out/captures/previous" \
-					"$(jq -r '.writer.captures // ""' "$binaries/manifest.json")" || return 3
+					"$(jq -r '.writer.captures // ""' "$binaries/manifest.json")" || { capture_exit "$mode" "$?"; return; }
 				compat_previous="$BUILD_CAPTURE"
 			fi
 		fi

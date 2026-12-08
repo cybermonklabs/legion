@@ -76,19 +76,48 @@ Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the c
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
 It covers all 19 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+Each captured row records the site its flow names and every catalog variant it claims.
+`writer-catalog` fails a head row that claims no variant, by its case, and a variant that no real row of a finished run claims.
+It includes the independent optional-field combinations and placeholder-only session releases, and each step places every side-effect row at its producer.
 It checks decision atomicity with a deferred COMMIT failure.
 Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
 Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
 The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
+Two more mutants and a seed hold the comparison itself.
+`writer-variant-extra-key.patch` adds a key to every `request.created` detail under its unchanged variants and must fail `writer-compatibility`.
+`writer-unlisted-shape.patch` writes a `grant.moved` detail that no variant names and must fail `writer-catalog`.
+The `writer-missing-held-case` seed compares the head with a private copy of the base capture, beside its run's evidence, that lacks the first case whose head rows the base holds while other base cases still claim its variants.
+It must fail `writer-compatibility`, and its `seed-fault-observed` passes only when the copy lacks that case, the published slot still holds it unchanged, and the comparison found the base lacking it.
 
 Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
+Each capture is held to its release's producer inventory.
+The build records with git, in order, the release's own `audit_writer_test.go` (the integration base's at the base commit, and the pinned image's at the commit its `org.opencontainers.image.revision` label names), the file at each commit of `origin/main`'s first-parent line that changed it, oldest first, and the head's.
+The driver holds the capture to the first of these files that declares `everyAuditRow`, as its Go parser (`writerCatalog`) reads it: the release's own, or for a source that predates it, the stand-in of the earliest commit of main that declares it, or the head's own while no commit of main does.
+A file that names `everyAuditRow` only in a comment or a string declares none, and the next file is read.
+In a shallow checkout the build fetches a release commit through `.github/scripts/fetch-depth-if-shallow.sh` and main's whole history without file contents, so no earlier commit's file goes unread.
+A missing label, a commit git cannot read, a file it cannot read or parse and an incomplete history of main are UNKNOWN.
+The release manifest's `inventory` records the release commit and each file's origin (`own`, `earliest-main` or `head`), commit and SHA-256; each capture and the head's evidence record the release commit, the commit of the file the driver chose, its SHA-256 and its origin.
+A capture is complete when every flow passes, ending or stopping at a step its release's own route refused with a 4xx answer, and its rows claim every variant that both its inventory and the head's catalog name.
+While a step's action runs, the rig keeps the release's last answer to the operation running: its front's broker answer, CLI and browser requests included, and the airlock proxy's own answer to a CONNECT or, when the upstream service saw no request, inside the tunnel.
+Only a capture stops a flow there, at a failed check bound to that answer: a status check to the answer it judged, a CLI run's exit to the run's own requests, and the browser to the answer it received; the step records that refusal as its case.
+An answer a check accepts, such as refresh reuse's expected 400 or release-recheck's refused value, is never a refusal, and a database wait, the `revoke-dispatch-signins` subcommand and setup outside a step have none.
+A flow that stops otherwise (a failed expectation, a transport error, a 5xx answer, the front's own 502 or a crash), or that ends after a failed expectation, fails `writer-compatibility`, and the capture is never published.
 Each release's slot has a lock (`flock`), which a run takes before it looks at the slot: of runs of one build beside each other, one captures and the others wait for it, so a build captures each release once, and again only after a capture that failed.
 The run that holds the lock and finds no slot captures the release in its own `captures/base` or `captures/previous` evidence directory, and publishes the passed corpus into the build's `captures` directory by one atomic rename.
-A run reuses that corpus only when its record names the release's manifest source and binary hashes and this run's catalog and driver hashes, and the corpus still hashes as recorded, is complete and names the same source, broker and catalog; that run's evidence directory then holds `reused.json`, naming the corpus it used.
+A run reuses that corpus only when its record names the release's manifest source, binary hashes and recorded inventory files and this run's catalog and driver hashes, and the corpus still hashes as recorded, is a complete version-2 corpus and names the same source, broker and catalog, the release commit and one of those inventory files; that run's evidence directory then holds `reused.json`, naming the corpus it used.
 A failed or incomplete capture is never published, and the build clears its `captures` directory, so no other head's capture is reused.
 Each corpus records the actual broker hash, source commit or image digest, SQL and explicit identity/time substitutions.
 Partial captures are normalized too.
 Normalization preserves absent versus null fields, primitive types, array order and SQL timestamp spelling.
+
+The comparison matches cases by name.
+A release holds a head row when its inventory names, or its own capture claims, every variant the row claims.
+Under a stand-in, a head row the release does not hold leaves nothing out and makes that release's comparison UNKNOWN, in a case the release lacks as in one it has.
+Under its own inventory, the release's rows of the case align with the head's in order: each head row the release holds takes the release's next row, and each other head row pairs with the release's next row of its kind and site, which both leave out, or takes none, a row the release never wrote.
+Every release row is taken, a head row pairs only with a row no held head row needs, before or after it, and no value decides the alignment, so a held row that changed is compared with the row it takes.
+A head row that one release alone holds equals its aligned row there; the head rows both releases hold equal, together, the aligned rows of one release, the same one for the whole case, and a case both hold whole equals one release's case.
+A release may lack a case only when it holds none of its head rows and its own route refused an earlier or the same step of that flow; coverage of the same variant in another case never stands in for a held row.
+Each case's evidence records, for each release, the held, paired and unheld head rows, the refusal, and the release the rows both hold equal; no file of expected differences is read or written.
 The comparison retains differences between the two releases and refuses a head self-comparison.
 Existing real captures can be supplied with `--compat-base FILE` and `--compat-previous FILE`.
 Neither capture can replace the other.
@@ -106,8 +135,8 @@ bash packages/envoy/scripts/audit-check.sh writer \
   --capture-baseline "$TMPDIR/audit-evidence/captures/previous" --out "$TMPDIR/audit-evidence/capture-previous"
 ```
 
-Capture-only mode runs producers without the head's source, atomicity or reader assertions.
-It cannot pass with missing catalog observations, a fatal error or a skip.
+Capture-only mode runs producers without the head's source, atomicity or reader assertions, held to the inventory its binary manifest records.
+It cannot pass with a missing claim of that inventory, a flow that failed or stopped other than at its release's own 4xx refusal, a fatal error or a skip.
 It does not run causal controls or claim the old binary has the expansion.
 
 `judged` uses the real CLI and broker judge with a deterministic model endpoint.
@@ -157,6 +186,9 @@ SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT r
 The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
 `backfill-copied-timing` expands the integration-base and pinned-production producer captures into a prior-schema corpus of 2,000,000 rows and 10,000 linked identities.
 It copies that corpus with `pg_dump` and `pg_restore` into an empty database, then times a complete initial pass, an interrupted and resumed retry and a no-op repeat on the copy.
+The dump omits planner statistics by default.
+Before the independent facts oracle, it analyzes `audit`, `enrollments`, `requests` and `request_secrets` on the restored copy.
+This preparation follows the writer and wide-fixture setup and stays outside every measured backfill pass.
 It takes the same build's release captures as `writer` does, made once per build as above; `--compat-base` and `--compat-previous` supply existing captures instead, and `--writer-catalog` names a producer catalog other than the build's.
 It runs `psql`, `pg_dump` and `pg_restore` of the server's own release, in a container of the image of the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, on the host network, or else from `PATH`; a password goes in their environment, never in an argument.
 Its eight mutants must fail their declared properties.
@@ -199,6 +231,8 @@ It holds a lower transaction open while a higher one commits, and the exporter a
 Rows of escaped text cut batches by encoded bytes, and a cut inside one transaction resumes there; every object stays within 8 MiB.
 Two contained 500m/1 GiB brokers drain a 25,000-row backlog and new ordinary rows within two minutes under the grant-log page bound (`api.GrantLogPageBound` pages building at once in each broker, a page past it refused after `api.GrantLogPageWait`), and a real CLI release succeeds.
 For the whole of that case, the ordinary two-minute case and `export-large`'s judged case, every reader account (`exportReaderAccounts`, each a listed access-review caller with its own token and bucket) reads real pages of the period that holds the 8-MiB row from each broker at the admitted rate, a page every 200 ms, so the places stay full and pages past the bound wait or are refused; the in-flight probe's and the burst's few pages beside that stay inside an account's burst of 20. The burst holds the bound's page answers and the export fill's FETCH, so the bound's pages and the fill keep four work backends active in each broker at a bound of 3.
+Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.
+All samples remain in the gauge history, and every sample in the timed case is still judged.
 `page-bound-holds` holds, for each broker of those cases: every 100-ms `cipher_grant_log_pages_building` sample of the case reads the bound and none ever reads more, the samples at most a second apart; the relay never carries more page reads in flight at once than the bound, an in-flight probe at the load's start holding every page read that reaches it; each page past the bound answers 200 or is refused after at least the wait; and the 100-ms backend samples show four work backends active at once where the bound and the fill reach four, the evidence saying so with the bound where they cannot.
 Its evidence names, for each broker, the reader accounts and the pages a second they offered it, beside the places-full samples.
 `page-bound-refusal` holds every refusal at the bound equal to the broker's real account-bucket refusal, captured before the load by spending that broker's address bucket, in status, code, body digest and `Retry-After`, and the broker's `cipher_grant_log_pages_refused_total` rising by exactly the refusals its readers received.
@@ -208,6 +242,13 @@ Ordinary rows go through runs, each one source operation that reads a bounded ru
 A failed index create, a held upload, a crash between the object and the cursor's compare-and-set, and a lost create answer each leave the cursor unadvanced, keep no source transaction open over the upload, and reconcile the recorded index on restart with no new object.
 With the upload held, the bound's page reads held at their wire Execute and pages past the bound waiting at the admitted rate, the lag sample due then, a real non-page work acquisition, must acquire a work connection and complete while those pages wait and the places stay full (`page-bound-before-connection`); the same sample is the further acquisition of `work-pool-release`'s release arm, which needs every work connection but one held, so a bound below 3 leaves that arm UNKNOWN.
 With every work connection held, the bound's page reads and the real lag sample held at its Execute, the exporter waits for one and issues no compare-and-set on the request pool, and releases continue; where the bound and the lag sampler are fewer than the work pool's four connections, that arm is UNKNOWN, naming the bound and the holders needed and reached.
+The storage-failure case (`storage-failure-crash-replay-and-capacity`) bounds each wait for an exporter action at five minutes.
+The test binary's remaining deadline, less its margin, shortens that bound when needed.
+At the bound, the case records UNKNOWN for each property it still owes.
+It owes all five properties at the failed index create and the held upload.
+It owes `replay-reconciles` alone at the compare-and-set crash and the lost create answer.
+The evidence records the exporter's rounds, source transactions, storage calls, snapshot horizon, xid holders, waiting locks and the broker's own database backends.
+Each database read is bounded at five seconds. The later cases still run.
 A loser of two different candidates validates the larger winner under a fresh coverage snapshot; archives of the wrong generation, wrong start, a missing local row, a malformed record, a bad digest or count, an unsupported version or a conflicting projection stop progress.
 The scraped lag includes a committed row held behind xmin, grows while the bucket refuses creates and while a sample times out, and reaches zero only on a verified empty backlog; with no bucket, the enabled gauge is 0, the lag is absent and no storage request is made.
 The real `audit-generation rotate` command times out at its five-second fence with no change, a writer queued behind a rotation appends in the fresh generation, a retry is idempotent and a predecessor is refused.
@@ -222,25 +263,66 @@ A run holds BEGIN, the idle bound, one DECLARE of its NO SCROLL cursor, FETCH FO
 Its mutants must fail `once-across-histories` (no source generation in cursor selection), `sealed-drain` (sealed ids compared with the destination horizon), `held-xid-not-skipped` (the highest committed id as the fence), `replay-reconciles` (random index names), `skipped-rotation-diagnostic` (the rotation checks removed), `lag-includes-held` (lag of eligible rows only), `rc-rotation-race` (a writer generation cached before rotation), `source-xact-within-premise` (a source transaction held 11 seconds; a run with no row or time limit), `source-xact-no-xid` (a transaction ID assigned inside a source transaction), `run-bytes-identical` (a run that reads SQL NULL facts as an empty object), `backlog-drain` (no page-build bound), `page-bound-holds` (one page more than the bound admitted at once), `page-bound-before-connection` (a work connection taken before the page's place) and `page-bound-refusal` (a refusal at the bound with another `Retry-After`, not counted).
 Its handled-fault seeds must pass `adopt-validates-identity` (an object of the wrong generation, or of the wrong start), `coverage-validation` (an object missing one local row) and `replay-reconciles` (the committed cursor rewound behind existing indexes, which reconciles each recorded index with no new object).
 
-`export-large` (check `c-export-large`) commits a judged row through the real signed multi-key judge path: a body of at most 1 MiB, 2,000 keys and a projection above 8 MiB, which two contained brokers deliver within two minutes of its COMMIT under `export`'s page load and ordinary releases; `page-bound-holds` and `page-bound-refusal` are judged there as in `export`.
+`export-large` (check `c-export-large`) writes its oversized `request.judged` row from the test, through one `store.AppendAudit` call, the broker's one audit writer, in one transaction of the fixture database.
+The row's 2,000 entries are fixture data: each is a failed call with a distinct judge key, an error and a raw answer of 2,000 runes, and none is an observation of a model call; no judge, model stand or signed-request size takes part.
+Its source state is real: before anything is timed, the real CLI asks for the 2,000 keys in one request, which stays pending, and the writer freezes the row's facts from that request, its enrollment and its secrets.
+The case reads the committed row back and requires every entry equal to the prepared one at its place, the whole detail equal to the prepared event, the stored facts equal to its own read of that source state in the writer transaction, and an independent reference above 8 MiB.
+The row is the one that transaction inserted, read in it by its own transaction ID; delivery is timed from the send of that transaction's COMMIT, which the server acknowledged and whose transaction ID `pg_xact_status` then reads as committed.
+Two contained brokers must deliver it within two minutes of that COMMIT under `export`'s page load and ordinary releases; `page-bound-holds` and `page-bound-refusal` are judged there as in `export`.
+A write, COMMIT or read-back that is not proved records UNKNOWN and ends the case, so nothing is timed from it.
+A missing entry, facts or size precondition leaves `judged-over-8m` and the timed delivery UNKNOWN.
+So does a source state that is not the intended one: a request that is not the CLI session's, is not pending, or does not name every key in key order.
+The row's evidence holds counts and flags alone, and no detail text, request key or credential.
+Its counts cover prepared entries, committed calls, distinct keys, failed calls with errors, and entries equal at the same position.
+They also cover the committed detail's byte length, the frozen-secret count and the reference's length.
+Flags report whether every raw answer has 2,000 runes, detail and facts match their references, and source state is correct.
+They also report proved COMMIT and read-back, and whether every precondition holds.
 A separately prepared valid legacy projection of at least 128 MiB, and fixtures with UTF-8 and JSON escapes, numbers above 2^53, long unmatched headers and an unterminated PEM block at end of input, reconstruct byte for byte against an independent reference, with redaction before fragmentation.
 Indexes stay within 10,000 rows and 8 MiB, parts within 4 MiB and manifests within 512 bytes, and each source identity appears once whatever its fragment count; the real read-only verifier witnesses the reconstructed content.
 Crashes after the source read starts, after some parts, before the manifest, after the manifest and before the cursor leave no partial progress and no manifest before every part, keep no source transaction over a held create, and the retry reuses the confirmed objects.
 An uncertain part create, a conflicting part, an invalid row reference, two exporters with different candidates and an unsupported recorded projection version are each refused or reconciled without overwrite or progress.
-A native source error injected through the relay after a confirmed fragment, at the first FETCH, a mid-scalar FETCH, the rewind MOVE ABSOLUTE, the FETCH after a backward reposition and the header FETCH, inside an unfinished PEM header, an AWS-shaped token candidate and an unterminated PEM block (fifteen cells, and four more with the block's confirmed match bounds cached), is reported as that error, writes no manifest, cursor advance or unsafe byte, and a retry completes the byte-identical row.
+A native source error injected through the relay after a confirmed fragment, at the first FETCH, a mid-scalar FETCH, the rewind MOVE ABSOLUTE, the FETCH after a backward reposition and the header FETCH, inside an unfinished PEM header, an AWS-shaped token candidate and an unterminated PEM block (fifteen per-row cells, four of them with their candidate's confirmed match bounds cached, and two more with the block's confirmed match bounds cached), is reported as that error, writes no manifest, cursor advance or unsafe byte, and a retry completes the byte-identical row.
 So is one at a run's FETCH FORWARD, after the run projected an earlier row, inside each of those three states in a row below the run bound (three run cells): the run path reports it, no object is written, and the retry archives both rows byte for byte.
+The corpus has twenty distinct cells: the fifteen per-row cells, the block's two more and the three run cells.
+Only actual native statements count: `projectionFill.readSpans` answers replays inside its last FETCH window without SQL, so a same-window replay is neither a rewind MOVE nor a post-rewind FETCH.
+The first FETCH, the mid-scalar FETCH and the header FETCH keep their coordinate placements in all three states, and the unfinished PEM header keeps its rewind MOVE ABSOLUTE and post-rewind FETCH inside its candidate.
+`Projection.writeScalar` skips a confirmed match's bytes after its mark instead of reading them back, so the AWS-shaped token's and the unterminated block's rewind pair is placed in 8 MiB of plain text before the candidate, in the same string: a 1-MiB token followed by ` stop` (the `confirmed-token` rewind cells) and a 6-MiB block that ends the string (the `confirmed-block` rewind cells).
+Those four cells require the real backward MOVE outside the last FETCH window, and the FETCH after it, after the candidate's one confirming native read run, and record the fill's native statements.
+The block's two more cells put its own mark across the header FETCH's fill, and a later fill's first FETCH in that plain prefix.
+A failed per-row fill's `audit projection fill` line holds the redaction state the pure projection kept where the error left it (`audit.Projection.RedactionState`): whether the current scalar's match bounds are ready, their start and end offsets, the number of bounded known-shape searches and the last search's origin, and a separate count of actual anchored regexp trials.
+The search and trial observations contain only offsets and counts, never scalar bytes.
+The bounded search skips to the shared credential literals in native pieces and tries the unchanged anchored regexp, including at a piece suffix that may complete a literal in the next piece.
+Failed trials resume after their start, not their furthest read, so a failed header cannot hide a later token.
+Dense candidates use the original unanchored regexp within the same bounded search.
+A source-error search counts, and no trial is relabelled as an unanchored search.
+Each cached cell requires those bounds ready and equal to its candidate's: one bounded search, from offset 0, for a block that ends its string, and two searches for the token, the second from the match's end, one match ahead, reading only the text after it.
+The stand's count of created objects when the fault fires must not grow before the failed round settles, so no part or manifest was published after the failed read.
+`confirmed-match-no-rewind` judges every backward MOVE ABSOLUTE of those twenty cells' injection runs and retries by its target native row, to+1: a row wholly inside a confirmed AWS-token or PEM-block match (`exportCandidateRows`' pieces) fails it, a row crossing the match's start or end and the rows of the FETCH after the MOVE are not judged, and an unfinished PEM header is no match.
+A run cell judges the run's own trace, FETCH FORWARD with no MOVE, and a per-row fill of its candidate row should one occur.
 A storage read error inside reconstructed bytes in each of those three states makes the verifier return that error and print no witness.
-Its mutants must fail `no-partial-progress` (progress after the first fragment), `manifest-last` (an early manifest), `complete-content` (a truncated projection), `one-logical-row` (fragments counted as rows), `sentinel-across-cuts` (redaction after cutting), `positional-conflict` (a positional key accepted by existence), `source-error-not-eof` (a native error taken as end of input at the MOVE ABSOLUTE, the FETCH after a backward reposition, the header FETCH or a run's FETCH FORWARD) and `verifier-error-not-eof` (a storage read error taken as end of object).
-Its handled-fault seeds must pass `witness-refused` (a removed or altered referenced fragment) and `source-error-not-eof`: the source error inside a scalar runs the three mid-scalar cells, and the replay error matrix runs all twenty-two.
+Its mutants must fail `no-partial-progress` (progress after the first fragment), `manifest-last` (an early manifest), `complete-content` (a truncated projection), `one-logical-row` (fragments counted as rows), `sentinel-across-cuts` (redaction after cutting), `positional-conflict` (a positional key accepted by existence), `source-error-not-eof` (a native error taken as end of input at the MOVE ABSOLUTE, the FETCH after a backward reposition, the header FETCH or a run's FETCH FORWARD), `confirmed-match-no-rewind` (a match's last and then first payload byte read back natively, past the lookahead, once its mark is complete) and `verifier-error-not-eof` (a storage read error taken as end of object).
+Its handled-fault seeds must pass `witness-refused` (a removed or altered referenced fragment) and `source-error-not-eof`: the source error inside a scalar runs the three mid-scalar cells, and the replay error matrix runs all twenty.
 
 `reader-resources` (check `c-reader-resources`) measures readers in contained brokers of 1 GiB and 500m with no swap, non-root, a read-only root and no writable staging.
 After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, and of a 60-MiB row that lz4 stores below the run bound, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
 The measured 8,388,641-byte scalar rewinds more than 8,192 bytes inside one fill on one SCROLL portal, header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
+Its `judged` group writes the oversized judged row as `export-large` does, with a source request and writer transaction of its own, before its export brokers start; two 1-GiB brokers then each read the whole row into an archive of its own, and each read and its contained verifier must equal the row's independent reference.
+A missing row precondition makes that group's `judged-large-reference` UNKNOWN.
 Each row is selected at most once per source operation (`one-selection-per-row`): each caller fill selects its row and portal once across every pure Window, and each run declares its NO SCROLL portal once, sends FETCH FORWARD alone and answers each row's header and spans once, through the replays of a run-served unfinished PEM header candidate while its run's cursor still reads the rows after it.
+Each per-row projection reuses one lazily grown payload arena across caller fills, within the existing 16-span, 4-MiB payload bound.
+Growth preserves earlier spans and clears the discarded backing array through its full capacity.
+Before native cleanup starts, every fill clears the retained arena through its full capacity, including bytes beyond a smaller final FETCH.
+No payload history, connection or native reader survives a fill.
+The first run-replay row keeps its original 24,588-byte unfinished PEM candidate and adds three judged-call objects.
+Their descriptor prepass crosses the 16-span native window, so the unchanged per-row oracle must observe a real backward MOVE on that same row.
+These ownership rules do not establish an RSS or timing pass.
+The contained proof must still meet the unchanged 64-MiB RSS delta, ten-second source and 512-KiB native-row limits.
 A native source deeper than 10,000 verifies, and the malformed deep variants are refused as corrupt row JSON.
 An injected error after a confirmed part leaves no manifest, progress or open source transaction, and the retry completes from the database.
 A cancel during the first span FETCH reaches the server; the fill reports the cancellation with no output, and its backend is reused after a confirmed ROLLBACK or discarded, before the Store closes.
 Orphans whose client is lost end within their bound plus 100 ms, the idle one by the transaction's own 30-second setting with the URL's timeout off; they hold no transaction ID and delay no export eligibility, and their RssAnon, RssShmem and lifetimes are recorded.
+The idle-loss fixture uses the measured unfinished-header scalar to force a real backward MOVE after a full span batch, and loses only that argument-free, simple-protocol MOVE before it is sent.
+Losing a binary FETCH at its Execute is not the idle fixture: its earlier Parse/Bind traffic can leave the backend active, so its lifetime does not measure the idle-in-transaction bound.
 A real lag sample acquires the work connection the round's held upload released beside the bound's held page reads (`work-connection-release`, which needs every work connection but one held, so a bound below 3 leaves it UNKNOWN); saturated work, the bound's page reads and the lag sample that ticks with the round held at their Execute, waits without a request-pool fallback (`work-pool-no-fallback`, UNKNOWN where the bound and the lag sampler are fewer than the four connections); two exporters keep the bound's pages and their fill active in each broker under admitted pages, a burst page past the bound answering only its broker's account-bucket refusal; archive v1 keeps its own NULL facts after a backfill, the verifier runs under the same limit, and the live-source premise holds as in `export`.
 Unsupported kernel metrics, such as a missing VmHWM, are UNKNOWN.
 Its mutants must fail `native-piece-bound` (a whole 128-MiB native piece; a 256-KiB bytea in text/hex, which must pass `rss-delta`), `rss-delta` (the whole projection accumulated, and a run that decides eligibility by stored size, each of which must pass `native-piece-bound`), `source-error-no-progress`, `rewind-same-portal` (NO SCROLL), `one-selection-per-row` (a reselect on replay; a portal closed at each early Window return; a run that selects its current row again on a replay), `continuity-check` (an off-by-one MOVE ABSOLUTE), `no-source-during-output` (a portal kept across output), `uncertain-connection-discarded` (an uncertain connection returned; reuse without a confirmed ROLLBACK), `idle-orphan-bounded` (the 30-second bound omitted) and `archive-v1-immutable` (a backfill join, in the per-row source and the run's).
@@ -1601,7 +1683,8 @@ that key, deployment `dispatch/main.go`, and the listener runs no other image), 
 `listenerImage` when the deployment declares the VM hub, `gcp:NatsHub`, whose listener is that
 pin's only reader. It judges the Dispatch server's own `envoyImage` too, under the key
 `dispatch-server` and never in the listener's place: the server connects to the hub itself
-(`cmd/dispatch` `main.go`, its intakes and its agent conversation relay), and
+(`cmd/dispatch`: its intakes in `startup_delivery.go` and its agent conversation relay in
+`startup_message_bus.go`), and
 `legacy-subjects-gate.sh`'s fact (a3) maps each user of the hub that may publish a notification
 subject to one of these keys. The VM hub's removal deletes its pin with it, so the gate decides the
 hub from the deployment's program, never from the pin: it fetches the deployment repository as one archive at

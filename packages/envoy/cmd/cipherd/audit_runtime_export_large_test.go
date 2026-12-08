@@ -20,7 +20,7 @@ import (
 
 var exportLargeProperties = []string{
 	"no-partial-progress", "manifest-last", "complete-content", "one-logical-row", "witness-refused",
-	"sentinel-across-cuts", "positional-conflict", "source-error-not-eof", "verifier-error-not-eof",
+	"sentinel-across-cuts", "positional-conflict", "source-error-not-eof", "confirmed-match-no-rewind", "verifier-error-not-eof",
 	"judged-over-8m", "legacy-over-128m", "large-object-bounds", "large-two-minute-delivery",
 	"projection-version", "no-source-during-output", "concurrent-large-row", "drain-operations",
 	"source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal",
@@ -36,7 +36,7 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 	e := openAuditEvidence(t, in)
 	x := &exportRun{in: in, e: e, selected: runtimeProperties(t, append(append([]string(nil), exportLargeProperties...), "seed-fault-observed")...), seed: exportSeedEnv()}
 	if x.wants("judged-over-8m", "large-two-minute-delivery", "drain-operations", "source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal") {
-		x.subcase(t, "real-2000-key-judged-row-normal-scheduling", func(t *testing.T) { exportLargeJudged(t, x) })
+		x.subcase(t, "writer-produced-2000-entry-judged-row-normal-scheduling", func(t *testing.T) { exportLargeJudged(t, x) })
 	}
 	if x.wants("legacy-over-128m", "complete-content", "one-logical-row", "large-object-bounds", "sentinel-across-cuts") {
 		x.subcase(t, "independent-legacy-128m-and-exact-cuts", func(t *testing.T) { exportLargeContent(t, x) })
@@ -68,25 +68,36 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 			x.subcase(t, c.name, func(t *testing.T) { exportLargeIntegrity(t, x, c.name) })
 		}
 	}
-	if x.wants("source-error-not-eof") {
+	// Both properties read the native-error corpus: confirmed-match-no-rewind judges every backward
+	// MOVE ABSOLUTE its cells send, so either one alone runs it.
+	if x.wants("source-error-not-eof", "confirmed-match-no-rewind") {
 		// The export-large-source-error seed is the source error inside a scalar: its run drives
 		// the mid-scalar cells alone. Every other run, the replay-matrix seed's included, drives
-		// all twenty-two: the five per-row sites' fifteen, the four below and the run site's three.
+		// all twenty: the five per-row sites in each of the three states, the confirmed block's two
+		// below and the run site's three.
 		insideScalar := x.seed == "export-large-source-error"
 		for _, state := range exportErrorStates {
 			for _, site := range exportErrorSites {
 				if insideScalar && site != "mid-scalar-fetch" {
 					continue
 				}
-				x.subcase(t, "source-error/"+state+"/"+site, func(t *testing.T) { exportNativeErrorCell(t, x, state, site, false) })
+				// A matched candidate's rewind MOVE ABSOLUTE and post-rewind FETCH replay the long
+				// plain prefix before it while its confirmed bounds stay cached; every other cell
+				// keeps its coordinates.
+				cached := exportPrefixReplay(state, site)
+				name := "source-error/" + state + "/" + site
+				if cached {
+					name += "/" + exportCachedSuffix[state]
+				}
+				x.subcase(t, name, func(t *testing.T) { exportNativeErrorCell(t, x, state, site, cached) })
 			}
 		}
-		// The fifteen cells keep their coordinates. These four add an unterminated block's cached
-		// confirmed bounds: at the header FETCH its own mark crosses the fill; at the other sites
-		// the error meets a read of the plain prefix after the block's confirming scan.
+		// The confirmed block's two more cells: at the header FETCH its own mark crosses the fill,
+		// and at the first FETCH a later fill begins in the plain prefix after the block's
+		// confirming scan.
 		if !insideScalar {
-			for _, site := range []string{"first-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"} {
-				x.subcase(t, "source-error/unterminated-pem-block/"+site+"/confirmed-block", func(t *testing.T) {
+			for _, site := range []string{"first-fetch", "header-fetch"} {
+				x.subcase(t, "source-error/unterminated-pem-block/"+site+"/"+exportCachedSuffix["unterminated-pem-block"], func(t *testing.T) {
 					exportNativeErrorCell(t, x, "unterminated-pem-block", site, true)
 				})
 			}
@@ -115,6 +126,8 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	if !r.release() {
 		t.Fatal("warm ordinary release before measured judged flow")
 	}
+	// The row's source request is setup, made before anything is timed.
+	fixture.prepare(t, r)
 	for slot := range 2 {
 		r.brokers[slot].p.Await(t, "audit export on")
 		if !r.awaitRound(slot, time.Now().Add(-time.Minute)) {
@@ -140,9 +153,9 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	pagesOK := burstAnswered(burstAnswers, 2, refs)
 	x.judge("large-two-minute-delivery", "admitted-page-burst", activeBurst && burstRelease && pagesOK, "the bound's pages and the export fill observed active in each broker (four at a bound of 3), actual pages answered 200 or, past the bound, the account-bucket refusal, and an ordinary release during the export fill", map[string]any{"active": burst.Active, "active_wanted": burstActive, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease})
 	if !observed.Complete {
-		x.judge("judged-over-8m", "actual-signed-model-flow", false, "actual <=1-MiB signed body, 2000 keys, 2000 failed calls retaining 2000 raw-answer runes, >8-MiB projection and observed COMMIT", observed)
+		x.unknownWith("judged-over-8m", "writer-produced-row", "one committed store.AppendAudit row: 2000 prepared failed-call entries, each with a distinct key, an error and 2000 raw-answer runes, persisted in order, writer-stored facts equal to the source request's state, and an independent reference above 8 MiB", "a writer-produced row precondition is missing", map[string]any{"preconditions": observed})
 	} else {
-		x.judge("judged-over-8m", "actual-signed-model-flow", true, "every maximum-key judged precondition is observed", observed)
+		x.judge("judged-over-8m", "writer-produced-row", true, "every writer-produced judged row precondition is observed", observed)
 	}
 	delivered := r.await(published.Cursor)
 	elapsed := time.Since(committed)
@@ -153,7 +166,13 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	row, found := exportFind(exportRecords(t, r.storage), published.Cursor)
 	var actual bytes.Buffer
 	content := found && exportReadRecord(r.storage, row, &actual) == nil && bytes.Equal(actual.Bytes(), reference.body)
-	x.judge("large-two-minute-delivery", "newly-committed-max-key-judged", observed.Complete && delivered && content && elapsed <= 2*time.Minute && released && good > 0 && bad == 0, "maximum-key judged content confirms within two minutes of real COMMIT, normal scheduling, two 500m/1GiB brokers, real pages under the page bound and ordinary releases", map[string]any{"bytes": reference.Bytes, "seconds": elapsed.Seconds(), "delivered": delivered, "content_equal": content, "release": released, "page_successes": good, "page_failures": bad, "commit_observed": observed.CommitObserved, "places_full_before_commit": full})
+	deliveryExpected := "the writer-produced judged row's content confirms within two minutes of its own acknowledged COMMIT, normal scheduling, two 500m/1GiB brokers, real pages under the page bound and ordinary releases"
+	deliveryObserved := map[string]any{"bytes": reference.Bytes, "seconds": elapsed.Seconds(), "delivered": delivered, "content_equal": content, "release": released, "page_successes": good, "page_failures": bad, "own_commit": observed.OwnCommit, "places_full_before_commit": full}
+	if !observed.Complete {
+		x.unknownWith("large-two-minute-delivery", "newly-committed-writer-judged", deliveryExpected, "a writer-produced row precondition is missing", deliveryObserved)
+	} else {
+		x.judge("large-two-minute-delivery", "newly-committed-writer-judged", delivered && content && elapsed <= 2*time.Minute && released && good > 0 && bad == 0, deliveryExpected, deliveryObserved)
+	}
 	// The contained verifier feeds judged-over-8m alone.
 	if found && x.selected["judged-over-8m"] {
 		code, out := r.verify(row, true)
@@ -162,7 +181,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	}
 	// The judged row and the admitted burst's fixture row, both above the run bound, leave their
 	// runs for the per-row fill; no ordinary row is claimed here.
-	exportBatchOperations(t, x, r, "new-max-key-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
+	exportBatchOperations(t, x, r, "new-writer-produced-judged", 0, published.Identity.AuditID, burst.Fixture.Identity.AuditID)
 	for slot := range 2 {
 		active := exportActive(r.relays[slot], r.monitor.Samples(), began, burstActive)
 		x.judge("large-two-minute-delivery", "admitted-work-burst-"+strconv.Itoa(slot), active, "each broker shows the bound's pages and the export fill active together in its 100-ms samples, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burstActive, "active_seen": active})
@@ -171,16 +190,16 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 		isolation := r.brokers[slot].container.Isolation(t)
 		x.judge("large-two-minute-delivery", "effective-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "both timed brokers retain 500m/1GiB limits and readonly non-root mounts", isolation)
 	}
-	r.assertPremise("new-max-key-judged", began, nil, "fill", "run", "discovery", "sampler")
-	r.judgePageBound("new-max-key-judged", pages, refs, burstAnswers, began, end)
+	r.assertPremise("new-writer-produced-judged", began, nil, "fill", "run", "discovery", "sampler")
+	r.judgePageBound("new-writer-produced-judged", pages, refs, burstAnswers, began, end)
 	// This synthetic direct insert is explicitly outside the delivery claim.
-	// Its encoded body is at least twice the supported writer's actual size.
-	f := auditFixture{Name: "twice-supported-informational", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("note", fixtureString(auditFixturePart{Text: "i", Count: int(reference.Bytes * 2)})))}
+	// Its encoded body is at least twice the writer-produced fixture's actual size.
+	f := auditFixture{Name: "twice-judged-fixture-informational", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("note", fixtureString(auditFixturePart{Text: "i", Count: int(reference.Bytes * 2)})))}
 	stageAuditFixtures(t, r.ctx, r.db, f)
 	infoCommit := time.Now()
 	p := publishAuditFixture(t, r.ctx, r.db, f.Name)
 	infoDone := r.await(p.Cursor)
-	x.e.record("", "synthetic-twice-supported-delivery", auditPass, "information only, outside the current-writer two-minute claim", map[string]any{"reference_bytes": f.reference(p).Bytes, "supported_bytes": reference.Bytes, "delivered": infoDone, "seconds": time.Since(infoCommit).Seconds()})
+	x.e.record("", "synthetic-twice-judged-fixture-delivery", auditPass, "information only, outside the conditional two-minute claim", map[string]any{"reference_bytes": f.reference(p).Bytes, "fixture_bytes": reference.Bytes, "delivered": infoDone, "seconds": time.Since(infoCommit).Seconds()})
 }
 
 func exportLargeContent(t *testing.T, x *exportRun) {

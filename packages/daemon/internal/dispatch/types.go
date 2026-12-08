@@ -168,11 +168,14 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles and Session the session that holds it on the issue. The role is a
+// is one of the six Legion roles and Session the session that holds it on the issue, Claim the claim
+// it holds the role by and WorksStep whether that claim works the role's step. The role is a
 // string here rather than claim.Role, because this package names Dispatch's wire shapes.
 type RoleHolder struct {
-	Role    string `json:"role"`
-	Session string `json:"session"`
+	Role      string `json:"role"`
+	Session   string `json:"session"`
+	Claim     string `json:"claim,omitempty"`
+	WorksStep bool   `json:"works_step,omitempty"`
 }
 
 // StepWrite is the body of a step record's write, as Dispatch's route takes it, the actor aside:
@@ -1077,22 +1080,24 @@ const (
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
-// router's 404 under the code NOT_FOUND whose message starts "no route for "
-// (packages/envoy/internal/dispatch/routes/router.go, staticHandler; the TypeScript clients'
-// NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this way, and so does the
-// older build while a release rolls out, so no handler ran and the request is taken once the
-// release that serves the route is live. A handler's own 404 NOT_FOUND, for a resource it does not
-// hold, carries another message ("the document has no version 5" among them), so the message is
-// what tells the router's answer apart. No mechanism shares a value between this module and
-// Dispatch's, so the spellings change together.
+// router's 404 under the code NOT_FOUND for an /api/v1 path, or NO_ROUTE for an /api/v2 one, whose
+// message starts "no route for " (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
+// the TypeScript clients' NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this
+// way, and so does the older build while a release rolls out, so no handler ran and the request is
+// taken once the release that serves the route is live. A handler's own 404 NOT_FOUND, for a
+// resource it does not hold, carries another message ("the document has no version 5" among them),
+// so the message is what tells the router's answer apart from a v1 handler's. No mechanism shares a
+// value between this module and Dispatch's, so the spellings change together.
 func NoRoute(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode &&
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
+		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
 		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
 }
 
 const (
-	noRouteCode          = "NOT_FOUND"
+	noRouteCodeV1        = "NOT_FOUND"
+	noRouteCodeV2        = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "
 )
 

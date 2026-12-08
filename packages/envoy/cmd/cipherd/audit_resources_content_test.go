@@ -362,9 +362,11 @@ func runResourceJudgedProof(t *testing.T, in auditInputs, e *auditEvidence, sele
 	if !r.release() {
 		t.Fatal("judged resource warm CLI release failed")
 	}
+	// The row's source request is setup, made before the export brokers start.
+	fixture.prepare(t, r)
 	p, ref, _, obs := fixture.commit(t, r)
 	if !obs.Complete {
-		e.unknown("judged-large-reference", "real-2000-key-handover", "all actual signed-body, judge-run, call-inventory and >8MiB preconditions", fmt.Sprintf("safe preconditions: %+v", obs))
+		e.unknown("judged-large-reference", "writer-produced-row", "one committed store.AppendAudit row: 2000 prepared failed-call entries persisted in order, writer-stored facts equal to the source request's state, and an independent reference above 8 MiB", fmt.Sprintf("safe preconditions: %+v", obs))
 		return
 	}
 	release := make(chan struct{})

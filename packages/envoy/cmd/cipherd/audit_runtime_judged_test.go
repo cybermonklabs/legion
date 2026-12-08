@@ -439,11 +439,14 @@ func (m *judgedModel) release(secret string) {
 // and both properties read off what the broker left.
 func (r *judgedRig) drive(t *testing.T, evidence *auditEvidence, c judgedCase) {
 	t.Helper()
-	r.driveObserved(t, evidence, c, true)
+	r.driveObserved(t, evidence, c, t.Fatalf, true)
 }
 
-// Capture mode drives the same producers without imposing head-only reader assertions.
-func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judgedCase, readers bool) {
+// driveObserved drives one case. fail is how the check of its request fails: t.Fatalf for the
+// judged scenario, and the rig's own fatalf for a writer step, which ends a capture's step at its
+// release's own refusal of that request. A failed wait for the run's end has no answer of its own
+// and fails t. Capture mode drives the same producers without imposing head-only reader assertions.
+func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judgedCase, fail func(format string, args ...any), readers bool) {
 	t.Helper()
 	code, stdout, stderr := r.pod.run(t, r.in.agentSecrets, r.base, "request", c.secret,
 		"--reason", judgedReason(c.secret), "--target", judgedTarget, "--json")
@@ -454,7 +457,7 @@ func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judge
 		JudgeDeciding bool    `json:"judge_deciding"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &asked); err != nil || code != cliExitPending || !asked.JudgeDeciding || asked.RecordID == nil {
-		t.Fatalf("agent-secrets request %s exited %d: %s %s; want %d (pending) with the judge deciding it", c.secret, code, stdout, stderr, cliExitPending)
+		fail("agent-secrets request %s exited %d: %s %s; want %d (pending) with the judge deciding it", c.secret, code, stdout, stderr, cliExitPending)
 	}
 	recordID := *asked.RecordID
 	cuts := map[string]any{}

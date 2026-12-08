@@ -37,8 +37,11 @@ type auditRow struct {
 var everyAuditRow = []auditRow{
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with pod_uid/operator"},
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "without pod_uid/operator"},
+	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with operator, without pod_uid"},
 	{"enrollment.created", "enroll.Service.createAttempt", "with slot/claim"},
 	{"enrollment.created", "enroll.Service.createAttempt", "without slot/claim"},
+	{"enrollment.created", "enroll.Service.createAttempt", "with slot, without claim"},
+	{"enrollment.created", "enroll.Service.createAttempt", "with claim, without slot"},
 	{"grant.moved", "enroll.moveHeld", "{from,to}"},
 	{"enrollment.adopted", "enroll.auditAdoption", "rule session"},
 	{"enrollment.adopted", "enroll.auditAdoption", "rule claim"},
@@ -62,7 +65,8 @@ var everyAuditRow = []auditRow{
 	{"request.cancelled", "requests.endPendingRequests via requests.brokerMovedEnd", "{reason: BrokerMovedDetail}"},
 	{"request.cancelled", "requests.endPendingRequests via enroll.endEnrollment", "{reason: the requesting enrollment ended: …}"},
 	{"request.expired", "requests.endPendingRequests via requests.Machine.expirePending", "{}"},
-	{"request.denied", "requests.endPendingRequests via requests.Machine.denyUndecidable", "{}, actor broker:signin-off"},
+	// The fenced sign-in-off denial always records its policy revision (requests/machine_state.go, denyUndecidable).
+	{"request.denied", "requests.endPendingRequests via requests.Machine.denyUndecidable", "{policy_revision}, actor broker:signin-off"},
 	{"grant.revoked", "requests.Machine.endGrant", "{reason}, actor broker:release-recheck"},
 	{"request.created", "requests.Machine.insertRequest", "state granted"},
 	{"request.created", "requests.Machine.insertRequest", "state pending"},

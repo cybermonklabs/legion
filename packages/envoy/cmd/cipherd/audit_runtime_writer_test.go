@@ -3,22 +3,30 @@
 package main
 
 //ci:reads packages/envoy/internal/cipher/store/audit_writer_test.go writerCatalog reads the same independent producer inventory for all three builds
-//ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image writerRun.finish checks the previous capture's actual image identity
+//ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image writerRun.compare checks the previous capture's actual image identity
 // Writer input contract (test-only): AUDIT_SOURCE_ROOT is the manifest's tested source tree.
 // AUDIT_SOURCE_CHECK is the prebuilt store test binary that holds the canonical source invariant.
 // AUDIT_WRITER_CATALOG is the head's store/audit_writer_test.go, shared by all three releases.
-// AUDIT_CAPTURE_BASELINE names an output directory for capture-only. Otherwise
-// AUDIT_COMPAT_BASE and AUDIT_COMPAT_PREVIOUS name real corpus.json captures. AUDIT_SOURCE_ID
-// identifies the tested commit or pinned image digest, and AUDIT_CAPTURE_COMMAND, when set, the
-// capture's recorded command. No capture is embedded or invented here.
+// AUDIT_CAPTURE_BASELINE names an output directory for capture-only, and AUDIT_RELEASE_INVENTORY
+// then holds the build's record of the inventory files that release may be held to, its own and
+// the stand-ins after it, of which the driver takes the first that declares everyAuditRow
+// (writerReleaseInventory). Otherwise AUDIT_COMPAT_BASE and AUDIT_COMPAT_PREVIOUS name real
+// corpus.json captures. AUDIT_SOURCE_ID identifies the tested commit or pinned image digest, and
+// AUDIT_CAPTURE_COMMAND, when set, the capture's recorded command. AUDIT_SEED names the
+// writer-missing-held-case seed, which compares the head with a private copy of the base capture
+// that lacks one case the base holds. No capture is embedded or invented here.
 // The parent entry remains runAuditScenario(t, "writer"), and all binaries come from childInputs.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,6 +63,9 @@ const (
 	writerLoginAccount                  = "system:serviceaccount:example:audit-writer-login"
 	writerPersonAccount                 = "system:serviceaccount:example:audit-person"
 	writerVMAccount                     = "audit-writer@example-project.iam.gserviceaccount.com"
+	// writerMissingHeldCaseSeed is the writer scenario's one seeded control
+	// (scripts/testdata/audit-seeds/writer-missing-held-case.seed).
+	writerMissingHeldCaseSeed = "writer-missing-held-case"
 )
 
 type writerRun struct {
@@ -69,6 +81,12 @@ type writerRun struct {
 	rigDone     func(*writerRig)
 	afterStep   func(*writerRig, writerCaptureCase)
 	selected    map[string]bool
+	// failed is set when a capture's flow did not pass (captureFlow): the capture is incomplete.
+	failed bool
+	// flow is the flow (run) whose steps are running, which each step records as its case's Run.
+	flow string
+	// seed is AUDIT_SEED: "" for the head and a capture, or writerMissingHeldCaseSeed.
+	seed string
 }
 
 func TestAuditRuntimeWriter(t *testing.T) {
@@ -78,8 +96,18 @@ func TestAuditRuntimeWriter(t *testing.T) {
 		return
 	}
 	in := childInputs(t)
-	w := &writerRun{in: in, evidence: openAuditEvidence(t, in), covered: map[writerCatalogRow][]string{}, rules: map[string]string{}, capture: os.Getenv("AUDIT_CAPTURE_BASELINE") != ""}
-	w.selected = runtimeProperties(t, string(writerCompatibility), string(writerCatalogComplete), string(writerSourceOne), string(writerDecisionAtomic), string(writerReleaseSession), string(writerReleaseAirlock), string(writerAirlockLine), string(writerAirlockNoRow))
+	w := &writerRun{in: in, evidence: openAuditEvidence(t, in), covered: map[writerCatalogRow][]string{}, rules: map[string]string{}, capture: os.Getenv("AUDIT_CAPTURE_BASELINE") != "", seed: os.Getenv("AUDIT_SEED")}
+	w.selected = runtimeProperties(t, string(writerCompatibility), string(writerCatalogComplete), string(writerSourceOne), string(writerDecisionAtomic), string(writerReleaseSession), string(writerReleaseAirlock), string(writerAirlockLine), string(writerAirlockNoRow), auditSeedFaultObserved)
+	// The seed is a control on the head binary: its run alone selects seed-fault-observed, and it
+	// judges the head's comparison with the base capture, which it selects.
+	switch {
+	case w.seed != "" && w.seed != writerMissingHeldCaseSeed:
+		t.Fatalf("AUDIT_SEED=%q is no seed of the writer scenario (%s)", w.seed, writerMissingHeldCaseSeed)
+	case (w.seed != "") != w.selected[auditSeedFaultObserved]:
+		t.Fatalf("%s is selected exactly in a seeded run: AUDIT_SEED=%q", auditSeedFaultObserved, w.seed)
+	case w.seed != "" && (w.capture || !w.selected[string(writerCompatibility)]):
+		t.Fatalf("the %s seed judges %s on the head and captures no release", w.seed, writerCompatibility)
+	}
 	finished := false
 	t.Cleanup(func() {
 		if !finished {
@@ -97,7 +125,7 @@ func TestAuditRuntimeWriter(t *testing.T) {
 		w.evidence.unknown(writerCatalogComplete, "catalog-input", true, err.Error())
 		return
 	}
-	w.corpus.Version, w.corpus.Source = 1, os.Getenv("AUDIT_SOURCE_ID")
+	w.corpus.Version, w.corpus.Source = writerCorpusVersion, os.Getenv("AUDIT_SOURCE_ID")
 	w.corpus.Command = os.Getenv("AUDIT_CAPTURE_COMMAND")
 	if w.corpus.Command == "" {
 		w.corpus.Command = strings.Join(os.Args, " ")
@@ -107,6 +135,14 @@ func TestAuditRuntimeWriter(t *testing.T) {
 	if err != nil || w.corpus.Source == "" {
 		w.evidence.unknown(writerCompatibility, "source-input", true, "AUDIT_SOURCE_ID and a readable tested broker are required")
 		return
+	}
+	if w.capture {
+		w.corpus.Inventory, err = writerReleaseInventory(os.Getenv("AUDIT_RELEASE_INVENTORY"))
+		if err != nil {
+			w.evidence.unknown(writerCompatibility, "release-inventory", "the release's own producer inventory, or the stand-in its source needs", err.Error())
+			return
+		}
+		w.evidence.record(writerCompatibility, "release-inventory", auditPass, "the producer inventory this release's capture is held to", w.corpus.Inventory.source())
 	}
 	if !w.capture && w.wants(writerSourceOne) {
 		w.sourceInvariant(t)
@@ -128,14 +164,63 @@ func TestAuditRuntimeWriter(t *testing.T) {
 }
 
 // Each flow must return normally. Assertion failures still complete a causal control,
-// but Fatal, Skip and panic leave the scenario incomplete.
+// but Fatal, Skip and panic leave the scenario incomplete. In a capture, a step the release's own
+// route refused with a 4xx answer ends its flow as a completed one (writerFlowRefused), and any
+// other flow that does not pass fails writer-compatibility (captureFlow).
 func (w *writerRun) run(t *testing.T, name string, flow func(*testing.T)) {
 	completed := false
-	t.Run(name, func(t *testing.T) {
+	w.flow = name
+	passed := t.Run(name, func(t *testing.T) {
+		defer func() {
+			if v := recover(); v != nil {
+				if _, refused := v.(writerFlowRefused); !refused {
+					w.captureFlow(name, false, false)
+					panic(v)
+				}
+				completed = true
+			}
+		}()
 		flow(t)
 		completed = true
 	})
 	w.interrupted = w.interrupted || !completed
+	w.captureFlow(name, completed, passed)
+}
+
+// captureFlow judges, in a capture, how one of its flows ended (writerCaptureFlow). A flow that did
+// not pass leaves the capture incomplete; a head run judges none here.
+func (w *writerRun) captureFlow(name string, completed, passed bool) {
+	if !w.capture {
+		return
+	}
+	expected := "the flow ends, or stops at a step the release's own route refused with a 4xx answer, and fails no expectation"
+	switch status, why := writerCaptureFlow(completed, passed); status {
+	case auditPass:
+	case auditUnknown:
+		w.failed = true
+		w.evidence.unknown(writerCompatibility, "capture-flow/"+name, expected, why)
+	default:
+		w.failed = true
+		w.evidence.judge(writerCompatibility, "capture-flow/"+name, false, expected, why)
+	}
+}
+
+// writerCaptureFlow is the status writer-compatibility takes for one flow of a capture, and why,
+// from whether the flow returned or stopped at its release's own refusal (completed) and whether
+// its subtest passed. Only a flow that did both passes. One that completed after a failed
+// expectation fails, as one that stopped otherwise does (a failed check, a transport error, a 5xx
+// answer or a crash), and a skipped one is UNKNOWN.
+func writerCaptureFlow(completed, passed bool) (auditStatus, string) {
+	switch {
+	case completed && passed:
+		return auditPass, ""
+	case completed:
+		return auditFail, "the flow ended after a failed expectation (failure-sites.json names where)"
+	case passed:
+		return auditUnknown, "the flow was skipped"
+	default:
+		return auditFail, "the flow stopped otherwise: a failed expectation, a transport error, a 5xx answer or a crash (failure-sites.json names where)"
+	}
 }
 
 func (w *writerRun) producerFlows(t *testing.T) {
@@ -211,13 +296,157 @@ type writerRig struct {
 	secrets      string
 	env          []string
 	enrollCounts map[string]int
+	// mu guards inStep, set while a step's action runs, and last: the last answer of the release's
+	// that the action received and that no check of the action accepted (forget).
+	mu     sync.Mutex
+	inStep bool
+	last   *writerAnswer
+}
+
+// writerAnswer is one answer a rig received while a step's action ran: the release's own, from a
+// front's broker or from its airlock proxy, or one that is not: the front's 502 when it could not
+// reach the broker, or an upstream service's answer that the airlock proxy relayed.
+type writerAnswer struct {
+	writerResponse
+	broker bool
+}
+
+// writerRefusal is the panic a capture step's action raises at a failed check bound to the
+// release's own 4xx answer: the step records it as its refusal (writerRig.act).
+type writerRefusal struct{ answer writerResponse }
+
+// writerFlowRefused is the panic that ends a capture's flow after the step its release refused,
+// which writerRun.run recovers.
+type writerFlowRefused struct{}
+
+// newFront is a front (approval_page_test.go) of this rig alone, whose proxy also keeps, while a
+// step's action runs, the last answer the broker behind it gave, CLI and browser requests
+// included: method, path and status, never a query, a header or a body. When it cannot reach
+// the broker it answers 502, which it keeps as its own answer, not the broker's.
+func (r *writerRig) newFront() *front {
+	f := &front{}
+	f.Server = httptest.NewServer(&httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.SetURL(f.backend.Load())
+			p.Out.Host = p.In.Host
+		},
+		ModifyResponse: func(res *http.Response) error {
+			r.answered(writerResponse{Method: res.Request.Method, Path: res.Request.URL.Path, Status: res.StatusCode}, true)
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, _ error) {
+			r.answered(writerResponse{Method: req.Method, Path: req.URL.Path, Status: http.StatusBadGateway}, false)
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	})
+	r.t.Cleanup(f.Close)
+	return f
+}
+
+func (r *writerRig) answered(answer writerResponse, broker bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inStep {
+		r.last = &writerAnswer{answer, broker}
+	}
+}
+
+// forget drops the answer a step's action received last. A check that accepts an answer forgets
+// it, a 4xx the check expects included, and so does a CLI run or an airlock call as it begins: a
+// failed check is bound only to an answer of the operation it judges, never to an earlier one.
+func (r *writerRig) forget() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.last = nil
+}
+
+// refusal is the answer that lets a capture stop a flow: in a release capture alone, while a step's
+// action runs, the last answer the action received, when it is a 4xx of the release's own route
+// that no check accepted (forget). A head run, a step's setup, an accepted answer, a 5xx answer,
+// the front's own 502 and an upstream's answer that the airlock proxy relayed never are.
+func (r *writerRig) refusal() (writerResponse, bool) {
+	if !r.w.capture {
+		return writerResponse{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.inStep || r.last == nil || !r.last.broker || r.last.Status < 400 || r.last.Status > 499 {
+		return writerResponse{}, false
+	}
+	return r.last.writerResponse, true
+}
+
+// fatalf fails the test as t.Fatalf does, except at the release's own refusal of the operation
+// whose check failed (refusal), which it hands to the step instead.
+func (r *writerRig) fatalf(format string, args ...any) {
+	r.t.Helper()
+	if answer, ok := r.refusal(); ok {
+		panic(writerRefusal{answer})
+	}
+	r.t.Fatalf(format, args...)
+}
+
+// status judges the status of an HTTP answer. It accepts the wanted one (forget). Another fails
+// the check at the release's own refusal only when that refusal is the answer it judged, of the
+// same status, and fails the test otherwise.
+func (r *writerRig) status(got, want int) {
+	r.t.Helper()
+	if got == want {
+		r.forget()
+		return
+	}
+	if answer, ok := r.refusal(); ok && answer.Status == got {
+		panic(writerRefusal{answer})
+	}
+	r.t.Fatalf("broker HTTP status %d, want %d (body withheld)", got, want)
+}
+
+// exited judges the exit code of a CLI run. It accepts one of want (forget). Another fails the
+// check at the release's own refusal of the run's last request, when it had one (fatalf): the exit
+// code alone is never a refusal.
+func (r *writerRig) exited(what string, code int, want ...int) {
+	r.t.Helper()
+	if slices.Contains(want, code) {
+		r.forget()
+		return
+	}
+	r.fatalf("%s exited %d (output withheld)", what, code)
+}
+
+func (r *writerRig) decode(data []byte, into any) {
+	r.t.Helper()
+	if json.Unmarshal(data, into) != nil {
+		r.fatalf("broker response was not the required JSON shape (body withheld)")
+	}
+}
+
+// act runs a step's action and answers the release's refusal that stopped it, or nil.
+func (r *writerRig) act(action func()) (refused *writerResponse) {
+	r.mu.Lock()
+	r.inStep, r.last = true, nil
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.inStep = false
+		r.mu.Unlock()
+		if v := recover(); v != nil {
+			refusal, ok := v.(writerRefusal)
+			if !ok {
+				panic(v)
+			}
+			refused = &refusal.answer
+		}
+	}()
+	action()
+	return nil
 }
 
 func (w *writerRun) rig(t *testing.T, extra ...string) *writerRig {
 	t.Helper()
 	// An empty database lets the TESTED binary install its own schema. In particular, an old
 	// capture never receives the driver's expansion through storetest.URL's migrated template.
-	r := &writerRig{w: w, t: t, dbURL: storetest.DatabaseURL(t), front: newFront(t), issuer: oidctest.New(t), enrollCounts: map[string]int{}}
+	r := &writerRig{w: w, t: t, dbURL: storetest.DatabaseURL(t), issuer: oidctest.New(t), enrollCounts: map[string]int{}}
+	r.front = r.newFront()
 	database, err := url.Parse(r.dbURL)
 	if err != nil {
 		t.Fatal("parse scenario database identity")
@@ -285,9 +514,19 @@ func (r *writerRig) boot(extra ...string) {
 // All exchanges keep bodies and credentials private. Evidence stores statuses and lengths only.
 func writerHTTP(t *testing.T, client *http.Client, method, target, contentType string, headers map[string]string, body []byte) (int, []byte) {
 	t.Helper()
+	status, data, err := writerExchange(client, method, target, contentType, headers, body)
+	if err != nil {
+		t.Fatal("writer HTTP exchange failed (request and credentials withheld)")
+	}
+	return status, data
+}
+
+// writerExchange sends one request and reads its whole answer, or answers why it could not: its
+// error never holds the request, a credential or a body.
+func writerExchange(client *http.Client, method, target, contentType string, headers map[string]string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequest(method, target, bytes.NewReader(body))
 	if err != nil {
-		t.Fatal("construct writer HTTP request")
+		return 0, nil, errors.New("construct writer HTTP request")
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -297,14 +536,14 @@ func writerHTTP(t *testing.T, client *http.Client, method, target, contentType s
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		t.Fatal("writer HTTP exchange failed (request and credentials withheld)")
+		return 0, nil, errors.New("writer HTTP exchange failed")
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
 	if err != nil {
-		t.Fatal("read writer HTTP response")
+		return 0, nil, errors.New("read writer HTTP response")
 	}
-	return res.StatusCode, data
+	return res.StatusCode, data, nil
 }
 
 func (r *writerRig) call(method, path string, by *launcher, session *pod, body any) (int, []byte) {
@@ -350,13 +589,13 @@ func (r *writerRig) login(service, account, uid string) launcher {
 		r.t.Fatal(err)
 	}
 	status, data := r.call(http.MethodPost, "/v1/launcher-credentials/token", nil, nil, map[string]any{"token": mintPodToken(r.t, r.issuer, r.key, account, enrolmentAudience, uid), "request": signed})
-	writerStatus(r.t, status, 200)
+	r.status(status, 200)
 	var answer struct {
 		ID string `json:"credential_id"`
 	}
-	writerDecode(r.t, data, &answer)
+	r.decode(data, &answer)
 	if answer.ID == "" {
-		r.t.Fatal("token login returned no credential identity")
+		r.fatalf("token login returned no credential identity")
 	}
 	tp, _ := proof.Thumbprint(&key.PublicKey)
 	r.w.substitute(tp, "@launcher-key:"+service+uid)
@@ -385,13 +624,13 @@ func (r *writerRig) enroll(by launcher, name, session, claim, slot string, perso
 		body["slot"] = slot
 	}
 	status, data := r.call(http.MethodPost, "/v1/enrollments", &by, nil, body)
-	writerStatus(r.t, status, 201)
+	r.status(status, 201)
 	var answer struct {
 		ID string `json:"enrollment_id"`
 	}
-	writerDecode(r.t, data, &answer)
+	r.decode(data, &answer)
 	if answer.ID == "" {
-		r.t.Fatal("enrollment returned no identity")
+		r.fatalf("enrollment returned no identity")
 	}
 	label := name + slot
 	r.enrollCounts[label]++
@@ -416,7 +655,10 @@ func (r *writerRig) cliPod(by launcher, name string) requesterSession {
 	return s
 }
 
+// cli runs the supplied agent-secrets against the rig's front. Its exit code is no answer of the
+// release's: a caller judges it with exited, whose failure is bound to the run's own requests.
 func (r *writerRig) cli(s requesterSession, args ...string) (int, []byte) {
+	r.forget()
 	cmd := exec.Command(r.w.in.agentSecrets, args...)
 	cmd.Env = agentSecretsEnv(r.front.URL, s.keyDir)
 	var out, errs bytes.Buffer
@@ -438,9 +680,9 @@ type writerAsk struct {
 
 func (r *writerRig) asked(data []byte, label string) writerAsk {
 	var a writerAsk
-	writerDecode(r.t, data, &a)
+	r.decode(data, &a)
 	if a.ID == "" {
-		r.t.Fatal("request returned no identity")
+		r.fatalf("request returned no identity")
 	}
 	r.w.substitute(a.ID, "@request:"+label)
 	if a.Grant != nil {
@@ -457,19 +699,17 @@ func (r *writerRig) ask(p pod, label, secret string) writerAsk {
 		r.t.Fatal(err)
 	}
 	status, data := r.call(http.MethodPost, "/v1/requests", nil, &p, map[string]any{"request": signed})
-	writerStatus(r.t, status, 200)
+	r.status(status, 200)
 	return r.asked(data, label)
 }
 func (r *writerRig) askCLI(s requesterSession, label, secret string) writerAsk {
 	code, data := r.cli(s, "request", secret, "--reason", "writer asks "+label, "--json")
-	if code != 0 && code != cliExitPending && code != cliExitDenied {
-		r.t.Fatalf("CLI request exited %d (output withheld)", code)
-	}
+	r.exited("CLI request", code, 0, cliExitPending, cliExitDenied)
 	return r.asked(data, label)
 }
 func (r *writerRig) end(by launcher, p pod) {
 	status, _ := r.call(http.MethodDelete, "/v1/enrollments/"+p.enrollmentID, &by, nil, nil)
-	writerStatus(r.t, status, 204)
+	r.status(status, 204)
 }
 func (r *writerRig) sql(query string, args ...any) {
 	if _, err := r.db.Exec(context.Background(), query, args...); err != nil {
@@ -492,21 +732,27 @@ func (r *writerRig) await(query string, args ...any) {
 // writerCaptureSQL is the query each step captures its committed rows with, recorded in the corpus.
 const writerCaptureSQL = "select kind, actor, coalesce(enrollment_id::text,''), coalesce(request_id::text,''), coalesce(grant_id::text,''), detail from audit where id > $1 order by id"
 
+// writerSiteOf names the producer site of one committed row of a step, from its kind and detail:
+// the flow supplies it, never audit.Forms or the event kind alone.
+type writerSiteOf func(row writerCapturedRow, detail map[string]any) string
+
 // A step reads its committed rows once, after its HTTP/CLI response or explicit state barrier.
-// The source site is supplied by the flow, not guessed from audit.Forms or the event kind.
-func (r *writerRig) step(name, flow string, sites map[string]string, action func()) {
+// Each row records the site its flow names and the catalog variants it claims (claim). In a
+// capture, a step its release's own route refused with a 4xx answer is recorded with that
+// refusal and the rows it committed, and ends its flow (writerFlowRefused).
+func (r *writerRig) step(name, flow string, siteOf writerSiteOf, action func()) {
 	var before int64
 	if err := r.db.QueryRow(context.Background(), `select coalesce(max(id),0) from audit`).Scan(&before); err != nil {
 		r.t.Fatal(err)
 	}
-	action()
+	refused := r.act(action)
 	rows, err := r.db.Query(context.Background(), writerCaptureSQL, before)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	captured := writerCaptureCase{Name: name, Flow: flow, Rows: []writerCapturedRow{}, Claims: []writerCatalogRow{}}
+	captured := writerCaptureCase{Name: name, Flow: flow, Run: r.w.flow, Rows: []writerCapturedRow{}, Claims: []writerCatalogRow{}, Refusal: refused}
 	for rows.Next() {
-		var row writerCapturedRow
+		row := writerCapturedRow{Claims: []writerCatalogRow{}}
 		if err := rows.Scan(&row.Kind, &row.Actor, &row.EnrollmentID, &row.RequestID, &row.GrantID, &row.Detail); err != nil {
 			rows.Close()
 			r.t.Fatal(err)
@@ -518,14 +764,18 @@ func (r *writerRig) step(name, flow string, sites map[string]string, action func
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	for _, row := range captured.Rows {
+	for i, row := range captured.Rows {
 		var detail map[string]any
 		decoder := json.NewDecoder(bytes.NewReader(row.Detail))
 		decoder.UseNumber()
 		if err := decoder.Decode(&detail); err != nil {
 			r.t.Fatal(err)
 		}
-		r.w.claim(&captured, row.Kind, sites[row.Kind], row.Actor, detail)
+		site := ""
+		if siteOf != nil {
+			site = siteOf(row, detail)
+		}
+		r.w.claim(&captured, i, site, detail)
 		for _, key := range []string{"expires_at", "token_expires_at"} {
 			if value, ok := detail[key].(string); ok {
 				shape := writerTimeShape(value)
@@ -538,10 +788,15 @@ func (r *writerRig) step(name, flow string, sites map[string]string, action func
 	}
 	r.w.corpus.Cases = append(r.w.corpus.Cases, captured)
 	if r.w.wants(writerCatalogComplete) {
-		if len(captured.Rows) == 0 {
+		observed := map[string]any{"rows": len(captured.Rows), "variants": len(captured.Claims), "flow": flow}
+		switch {
+		case refused != nil:
+			observed["refusal_status"] = refused.Status
+			r.w.evidence.record(writerCatalogComplete, name, auditPass, "the release's own route refused the step with a 4xx answer, which ends its flow", observed)
+		case len(captured.Rows) == 0 && !r.w.capture:
 			r.w.evidence.unknown(writerCatalogComplete, name, "at least one real producer row", "the flow produced no committed audit row")
-		} else {
-			r.w.evidence.record(writerCatalogComplete, name, auditPass, "real producer response and committed rows observed", map[string]any{"rows": len(captured.Rows), "variants": len(captured.Claims), "flow": flow})
+		default:
+			r.w.evidence.record(writerCatalogComplete, name, auditPass, "real producer response and committed rows observed", observed)
 		}
 	}
 	partial := r.w.corpus
@@ -554,13 +809,23 @@ func (r *writerRig) step(name, flow string, sites map[string]string, action func
 	if err := writerWriteCorpus(filepath.Join(directory, "corpus.partial.json"), partial); err != nil {
 		r.t.Fatal(err)
 	}
+	if refused != nil {
+		panic(writerFlowRefused{})
+	}
 }
 
-// claim records each catalog variant that a row of kind from site, with detail d and actor,
-// matches as one of c's claims and as covered by c.
-func (w *writerRun) claim(c *writerCaptureCase, kind, site, actor string, d map[string]any) {
+// claim records on c's row i its primary producer site and each catalog variant the row's detail
+// and actor match along that writer path: as the row's claims, as its case's and as covered by the
+// case. A posted judged row covers both CommitVerdict and its shared logJudged path.
+func (w *writerRun) claim(c *writerCaptureCase, i int, site string, d map[string]any) {
+	row := &c.Rows[i]
+	row.Site = site
 	for _, want := range w.catalog {
-		if want.Kind == kind && want.Site == site && writerVariant(want.Variant, d, actor) {
+		// CommitVerdict is the broker's only caller of logJudged, so its posted row also
+		// covers LogJudged's shared writer path without changing the row's primary site.
+		sameSite := want.Site == site || row.Kind == "request.judged" && site == writerLogJudgedSite && want.Site == writerCommitSite
+		if want.Kind == row.Kind && sameSite && writerVariant(want.Variant, d, row.Actor) {
+			row.Claims = append(row.Claims, want)
 			c.Claims = append(c.Claims, want)
 			w.covered[want] = append(w.covered[want], c.Name)
 		}
@@ -575,10 +840,16 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return has("pod_uid") && has("operator")
 	case "without pod_uid/operator":
 		return !has("pod_uid") && !has("operator")
+	case "with operator, without pod_uid":
+		return has("operator") && !has("pod_uid")
 	case "with slot/claim":
 		return has("slot") && has("claim")
 	case "without slot/claim":
 		return !has("slot") && !has("claim")
+	case "with slot, without claim":
+		return has("slot") && !has("claim")
+	case "with claim, without slot":
+		return has("claim") && !has("slot")
 	case "{from,to}":
 		return len(d) == 2 && has("from") && has("to")
 	case "rule session":
@@ -618,6 +889,8 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return strings.HasPrefix(s, "the requesting enrollment ended: ")
 	case "{}, actor broker:signin-off":
 		return empty && actor == "broker:signin-off"
+	case "{policy_revision}, actor broker:signin-off":
+		return writerKeysExactly(d, v) && actor == "broker:signin-off"
 	case "{reason}, actor broker:release-recheck":
 		return len(d) == 1 && has("reason") && actor == "broker:release-recheck"
 	case "state granted", "state pending", "state denied":
@@ -708,6 +981,28 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 	}
 }
 
+func TestAuditWriterHeadOnlyExactKeyVariantsStaySeparate(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ old, head, actor, detail string }{
+		{"{}, actor broker:signin-off", "{policy_revision}, actor broker:signin-off", "broker:signin-off", `{"policy_revision":"8"}`},
+		{"{detail, policy_revision, record_id, scope_digest}, actor judge", "{detail, judge_evidence, policy_revision, record_id, scope_digest}, actor judge", "judge:model", `{"detail":"granted","judge_evidence":{},"policy_revision":"8","record_id":"record","scope_digest":"scope"}`},
+		{"session {names, reason, command, policy_revision}", "session {names, reason, command, policy_revision, values}", "", `{"names":["KEY"],"reason":"release","command":[],"policy_revision":"8","values":[{"name":"KEY","value_version":"1"}]}`},
+		{"airlock {names, reason, airlock:true, policy_revision}", "airlock {names, reason, airlock:true, policy_revision, incarnation}", "", `{"names":["KEY"],"reason":"release","airlock":true,"policy_revision":"8","incarnation":"process"}`},
+	} {
+		t.Run(c.head, func(t *testing.T) {
+			var detail map[string]any
+			writerDecode(t, []byte(c.detail), &detail)
+			if !writerVariant(c.head, detail, c.actor) || writerVariant(c.old, detail, c.actor) {
+				t.Fatal("the head-only shape must match its own variant and not the preceding exact-key variant")
+			}
+			detail["unexpected"] = true
+			if writerVariant(c.head, detail, c.actor) {
+				t.Fatal("an extra key must not match the head-only exact-key variant")
+			}
+		})
+	}
+}
+
 // writerFirst is the first element of a as an object, nil for none.
 func writerFirst(a []any) map[string]any {
 	if len(a) == 0 {
@@ -767,38 +1062,98 @@ func writerPolicyChange(v string, d map[string]any) bool {
 	return v == "a name served in both revisions, the fields that changed" || len(changes) == len(every)
 }
 
+// finish judges the closed source catalog and saves the corpus; a head run then compares it with
+// both release captures (compare).
 func (w *writerRun) finish(t *testing.T) {
+	if w.capture {
+		w.finishCapture(t)
+		return
+	}
 	var missing []writerCatalogRow
 	for _, row := range w.catalog {
 		if len(w.covered[row]) == 0 {
 			missing = append(missing, row)
 		}
 	}
-	if len(missing) > 0 {
-		w.evidence.record(writerCatalogComplete, "closed-source-catalog", auditUnknown, map[string]any{"variants": len(w.catalog)}, map[string]any{"missing": missing})
-		t.Error("the real flows did not observe every source-inventory variant")
-	} else {
-		w.evidence.record(writerCatalogComplete, "closed-source-catalog", auditPass, len(w.catalog), len(w.covered))
+	// A head row that claims no catalog variant fails closed-source-catalog by its case, beside a
+	// catalog variant that no real flow wrote.
+	claimless := 0
+	for _, c := range w.corpus.Cases {
+		var rows []map[string]any
+		for i, row := range c.Rows {
+			if len(row.Claims) == 0 {
+				rows = append(rows, map[string]any{"row": i, "kind": row.Kind, "site": row.Site})
+			}
+		}
+		claimless += len(rows)
+		if len(rows) > 0 && w.wants(writerCatalogComplete) {
+			w.evidence.judge(writerCatalogComplete, "closed-source-catalog/"+c.Name, false, "each committed row claims a catalog variant of its kind and site", rows)
+		}
 	}
-	w.corpus.Complete = len(missing) == 0 && !w.interrupted
+	if w.wants(writerCatalogComplete) {
+		switch {
+		case len(missing) > 0 && w.interrupted:
+			w.evidence.unknown(writerCatalogComplete, "closed-source-catalog", map[string]any{"variants": len(w.catalog)}, fmt.Sprintf("the flows did not all finish, and %d catalog variants have no real row", len(missing)))
+		case len(missing) > 0:
+			w.evidence.judge(writerCatalogComplete, "closed-source-catalog", false, map[string]any{"variants": len(w.catalog)}, map[string]any{"missing": missing})
+		default:
+			w.evidence.record(writerCatalogComplete, "closed-source-catalog", auditPass, len(w.catalog), map[string]any{"covered": len(w.covered), "claimless_rows": claimless})
+		}
+	}
+	w.corpus.Complete = len(missing) == 0 && claimless == 0 && !w.interrupted
 	w.corpus.Substitutions = w.substitutions()
 	normalized, err := writerNormalizedCorpus(w.corpus)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.corpus = normalized
-	out := filepath.Join(filepath.Dir(w.in.evidence), "corpus.json")
-	if w.capture {
-		out = filepath.Join(os.Getenv("AUDIT_CAPTURE_BASELINE"), "corpus.json")
+	if err := writerSaveCorpus(filepath.Join(filepath.Dir(w.in.evidence), "corpus.json"), w.corpus); err != nil {
+		t.Fatal(err)
 	}
+	if w.wants(writerCompatibility) {
+		w.compare(t)
+	}
+}
+
+// finishCapture saves a release capture. It is complete when every flow passed, ending or stopping
+// at a step the release's own route refused with a 4xx answer (run), and its rows claim every
+// variant that both the release's inventory and the head's catalog name; a capture missing one is
+// UNKNOWN. A flow that did not pass already judged writer-compatibility (captureFlow).
+func (w *writerRun) finishCapture(t *testing.T) {
+	missing := writerMissingClaims(w.corpus, w.catalog)
+	if len(missing) > 0 {
+		w.evidence.unknown(writerCatalogComplete, "release-inventory-claims", map[string]any{"inventory_variants": len(w.corpus.Inventory.Rows)}, fmt.Sprintf("the capture claims none of %d variants that both its inventory and the head's catalog name: %v", len(missing), missing))
+	} else {
+		w.evidence.record(writerCatalogComplete, "release-inventory-claims", auditPass, map[string]any{"inventory_variants": len(w.corpus.Inventory.Rows)}, map[string]any{"covered": len(w.covered)})
+	}
+	w.corpus.Complete = len(missing) == 0 && !w.interrupted && !w.failed
+	w.corpus.Substitutions = w.substitutions()
+	normalized, err := writerNormalizedCorpus(w.corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.corpus = normalized
+	out := filepath.Join(os.Getenv("AUDIT_CAPTURE_BASELINE"), "corpus.json")
 	if err := writerSaveCorpus(out, w.corpus); err != nil {
 		t.Fatal(err)
 	}
-	if w.capture {
-		w.evidence.judge(writerCompatibility, "capture-only", len(missing) == 0, "complete real producer capture", map[string]any{"path": out, "cases": len(w.corpus.Cases)})
+	if w.interrupted || w.failed {
 		return
 	}
-	base, err := writerReadCorpus(os.Getenv("AUDIT_COMPAT_BASE"))
+	refused := 0
+	for _, c := range w.corpus.Cases {
+		if c.Refusal != nil {
+			refused++
+		}
+	}
+	w.evidence.record(writerCompatibility, "capture-only", auditPass, "every flow ends, or stops at a step the release's own route refused with a 4xx answer", map[string]any{"path": out, "cases": len(w.corpus.Cases), "refused_steps": refused})
+}
+
+// compare holds the head to both real release captures, case by case and per variant
+// (writerCompare), after their identities, catalog, inventories and completeness.
+func (w *writerRun) compare(t *testing.T) {
+	basePath := os.Getenv("AUDIT_COMPAT_BASE")
+	base, err := writerReadCorpus(basePath)
 	if err != nil {
 		w.evidence.unknown(writerCompatibility, "base-capture", true, err.Error())
 		return
@@ -822,14 +1177,134 @@ func (w *writerRun) finish(t *testing.T) {
 		w.evidence.unknown(writerCompatibility, "shared-catalog", true, "captures did not use this exact producer inventory")
 		return
 	}
-	for i, current := range w.corpus.Cases {
-		if i >= len(base.Cases) || i >= len(previous.Cases) {
-			w.evidence.judge(writerCompatibility, current.Name, false, "case exists in both real captures", false)
+	if base.Inventory.ReleaseCommit != base.Source {
+		w.evidence.unknown(writerCompatibility, "base-inventory", base.Source, "the base capture was held to the inventory of release "+base.Inventory.ReleaseCommit)
+		return
+	}
+	if err := writerCaseProblem(w.corpus.Cases); err != nil {
+		w.evidence.unknown(writerCompatibility, "head-cases", "head cases matched by name", err.Error())
+		return
+	}
+	var seeded *writerSeedObservation
+	if w.seed == writerMissingHeldCaseSeed {
+		if base, seeded = w.seedMissingHeldCase(t, base, basePath); seeded == nil {
+			return
+		}
+	}
+	for _, release := range []struct {
+		name   string
+		corpus writerCorpus
+	}{{"base", base}, {"previous", previous}} {
+		if missing := writerMissingClaims(release.corpus, w.catalog); len(missing) > 0 {
+			w.evidence.unknown(writerCompatibility, release.name+"-capture", "a capture that claims every variant its inventory and the head's catalog name", fmt.Sprintf("the capture claims none of %v", missing))
+			return
+		}
+	}
+	w.evidence.record(writerCompatibility, "release-inventories", auditPass, "each release's own producer inventory, or the stand-in its source needs", map[string]any{"base": base.Inventory.source(), "previous": previous.Inventory.source()})
+	baseRelease, previousRelease := newWriterRelease("base", base), newWriterRelease("previous", previous)
+	verdicts, extra := writerCompare(w.corpus, baseRelease, previousRelease)
+	expected := "each head row one release holds equals its aligned row there; the rows both releases hold equal one release for the whole case"
+	for i, v := range verdicts {
+		current := w.corpus.Cases[i]
+		bi, inBase := baseRelease.cases[current.Name]
+		pi, inPrevious := previousRelease.cases[current.Name]
+		if inBase && inPrevious {
+			b, p := base.Cases[bi], previous.Cases[pi]
+			w.evidence.record(writerCompatibility, "release-difference/"+current.Name, auditPass, "retain both release shapes", map[string]any{"different": !writerSameCase(b, p), "base_rows": len(b.Rows), "previous_rows": len(p.Rows)})
+		}
+		observed := map[string]any{"rows": len(current.Rows), "base": v.Base, "previous": v.Previous, "shared_release": v.Shared}
+		switch v.Status {
+		case auditPass:
+			w.evidence.record(writerCompatibility, current.Name, auditPass, expected, observed)
+		case auditFail:
+			observed["why"] = v.Why
+			w.evidence.judge(writerCompatibility, current.Name, false, expected, observed)
+		default:
+			observed["why"] = v.Why
+			t.Errorf("UNKNOWN: %s in %s: %s", writerCompatibility, current.Name, v.Why)
+			w.evidence.record(writerCompatibility, current.Name, auditUnknown, expected, observed)
+		}
+	}
+	for _, name := range extra {
+		if w.interrupted {
+			w.evidence.unknown(writerCompatibility, "release-only/"+name, "every release case is a case the head wrote", "the head's flows did not all finish")
 			continue
 		}
-		b, p := base.Cases[i], previous.Cases[i]
-		w.evidence.record(writerCompatibility, "release-difference/"+current.Name, auditPass, "retain both release shapes", map[string]any{"different": !writerSameCase(b, p), "base_rows": len(b.Rows), "previous_rows": len(p.Rows)})
-		w.evidence.judge(writerCompatibility, current.Name, writerSameCase(current, b) || writerSameCase(current, p), "exact rows, optional keys, primitives and array order of a real release capture", map[string]any{"matches_base": writerSameCase(current, b), "matches_previous": writerSameCase(current, p), "rows": len(current.Rows)})
+		w.evidence.judge(writerCompatibility, "release-only/"+name, false, "every release case is a case the head wrote", name)
 	}
-	w.evidence.judge(writerCompatibility, "case-count", len(base.Cases) == len(w.corpus.Cases) && len(previous.Cases) == len(w.corpus.Cases), len(w.corpus.Cases), []int{len(base.Cases), len(previous.Cases)})
+	if seeded != nil {
+		w.judgeSeed(verdicts, seeded)
+	}
+}
+
+// writerSeedObservation is what the missing-held-case seed observed: the case it removed, its
+// private copy of the base capture and the published slot, before and after.
+type writerSeedObservation struct {
+	Case          string `json:"case"`
+	Copy          string `json:"copy"`
+	SlotCases     int    `json:"slot_cases"`
+	CopyCases     int    `json:"copy_cases"`
+	SlotHoldsCase bool   `json:"slot_holds_case"`
+	CopyLacksCase bool   `json:"copy_lacks_case"`
+	SlotUnchanged bool   `json:"slot_unchanged"`
+	Compared      bool   `json:"comparison_found_case_missing"`
+}
+
+// seedMissingHeldCase writes a private copy of base, beside this run's evidence, without the case
+// writerHeldCaseToRemove names, reads it back and reads the published slot again. It answers the
+// copy to compare the head with, and nil when no case qualifies or a read fails (UNKNOWN).
+func (w *writerRun) seedMissingHeldCase(t *testing.T, base writerCorpus, slot string) (writerCorpus, *writerSeedObservation) {
+	const name = "base-copy-lacks-held-case"
+	expected := "a private copy of the base capture lacks one case whose head rows the base holds, and the published slot is unchanged"
+	before, err := writerHashFile(slot)
+	if err != nil {
+		w.evidence.unknown(auditSeedFaultObserved, name, expected, "the published base capture cannot be hashed")
+		return base, nil
+	}
+	removed := writerHeldCaseToRemove(w.corpus, base, w.catalog)
+	if removed == "" {
+		w.evidence.unknown(auditSeedFaultObserved, name, expected, "no base case holds a head row while other base cases claim its variants")
+		return base, nil
+	}
+	named := func(c writerCaptureCase) bool { return c.Name == removed }
+	seeded := base
+	seeded.Cases = slices.DeleteFunc(slices.Clone(base.Cases), named)
+	path := filepath.Join(filepath.Dir(w.in.evidence), "seeded-base-corpus.json")
+	if err := writerSaveCorpus(path, seeded); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := writerReadCorpus(path)
+	if err != nil {
+		w.evidence.unknown(auditSeedFaultObserved, name, expected, "the seeded copy is no complete capture: "+err.Error())
+		return base, nil
+	}
+	published, err := writerReadCorpus(slot)
+	after, hashErr := writerHashFile(slot)
+	if err != nil || hashErr != nil {
+		w.evidence.unknown(auditSeedFaultObserved, name, expected, "the published base capture cannot be read again")
+		return base, nil
+	}
+	return copied, &writerSeedObservation{
+		Case: removed, Copy: path, SlotCases: len(published.Cases), CopyCases: len(copied.Cases),
+		SlotHoldsCase: slices.ContainsFunc(published.Cases, named), CopyLacksCase: !slices.ContainsFunc(copied.Cases, named),
+		SlotUnchanged: before == after,
+	}
+}
+
+// judgeSeed judges seed-fault-observed: the copy lacks the removed case and the slot still holds it
+// unchanged, and the comparison itself found the base lacking that case.
+func (w *writerRun) judgeSeed(verdicts []writerCaseVerdict, seeded *writerSeedObservation) {
+	const name = "base-copy-lacks-held-case"
+	expected := "the comparison finds the base lacking the removed held case in a private copy, and the published slot is unchanged"
+	for _, v := range verdicts {
+		if v.Case == seeded.Case && v.Base.Lacks && v.Base.Problem != "" {
+			seeded.Compared = true
+		}
+	}
+	injected := seeded.CopyLacksCase && seeded.SlotHoldsCase && seeded.SlotUnchanged && seeded.CopyCases == seeded.SlotCases-1
+	if injected && !seeded.Compared {
+		w.evidence.unknown(auditSeedFaultObserved, name, expected, "the comparison did not find the base lacking the removed case")
+		return
+	}
+	w.evidence.judge(auditSeedFaultObserved, name, injected, expected, seeded)
 }

@@ -325,8 +325,12 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	start := r.cursor(expected[0].Generation)
 	if availability {
 		failure := r.storage.arm(exportIndexUpload, exportStorageAction{Fail: true})
+		since, from := time.Now(), r.storage.callCount()
 		r.start(0, true, false)
-		testwait.Receive(t, "failed real index create", failure.entered)
+		if _, ok := exportAwaitAction(r, failure.entered); !ok {
+			r.actionStalled("failed real index create", exportNetworkProperties, since, from, expected)
+			return
+		}
 		if r.awaitSettled(expected[len(expected)-1]) {
 			unchanged := r.cursor(start.Generation) == start
 			available := r.release()
@@ -337,8 +341,13 @@ func exportNetwork(t *testing.T, x *exportRun) {
 		r.stop(0, false)
 	}
 	hold := r.storage.arm(exportIndexUpload, exportStorageAction{Hold: true})
+	since, from := time.Now(), r.storage.callCount()
 	r.start(0, true, false)
-	testwait.Receive(t, "held index upload", hold.entered)
+	if _, ok := exportAwaitAction(r, hold.entered); !ok {
+		r.actionStalled("held index upload", exportNetworkProperties, since, from, expected)
+		hold.Release()
+		return
+	}
 	noTx := exportNoSourceTransaction(r, 0)
 	x.judge("no-source-during-output", "held-index-create", noTx, "no source query/portal/transaction remains during the actual held network request", map[string]any{"no_open_source": noTx})
 	if x.wants("work-pool-release", "release-availability", "page-bound-before-connection") {
@@ -362,8 +371,14 @@ func exportNetwork(t *testing.T, x *exportRun) {
 		}
 		return pgrelay.Steering{}
 	})
+	since, from = time.Now(), r.storage.callCount()
 	r.start(0, true, false)
-	testwait.Receive(t, "CAS held after actual object creation", entered)
+	if _, ok := exportAwaitAction(r, entered); !ok {
+		r.actionStalled("CAS held after actual object creation", []string{"replay-reconciles"}, since, from, newRows)
+		close(release)
+		stop()
+		return
+	}
 	beforeCAS := r.cursor(old.Generation) == old
 	createdBefore := exportCreatedCount(r.storage)
 	r.stop(0, true)
@@ -381,8 +396,12 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	r.stop(0, false)
 	uncertainRows := r.append(1, 0, "uncertain-")
 	lost := r.storage.arm(exportIndexUpload, exportStorageAction{Lose: true})
+	since, from = time.Now(), r.storage.callCount()
 	r.start(0, true, false)
-	testwait.Receive(t, "lost real storage response", lost.entered)
+	if _, ok := exportAwaitAction(r, lost.entered); !ok {
+		r.actionStalled("lost real storage response", []string{"replay-reconciles"}, since, from, uncertainRows)
+		return
+	}
 	recovered := r.await(uncertainRows[0])
 	occurrences := exportOccurrences(exportRecords(t, r.storage), uncertainRows[0])
 	x.judge("replay-reconciles", "uncertain-index-response", recovered && occurrences == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "failed_round_classes": r.failedRoundClasses(), "occurrences": occurrences})

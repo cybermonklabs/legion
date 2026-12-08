@@ -132,13 +132,35 @@ func (r *writerAirlockRig) proxyRelease(p pod, grant string) (*http.Client, stri
 		r.t.Fatal("read airlock CA")
 	}
 	proxyURL := &url.URL{Scheme: "http", Host: airlockProxyAddr(r.t, r.broker), User: url.UserPassword("agent", answer.Airlock.Password)}
-	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	transport := &http.Transport{
+		Proxy:           http.ProxyURL(proxyURL),
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		// The airlock proxy's own answer to the CONNECT of each new connection (proxyCall).
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, req *http.Request, res *http.Response) error {
+			r.answered(writerResponse{Method: req.Method, Path: req.Host, Status: res.StatusCode}, true)
+			return nil
+		},
+	}
 	r.t.Cleanup(transport.CloseIdleConnections)
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second}, placeholder
 }
 
+// proxyCall calls path of the bound host through the airlock proxy. While a step's action runs,
+// the rig keeps the airlock proxy's own answers: its answer to the CONNECT (proxyRelease), and its
+// answer inside the tunnel when the upstream service saw no request, so that no upstream answered
+// it; an upstream's answer that the proxy relays is not the release's own. An exchange that does
+// not complete fails the check at the proxy's own refusal of the CONNECT, when it gave one (fatalf).
 func (r *writerAirlockRig) proxyCall(client *http.Client, placeholder, path string) (int, []byte) {
-	return writerHTTP(r.t, client, http.MethodGet, "https://"+writerBoundHost+path, "", map[string]string{"Authorization": "Bearer " + placeholder}, nil)
+	r.t.Helper()
+	r.forget()
+	seen := len(r.upstream.Requests())
+	status, data, err := writerExchange(client, http.MethodGet, "https://"+writerBoundHost+path, "", map[string]string{"Authorization": "Bearer " + placeholder}, nil)
+	if err != nil {
+		r.fatalf("airlock proxy exchange failed (request and credentials withheld)")
+	}
+	route, _, _ := strings.Cut(path, "?")
+	r.answered(writerResponse{Method: http.MethodGet, Path: route, Status: status}, len(r.upstream.Requests()) == seen)
+	return status, data
 }
 
 func (w *writerRun) airlockFlows(t *testing.T) {
@@ -150,10 +172,14 @@ func (w *writerRun) airlockFlows(t *testing.T) {
 		if a.Grant == nil {
 			t.Fatal("airlock profile did not grant")
 		}
+		r.step("grant-used/session-placeholders", "session POST values releases only airlock placeholders, with no stored values", writerSites("grant.used", "requests.Machine.auditGrantUsed"), func() {
+			status, _ := r.call(http.MethodPost, "/v1/grants/"+*a.Grant+"/values", nil, &p, map[string]any{"command": []string{}})
+			r.status(status, 200)
+		})
 		client, placeholder := r.proxyRelease(p, *a.Grant)
 		r.step("grant-used/airlock", "actual TLS CONNECT and proxy mint -> AirlockValues -> auditGrantUsed", writerSites("grant.used", "requests.Machine.auditGrantUsed"), func() {
 			status, _ := r.proxyCall(client, placeholder, "/repos/acme-org/repo?writer-query-must-not-be-logged=1")
-			writerStatus(t, status, 200)
+			r.status(status, 200)
 		})
 		if !w.wants(writerAirlockLine) && !w.wants(writerAirlockNoRow) {
 			return

@@ -18,15 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-func (r *writerRig) form(key *ecdsa.PrivateKey, form url.Values) (int, map[string]any) {
+// form posts form to the token route and decodes its answer. The status is judged first (status),
+// so the release's own unexpected 4xx answer stops a capture's step whatever its body, and an
+// answer of the wanted status, an expected 400 included, that is no JSON fails the test.
+func (r *writerRig) form(key *ecdsa.PrivateKey, form url.Values, want int) map[string]any {
+	r.t.Helper()
 	client := http.DefaultClient
 	if key != nil {
 		client = &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 	}
 	status, data := writerHTTP(r.t, client, http.MethodPost, r.front.URL+"/v1/oauth/token", formContentType, nil, []byte(form.Encode()))
+	r.status(status, want)
 	var answer map[string]any
-	writerDecode(r.t, data, &answer)
-	return status, answer
+	r.decode(data, &answer)
+	return answer
 }
 
 func (r *writerRig) device(name string, dispatch bool) (launcher, string, string) {
@@ -78,8 +83,7 @@ func (r *writerRig) device(name string, dispatch bool) (launcher, string, string
 	if approved.ID == "" {
 		r.t.Fatal("device approval returned no credential")
 	}
-	status, tokens := r.form(key, url.Values{"grant_type": {deviceCodeGrantType}, "device_code": {start.Device}, "client_id": {oauthwire.ClientID}})
-	writerStatus(r.t, status, 200)
+	tokens := r.form(key, url.Values{"grant_type": {deviceCodeGrantType}, "device_code": {start.Device}, "client_id": {oauthwire.ClientID}}, 200)
 	access, _ := tokens["access_token"].(string)
 	refresh, _ := tokens["refresh_token"].(string)
 	if access == "" || refresh == "" {
@@ -92,11 +96,10 @@ func (r *writerRig) device(name string, dispatch bool) (launcher, string, string
 }
 
 func (r *writerRig) signIn(key *ecdsa.PrivateKey, name, subject string) launcher {
-	status, answer := r.form(key, signInForm(personTokenOf(r.t, r.issuer, r.key, subject, ada), mintMachineToken(r.t, r.issuer, r.key, writerVMAccount, machineAudience, true, "", ""), name))
-	writerStatus(r.t, status, 200)
+	answer := r.form(key, signInForm(personTokenOf(r.t, r.issuer, r.key, subject, ada), mintMachineToken(r.t, r.issuer, r.key, writerVMAccount, machineAudience, true, "", ""), name), 200)
 	id, _ := answer[oauthwire.ExtraCredentialID].(string)
 	if id == "" {
-		r.t.Fatal("sign-in exchange returned no machine credential")
+		r.fatalf("sign-in exchange returned no machine credential")
 	}
 	tp, _ := proof.Thumbprint(&key.PublicKey)
 	r.w.substitute(tp, "@launcher-key:"+name)
@@ -118,7 +121,7 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 			}
 			r.step("credential-revoke/service-"+name, "human revokeCredential through revoke-by-approver", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite), func() {
 				status, _ := r.api(http.MethodPost, "/v1/launcher-credentials/"+service.credentialID+"/revoke-by-approver", map[string]string{"approver": ada})
-				writerStatus(t, status, 200)
+				r.status(status, 200)
 			})
 			humanOwn, _, _ := r.device("writer-human-owned-"+name, false)
 			if nonempty {
@@ -126,7 +129,7 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 			}
 			r.step("credential-revoke/human-person-"+name, "human revokeCredential of a device login without service", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite), func() {
 				status, _ := r.api(http.MethodPost, "/v1/launcher-credentials/"+humanOwn.credentialID+"/revoke-by-approver", map[string]string{"approver": ada})
-				writerStatus(t, status, 200)
+				r.status(status, 200)
 			})
 			own, _, _ := r.device("writer-own-"+name, false)
 			if nonempty {
@@ -135,7 +138,7 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 			}
 			r.step("credential-revoke/operator-"+name, "operator launcher POST /v1/operator/machines/{id}/revoke", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment"), func() {
 				status, _ := r.call(http.MethodPost, "/v1/operator/machines/"+own.credentialID+"/revoke", &own, nil, nil)
-				writerStatus(t, status, 200)
+				r.status(status, 200)
 			})
 		})
 	}
@@ -144,23 +147,22 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 		by := r.login(writerService, writerLoginAccount, "")
 		r.step("credential-retired/service", "service launcher retires itself over the operator retire route", writerSites("launcher_credential.retired", "enroll.Service.RetireCredential"), func() {
 			status, _ := r.call(http.MethodPost, "/v1/operator/machines/"+by.credentialID+"/retire", &by, nil, nil)
-			writerStatus(t, status, 204)
+			r.status(status, 204)
 		})
 		by, _, _ = r.device("writer-retired-person", false)
 		r.step("credential-retired/person", "device-login launcher retires itself", writerSites("launcher_credential.retired", "enroll.Service.RetireCredential"), func() {
 			status, _ := r.call(http.MethodPost, "/v1/operator/machines/"+by.credentialID+"/retire", &by, nil, nil)
-			writerStatus(t, status, 204)
+			r.status(status, 204)
 		})
 	})
 	w.run(t, "credential-exchange", func(t *testing.T) {
 		r := w.rig(t)
 		key := proofKey(t)
 		r.step("token-login/oauth-machine", "OAuth MachineCredentials -> IssueTokenLoginTx", writerSites("launcher_credential.token_login", writerTokenSite), func() {
-			status, answer := r.form(key, machineForm(mintMachineToken(t, r.issuer, r.key, writerVMAccount, machineAudience, true, "", ""), "writer-machine-exchange"))
-			writerStatus(t, status, 200)
+			answer := r.form(key, machineForm(mintMachineToken(t, r.issuer, r.key, writerVMAccount, machineAudience, true, "", ""), "writer-machine-exchange"), 200)
 			id, _ := answer[oauthwire.ExtraCredentialID].(string)
 			if id == "" {
-				t.Fatal("machine exchange returned no credential")
+				r.fatalf("machine exchange returned no credential")
 			}
 			tp, _ := proof.Thumbprint(&key.PublicKey)
 			w.substitute(id, "@credential:writer-machine-exchange")
@@ -183,21 +185,20 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 				r.sql(`with legacy as (delete from person_signins where id=$1 returning person,thumbprint,machine_account)
 					insert into person_signins(person,thumbprint,machine_account) select person,thumbprint,machine_account from legacy`, signin)
 			}
-			r.step("credential-revoke/"+route, "real person-signin/subject revoke or sign-in trade ending a legacy unrecorded account", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment"), func() {
+			r.step("credential-revoke/"+route, "real person-signin/subject revoke or sign-in trade ending a legacy unrecorded account", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment", "launcher_credential.token_login", writerTokenSite), func() {
 				switch route {
 				case "signin":
 					status, _ := r.api(http.MethodPost, "/v1/person-signins/"+signin+"/revoke", map[string]string{"person": ada})
-					writerStatus(t, status, 200)
+					r.status(status, 200)
 				case "subject":
 					status, _ := r.api(http.MethodPost, "/v1/person-subjects/revoke", map[string]any{"person": ada, "issuer": r.issuer.URL(), "subject": ada, "holder_subject": "writer-replacement-account", "session_generation": 1})
-					writerStatus(t, status, 200)
+					r.status(status, 200)
 				case "no-account":
 					// A fresh provider subject replaces the legacy row whose account was absent.
-					status, answer := r.form(key, signInForm(personTokenOf(t, r.issuer, r.key, "writer-replacement-account", ada), mintMachineToken(t, r.issuer, r.key, writerVMAccount, machineAudience, true, "", ""), "writer-signin-no-account"))
-					writerStatus(t, status, 200)
+					answer := r.form(key, signInForm(personTokenOf(t, r.issuer, r.key, "writer-replacement-account", ada), mintMachineToken(t, r.issuer, r.key, writerVMAccount, machineAudience, true, "", ""), "writer-signin-no-account"), 200)
 					id, _ := answer[oauthwire.ExtraCredentialID].(string)
 					if id == "" {
-						t.Fatal("replacement sign-in returned no credential")
+						r.fatalf("replacement sign-in returned no credential")
 					}
 					w.substitute(id, "@credential:writer-signin-no-account-new")
 				}
@@ -209,10 +210,9 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 		by, _, refresh := r.device("writer-refresh-reuse", false)
 		r.enroll(by, "writer-reuse-session", "", "", "", true)
 		form := url.Values{"grant_type": {refreshGrantType}, "refresh_token": {refresh}, "client_id": {oauthwire.ClientID}}
-		status, _ := r.form(by.key, form)
-		writerStatus(t, status, 200)
+		r.form(by.key, form, 200)
 		r.sql(`update oauth_refresh_tokens set grace_until=now()-interval '1 second' where grace_until is not null`)
-		r.step("credential-revoke/refresh-reuse", "replay rotated real refresh token after its test-arranged grace deadline", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite), func() { status, _ := r.form(by.key, form); writerStatus(t, status, 400) })
+		r.step("credential-revoke/refresh-reuse", "replay rotated real refresh token after its test-arranged grace deadline", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite), func() { r.form(by.key, form, 400) })
 	})
 	w.run(t, "credential-dispatch-revoke", func(t *testing.T) {
 		// The broker takes on, or unset for off; any other value refuses its start (config.go).
@@ -248,7 +248,7 @@ func (w *writerRun) brokerMovedFlows(t *testing.T) {
 			p := r.enroll(by, "writer-moved-"+name, "", "", "", false)
 			// Two actual broker public origins on the same DB. The stale record was genuinely
 			// signed for A, never edited by SQL. In the reuse arm B already has a live grant.
-			other := newFront(t)
+			other := r.newFront()
 			env := append(append([]string(nil), r.env...), "BROKER_PUBLIC_URL="+other.URL)
 			b := startBroker(t, brokerOptions{Binary: w.in.broker, Env: env})
 			other.route(t, b)

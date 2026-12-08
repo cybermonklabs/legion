@@ -12,6 +12,7 @@ body: |-
     `cipher_audit_export_enabled` and `cipher_audit_export_lag_seconds` report it on the metrics
     port. `envoy-broker audit-export verify` checks one batch index by its content with no
     database. Unset, the broker exports nothing and makes no storage request.
+    Per-row audit projection fills reuse one bounded, cleared payload buffer.
 time: 2026-12-07T13:12:28Z
 custom:
   Issue: pr7554

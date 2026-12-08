@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/gcstest"
 )
 
@@ -142,16 +143,45 @@ func stageCompressedAuditFixture(t *testing.T, ctx context.Context, admin *pgx.C
 // candidate's projection runs.
 const resourceRunTailRows = 24
 
-// resourceRunReplayFixtures are rows a run serves, the first of which replays: an unfinished PEM
-// header candidate of 24 KiB, far below the run bound, which the pure projection's lookahead reads
-// past and replays, and then resourceRunTailRows small rows.
+// resourceRunReplayFixtures keeps the unfinished 24-KiB PEM candidate in the first row.
+// Its judged-calls prepass crosses the 16-span window, forcing a native backward MOVE
+// when the per-row reader returns to the calls. The row stays below the run bound.
+// Each of the three call objects contributes 14 spans. The array's open and close are
+// 43 ordinals apart, so its first item cannot remain in the close's 16-span window.
+// The tail rows keep a run reading later rows while the candidate's projection runs.
 func resourceRunReplayFixtures() []auditFixture {
-	fs := []auditFixture{{Name: "run-replay-candidate", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("candidate",
-		fixtureString(auditFixturePart{"-----BEGIN ", 1}, auditFixturePart{"A ", 12 << 10}, auditFixturePart{"x", 1})))}}
+	fs := []auditFixture{{Name: "run-replay-candidate", Kind: string(audit.KindRequestJudged), Detail: fixtureObject(
+		fixtureMember("candidate", fixtureString(auditFixturePart{"-----BEGIN ", 1}, auditFixturePart{"A ", 12 << 10}, auditFixturePart{"x", 1})),
+		fixtureMember("calls", fixtureArray(1,
+			fixtureObject(fixtureMember("key", fixtureText("call-1")), fixtureMember("verdict", fixtureText("deny")), fixtureMember("reason", fixtureText("first fixture reason"))),
+			fixtureObject(fixtureMember("key", fixtureText("call-2")), fixtureMember("verdict", fixtureText("allow")), fixtureMember("reason", fixtureText("second fixture reason"))),
+			fixtureObject(fixtureMember("key", fixtureText("call-3")), fixtureMember("verdict", fixtureText("deny")), fixtureMember("reason", fixtureText("third fixture reason"))),
+		)),
+	)}}
 	for i := range resourceRunTailRows {
 		fs = append(fs, auditFixture{Name: "run-replay-tail-" + strconv.Itoa(i), Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("text", fixtureText("run tail row")))})
 	}
 	return fs
+}
+
+// Exercise the real per-row oracle's boundary, not a pure-reader replay count.
+// The candidate's calls prepass must outlive the last native 16-span FETCH window.
+func TestAuditRunReplayCandidateRequiresNativeRewind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dsn := storetest.URL(t)
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	fixture := resourceRunReplayFixtures()[0]
+	stageAuditFixtures(t, ctx, admin, fixture)
+	published := publishAuditFixture(t, ctx, admin, fixture.Name)
+	replays, moves := resourceRowReplays(t, &resourceRig{dsn: dsn, ctx: ctx}, published)
+	if !replays {
+		t.Fatalf("candidate sent %d native MOVEs, none backward; its replay stayed inside the last FETCH", moves["per_row_moves"])
+	}
 }
 
 type fixtureSQL struct{ args []any }
@@ -251,8 +281,8 @@ func (f auditFixture) writeReference(w io.Writer, p auditPublished) error {
 	if _, err := io.WriteString(w, `,"detail":`); err != nil {
 		return err
 	}
-	// Resource recipes use an unknown kind, so every detail string is caller text and every key is
-	// kept. Other kinds are accepted only if ProjectDetail's bounded oracle agrees with this recipe.
+	// This independent recipe redacts every detail string and keeps every key.
+	// The judged replay fixture uses plain values in kept fields, so its field rules agree.
 	if err := f.Detail.write(w, true); err != nil {
 		return err
 	}

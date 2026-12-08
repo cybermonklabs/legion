@@ -80,13 +80,23 @@ type projectionScalar struct {
 	redact     bool
 	number     numberLex
 	matches    scalarMatches
+	// anchorPiece is the native piece index plus one. Zero means no cached piece.
+	// anchorNext holds logical offsets, with -2 unknown and -1 absent, for this scalar.
+	anchorPiece int64
+	anchorNext  [16]int64
+	// lookaheads counts bounded known-shape searches, including failed searches,
+	// but not ready-cache or scalar-end returns. trials counts actual anchored
+	// regexp calls separately. scanFrom is the last bounded search's origin.
+	lookaheads int
+	trials     int
+	scanFrom   int64
 }
 
 // projectionContinuation is private, process-owned state. There is intentionally
 // no marshal/unmarshal API, cursor-bit decoder, or setter accepting this state.
 // It binds version and fixed source identity to this Projection/source object.
 // It contains structural ordinal/sequence, scalar offset/length, lexical state,
-// match/EOF caches, output offset and partial-atom offset, but no caller bytes.
+// match/EOF caches and scan count, output offset and partial-atom offset, but no caller bytes.
 type projectionContinuation struct {
 	version           uint32
 	identity          ProjectionIdentity
@@ -124,6 +134,8 @@ type projectionContinuation struct {
 // Projection is not safe for concurrent use. It retains O(structural depth) small
 // frames, three 16-span native batches, an 8-KiB lookahead workspace and KMP
 // tables for given release values, not a scalar, row, or payload history.
+// Known-shape searches retain only a fixed array of anchor offsets and its native
+// piece tag in private scalar state.
 type Projection struct {
 	source       projectionSource
 	state        projectionContinuation
@@ -165,6 +177,27 @@ func NewProjection(version uint32, identity ProjectionIdentity, source Projectio
 }
 
 func (p *Projection) fail(code string) error { return &ProjectionError{code, p.state.outputOffset} }
+
+// RedactionSnapshot reports offsets and counts, never scalar bytes. Ready and
+// [Start, End) describe the next redaction interval. Lookaheads counts bounded
+// known-shape searches, including those ending in a source error. LastLookahead
+// is the last search's scalar offset (zero before the first). Trials counts
+// anchored regexp calls, including boundary-prefix candidates and failed calls.
+// An original-regexp fallback remains part of its one bounded search.
+type RedactionSnapshot struct {
+	Ready         bool
+	Start, End    int64
+	Lookaheads    int
+	LastLookahead int64
+	Trials        int
+}
+
+// RedactionState reports the current scalar's RedactionSnapshot. A failed Window leaves it where
+// the failure found it, and nothing sets it from outside.
+func (p *Projection) RedactionState() RedactionSnapshot {
+	s := &p.state.scalar
+	return RedactionSnapshot{Ready: s.matches.ready, Start: s.matches.start, End: s.matches.end, Lookaheads: s.lookaheads, LastLookahead: s.scanFrom, Trials: s.trials}
+}
 
 // Window fills at most len(dst) bytes and advances its private continuation.
 // A source/grammar error permanently fails this projection, clears this entire
