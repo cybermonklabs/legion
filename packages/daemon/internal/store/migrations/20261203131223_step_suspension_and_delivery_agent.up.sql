@@ -37,8 +37,12 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Run
--- 20261208143936_step_commits first, where the rollback runs it, then
--- 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
 -- Then run the newest releases' ways back, whatever their stamps:
 -- 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then this one,
 -- where the rollback runs them.
