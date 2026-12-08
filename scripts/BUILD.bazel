@@ -71,6 +71,16 @@ harness_test(
     ],
 )
 
+# Job test (unit test/test): the fork route's write gate's test (`bash
+# scripts/e2e/lib/write-gate.test.sh`), WG1 to WG4. The gate runs with a stand-in in place of the
+# real agent-secrets client, which records each call it gets, over an owned drill set and run list
+# of the test's own. Both files are //scripts/e2e/lib's; the harness is this target's own src.
+harness_test(
+    name = "write_gate_test",
+    src = "//scripts/e2e/lib:write-gate.test.sh",
+    data = ["//scripts/e2e/lib:write-gate.sh"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
@@ -140,9 +150,9 @@ bun_script_test(
     directory = "",
 )
 
-# The files of scripts/e2e beside its lib package, which the suites and the typecheck of
-# //scripts/e2e/lib read: the drivers its tsconfig.json includes (../*.ts) and the scripts its
-# readers scan (scripts/e2e/*.sh).
+# The files of scripts/e2e outside its packages (lib, fork-drill), which the suites and the
+# typecheck of //scripts/e2e/lib read: the drivers its tsconfig.json includes (../*.ts) and the
+# scripts its readers scan (scripts/e2e/*.sh).
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
@@ -210,6 +220,7 @@ exports_files(
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
+        "e2e/fork-route-rows.txt",
         "e2e/step-models-check.sh",
     ],
     visibility = [
@@ -263,6 +274,7 @@ filegroup(
         "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",
         "//scripts/dispatch:all_files",
+        "//scripts/e2e/fork-drill:all_files",
         "//scripts/e2e/lib:all_files",
         "//scripts/github-apps:all_files",
         "//scripts/red-at-base:all_files",

@@ -1,0 +1,60 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test (unit test/test): the journal collector's test (`python3 -m unittest -v
+# collect_journals_test` in scripts/e2e/fork-drill), CJ1 to CJ11. A stand-in dispatch first on its
+# PATH answers the collector's reads, and bash launches the collector as the fork route's
+# controller does, so the test needs no Dispatch and no network.
+harness_test(
+    name = "collect_journals_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/fork-drill",
+        "collect_journals_test",
+    ],
+    data = [
+        "collect-journals.py",
+        "collect_journals_test.py",
+    ],
+)
+
+# Job test (unit test/test): the probe log reader's test (`python3 -m unittest -v
+# probe_verdict_test` in scripts/e2e/fork-drill), PC1 to PC6, over the sanitized job logs of
+# probe-logs/ (its README.md says where each came from). PC6 fails until the corrected D2 and D3
+# captures are among them.
+harness_test(
+    name = "probe_verdict_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/fork-drill",
+        "probe_verdict_test",
+    ],
+    data = [
+        "probe-verdict.py",
+        "probe_verdict_test.py",
+    ] + glob(["probe-logs/*.txt"]),
+)
+
+# Job test (unit test/test): the curl trace reader's test (`python3 -m unittest -v
+# trace_metadata_test` in scripts/e2e/fork-drill), TR1 and its companion cases, over real curl
+# traces of a server on 127.0.0.1, whose HTTPS case serves a certificate openssl makes. curl and
+# openssl are the runner's, on the PATH the test runs with (.bazelrc's --test_env=PATH): without
+# either, the suite's setUpClass fails the target, never skips it.
+harness_test(
+    name = "trace_metadata_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/fork-drill",
+        "trace_metadata_test",
+    ],
+    data = [
+        "trace-metadata.py",
+        "trace_metadata_test.py",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

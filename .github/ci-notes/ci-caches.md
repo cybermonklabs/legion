@@ -433,6 +433,9 @@ that saves.
 
 Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and a repository contents cache (`--repo_contents_cache`) at `/tmp/legion-bazel/repo-contents-cache` and restores them from the Actions cache without saving.
 A fork's pull-request run skips every Actions cache restore because public source does not make build outputs, test logs or dependencies public (dispatch://INFRA-7803/comment/4ff40863-a2d2-4e36-a6c4-6e291ee2b9b6).
+The fork drills distinguish a skipped restore or absent client from a service refusal: neither absence alone proves denial.
+Their trusted log reader requires a refused read and save for every service-accepted token; a save HTTP 200 with explicit boolean `ok=false` also requires D3's successful same-probe save control.
+D13's same-repository pull request supplies the configured-client control for D2's `~/.bazelrc` and loopback-listener observations (`scripts/e2e/fork-drill/README.md`).
 [Why the caches are at /tmp/legion-bazel](#why-the-caches-are-at-tmplegion-bazel), at the end of this section, says why that path and not one under `runner.temp`.
 `.github/workflows/ci-caches.yaml` fills them on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-units`, `bazel-repository` and `bazel-superseded`; the Go module cache and Bun's install cache that setup-bazel also restores have fills of their own ([The Bazel input fills](#the-bazel-input-fills)).
 

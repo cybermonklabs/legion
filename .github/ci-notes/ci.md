@@ -544,6 +544,11 @@ cache-upload.yaml uploads no fork's run: its job compares the run's head reposit
 What holds it.
 Rules 20 to 23 of `.github/scripts/check-workflow-files.sh`, implemented in `.github/scripts/fork_cache_rules.py` for plan refusals 5 to 8, refuse a job a fork's pull request run reaches whose `cache-mode`, its own, its workflow's or its caller job's, is not the literal `none`, a `cache-mode` that is no literal or stands in a workflow a `none` caller calls, a restore whose `if:` lacks the pair, and a job of a `pull_request_target` or `workflow_run` workflow without its pair; its header says each in full.
 The fork drills prove the denial on GitHub's own runs: `.github/workflows/fork-drill.yaml` seeds an entry a fork's run could otherwise read, and scripts/e2e/fork-drill/README.md says how each drill's fork head probes it (.github/ci-notes/fork-drill.md#what-the-drill-workflow-is-for-and-when-it-runs).
+The trusted `scripts/e2e/fork-drill/probe-verdict.py` reads the job log and reports observed access, proven denial or unknown evidence; the probe's intentional failure only exposes its log.
+A token rejected with 401 on both operations is unauthenticated, not evidence of cache denial.
+A save HTTP 200 with an explicitly parsed `ok=false` counts as refused only beside D3's complete same-probe create, upload and finalize control.
+D13 is a same-repository pull request from `drill/infra-8112-cache-control` into `drill/infra-8112-base`, not a push or dispatch control.
+Its configured `~/.bazelrc` and listeners on `127.0.0.1:9092` and `:9093` are compared with D2's absent client; client absence is not a cache-service refusal.
 
 What a fork's run cannot do besides.
 GitHub gives a fork's run a read-only GITHUB_TOKEN and no OIDC token whatever a job grants.
@@ -2237,7 +2242,11 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. The advisory `changelog-fragments` job runs
+This job's `if:` is `always() && (github.event.pull_request.head.repo.id ==
+github.event.pull_request.base.repo.id || inputs.fork)` and nothing else: `always()` reaches a
+verdict after any need's failure, and the fork term skips this file's own run of a fork's pull
+request, where every job skips, while the fork entry's call, which passes `fork: true`, still runs
+it (#the-fork-entry-ci-forkyaml). The advisory `changelog-fragments` job runs
 independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
@@ -2374,21 +2383,26 @@ dispatched run's success as the head's ci-ok, and its skipped pr-title as the he
 So on such a run the `ci-ok` job is named `ci-ok (dispatch)`, and the reconcile step, "Set every
 other ci-ok on this head to this job's conclusion", is skipped, since every ci-ok that step could
 set is the pull request's or the queue's. GitHub evaluates a job's name only when the job runs.
-ci-ok runs on every event, so it is `ci-ok` on every run but a dispatch off main, and GitHub
+ci-ok runs on every event but this file's own run of a fork's pull request, so it is `ci-ok` on
+every run it makes but a dispatch off main, and GitHub
 evaluates its name when the job is queued, after its needs: on scratch run 44872165102 the queued
-check run 136750697832 was already named ci-ok. pr-title runs on every event, and is
+check run 136750697832 was already named ci-ok. pr-title runs on every event but a fork's pull
+request, and is
 named `pr-title (dispatch)` on a dispatch, main's included, `pr-title (schedule)` on a scheduled
 run (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip) and pr-title on every other
 run. A run that skipped it would leave its name unevaluated, and its check run would carry the
 text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the
 conclusion skipped. A dispatch skipped it until #5231 (check run
 136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
-and a check run named by an expression's literal text reads as a defect on the head, so the job
-carries no `if:` and its steps check nothing on a dispatch. (pr-title.yaml, which runs on an
+and a check run named by an expression's literal text reads as a defect on the head, so the
+job's `if:` holds the same-repository pair alone, which is true on a dispatch and a scheduled run,
+where both ids are empty, and its steps check nothing on a dispatch. (pr-title.yaml, which runs on an
 edit of a pull request, still posts its own.) pr-title needs no job, so its name
 can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
-pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh refuses
-an `if:` on the job (`.github/scripts/ci_workflow_rules.py#check_ci_ok`).
+pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh holds the
+job to exactly that `if:` (`PR_TITLE_IF`): it runs on every same-repository event, drafts and
+dispatches included, and skips a fork's pull request, whose pr-title ci-fork.yaml posts
+(`.github/scripts/ci_workflow_rules.py#check_ci_ok`).
 Which dispatch is of main is read by a shell test, not by an expression. GitHub's expression
 `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false for the branches
 refs/heads/Main and refs/heads/MAIN, which git accepts (`git check-ref-format` passes both),

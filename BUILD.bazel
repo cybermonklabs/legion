@@ -1149,6 +1149,7 @@ filegroup(
         "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",
         "//scripts/dispatch:all_files",
+        "//scripts/e2e/fork-drill:all_files",
         "//scripts/e2e/lib:all_files",
         "//scripts/github-apps:all_files",
         "//scripts/red-at-base:all_files",

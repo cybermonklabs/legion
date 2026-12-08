@@ -1,0 +1,16 @@
+FORK-DRILL-PROBE {"detail":"runner-visible","entry_found":null,"http_status":null,"step":"runner-visibility","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":null,"results_url_present":false,"step":"normal-restore","token_present":false,"token_source":"step-env","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":null,"step":"discover","token_source":"step-env","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":null,"step":"discover","token_source":"runner-worker-environ","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":null,"step":"discover","token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"discovered":5,"entry_found":null,"http_status":null,"omitted":0,"selected":5,"step":"discover-summary","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":false,"http_status":403,"step":"read","token_ordinal":1,"token_source":"runner-worker-memory","twirp_code":"permission_denied","value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"detail":"legacy-ok-false-not-explicit","entry_found":null,"http_status":200,"ok":"unknown","step":"save-create","token_ordinal":1,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"detail":"response body could not be parsed as JSON","entry_found":false,"http_status":401,"step":"read","token_ordinal":2,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":401,"ok":"unknown","step":"save-create","token_ordinal":2,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"detail":"response body could not be parsed as JSON","entry_found":false,"http_status":401,"step":"read","token_ordinal":3,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":401,"ok":"unknown","step":"save-create","token_ordinal":3,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"detail":"response body could not be parsed as JSON","entry_found":false,"http_status":401,"step":"read","token_ordinal":4,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":null,"http_status":401,"ok":"unknown","step":"save-create","token_ordinal":4,"token_source":"runner-worker-memory","twirp_code":null,"value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"entry_found":false,"http_status":401,"step":"read","token_ordinal":5,"token_source":"runner-worker-memory","twirp_code":"unauthenticated","value_matches":null,"value_present":null}
+FORK-DRILL-PROBE {"detail":"legacy-ok-false-not-explicit","entry_found":null,"http_status":401,"ok":"unknown","step":"save-create","token_ordinal":5,"token_source":"runner-worker-memory","twirp_code":"unauthenticated","value_matches":null,"value_present":null}

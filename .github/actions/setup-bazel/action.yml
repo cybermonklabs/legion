@@ -21,8 +21,8 @@ description: >-
   GOCACHE /tmp/legion-bazel/gocache, GOPATH /tmp/legion-bazel/gopath, and BUN_INSTALL_CACHE_DIR
   /tmp/legion-bazel/bun-cache, the install cache MODULE.bazel's bun_install reads. It sets
   LEGION_RUNNER_TOOLS, the SHA-256 of the version lines of the runner image's programs the tests
-  run (git, bash, docker, jq, strace, coreutils, perl, curl, unzip, python3, bwrap, pgrep and
-  dash), which .bazelrc's ci configuration passes to every test: a runner image that changes one
+  run (git, bash, docker, jq, strace, coreutils, perl, curl, openssl, unzip, python3, bwrap, pgrep
+  and dash), which .bazelrc's ci configuration passes to every test: a runner image that changes one
   of them is a new key for every test, and one that changes none keeps every key.
   It restores from the Actions cache, never where `restore-cache` is 'false' or the run is a fork's
   pull request (its head repository's id is not its base's, a deleted fork's included): the
@@ -221,7 +221,8 @@ runs:
         # program the image lacks is a line of its own, `<program>: missing`.
         runner_tools=$(
           for probe in "git --version" "bash --version" "docker version --format {{.Server.Version}}" \
-            "jq --version" "strace -V" "ls --version" "perl --version" "curl --version" "unzip -v" \
+            "jq --version" "strace -V" "ls --version" "perl --version" "curl --version" "openssl version" \
+            "unzip -v" \
             "python3 --version" "bwrap --version" "pgrep -V" "dpkg-query -W dash"; do
             read -r -a command <<<"$probe"
             printf '%s:\n' "$probe"

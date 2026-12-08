@@ -461,7 +461,10 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = ["lib/nats-host.sh"],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(

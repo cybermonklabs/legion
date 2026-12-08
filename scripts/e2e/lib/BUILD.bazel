@@ -178,6 +178,30 @@ exports_files(
     ],
 )
 
+# The daemon's wrapper-exit regression sources this library closure without starting a rig.
+exports_files(
+    [
+        "go-tests-passed.sh",
+        "live-daemon-proof.sh",
+        "live-rig.sh",
+        "loopback-dsn.sh",
+        "process-tree.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
+# The fork route's write gate and its harness, which //scripts:write_gate_test runs: the harness
+# as the target's src, the gate in its data.
+exports_files(
+    [
+        "write-gate.sh",
+        "write-gate.test.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

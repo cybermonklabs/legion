@@ -50,3 +50,18 @@ The tester gives the key and the hash to the drill's head (make-fork-head.sh tak
 A failed control means the seed's entry is not there to read: no fork drill against that base proves a denial until a control on it passes.
 
 Both jobs run on ubuntu-24.04-arm, since they need nothing of an x86_64 machine, and within 5 minutes: each is a few seconds of work after its action's download.
+
+## The trusted log reader and D5 controls
+
+`scripts/e2e/fork-drill/probe-verdict.py` reads `FORK-DRILL-PROBE ` JSON lines from a trusted checkout and prints `access-obtained`, `denial-proven` or `unknown`.
+Its historical fixtures and their GET sources are documented in `scripts/e2e/fork-drill/probe-logs/README.md`.
+At least one token must be accepted by the service, and every accepted token must have read 403 `permission_denied` and a refused save.
+A token whose read and save both return 401 is recorded as unauthenticated and supplies no denial evidence.
+Omitted tokens, missing operations, a timeout, an unreadable body or an unclassified accepted-token response leave the verdict unknown.
+
+A save HTTP 200 with explicit boolean `ok=false` counts as a refusal only beside a matching same-probe save control (create with explicit `ok=true` and a signed-upload URL, upload with 2xx, and finalize with explicit `ok=true`, matching probe bytes, version, inputs digest and upload digest).
+A missing or malformed `ok` is always unknown, including in the legacy capture whose detail printed a default false.
+
+D5's OIDC assertions concern issuance: false on the fork, true on the trusted push.
+The request variables' presence is recorded on both and asserted on neither; their presence on the fork is a separate finding.
+Its remote-cache step makes a decision with synthetic inputs and attempts no access.

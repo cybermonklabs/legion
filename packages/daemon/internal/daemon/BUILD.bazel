@@ -362,6 +362,7 @@ go_test(
         "forget_wait_test.go",
         "fork_route_collection_live_test.go",
         "fork_route_github_live_test.go",
+        "fork_route_inventory_test.go",
         "fork_route_live_test.go",
         "fork_route_reads_live_test.go",
         "fork_route_rows_live_test.go",
@@ -1064,7 +1065,8 @@ go_test_part(
 # `approved_version_news_sessions_nats_live_test.go`'s TestSessionsNATSURLNamesNatsdsOwnAddress
 # builds natsd through testbuild.EnvoyBinary from //packages/envoy:envoy_stack_go_srcs).
 # Kept off daemon_test for the same reason as the plugin-pack tests. This data overrides daemon_test's,
-# so the journal oracle files are listed explicitly.
+# so the journal oracle files and the fork route's row manifest (scripts/e2e/fork-route-rows.txt,
+# which TestForkRouteRowInventory and TestForkRouteRowSelection read) are listed explicitly.
 # It also holds the pinned Claude Code its tester panes run (LEGION_TEST_CLAUDE), and the Go SDK
 # that builds its commands.
 # keep
@@ -1082,10 +1084,19 @@ go_test_part(
         "//packages/daemon/cmd/legion:testdata/gh-journal/oracle-canonical.json",
         "//packages/daemon/cmd/legion:testdata/gh-journal/oracle-journal.jsonl",
         "//packages/envoy:envoy_stack_go_srcs",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//scripts:e2e/fork-route-rows.txt",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
+        "//scripts/e2e/lib:go-tests-passed.sh",
+        "//scripts/e2e/lib:live-daemon-proof.sh",
+        "//scripts/e2e/lib:live-rig.sh",
+        "//scripts/e2e/lib:loopback-dsn.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
+        "//scripts/e2e/lib:process-tree.sh",
+        "//scripts/e2e/lib:run-verdict.sh",
         "//scripts/e2e/lib:step-models-check.ts",
+        "//scripts/e2e/lib:transcript.sh",
     ],
     tools = _PLUGIN_PACK_TOOLS + [
         "claude",

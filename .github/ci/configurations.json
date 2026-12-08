@@ -167,11 +167,15 @@
             "//.github/actions/setup-bazel:remote_cache_test",
             "//scripts:daemon_contract_order_test",
             "//scripts:red_at_base_test",
+            "//scripts:write_gate_test",
             "//scripts:bun_test_third_party_notices",
             "//scripts:bun_test_semantic_line_breaks",
             "//scripts/dispatch:bun_test",
             "//scripts/approval-eval:bun_test",
             "//scripts/search-measure:unittest_test",
+            "//scripts/e2e/fork-drill:collect_journals_test",
+            "//scripts/e2e/fork-drill:probe_verdict_test",
+            "//scripts/e2e/fork-drill:trace_metadata_test",
             "//scripts/e2e/lib:bun_test",
             "//.github/ci/jobs:test_steps"
           ]

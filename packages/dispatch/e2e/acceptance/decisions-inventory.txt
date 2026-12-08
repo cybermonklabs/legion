@@ -1853,7 +1853,6 @@ packages/contracts/fixtures/classification/README.md	no
 packages/daemon/cmd/legion/testdata/gh-journal/README.md	no
 packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
-packages/daemon/internal/prompts/code_precedence_test.go	no
 packages/daemon/internal/prompts/common_part_test.go	no
 packages/daemon/internal/prompts/controller_test.go	no
 packages/daemon/internal/prompts/go/architect-common.md	no
@@ -1868,7 +1867,6 @@ packages/daemon/internal/prompts/go/planner.md	no
 packages/daemon/internal/prompts/go/reviewer.md	no
 packages/daemon/internal/prompts/go/tester.md	no
 packages/daemon/internal/prompts/go/worker-common.md	no
-packages/daemon/internal/prompts/part_rules_test.go	no
 packages/daemon/internal/prompts/prompts.go	no
 packages/daemon/internal/prompts/prompts_test.go	no
 packages/daemon/internal/prompts/roles/architect-root.md	no
@@ -2042,4 +2040,10 @@ skills/legion-controller/references/fork-contributions-bounds.md	no
 skills/legion-controller/references/fork-contributions-runs.md	no
 skills/legion-controller/references/fork-contributions-journal.md	no
 skills/legion-controller/references/fork-contributions-record.md	no
+docs/rollbacks/20261207001429_production_check_of_each_merge.md	no
+docs/site/BUILD.bazel	no
+docs/testing/running-tests-with-bazel.md	no
+packages/daemon/internal/prompts/BUILD.bazel	no
+skills/BUILD.bazel	no
+skills/legion-architect/references/release-refusals.md	no
 skills/legion-controller/references/fork-contributions-posts.md	no
