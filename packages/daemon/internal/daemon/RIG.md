@@ -62,8 +62,10 @@ Every other input it cannot use fails the test with the reason.
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
 An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own.
-`LEGION_E2E_DISPATCH_BIN` can name a prebuilt scratch Dispatch server instead.
-An explicit `scratchDispatchOptions.binary` takes precedence.
+The server runs in that checkout and serves its web files unless an explicit `scratchDispatchOptions.root` selects another; without either root input, it uses four directories above the working directory.
+An explicit `scratchDispatchOptions.binary` selects a prebuilt server before `LEGION_E2E_DISPATCH_BIN`.
+Either prebuilt input uses an empty private database and migrates it on its first start, with no local rebuild.
+With neither binary input set, the server uses a private clone of the database this process's first boot migrated.
 A build Job must compile the server and test binary from the same source snapshot.
 The Job must retain both binary hashes before the proof runs.
 

@@ -27,7 +27,8 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
--- At a rollback, first run 20261208114023_production_check_result_floor where the store recorded
+-- At a rollback, first run 20261208114023_production_check_result_floor, then
+-- 20261206053940_sign_off_wake, then 20261207052802_status_write_ids, each where the store recorded
 -- it and the destination release does not hold it. Next run 20261203182606_release_suspends_claims,
 -- then this way back, then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,

@@ -570,9 +570,9 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // resultChanged asks for a fresh read after a result, pull-request move or deploy.
-// In verifying, a recorded result may also reopen a not_run look (lookAfterNotRun). While a next
-// change carries a production failure, a recorded result may request that failure's assessment at
-// the retained merge (reassessAfterResult). A read alone is no trigger.
+// In verifying, a recorded result may also reopen a not_run look. While a next change carries a
+// production failure, a recorded result may request that failure's assessment at the retained
+// merge. A read alone is no trigger.
 // A done issue that this release closed on its checks tells the controller of a fail.
 func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchResultChanged) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
@@ -667,12 +667,8 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 // sibling check's, is no new evidence however late it is delivered, and the failing check the
 // change started from fences its own results before any assessment exists. A result above the
 // floor may request one look, whatever its verdict. 0, a floor no such report wrote, fences nothing.
-// The first result opens the assessment and spends its event (RelookSeq, openCheckWithSeq).
-// A later result reopens the newest bound assessment once it closed not_run or failed. A result
-// that arrives while a look is open, or after the assessment passed, is only spent, so its
-// redelivery requests nothing later. Opening and look IDs still fence each report. A corrective
-// merge replaces the assessment (record.ProductionCheck.ReplacedAssessment), and no result
-// reopens it after that.
+// Opening and look IDs still fence each report. A corrective merge replaces the assessment
+// (record.ProductionCheck.ReplacedAssessment), and no result reopens it after that.
 func (e *Engine) reassessAfterResult(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchResultChanged) error {
 	if fact.Verdict == "" || fact.Check == "" || issue.Generation == 0 || e.checkRole() == "" {
 		return nil
@@ -727,8 +723,6 @@ func (e *Engine) reassessAfterResult(ctx context.Context, tx pgx.Tx, issue recor
 	return e.startLook(ctx, tx, issue, check, wakeResult, fact.Check+", recorded after the production assessment closed", true)
 }
 
-// newestReadChecks is the check blocks of the issue's newest stored read of its checks, none
-// where there is no read or that read failed or does not decode.
 func (e *Engine) newestReadChecks(ctx context.Context, tx pgx.Tx, issue string) ([]dispatch.CheckBlock, error) {
 	read, err := e.store.NewestCheckRead(ctx, tx, issue)
 	if err != nil || read == nil || read.Failure != "" || len(read.Answer) == 0 {

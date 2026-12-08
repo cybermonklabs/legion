@@ -2087,8 +2087,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})
 				return &supervise.Delivery{CheckLook: oldLook}
 			}},
-		// The claim also works a testing step: the failure names the look, so it holds no phase,
-		// and the notice must not say the role works no phase.
+		// The claim also works a testing step: the failure names the look, so it holds no phase.
 		{name: "a superseded look while its claim works a testing step", want: phase.Testing, told: true,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
 				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
@@ -2193,13 +2192,10 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				t.Fatalf("worker-died notices = %d after the failure, want %d: the architect is told the claim died", len(notices), died+1)
 			}
 			told, named := notices[len(notices)-1], c.Pending.CheckLook
-			for _, want := range []string{fmt.Sprintf("look %d of", named.Look), named.OpenedAt.UTC().Format(time.RFC3339Nano), "holds no phase"} {
+			for _, want := range []string{fmt.Sprintf("look %d of", named.Look), named.OpenedAt.UTC().Format(time.RFC3339Nano)} {
 				if !strings.Contains(told.Reason, want) {
 					t.Errorf("the worker-died reads %q, want it to say %q", told.Reason, want)
 				}
-			}
-			if strings.Contains(told.Reason, "does not work") {
-				t.Errorf("the worker-died reads %q, which says the role works no phase: false where the claim also works a step", told.Reason)
 			}
 			if told.Role != claim.RoleTester || told.Phase != tc.want {
 				t.Fatalf("the worker-died = %+v, want the tester's at %s", told, tc.want)

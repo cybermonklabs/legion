@@ -28,7 +28,8 @@
 -- the tokens of its own mark, and would append roles to it, which this release then reads as no
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
--- At a rollback, first run 20261208114023_production_check_result_floor where the store recorded
+-- At a rollback, first run 20261208114023_production_check_result_floor, then
+-- 20261206053940_sign_off_wake, then 20261207052802_status_write_ids, each where the store recorded
 -- it and the destination release does not hold it. Next run this way back, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
 -- where the rollback runs them.

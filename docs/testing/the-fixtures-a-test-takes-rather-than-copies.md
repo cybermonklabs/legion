@@ -68,6 +68,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
+  `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, and on a shared machine one took it and answered HTTP (dispatch://INFRA-3904).
@@ -132,8 +133,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
-  `scratchDispatchOptions.binary` can select the archived checkout's prebuilt server.
-  `LEGION_E2E_DISPATCH_BIN` supplies the same input where no explicit binary option is set.
-  Otherwise `testbuild.EnvoyBinary` builds `./cmd/dispatch`.
+  An explicit `scratchDispatchOptions.binary` selects a prebuilt server before `LEGION_E2E_DISPATCH_BIN`.
+  Either prebuilt input gets an empty private database and migrates it at its first start, with no local rebuild.
+  With neither input set, `testbuild.EnvoyBinary` builds `./cmd/dispatch`, and the server uses a private clone of the database this process's first boot migrated.
+  `scratchDispatchOptions.root` selects the checkout the server runs in and serves web files from, falling back to `LEGION_E2E_REPO_ROOT`, then four directories above the working directory.
+  A build Job compiles the server and test binary from the same source snapshot and retains both binary hashes before the proof runs.
   It does not configure daemon overrides or arrange a test's events.
   The caller controls those.

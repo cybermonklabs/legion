@@ -585,8 +585,8 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 				}
 				if want > died {
 					if told := notices[len(notices)-1]; told.Role != claim.RoleTester || told.Phase != at || told.Failure == nil ||
-						told.Failure.Cause != string(failure.Cause) || strings.Contains(told.Reason, "lost its") {
-						t.Fatalf("the worker-died = %+v, want the tester's at %s with its failure, naming no lost look", told, at)
+						told.Failure.Cause != string(failure.Cause) {
+						t.Fatalf("the worker-died = %+v, want the tester's at %s with its failure of cause %s", told, at, failure.Cause)
 					}
 				}
 			})

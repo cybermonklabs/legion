@@ -88,7 +88,8 @@ type stepRecordsRig struct {
 	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
 	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
 	clock supervise.Clock
-	// tune configures existing test overrides after the rig's defaults at each boot.
+	// tune, when set, changes the overrides each boot hands the daemon, after the rig's defaults.
+	// nil boots the daemon with the rig's overrides alone.
 	tune func(*overrides)
 }
 
