@@ -287,8 +287,13 @@ func shellWord(s string) string {
 }
 
 // credentialArgument says whether a line gives a command a credential as an argument, h naming
-// what its script holds a credential in (nil for a line read alone).
+// what its script holds a credential in (nil for a line read alone). Each form it finds carries a
+// `$` (a variable, a command substitution, an Actions expression, an expansion of a name h holds)
+// or a `<` (a placeholder), so a line with neither gives none, and no pattern needs to read it.
 func credentialArgument(line string, h held) bool {
+	if !strings.ContainsAny(line, "$<") {
+		return false
+	}
 	if credentialHeader.MatchString(line) || workflowCredential.MatchString(line) {
 		return true
 	}
@@ -338,8 +343,12 @@ func credentialArgument(line string, h held) bool {
 }
 
 // credentialLines answers the 1-based numbers of the lines of body, one file, that give a command
-// a credential as an argument.
+// a credential as an argument. A body with no `$` and no `<` has no such line (credentialArgument
+// says why), so neither its lines nor the names its script holds a credential in are read.
 func credentialLines(body string) []int {
+	if !strings.ContainsAny(body, "$<") {
+		return nil
+	}
 	lines := strings.Split(body, "\n")
 	h := heldCredentials(lines)
 	var found []int
@@ -400,9 +409,12 @@ func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 		}
 		top, _, _ := strings.Cut(rel, "/")
 		read[top]++
-		lines := strings.Split(string(body), "\n")
-		for _, number := range credentialLines(string(body)) {
-			offences = append(offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
+		text := string(body)
+		if numbers := credentialLines(text); len(numbers) > 0 {
+			lines := strings.Split(text, "\n")
+			for _, number := range numbers {
+				offences = append(offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
+			}
 		}
 	}
 	// A tree this check read nothing of is a check that saw nothing, never a pass.
