@@ -138,6 +138,60 @@ func (c *clockOnLine) Write(p []byte) (int, error) {
 	return c.logs.Write(p)
 }
 
+// An unpinned message whose hold wait crosses the 71 h bound is kept, not forwarded
+// again. The first forward sends nothing, and the fake clock passes the bound only
+// after the hold arms its wait. A retry would reach the holder: only the bound keeps
+// the sole copy on the role's kept lane, under held_past_bound.
+func TestAnUnpinnedMessageWhoseHoldWaitCrossesItsBoundIsKeptWithoutAnotherForward(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder = "hold-wait-crosses-bound", "ses_hold_wait_crosses_bound"
+	claimFor(t, harness, role, holder)
+	fake := clocktest.New(time.Now())
+	var forwards atomic.Int32
+	cfg := harness.config
+	cfg.now, cfg.clock = fake.Now, fake
+	forward := cfg.forwardRole
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+		if forwards.Add(1) == 1 {
+			return nil, fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
+		}
+		return forward(ctx, subject, item, msgID, timeout)
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
+	probe := exceptionProbe(t, harness.client)
+	item, msg := laneMessage(t, role, "hold-wait-crosses-bound")
+
+	coreNATSDeliveryHandler(cfg)(msg)
+	fake.AwaitArmedAt(t, "the message's first hold wait", fake.Now().Add(roleHoldFirst))
+	fake.Advance(roleHoldBound + time.Second)
+	cfg.roleForwards.settled(t)
+
+	logs := harness.logs.String()
+	if got := forwards.Load(); got != 1 {
+		t.Errorf("the lane made %d forward attempts, want 1: the hold wait crossed the 71 h bound", got)
+	}
+	if kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID}); len(kept) != 1 || kept[0]["reason"] != string(roleKeptPastHoldBound) {
+		t.Errorf("the message's kept lines are %v, want one naming %s:\n%s", kept, roleKeptPastHoldBound, logs)
+	}
+	if got := countLogged(logs, hourForwardLine, item.EventID); got != 0 {
+		t.Errorf("the message ended forwarded %d times, want none after its hold wait crossed the bound:\n%s", got, logs)
+	}
+	if held := linesIn(logs, roleHeldLine, map[string]any{"event_id": item.EventID}); len(held) != 1 || held[0]["attempt"] != float64(1) {
+		t.Errorf("the message's held lines are %v, want one counting attempt 1:\n%s", held, logs)
+	}
+	if stored := storedOnSubjects(t, harness.client, contracts.LegacyAgentSubject(holder), holder); stored != 0 {
+		t.Errorf("the holder's subject holds %d copies, want none after the hold bound", stored)
+	}
+	if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(role), role); stored != 1 {
+		t.Errorf("the role's kept lane holds %d copies, want one after the hold bound", stored)
+	}
+	if errors := errorLinesOf(logs, item.EventID); len(errors) != 1 || errors[0]["msg"] != roleHeldLine {
+		t.Errorf("the message's ERROR lines are %v, want only its first hold:\n%s", errors, logs)
+	}
+	noException(t, probe)
+}
+
 // A held message whose wait ends past its hold bound makes no forward: the bound is judged where
 // the attempt starts, not only when the wait is set. The listener's clock passes the bound - and
 // the stream's duplicate window past it - while the first hold waits. A message resolved again
