@@ -1005,13 +1005,19 @@ Where the digest is published:
   `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
   the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
 
-- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run (`gh release view legion-v<version> --json body -q .body`);
+- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
-Worker-image tags: `sha-<12 hex of the built commit>` on every run that pushes (`release.yaml`'s runs and a dispatched `Worker Image` run; a merge group's build pushes no tag);
-`<legion version>` only on `main` when the `publish` job released that version in the same run, added after it by `release.yaml`'s `worker_image_release` job on the digest that run's `worker_image` pushed.
-A run from any other ref that pushes publishes the `sha-` worker-image tag only and never touches a release.
+Every run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
+This includes `release.yaml` runs and dispatched `Worker Image` runs.
+A merge group's build publishes no tag.
+
+Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
+It tags the exact digest that the run's `worker_image` job pushed.
+The `publish` job must release that version in the same run.
+The digest's attestation must verify against the command's policy below before the version tag is added.
+A run from another ref publishes only the `sha-` worker-image tag and changes no release.
 The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
 each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.
 

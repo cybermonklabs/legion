@@ -80,6 +80,7 @@ harness_test(
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -546,6 +547,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "workflow_conditions.py",
     ],
 )
 
