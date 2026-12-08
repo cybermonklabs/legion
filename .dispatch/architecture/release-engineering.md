@@ -115,4 +115,6 @@ Single-source records require a receipt of the actual successful curl transfer o
 Healthy Bun, mise and jj paths without source observations still receive byte/version checks, with their tuples proved under the fault.
 Fresh fallback cases remove mise's download cache as well as installed tools so cached bytes cannot impersonate a download.
 `matrix-report` refuses missing tuples, while integrity, nowhere and final-state controls retain their independent refusal bounds.
+Installed version readings require both a successful version command and matching pinned text; a failed command writes no success record even if it prints the pin.
+The final-state observer collects failed commands and version comparisons, checks the remaining tools and refused Bun paths, then fails at its summary.
 The fallback jobs keep their 29/65-minute limits, 11-minute install steps and independent 600-second refusal bounds.

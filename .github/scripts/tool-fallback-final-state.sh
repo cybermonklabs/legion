@@ -19,12 +19,18 @@ set -euo pipefail
 . .github/scripts/ci-tools.sh
 proof=.github/scripts/ci-tools-proof.sh
 wrong=""
-"$proof" version-answers crane "$(crane version)" || wrong="$wrong crane"
-"$proof" version-answers changie "$(changie --version)" || wrong="$wrong changie"
-"$proof" version-answers gotestsum "$(gotestsum --version)" || wrong="$wrong gotestsum"
-"$proof" version-answers jj "$(jj --version)" || wrong="$wrong jj"
+# Keep the version command's status as well as its text, without ending the later readings.
+answer=$(crane version) &&
+  "$proof" version-answers crane "$answer" || wrong="$wrong crane"
+answer=$(changie --version) &&
+  "$proof" version-answers changie "$answer" || wrong="$wrong changie"
+answer=$(gotestsum --version) &&
+  "$proof" version-answers gotestsum "$answer" || wrong="$wrong gotestsum"
+answer=$(jj --version) &&
+  "$proof" version-answers jj "$answer" || wrong="$wrong jj"
 ci_tools_verify jj "$HOME/.local/bin/jj" "the tool this job leaves on the runner" || wrong="$wrong jj"
-"$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
+answer=$(helm version --short) &&
+  "$proof" version-answers helm "$answer" || wrong="$wrong helm"
 # Standard offline, installed-only lookup handles native and mise-linked layouts.
 # Unlike mise exec, where refuses an unprepared spec without installing it.
 installed_path() {
@@ -34,31 +40,36 @@ installed_path() {
   MISE_OFFLINE=1 mise which --tool "$spec" "$1"
 }
 if golangci_lint=$(installed_path golangci-lint); then
-  "$proof" version-answers golangci-lint "$("$golangci_lint" version)" ||
+  answer=$("$golangci_lint" version) &&
+    "$proof" version-answers golangci-lint "$answer" ||
     wrong="$wrong golangci-lint"
 else
   wrong="$wrong golangci-lint"
 fi
 if shellcheck=$(installed_path shellcheck); then
-  "$proof" version-answers shellcheck "$("$shellcheck" --version | sed -n 's/^version: //p')" ||
+  answer=$("$shellcheck" --version | sed -n 's/^version: //p') &&
+    "$proof" version-answers shellcheck "$answer" ||
     wrong="$wrong shellcheck"
 else
   wrong="$wrong shellcheck"
 fi
 if actionlint=$(installed_path actionlint); then
-  "$proof" version-answers actionlint "$("$actionlint" -version | sed -n 1p)" ||
+  answer=$("$actionlint" -version | sed -n 1p) &&
+    "$proof" version-answers actionlint "$answer" ||
     wrong="$wrong actionlint"
 else
   wrong="$wrong actionlint"
 fi
 if conftest=$(installed_path conftest); then
-  "$proof" version-answers conftest "$("$conftest" --version | sed -n 's/^Conftest: //p')" ||
+  answer=$("$conftest" --version | sed -n 's/^Conftest: //p') &&
+    "$proof" version-answers conftest "$answer" ||
     wrong="$wrong conftest"
 else
   wrong="$wrong conftest"
 fi
 if oras=$(installed_path oras); then
-  "$proof" version-answers oras "$("$oras" version | sed -n 's/^Version: *//p')" ||
+  answer=$("$oras" version | sed -n 's/^Version: *//p') &&
+    "$proof" version-answers oras "$answer" ||
     wrong="$wrong oras"
 else
   wrong="$wrong oras"

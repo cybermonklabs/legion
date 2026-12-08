@@ -2034,6 +2034,8 @@ commands = home / ".local/bin"
 commands.mkdir(parents=True)
 (home / ".bun/bin").mkdir(parents=True)
 (case / "runner/ci-tools-proof").mkdir(parents=True)
+omp_pin = (root / ".omp-pin").read_text()
+(case / ".omp-pin").write_text(omp_pin)
 linked = {}
 # jv is the real one install-mise prepared for this machine's jv row, found by mise's offline,
 # installed-only lookup of that row's spec.
@@ -2044,10 +2046,10 @@ if jv_where.returncode != 0 or not os.access(prepared_jv, os.X_OK):
     raise SystemExit(f"FAIL: mise's installed lookup found no jv for the {selected['jv']['row']} row's spec "
                      f"'{selected['jv']['spec']}' ({jv_where.stderr.strip() or 'no jv at ' + str(prepared_jv)}); "
                      "CI prepares it through .github/actions/install-mise with `tools: rows`")
-for tool in ("crane", "changie", "gotestsum", "jj", "helm", "golangci-lint", "shellcheck",
-             "actionlint", "conftest", "oras", "jv"):
-    name = tool if tool == "helm" else tool + suffix
-    version_text = rows[name]["version"]
+for tool in ("crane", "changie", "gotestsum", "jj", "elan", "helm", "pulumi", "omp",
+             "golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "jv"):
+    name = {"helm": "helm", "pulumi": "pulumi-cli"}.get(tool, tool + suffix)
+    version_text = omp_pin.strip().rsplit("@", 1)[1] if tool == "omp" else rows[name]["version"]
     directory = case / "prepared" / tool
     directory.mkdir(parents=True)
     executable = directory / tool
@@ -2055,7 +2057,9 @@ for tool in ("crane", "changie", "gotestsum", "jj", "helm", "golangci-lint", "sh
         shutil.copyfile(prepared_jv, executable)
     else:
         prefix = {"shellcheck": "version: ", "conftest": "Conftest: ", "oras": "Version: "}.get(tool, "")
-        executable.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(prefix + version_text) + "\n")
+        executable.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(prefix + version_text) +
+            '\ncase " ${OBSERVER_FAIL_TOOLS:-} " in\n  *" ' + tool + ' "*) echo ' +
+            shlex.quote(f"{tool} printed {version_text} then exited 7") + ' >&2; exit 7 ;;\nesac\n')
     executable.chmod(0o755)
     (commands / tool).symlink_to(executable)
     linked[tool] = executable
@@ -2091,6 +2095,7 @@ env.update(HOME=str(home), PATH=str(commands) + ":" + os.environ["PATH"],
            HTTP_PROXY=observer_base, HTTPS_PROXY=observer_base, ALL_PROXY=observer_base,
            http_proxy=observer_base, https_proxy=observer_base, all_proxy=observer_base,
            NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+env["LEGION_TEST_OMP"] = str(linked["omp"])
 try:
     for tool in ("golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "jv"):
         result = run_command(case, "link-" + tool, [mise, "link", "--force", selected[tool]["spec"],
@@ -2100,26 +2105,67 @@ try:
     observer_requests.clear()
     observer = case / ".github/scripts/tool-fallback-installed-versions.sh"
     final_state = case / ".github/scripts/tool-fallback-final-state.sh"
-    actionlint_row = rows["actionlint" + suffix]
-    origin_log = case / "runner/ci-tools-proof/origin.log"
-    origin_log.write_text("GET /github/" + actionlint_row["primary"].split("https://github.com/", 1)[1] +
-                         f' row=actionlint{suffix} corrupt=no status=200 bytes=1\n')
-    healthy = run_command(case, "observe-healthy",
-        ["bash", str(observer), ".github/actions/install-mise:rows", "success",
-         "github-release", "actionlint" + suffix], env, 15)
-    assert healthy.returncode == 0, healthy.stdout
-    assert "source=github-release exit=0" in healthy.stdout, healthy.stdout
+    inventory = run_command(case, "observer-inventory", [str(proof), "inventory"], env, 15)
+    assert inventory.returncode == 0, inventory.stdout
+    records = case / "runner/ci-tools-proof/installs.log"
+    record_mark = records.with_name("record.mark")
+    origin_log = records.with_name("origin.log")
+    for tool in ("crane", "changie", "gotestsum", "elan", "helm", "pulumi", "omp",
+                 "golangci-lint", "shellcheck", "actionlint", "conftest", "oras"):
+        if arm and tool in ("helm", "pulumi", "omp"):
+            continue  # These callers install only on x86-64.
+        mise_row = tool in selected
+        caller = ".github/actions/install-mise:rows" if mise_row else ".github/actions/install-" + tool
+        row = {"helm": "helm", "pulumi": "pulumi-cli", "omp": "no_second_source:omp"}.get(tool, tool + suffix)
+        assert f"row={row} arch={os.uname().machine} caller={caller}" in inventory.stdout.splitlines(), row
+        records.unlink(missing_ok=True)
+        record_mark.unlink(missing_ok=True)
+        if tool == "omp":
+            for filename, value in (("source-fault-row", row), ("source-fault-mode", "observe"),
+                                    ("source-fault-hit", "observed " + row)):
+                records.with_name(filename).write_text(value + "\n")
+        else:
+            origin_log.write_text("GET /github/" + rows[row]["primary"].split("https://github.com/", 1)[1] +
+                                  f" row={row} corrupt=no status=200 bytes=1\n")
+        command = ["bash", str(observer), caller, "success", "github-release"] + ([row] if mise_row else [])
+        failed = run_command(case, "observe-version-failure-" + tool, command,
+                             dict(env, OBSERVER_FAIL_TOOLS=tool), 15)
+        assert failed.returncode == 7, failed.stdout
+        assert "then exited 7" in failed.stdout, failed.stdout
+        assert not records.exists(), f"{tool}'s failed version command wrote a successful record"
+        healthy = run_command(case, "observe-healthy-" + tool, command, env, 15)
+        assert healthy.returncode == 0, healthy.stdout
+        assert "source=github-release exit=0" in healthy.stdout, healthy.stdout
+        assert records.exists(), f"{tool}'s healthy reading wrote no successful record"
+        print(f"  PASS: installed-observer {tool}: pinned text with exit 7 refused without a record; "
+              "healthy reading recorded", flush=True)
     final = run_command(case, "final-healthy", ["bash", str(final_state)], env, 20)
     assert final.returncode == 0, final.stdout
     dangling = home / ".bun/bin/bunx"
     dangling.symlink_to("missing-bun")
     refused = run_command(case, "final-dangling", ["bash", str(final_state)], env, 20)
     assert refused.returncode != 0 and str(dangling) + " is still here" in refused.stdout, refused.stdout
+    refused_bun = home / ".bun/bin/bun"
+    refused_bun.symlink_to("missing-bun")
+    failed_tools = ("crane", "changie", "gotestsum", "jj", "helm", "golangci-lint",
+                    "shellcheck", "actionlint", "conftest", "oras")
+    multiple = run_command(case, "final-version-failures", ["bash", str(final_state)],
+                           dict(env, OBSERVER_FAIL_TOOLS=" ".join(failed_tools)), 20)
+    assert multiple.returncode == 1, multiple.stdout
+    for tool in failed_tools:
+        assert f"{tool} printed " in multiple.stdout, multiple.stdout
+    assert ("::error:: " + " ".join(failed_tools) + f" {refused_bun} {dangling} is not the required final state"
+            in multiple.stdout), multiple.stdout
+    for path in (refused_bun, dangling):
+        assert str(path) + " is still here" in multiple.stdout, multiple.stdout
+    assert "the installed tools pass their final readings" not in multiple.stdout, multiple.stdout
+    print("  PASS: final-state collects ten failed version commands and both refused Bun paths "
+          "before its failure summary", flush=True)
+    refused_bun.unlink()
     dangling.unlink()
     # Remove only this fixture's prepared directory; mise's registration now has no executable.
     linked["actionlint"].unlink()
     linked["actionlint"].parent.rmdir()
-    records = case / "runner/ci-tools-proof/installs.log"
     before = records.read_bytes()
     missing = run_command(case, "observe-missing",
         ["bash", str(observer), ".github/actions/install-mise:rows", "success",
@@ -2130,8 +2176,8 @@ try:
     assert missing_final.returncode != 0, missing_final.stdout
     assert not linked["actionlint"].exists(), "the observer repaired the missing tool"
     assert not observer_requests, observer_requests
-    print("  PASS: real mise installed-only observers: healthy linked tools, dangling bunx refusal, "
-          "missing-tool refusal, no download and no new success record", flush=True)
+    print("  PASS: real mise installed-only observers: healthy linked tools, failed version executions, "
+          "dangling bunx refusal, missing-tool refusal, no download and no new success record", flush=True)
 except Exception as error:
     failures.append(f"installed-observer: {error}")
     print(f"  FAIL: installed-observer: {error}", flush=True)

@@ -22,9 +22,15 @@ args=(--outcome "$outcome" --expect-source "$expected")
 # add <row> <installed path> [record options...], keeping all rows of one install in one reading.
 add() { local row=$1 file=$2; shift 2; args+=(--row "$row" --caller "$caller" --installed "$file" "$@"); }
 case $caller in
-  .github/actions/install-crane) add "crane$suffix" "$(command -v crane)" --answers "$(crane version)" ;;
-  .github/actions/install-changie) add "changie$suffix" "$(command -v changie)" --answers "$(changie --version)" ;;
-  .github/actions/install-gotestsum) add "gotestsum$suffix" "$(command -v gotestsum)" --answers "$(gotestsum --version)" ;;
+  .github/actions/install-crane)
+    answer=$(crane version)
+    add "crane$suffix" "$(command -v crane)" --answers "$answer" ;;
+  .github/actions/install-changie)
+    answer=$(changie --version)
+    add "changie$suffix" "$(command -v changie)" --answers "$answer" ;;
+  .github/actions/install-gotestsum)
+    answer=$(gotestsum --version)
+    add "gotestsum$suffix" "$(command -v gotestsum)" --answers "$answer" ;;
   .github/actions/install-jj)
     # The nested install-mise installed mise in this step; its tuple has its own caller.
     args+=(--row "mise$suffix" --caller .github/actions/install-mise --installed "$(command -v mise)" --executable)
@@ -38,10 +44,16 @@ case $caller in
     fi
     "$proof" installed-bun "$row"
     add "$row" "$(command -v bun)" --mode 755 --executable ;;
-  .github/actions/install-elan) add "elan$suffix" "$(command -v elan)" --answers "$(elan --version)" ;;
+  .github/actions/install-elan)
+    answer=$(elan --version)
+    add "elan$suffix" "$(command -v elan)" --answers "$answer" ;;
   .github/actions/install-uv) add uv "$LEGION_TEST_UV" --mode 755 --executable ;;
-  .github/actions/install-helm) add helm "$(command -v helm)" --answers "$(helm version --short)" ;;
-  .github/actions/install-pulumi) add pulumi-cli "$(command -v pulumi)" --answers "$(pulumi version)" ;;
+  .github/actions/install-helm)
+    answer=$(helm version --short)
+    add helm "$(command -v helm)" --answers "$answer" ;;
+  .github/actions/install-pulumi)
+    answer=$(pulumi version)
+    add pulumi-cli "$(command -v pulumi)" --answers "$answer" ;;
   .github/actions/install-docker-plugin)
     [ -n "$object" ] || { echo 'install-docker-plugin needs its tarball output' >&2; exit 2; }
     add pulumi-docker "$object" ;;
@@ -81,7 +93,8 @@ case $caller in
     done ;;
   .github/actions/install-omp)
     pin=$(<.omp-pin)
-    add no_second_source:omp "$LEGION_TEST_OMP" --answers "$("$LEGION_TEST_OMP" --version)" --pinned "${pin##*@}" ;;
+    answer=$("$LEGION_TEST_OMP" --version)
+    add no_second_source:omp "$LEGION_TEST_OMP" --answers "$answer" --pinned "${pin##*@}" ;;
   .github/scripts/release-push.sh)
     archives=("$RUNNER_TEMP"/release-push-gitleaks-*.tar.gz)
     [ "${#archives[@]}" -eq 1 ] || { echo 'expected one verified gitleaks cache archive' >&2; exit 1; }
