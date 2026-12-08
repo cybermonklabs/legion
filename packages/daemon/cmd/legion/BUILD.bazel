@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "legion_lib",
     srcs = [
+        "answer_runner.go",
         "claims.go",
         "claude_bridge.go",
         "cli.go",
@@ -67,6 +68,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/daemon/internal/answerrunner",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/bootprobe",
@@ -135,6 +137,7 @@ go_binary(
 go_test(
     name = "legion_test",
     srcs = [
+        "answers_config_test.go",
         "bounds_test.go",
         "branch_refused_test.go",
         "claims_compact_test.go",

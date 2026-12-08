@@ -65,6 +65,7 @@ go_test(
         "answers_paths_test.go",
         "answers_paths_written_test.go",
         "answers_routes_test.go",
+        "answers_runner_test.go",
         "answers_test.go",
         "answers_websearch_test.go",
         "backends_test.go",
