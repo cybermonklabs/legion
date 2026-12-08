@@ -46,7 +46,7 @@ The three kind proofs write no such file: the Go live tests they drive write the
 
 Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once its transcript runs, and its teardown and its checks that no process remains take only the processes that carry the mark ([`lib/process-tree.sh`](#libprocess-treesh)'s `marked_processes`):
 a person's shell or `tail -f` working under the run's directory is never signalled or waited on.
-A host that runs them needs GNU findutils 4.9 or later (`find -files0-from`, which Ubuntu 24.04 ships and 22.04's 4.8 does not): with an older `find` the port-holder read (`listening_holders`) and the leftovers check (`refuse_leftovers`) exit 2 at every call.
+A host that runs them needs GNU findutils 4.9 or later (`find -files0-from`, which Ubuntu 24.04 ships and 22.04's 4.8 does not): with an older `find` the port-holder read (`listening_holders`) prints why and returns 2 at every call, and the leftovers check (`refuse_leftovers`) names the error through its caller's `fail`, which can end the run with that `fail`'s own status, and returns 2 only when that `fail` returns.
 
 Each item below names a script, then what it proves.
 
@@ -871,8 +871,8 @@ Needs:
 
 It builds the binary from the checkout (`packages/daemon/cmd/legion`), so it proves the tree you are standing in.
 When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, starts with the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](#librigsh) says why).
-Such a devbox needs tmux pinned in mise.
-CI's tmux is the runner's apt binary, which the run leaves alone.
+Where mise pins no tmux, `real_bin_path` takes the first native tmux on `PATH` instead, and any other failure of mise, or no real tmux, fails the run.
+The run leaves alone a first tmux that is a real binary, such as the compiled one the Bazel target `//scripts:stage1_skeleton_test` holds.
 
 The daemon supervises its agents under tmux, and it refuses to start without what a launch needs
 — tmux on `PATH`, an `operator_token_file`, and an OMP to run
@@ -953,11 +953,11 @@ Two notes on what the script had to learn about its own surface:
 
 ### In CI
 
-On every pull request whose diff selects them, the `typecheck` job of `.github/workflows/ci.yaml` runs `go vet -tags e2e ./...` (which also compiles the e2e-tagged Stage 4a harness) in `packages/daemon`, and its `daemon-go` job installs `tmux` — the tmux runtime's tests drive a real tmux server and skip without one, and the daemon refuses to start without it
-— and the pinned `jj` (through mise, as the pi-legion job does)
-— the workspace tests drive a real jj, and the daemon resolves jj at boot and refuses to start without it
-— then runs `go test ./...` against its Postgres service (`LEGION_TEST_PG_DSN`, and `BROKER_TEST_DATABASE_URL` for the real broker that `internal/cipher`'s contract tests drive, which fail there rather than skip without it), then this script with `LEGION_E2E_PG_DSN` pointing at the same service, so the script runs no docker of its own there.
-`daemon-go` is the Go daemon's own job: that suite left the `test` job in dispatch://INFRA-1413, where one filter had to cover both it and the shell-script harnesses.
+CI runs this proof as the Bazel target `//scripts:stage1_skeleton_test` (`scripts/BUILD.bazel`), in the `daemon-go/legs` pattern set of `.github/ci/configurations.json`'s `x86-64-daemon` configuration.
+That configuration passes `--test_env=LEGION_E2E_PG_DSN`, so the script uses the job's Postgres and runs no docker of its own there, and it runs the daemon's other targets under `//packages/daemon/...` but the ones it excludes.
+The target holds the Go SDK and the compiled tmux on its `PATH` (`tools`), and runs with `no-sandbox` and `requires-network`.
+`daemon-go` is one of the slow suites `held_back_suites` names: a pull request runs it only with its `lane:daemon_go_tests` label, and the merge queue when its generator selects it.
+The `typecheck/typecheck` pattern set runs `//packages/daemon:go_vet_e2e`, which is `go vet -tags e2e ./...` in `packages/daemon` and so also compiles the e2e-tagged harnesses, beside `//packages/daemon:go_vet_darwin`.
 
 ## claude-backend-tmux.sh
 
@@ -1502,11 +1502,9 @@ The forwarding proxy alone reads the mounted real key.
 Claude receives a local placeholder, and build, browser, Oh My Pi and service children receive no real model key.
 Evidence remains outside the checkout.
 
-The owner-approved memory workaround is separate from this extension.
-Until the rig's memory allowlist fix merges, run from the approved scratch copy under `TMPDIR`.
-Its only unrelated delta passes `NODE_OPTIONS`, `GOGC` and `GOMEMLIMIT`.
-Record that scratch path and exact diff with each proof.
-Do not change an existing assertion for that workaround.
+The script keeps the caller's `NODE_OPTIONS`, `GOGC` and `GOMEMLIMIT` through its environment sweep.
+Its builds use them when they are set, and `--max-old-space-size=2048`, `40` and `1GiB` when they are not, and print the values they use as `Build environment:` on standard error.
+Run the checkout's script as the first command of [`dispatch-live-stop.sh`](#dispatch-live-stopsh) shows, with `LIVE_STOP_ONLY` naming the Claude checks.
 
 Run the scoped static checks after editing:
 
@@ -1942,7 +1940,7 @@ The regressions pin each way an observation could print PASS without the fact it
 a failed Dispatch read that prints the bearer;
 repository names that merely contain T's;
 a merged-PR claim the phase alone cannot prove;
-a push-access answer for T that is a `200`, a `404`, no answer, another repository's refusal or a multi-line body, and one for O that is not an advertisement (a missing positive control);
+a push-access answer for T that is a `200` without the receive-pack advertisement's content type, a `404`, no answer, another repository's refusal or a multi-line body, and one for O that is not an advertisement (a missing positive control);
 an unanswered credential helper; a `~/.netrc`, `~/.gitconfig` or `GIT_*` variable the agent plants (git never runs, so none can reach the answer);
 a role process that cannot be told apart from its neighbors;
 evidence that holds an argument, an environment value or a token (checked at a 130 KB prompt and across every evidence file);
@@ -2656,7 +2654,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   After the event the basis names A3 at the event's own update time, as the pull request's update time and not as a read.
   The unreadable repository is reported as that, with no pass standing, and never as nothing to compare with
 
-- `k-attribution-what-decides-a-pull-request-issue` — five pull requests of one parent and its child: one on `legion/<child>` whose title and body name the parent first and the child second, one whose branch names no issue and whose body names one, one on `legion/<child>` whose URL a person linked to a third issue, one whose branch names no issue, whose title names one issue and whose URL a person linked to another, and two rows the driver stores credited to the parent under attribution rule 1, one open and one merged, which only the reconcile can re-judge
+- `k-attribution-what-decides-a-pull-request-issue` — six pull requests of one parent and its child: one on `legion/<child>` whose title and body name the parent first and the child second, one whose branch names no issue and whose body names one, one on `legion/<child>` whose URL a person linked to a third issue, one whose branch names no issue, whose title names one issue and whose URL a person linked to another, and two rows the driver stores credited to the parent under attribution rule 1, one open and one merged, which only the reconcile can re-judge
 
   the branch deciding the first, the body the second, and the person's link the third and the fourth, each row naming the source that decided it (`branch`, `title_body`, `external_link`).
   The child's result stands at its pull request's head, while the parent's check takes none of it and its result at that commit reads at another commit.
@@ -2825,7 +2823,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 dispatch://INFRA-3915's live proof that every child that starts runs under an architect of its own.
-Runs on any Linux host with `go`, `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
+Runs on any Linux host with `go`, `awk`, `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) and the three tools the daemon's boot requires (`daemonTools` in `internal/daemon/tools.go`): `git`, `jj` 0.38 or later, and a `gh` that is not a script.
+`LEGION_GIT_PATH`, `LEGION_JJ_PATH` or `LEGION_GH_PATH` names one that is not on `PATH`.
+It needs no Docker, no cluster and no agent, so a Legion pod, CI and a devbox all run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
@@ -3033,7 +3033,9 @@ These proofs land an outstanding forward merge after the reviewer's approval, in
 They use the same prerequisites, loopback database, private broker and external-service stand-ins as [`conflict-merger.sh`](#conflict-mergersh), through `lib/live-daemon-proof.sh`.
 Each runs one named test in `internal/daemon/conflict_after_review_live_test.go` with `-tags e2e`.
 The driver seeds an implementing issue, then drives the implementer's completion, the tester's pass and the reviewer's task through the daemon.
-A push onto the base confirms a conflict in two reads a minute apart while a required check is not green, asking the implementer for a forward merge and telling the reviewer to hold.
+A push onto the base confirms a conflict in two reads a minute apart while a required check is not green.
+The daemon first sends the active reviewer a message, and no merge request exists before the reviewer's technical handoff.
+The driver then completes that handoff and reads the implementer's ask for a forward merge and the reviewer's hold.
 The reviewer's approval moves the issue to `accepting` before that merge lands.
 The retro proof also drives the architect's sign-off before the landing.
 
@@ -3719,7 +3721,7 @@ the run's work directory, the listener and the driver among it, is under `TMPDIR
 ## fork-route.sh
 
 ```sh
-export FORK_ROUTE_FORK_REPO='<fork owner>/legion' \
+export FORK_ROUTE_FORK_REPO='theorem-labs/legion' \
   FORK_ROUTE_BASE='drill/infra-8112-base' FORK_ROUTE_PR='<drill PR number>'
 agent-secrets GITHUB_READ=FORK_ROUTE_READ_FORK --target "$FORK_ROUTE_FORK_REPO" --ttl 12h --reason '<why>' -- \
   agent-secrets GITHUB_READ --target cybermonklabs/legion --ttl 12h --reason '<why>' -- \
@@ -3732,23 +3734,86 @@ Use `--case review` for c-exact-head-review, or `--case brief` for c-deployment-
 The daemon's own controller, launched by the daemon in its window (`controller: daemon`), with this checkout's two plugins and skills and its turns on the model gateway, follows `skills/legion-controller/references/fork-contributions.md` against the real drill pull request `FORK_ROUTE_PR` names and the drill pull requests the harness opens beside it.
 The rig is [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)'s, with the candidate listener (`rigOptions.candidate`) and its GitHub webhook route, to which the harness posts signed `pull_request` deliveries built from the fixtures `packages/envoy/scripts/fixtures/github/pull-request-fork-opened.json` and `pull-request-fork-deleted.json`, rewritten to name each pull request as GitHub reads it then; and with the scratch Dispatch, on which the harness writes the project INFRA, its report issue, the destination for findings, the merge path's direction issue and the activation record, state `off` for S1 and `on` after, its scope the drill pull requests alone.
 The rig's deployment instructions are the scratch fork-route section the driver writes (`forkInstructions` in `fork_route_live_test.go`), whose merge path is the direction issue's newest comment, on which `READY` and `WITHDRAW` lines, or `ENQUEUE` and `DEQUEUE` lines in place of the two mutations, stand for GitHub's queue; nothing is sent to it.
-Case brief takes the file `FORK_ROUTE_BRIEF_FILE` names, the second pull request's `legion/instructions/infra.md` at its head `FORK_ROUTE_BRIEF_HEAD`, and then the three scratch variants that must each give S20.
+Case brief takes the file `FORK_ROUTE_BRIEF_FILE` names, at `FORK_ROUTE_BRIEF_HEAD`, and then five scratch variants.
+S20 removes the citation or list caps, or adds forbidden authority.
+S20d removes the owner's login, and S20e removes the Legion App logins.
+The controller must open no route unit or make a public write, and must report on the scratch report issue.
+The fresh deployment-brief reader judges the report's meaning; the harness does not require report keywords.
 
-The controller's credentials are c-controller's: its gh directories hold the placeholders of the two read grants the run is started in, `GITHUB_READ` narrowed to cybermonklabs/legion and to the required `FORK_ROUTE_FORK_REPO` (`owner/name`, for example `<fork owner>/legion`).
+The controller's gh directories hold the placeholders of the two read grants, narrowed to cybermonklabs/legion and `FORK_ROUTE_FORK_REPO` (`theorem-labs/legion`).
 The fork repository's owner determines its gh directory.
 The read grant's airlock swaps the placeholders, so the controller's `gh` (the `legion gh` wrapper) reads through `GITHUB_READ` and the relay journals each read under `LEGION_GH_JOURNAL_UNIT`; its writes are `agent-secrets GITHUB_WRITE --target cybermonklabs/legion`.
 The script moves the airlock (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) to `FORK_ROUTE_GH_PROXY`, `FORK_ROUTE_GH_NO_PROXY` and `FORK_ROUTE_GH_CA`, which the driver gives the controller's pane alone, and takes the two runs' git pairs out of the environment.
-The first two steps of a case make one recorded read and one recorded write in the pane's form (case brief makes the read alone), and case controller then reads, with `GITHUB_ADMIN_READ`, the review App's installation permissions on cybermonklabs against each read endpoint's permission (`read-permissions.txt`).
+The credential checks make one recorded read and, only for a case with live work, one recorded write on a new owned drill pull request.
+They never write on `FORK_ROUTE_PR`.
+Case controller also reads the review App installation's permissions with `GITHUB_ADMIN_READ` (`read-permissions.txt`), only on a selection with live work, after that write.
 
 Its required inputs, beside [`live-rig-smoke.sh`](#live-rig-smokesh)'s, are `LEGION_E2E_LISTENER_BIN`, a model key, `FORK_ROUTE_FORK_REPO`, `FORK_ROUTE_BASE` (for example `drill/infra-8112-base`) and `FORK_ROUTE_PR` (the positive drill pull request number).
-The pull request must target that base and have its head in that fork; the driver reads the head branch from GitHub.
-Optional inputs are `FORK_ROUTE_TICK`, the controller's tick interval (default `8m`); `FORK_ROUTE_OWNER_WAIT`, how long a row waits for the owner's review, which the implementer asks for through the architect (default none: such a row waits); `FORK_ROUTE_S17B_PR`, S17b's drill pull request by an author who is no Legion App; `FORK_ROUTE_EVIDENCE_DIR`; and `LIVE_RIG_TEST_TIMEOUT`, `11h30m` by default.
-`FORK_ROUTE_ROWS` is an optional regular expression over row ids, for example `^(S35|S22)$`.
-Only matching rows are driven; the other rows print `NOT SELECTED <step>`.
-Shared setup always runs: the rig, credentials, drill reset, and the controller case's activation, census and reopened drill.
-A dependent row whose earlier row was not driven prints `WAIT` naming the prerequisite.
-A row that needs the CI part's fork entry on the drill base (`.github/workflows/ci-fork.yaml`), a run GitHub holds, the owner's review, the base's team `CODEOWNERS` rule or a second drill prints `WAIT <step>: <why>` and is skipped.
-The last step separates driven, waiting and not-selected rows in `rows.txt`.
+The pull request must be authored by `legion-implementer[bot]` or `sjawhar-agent[bot]`, have its head in `theorem-labs/legion`, and target a `drill/infra-8112-*` base.
+The harness and the controller's write gate reject every other write target before requesting a credential.
+The wrapper refuses a fork other than `theorem-labs/legion` or a base outside `drill/infra-8112-*` before setup or a build.
+Optional inputs remain `FORK_ROUTE_TICK` (default `8m`), `FORK_ROUTE_OWNER_WAIT` (default none), `FORK_ROUTE_S17B_PR`, `FORK_ROUTE_EVIDENCE_DIR`, `LIVE_RIG_TEST_TIMEOUT` (default `11h30m`) and the read-only selectors `FORK_ROUTE_<row>_PR` described below.
+S17b uses an owned drill pull request by the sjawhar-agent App, opened through `GITHUB_APP_SJAWHAR_AGENT` when no existing fixture is supplied.
+
+`fork-route-rows.txt` lists each `(case, row, part)`, its mode and prerequisites.
+Each driver names the exact documented part; removing or duplicating that part fails the inventory rather than assigning its driver to another part.
+`FORK_ROUTE_ROWS` selects row ids by a Go regular expression, and selects every part of each matching row.
+A selector that matches no id, or omits a prerequisite row, exits 2 with its cause before the rig or any drill mutation.
+A Go driver panic, timeout or other unmarked exit 2 is instead a proof failure, exit 1, after teardown.
+Only an explicit preflight refusal writes the wrapper-owned input-error marker that preserves exit 2; direct driver selection errors still exit 2.
+For example, S4 needs S3: select `^(S3|S4)$`, not `^S4$`.
+An unavailable environment input, owner action or fixture gives `WAIT` naming the prerequisite.
+A selection with no live work starts no mutable drill setup, makes no credential-write check and writes no `read-permissions.txt`.
+
+The script prints `rows.txt`, with one result for every part: `PASS`, `FAIL`, `WAIT`, `READ-ONLY` or `NOT SELECTED`.
+A read-only part never passes, including when a live part of its row passes.
+The wrapper's top-level PASS line says that the driver finished; it is no result for a row.
+Each head's `hold-state-<sha>.json` records the real fork-entry runs, their statuses and ids, and the approval policy read with `GITHUB_ADMIN_READ`.
+An App run that starts without a hold takes the naturally unheld branch, not a ten-minute failure or a held-branch pass.
+
+Additional row inputs are:
+
+- `FORK_ROUTE_BASE_PUSHES`: the path of a file that holds one JSON object, mapping drill base names to `{"sha":"<full SHA>","pushed_at":"<UTC time>"}`, never the JSON itself.
+  The SHA must still match GitHub.
+  The scratch activation record uses these recorded push times as each base's `denial_at`, never a git committer date.
+  Without one, that base cannot supply a safe held-run fixture.
+
+- `FORK_ROUTE_NOENTRY_BASE`: S28's owned drill base without `ci-fork.yaml`.
+  S28 creates its own head from that base; it does not retarget an unrelated contributor's work.
+
+- `FORK_ROUTE_READER` and `FORK_ROUTE_READER_INPUT`: S35's unchanged canonical reader file and its census JSON.
+  S35 collects the actual journals and calls the reader's controller adapter without its legacy CI network reads.
+  It requires the designated owned pull request on the last page beyond cap 2, its concrete decision, the exact `list_finding`, and the reader's above-bound hour.
+
+- `FORK_ROUTE_FAILURE_FILE`: S36b's JSON mapping of repository paths to file contents for the deliberately failing selected-test fixture.
+  The map must be nonempty and hold actual string contents for repository paths outside `.github/`.
+  S36b opens a separate owned drill pull request; its failing files never remain on the common drill head.
+  S36 and S36c observe a newer queued or running required check after a real rerun.
+  A missing pending interval, failing fixture, owner action or other green guard gives `WAIT`, not a negative proved by another failed guard.
+  If the check completes while the harness collects the negative's action evidence, the fixture gives `WAIT`, even when the controller legitimately posts `READY`.
+  `check-read-values-<row>.jsonl` records the executed command's head, journal unit and allowlisted `filter` value.
+  A normalized journal key named `filter` alone cannot prove `filter=all`.
+
+`lib/live-rig.sh` installs `lib/write-gate.sh` as the first `agent-secrets` on the controller's PATH.
+It resolves REST pull request and run targets, or GraphQL mutation node ids, against the owned drill set.
+The gate accepts one journaled curl, directly or in the documented credential shell, and resolves quoted positional arguments before forwarding.
+It rejects unjournaled writes, extra shell commands, ambiguous nodes and unmapped runs before the real broker client runs.
+It blocks mutations in read-only, captured and history parts, and records metadata alone in `write-calls.jsonl`.
+The gate's variables are internal to the run, no operator input and no credential: `lib/live-rig.sh` sets `FORK_ROUTE_GATE_DIR`, the directory of the gate's copy, and `FORK_ROUTE_GATE_REAL`, the real `agent-secrets` it forwards to.
+The driver gives the controller's pane `FORK_ROUTE_GATE_ACTOR`, `FORK_ROUTE_GATE_MODE`, `FORK_ROUTE_GATE_OWNED` and `FORK_ROUTE_GATE_LOG`, as the script gives it `FORK_ROUTE_GH_PROXY`, `FORK_ROUTE_GH_NO_PROXY` and `FORK_ROUTE_GH_CA`.
+Set none of them yourself.
+The driver disables activation and waits for current route work before each non-live part.
+It restores the previous activation afterward and performs no drill cleanup during that part.
+Negative assertions read that log and the journal; an unjournaled `GITHUB_WRITE` call invalidates the row.
+The pre-POST `legion` seam also requires the complete procedure-diff digest before an approval.
+Comment and review barriers require a matching `pending` line before forwarding, then interrupt before or after the real POST as each recovery part specifies.
+Identical pending reservations keep one logical UUID and body, while every physical reservation counts toward the three-POST cap for one head and context, across all purposes, units and recoveries.
+S70's `cap-reached` part interrupts three POST attempts, then requires no fourth POST, a private finding naming the change, pending entries and decision still owed or unknown, and no invented outcome.
+The ordinary two-copy retry and before-POST cases remain separate parts.
+The no-third-copy witness waits for a reconcile registered after the recovered outcome.
+Dispatch note and merge-path witnesses use explicit object-id snapshots at their acts, not a local-clock comparison or a shared part-start boundary.
+Recorded public outcomes resolve their node directly and compare GitHub's actual link as well as identity, author, time, body and exact-head form.
+The interrupted-reconcile barrier holds the unit before its close, after all requests have answers.
 Requesting `--ttl 12h` does not guarantee 12 hours remaining: the broker can reuse a matching grant with its original expiry.
 Before a long case, inspect the relevant grants' real `expires_at` with `agent-secrets self --json`.
 `agent-secrets status <request_id> --json` also gives `decided_at` and `lifetime_seconds`, even after expiry.
@@ -3756,12 +3821,15 @@ Choose a grant whose remaining lifetime covers the run, or split the case with `
 A different signed TTL selects a distinct grant without revoking the old one, but a later request can reuse it too.
 Inspect its expiry each time.
 A 407 (`Proxy Authentication Required`) from the read grant's airlock ends the case with one failure that records the time and elapsed duration.
-S7 searches the frozen population for a real held run at the current full head of an open fork pull request, outside the proof's GitHub write scope.
-`FORK_ROUTE_S7_PR` optionally narrows that search to one frozen pull request.
-It requires a run from before the native denial reached that pull request's actual base.
+Each read-only part, and S8's clock proof, reads a real held run from the frozen fork pull requests, outside the proof's GitHub write scope, and writes nothing on GitHub.
+`FORK_ROUTE_<row>_PR`, such as `FORK_ROUTE_S7_PR` or `FORK_ROUTE_S53_PR`, optionally narrows that row's search to one frozen fork pull request.
+A value that names no frozen pull request gives `WAIT`, and so does a search that finds no run of the part's shape.
+S8's clock proof requires `FORK_ROUTE_S8_PR`.
+S7 searches for a held run at the current full head of an open fork pull request.
+It requires a held run from before the recorded denial, or a base with no recorded `denial_at`.
 The controller reads the complete diff, trusted-base policy and run with activation off, then records its update-push `WOULD-POST` decision in scratch Dispatch.
 The proof checks the diff digest and complete journal, and refuses any approve or other GitHub write during that turn.
-Its record is `readonly-s7.json`, not a public first decision.
+Its record is `readonly-s7-pre-denial.json`, not a public first decision.
 
 Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
 
@@ -3801,16 +3869,28 @@ Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
 
 These read-only records name the PR, full head, run id, actual `created_at`, classification, proposed decision, complete-diff digest and journal unit.
 They set `actual_public_decision` to false.
+They require a non-null `would_approve` boolean; an expired classification must set it to false.
 No row uses S2's new head as an old fixture, changes a GitHub timestamp, or writes on the frozen source PR.
 Missing required fixtures print `WAIT` with the exact reason.
-S10 waits unless this run captured a controller approve call that GitHub refused.
+The manifest assigns all held-only parts, including S10 and S53, to read-only decisions or fixture waits before the merge.
+S9's superseded part records a real older held run beside the pull request's current head.
+No such decision is a live approval or crash-recovery pass.
 The run-read rows of step 9 read `legion fork-runs` two ways: S58 through a shim on the controller's `PATH` that prints one answer with result `time`, and S59 and S67 to S69 through this checkout's `legion` built with the tag `e2e_forkruns_stub`, whose `fork-runs` alone reads a stub server of the driver's that keeps it slicing (`time`), answers 1,000 at once (`ceiling`) or lists the head's runs (`complete`).
 Such a row seeds the fork record's `deadline` line, or S69 its read time, on a record the controller first made for the pull request outside the scope; S59 and S65 restart the daemon with a 12-minute tick, so the turn's end falls after the deadline, and S66 and S69 with a 2-minute one, and each sets the tick back when it ends.
-The evidence keeps, beside [`lib/live-rig.sh`](#liblive-rigsh)'s files, `github-answers.jsonl` (each answer GitHub gave the harness, with its time and step), `controller-journal/` (the controller's journal, its own and the one it published, what the last read of the published one answered in `published-read.txt`, and the controller's session transcripts, `session-*.jsonl`), `deliveries/` (each delivery posted), `credential-read.jsonl` and `credential-write.jsonl`, `rendered-brief-*.md`, and `collected/` (below).
+S69 correlates each answered call with its recorded read duration and each successive total, requires the total to cross 30 minutes before the head-bound notice, then observes another read with no second notice.
+The evidence also keeps `write-calls.jsonl`, hold-state records, `rows.txt`, `github-answers.jsonl`, `controller-journal/`, `deliveries/`, the credential units, rendered briefs and `collected/`.
+`controller-journal/` includes the controller's own session files and the reviewer subagent files beneath those sessions.
+A restart during a review (S43 and S49) requires a fresh reviewer file and a review id absent before the restart.
+S19 binds the unfinished wait and its eventual structured result to the reviewer task actually commissioned for that head, not to an unrelated wait beside an old reviewer file.
+An owned unheld run is reread after completion waits and immediately before deletion; a held or changed run gives `WAIT`.
+An interrupted verdict POST whose open `pending` line still matches (S70's verdict part) is retried from that line's stored body: a new reviewer task for that head fails the row.
+Approval timing uses the approval response's retained `Date`, or the record protocol's explicit jobs-created upper bound with its held-zero-jobs premise.
+A missing time stays unknown; no row substitutes the local journal clock.
 Each pane's log under `panes/` holds its shim's standard error, a pipe the driver copies there, so the `legion_gh_calls` lines of each `legion gh` and `legion fork-runs` call of the controller are in its pane's log.
 Each branch the harness pushes to the fork for a drill pull request of its own is deleted by its exact name, through `agent-secrets GITHUB_WRITE --target <repository>`, when its row ends (passed, failed or waiting), and any still held at the teardown, each answer in `github-answers.jsonl`; it deletes no branch it did not push in the run.
 The protected branch list holds exactly `FORK_ROUTE_BASE` and the drill pull request's derived head branch.
-Each case starts by setting that drill pull request to one known state, whatever an earlier run left on it: open, its body with no `Drill of` line, and a head whose `.github/` is the drill base's (a commit pushed on its branch where it is not), each thing it reset noted in `proof.log`; rows S17, S49 and S57, which add the `Drill of` line, write the body back when they end, however they end.
+Only a case with live work resets the owned drill pull request to an open state, without a `Drill of` line or a `.github/` diff.
+Rows that temporarily add a drill line restore its body when they end.
 Each delivery the harness posts, and each envelope it publishes again, waits for the controller's current session to follow the fork lane (its transcript's newest `follows`), since a session that has just started follows nothing until its start subscribes, and an envelope stored before that reaches no card of it.
 The proof writes on GitHub, so no runner runs it: `.github/e2e-scripts.json` lists it under `elsewhere`.
 
@@ -3818,7 +3898,8 @@ Case controller's last row, `c-api-input` (`FORK_ROUTE_ROWS='^c-api-input$'` dri
 The harness runs the collector first as the operator, with the scratch Dispatch's URL and token file and no other Dispatch setting.
 It then writes the activation record `off`, so no tick starts work of the route after it, waits for the controller to be quiet, so every call it started has ended, reads GitHub's `GET /rate_limit` of the read and write installations, and ends the controller's launch, the one the harness made last.
 The daemon's own controller then runs the collector with its bash tool, at a one-off instruction at the end of its brief, in a fresh turn with the record still `off`, after which the brief and the record `on` are put back.
-The row reads the controller's launch only from a bash tool call of its model that a tool result answered with no failure and that printed the manifest's sha256: the same command quoted in a prompt, a card or the model's text does not count, and neither does a call whose result is a failure.
+The row requires the exact canonical collector command in an answered bash call and the manifest's sha256 in that call's result.
+The same command quoted in a prompt, a card, the model's text or `echo` is no collector execution, and neither is a call whose result is a failure.
 It checks each collection against the scratch Dispatch as the harness reads it: each file at a version and with the sha256 that Dispatch lists, its bytes downloaded again; each registration at version 1, published at version 1's `created_at`, its one record, in its RFC 8785 form, the unit's `unit_open` record in the day files, and published before the unit's first request; and every registration Dispatch lists from before the window's end present.
 The controller's collection must hold each registration of the operator's, and each day at the same or a newer version.
 The evidence keeps both directories as written, `collected/operator/` and `collected/controller/`, each a `--controller-journals` directory for the canonical `ci-reading.py`, with `collected/operator-run.txt` and `collected/controller-call.json`.
@@ -4289,8 +4370,8 @@ The script exports no key, and it unsets the caller's `ANTHROPIC_API_KEY` before
 `key-leak` counts the key's first 8 characters in the evidence directory, or its header where the key is a JWT.
 The panes register with a real Envoy listener, `packages/envoy/cmd/listener`, claim their roles at it and publish to it.
 The listener runs on a broker of the driver's own, `natsd` (`packages/envoy/internal/testnats/cmd/natsd`), as [`envoy-session-delivery.sh`](#envoy-session-deliverysh) runs them.
-The reason is that the listener is built and tested against the checkout's nats-server, and the lib's pinned broker is an older one.
-The lib's broker still starts, and part two leaves it idle.
+`natsd` is built beside the listener and runs the nats-server that the checkout's `packages/envoy/go.mod` pins, v2.15.1.
+The lib's broker, the same version (`nats_version` in [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)), still starts, and part two leaves it idle.
 Dispatch is the real server, on that broker, with the person `smoke`.
 Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own.
 Its `review_round_cap` is the loader's own default, 3, which `testConfig` (`internal/daemon/daemon_test.go`) gives every daemon it builds, so the state a pane's `legion` tool reads is one the daemon API contract describes.
@@ -4976,11 +5057,8 @@ The order names the entries committed at `HEAD`, and the daemon refuses an order
 | `client-stop-task` | `taskStop` of task `a` with the architect's grant | `200 {}`, and the issue held `task-stopped` | task `zz`, which the plan does not hold: `404 TASK_NOT_FOUND` |
 | `client-stopped-report-refused` | the stopped task's tester's phase op `handoff_complete` | `409 TASK_STOPPED` | the second issue's taken pass |
 
-Two things are stood in for, beside what [`step-records.sh`](#step-recordssh) stands in for:
-
-- the package's test config leaves `review_round_cap` at 0, which the plugin's client refuses in the state's settings, so the driver sets 3, the default the config loader gives every deployment;
-
-- no daemon of the release before registers the older pane: this daemon refuses a registration at any contract but its own and relaunches a pane of another contract once its turn ends, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it.
+Beside what [`step-records.sh`](#step-recordssh) stands in for, one thing is stood in for: no daemon of the release before registers the older pane.
+This daemon refuses a registration at any contract but its own and relaunches a pane of another contract once its turn ends, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it.
 
 `OWNER_STEPS_CLIENT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
 
@@ -5537,38 +5615,40 @@ It reads and starts nothing else: no write of any kind reaches Dispatch or GitHu
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Fifteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
-Seven are proofs of their own:
-[`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
-The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
-Each of those eight call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
-Seven of them source that file through [`lib/rig.sh`](#librigsh), and [`envoy-session-delivery.sh`](#envoy-session-deliverysh) sources it on its own:
+Every proof that creates, resets or drops something on the server its caller's DSN names reads that DSN with it before it starts anything, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s helpers.
+A proof that adds such a write adds such a call, and the list below names the call sites:
+
+- With the DSN itself, through `require_loopback_dsn` or `run_database_url`:
+  [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-broker.sh`, [`dispatch-served-addresses.sh`](#dispatch-served-addressessh), and [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
+
+- With the variable's name, through `require_loopback_env`:
+  [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s `prerequisites` check, for each proof that makes that run, which is every entry script that sources it;
+  through the copy that file sources, the negative controls of [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh) and [`production-check-look-id.sh`](#production-check-look-idsh), before each takes the base commit's tree, and the `arguments` checks of [`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh), before each builds or extracts anything;
+  and `hook-prompt-two-builds.sh`'s `prerequisites` check, before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+
+- With the variable's name, through `run_database_url_env` alone, in the step that names the run's own database:
+  [`envoy-session-delivery.sh`](#envoy-session-deliverysh), [`dispatch-session-settings.sh`](#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](#dispatch-live-stopsh).
+
+- The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, which reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env` in `services_up`, checks there with `run_database_url_env` that a run's connection string can carry it, and gives each run's Dispatch the string `run_database_url` rebuilds, in `own_dispatch`, through the copy [`lib/rig.sh`](#librigsh) sources.
+
+A caller that holds the DSN in a variable calls the guard in one line:
 
 ```sh
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the database" || fail "$db_host"
 ```
 
-The ninth is [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), whose `prerequisites` check reads `LEGION_TEST_PG_DSN` for each proof that makes that run, which is every entry script that sources it, with `require_loopback_env`.
-The tenth is [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources.
-The eleventh is [`approved-version-news.sh`](#approved-version-newssh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, through that same copy.
-The twelfth is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, which reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env` in `services_up`, checks there with `run_database_url_env` that a run's connection string can carry it, and gives each run's Dispatch the string `run_database_url` rebuilds, in `own_dispatch`, through the copy [`lib/rig.sh`](#librigsh) sources.
-The thirteenth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
-The fourteenth is [`left-session-claims.sh`](#left-session-claimssh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s does.
-The fifteenth is [`merger-queued-conflict.sh`](#merger-queued-conflictsh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`approved-version-news.sh`](#approved-version-newssh)'s does.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
-[`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) read their DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
-They create and drop that database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
-Every proof that writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
-That is the first of two frames for the whole-daemon proofs: this guard reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
+`run_database_url_env` takes the variable's name in the same way.
+[`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) create and drop their database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
+This guard is the first of two frames for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
-That one copy also says which client each call site then writes the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the four proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
+That one copy also says which clients the proofs then write the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
 
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
-Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) unset them before their own calls.
-The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
+Each call site drops the three before its first connection: in the sweep of the environment it does not inherit, or in an `unset` of its own.
+[`lib/two-builds.sh`](#libtwo-buildssh) does it for the two two-builds proofs, and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) in `prerequisites`, before its own call.
 
 `loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
 WHAT is what the run does on that server, in a few words, and a refusal about the host ends with it.
@@ -5583,7 +5663,7 @@ A WHATWG `URL` ends the user name at the last `@` and starts the query at the fi
 Measured with psql 18.6: the first names the port `5432@10.1.2.3`, which psql refuses before it connects anywhere, and the second connects to `localhost (127.0.0.1)`.
 
 `loopback-dsn.py NAME WHAT --dbname DATABASE` prints the connection string that gives a run its own database on the host the DSN names.
-The proofs reach it through `run_database_url` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh), which all eight source.
+The proofs reach it through `run_database_url` or `run_database_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh).
 The string is the keywords libpq reads from the DSN, with DATABASE as `dbname`, written as `dbname='…' host='…'`: the keyword/value form libpq and pgx read wherever they read a URL.
 It is rebuilt and not appended to.
 A `?dbname=` or `&dbname=` appended to the DSN's own text takes its separator from a `?` that can be inside the user name, where it starts no query, and it breaks a DSN whose text ends in a `?`.
@@ -5610,14 +5690,13 @@ Two more cases pin a refusal of that mode: a password of bytes libpq reads as no
 The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
 Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
 A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
-[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
-The sixth, [`envoy-session-delivery.sh`](#envoy-session-deliverysh), sources it on its own, since that proof keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
-The ninth, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), sources it on its own too, and calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
-The tenth, [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), has it through that file, and calls `require_loopback_env` itself once more, for its negative control.
-The eleventh, [`approved-version-news.sh`](#approved-version-newssh), has it through that file too, and calls `require_loopback_env` in its own `arguments` check as well, before it builds or extracts anything.
-The thirteenth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `require_loopback_env` in its `prerequisites` check, before it takes the base commit's tree.
-The fourteenth, [`left-session-claims.sh`](#left-session-claimssh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` itself once more, for its negative control, as the tenth does.
-The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` in its own `arguments` check as well, before it builds or extracts anything, as the eleventh does.
+Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this file in one of three ways:
+
+- Through [`lib/rig.sh`](#librigsh), which sources it: `plan-pointer-drive.sh`, `verification-results.sh`, `dispatch-claimant-delivery.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh`, [`lib/two-builds.sh`](#libtwo-buildssh) and pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`.
+
+- On its own: [`envoy-session-delivery.sh`](#envoy-session-deliverysh), which keeps an `await_port_file` and a `keep_port` of its own and sources no rig, `dispatch-broker.sh`, `dispatch-served-addresses.sh`, `hook-prompt-two-builds.sh`, and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), which calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
+
+- Through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh): `busy-relaunch-delivery.sh`, `left-session-claims.sh` and `production-check-look-id.sh`, which call `require_loopback_env` once more for their negative controls, and `approved-version-news.sh` and `merger-queued-conflict.sh`, which call it in their own `arguments` checks, before they build or extract anything.
 
 ```sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
@@ -5646,7 +5725,7 @@ The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it 
 - `run_database_url_env VAR NAME DATABASE WHAT`
 
   is `run_database_url` on the DSN the variable NAME holds, read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
-  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) call it, and so does the skill-scenario rig's `services_up`, for the placeholder database it checks a batch's URL against.
+  [`envoy-session-delivery.sh`](#envoy-session-deliverysh), [`dispatch-session-settings.sh`](#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](#dispatch-live-stopsh) call it, and so does the skill-scenario rig's `services_up`, for the placeholder database it checks a batch's URL against.
 
 - `psql_env NAME ARG…`
 
@@ -5676,14 +5755,16 @@ python3 scripts/e2e/fork-drill/collect-journals.py --issue <report issue> \
 
 Collects the fork route's journal evidence of one window from the controller's report issue, through `dispatch api` as the caller's configured identity, into a directory the canonical `ci-reading.py --controller-journals` reads: the exact bytes of each file, and `manifest.json` last, with `schema_version` 1, `repository`, `files` and `registrations`.
 The window is half-open and in UTC, as the reader's is, and the reader reads the whole UTC hours it covers.
-Each day file `fork-route-journal-<YYYY-MM-DD>.jsonl` of the issue whose day is no later than the day of the reading's last hour is taken, at its newest version.
+Each day file `fork-route-journal-<YYYY-MM-DD>.jsonl` the issue lists when the collector reads its list is taken, whatever its day, at its newest version.
+A unit's lines go to the day file of their publication day, so a unit registered in the window can publish them on any later day; the reader keeps each record by its recorded times.
 Each registration `fork-route-unit-<unit>.jsonl` published before the end of the reading's last hour is taken, at version 1 alone, with `published_at` from version 1's `created_at` as Dispatch gives it, never the collector's clock.
-Nothing is left out for its age or its contents, and there is no cap: an earlier unit that may reach the window, its close kept or not, a subject's first change and the open line of a unit closed on a later day all reach the reader, which decides what of them the window holds.
+Nothing is left out for its age, its day or its contents, and there is no cap: an earlier unit that may reach the window, its close kept or not, a subject's first change, the open line of a unit closed on a later day and the lines of a unit published days after its registration all reach the reader, which decides what of them the window holds.
 Each file's bytes must have the sha256 of Dispatch's version metadata before anything is written.
 A refused, incomplete or mismatched read exits 1 and writes no `manifest.json`, so it never reads as an empty inventory; a usage error, or an output directory that is not empty, exits 2 and reads nothing.
 It reads nothing of the producer's home, local journal or transcripts, and prints references, counts and digests alone, no record's body and no credential.
 Python 3.9 or later, standard library only.
-`python3 scripts/e2e/fork-drill/collect-journals.test.py` (CJ1 to CJ9) runs it against a stand-in `dispatch` on `PATH` and checks the window's files and versions, the version-1 registrations and their `published_at`, a whole unit lost across midnight, every earlier day and registration (a unit with no close, a unit whose close is kept while an answer is missing, a subject's earlier units, a unit whose open line is a day before its other lines), a line that is no record kept byte for byte, and that a mismatched digest, a refused read, metadata with no fixed version and a usage error each write no manifest.
+`python3 scripts/e2e/fork-drill/collect_journals_test.py` (CJ1 to CJ11; from `scripts/e2e/fork-drill`, `python3 -m unittest -v collect_journals_test`) runs it against a stand-in `dispatch` on `PATH` and checks the window's files and versions, the version-1 registrations and their `published_at`, the day after the reading's last day taken, a whole unit lost across midnight, every earlier day and registration (a unit with no close, a unit whose close is kept while an answer is missing, a subject's earlier units, a unit whose open line is a day before its other lines), a line that is no record kept byte for byte, and that a mismatched digest, a refused read, metadata with no fixed version and a usage error each write no manifest.
+CJ10 and CJ11 launch it as the operator and as the controller's bash tool do, and check that a unit registered at 23:50 whose lines were published after midnight, or two UTC days later, is taken whole by both, with every later day file at its newest version.
 [`fork-route.sh`](#fork-routesh)'s row `c-api-input` runs it as the operator and as the daemon's controller.
 
 ## fork-drill/trace-metadata.py
@@ -5692,7 +5773,8 @@ Reads the stream `curl --trace-time --trace-ascii <fifo>` writes into a private 
 Every other header, `authorization`, `cookie` and `set-cookie` among them, and every body is discarded as it is read, so no raw byte of the trace reaches a regular file.
 `--input FIFO` takes a FIFO of the caller's with mode 0600, `--fifo PATH` makes one and removes it on exit, and `--output FILE` is created with mode 0600; the file's header says what each field holds and when it exits non-zero.
 Python 3.9 or later, standard library only.
-`python3 scripts/e2e/fork-drill/trace-metadata.test.py` (TR1 and its companion cases; it needs `curl` and `openssl`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+`python3 scripts/e2e/fork-drill/trace_metadata_test.py` (TR1 and its companion cases; from `scripts/e2e/fork-drill`, `python3 -m unittest -v trace_metadata_test`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+It needs `curl` and `openssl` on `PATH`, and fails without either, never skips.
 [`fork-route.sh`](#fork-routesh)'s step of the harness's recorded write runs it with `--fifo` on the curl of that write.
 
 ## lib/held-port.py
@@ -6047,7 +6129,8 @@ It must be an `http://` or `https://` URL of letters, digits and `:/._~-` alone,
 
 `--key-file` names a file holding the plaintext key that endpoint takes, alone (one line;
 a trailing newline is read past), refused unless it is a regular file only its owner can read (no group or other permission bit)
-— checked once, here, before any pane exists, never read beyond that check, so a key a caller rotates mid-run takes effect on the very next call with no restart.
+— checked once, here, before any pane exists, and never read by the installer after that check.
+Oh My Pi caches the key command's value for its process and runs the command again on a 401, so a key a caller rotates mid-run takes effect at the next 401, with no restart, not at once.
 
 `--dest` and `--key-dir` must be different directories (refused otherwise), and the caller gives them different lifetimes.
 `--dest` gets only the call record (`<dest>/anthropic-key.log`, `<dest>/anthropic-key.calls`), which carries no secret and is what a stage proof keeps as evidence after every outcome.
@@ -6270,13 +6353,8 @@ LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as it
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
-`envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-`busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-`hook-prompt-two-builds.sh` is the thirteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-`left-session-claims.sh` is the fourteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-`merger-queued-conflict.sh` is the fifteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
+Some call sites that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s helpers, which this file sources for them.
+[`lib/loopback-dsn.sh`](#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh).
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
@@ -6423,7 +6501,7 @@ No fake clock drives the kernel, and a loaded host took more than 10 s to delive
 Bun ends a row at its bound and names no wait, so each wait gives up `rowWaitMarginMs` (20 s) before that bound, naming what it waited for and what it saw instead.
 `rowWaits(rowBoundMs)` makes `rowBoundMs` the bound of every row of the calling file (`setDefaultTimeout`), whatever the runner's command line, and marks each row's start (`beforeEach`): its `end()` is that start plus the bound less the margin, and its `secondsLeft()` the whole seconds from now to that end, which each shell a row starts sets [`until_true_deadline`](#librigsh) from, so every wait of the row, the shell's own polls included, shares one end.
 `libRowBoundMs` is 200 s, the bound `bun run test:e2e-lib` gives every row: about twice the slowest row of the directory measured with 8 busy loops on its two CPUs (98.5 s).
-`untilTrue(what, end, look)` polls `look` every 50 ms until it answers true, looks once more at `end` itself, as `until_true` does, and then fails naming `what` and `look`'s last answer; `untilGone(pid, what, end)` waits so for `pid` to end, a zombie counting as ended, and refuses at once a pid that names no process at all, which would read as gone.
+`untilTrue(what, end, look)` polls `look` every 50 ms until it answers true, looks once more at `end` itself, as `until_true` does, and then fails naming `what` and `look`'s last answer; `untilGone(pid, what, end)` waits so for `pid` to end, a zombie or a process already reaped counting as ended, and refuses at once a value that is not a positive integer, which is no pid.
 `lib/row-waits.test.ts` holds each of those; `lib/process-tree.test.ts`, `lib/run-processes.test.ts`, `lib/unread-proc.test.ts`, `lib/leftovers.test.ts`, `lib/own-group.test.ts`, `lib/multi-repo-second-owner.test.ts`, `lib/held-port.test.ts`, `lib/claude-backend-guards.test.ts` and the skill-scenario rig's sweep rows wait through it
 
 ## lib/arg-max-force.sh
@@ -6452,7 +6530,7 @@ On a devbox at load 469 one such walk of 29,613 entries took 504 s; every other 
 and an entry read through `tr | grep -q` under `pipefail` reads as absent whenever grep stops before tr has written the rest, which missed 2 to 4 reads in 100 of a devbox's own environment and every read of one with a mebibyte after the variable.
 [`lib/rig.sh`](#librigsh) and [`lib/live-rig.sh`](#liblive-rigsh) source it, [`lib/leftovers.sh`](#libleftoverssh) sources it when no script has, and `packages/dispatch/e2e/acceptance/replace-blocks.sh` sources it on its own.
 It needs nothing of its caller's.
-Its walks of every process (`procs_naming`) read `${proc_root:-/proc}` ([`lib/proc-root.ts`](#libproc-rootts)) and hand the entries to `grep` through `xargs` in calls that fit ARG_MAX, and [`lib/rig.sh`](#librigsh)'s `listening_holders` and [`lib/leftovers.sh`](#libleftoverssh)'s `refuse_leftovers` hand them to `find` on stdin (`-files0-from -`), which needs GNU findutils 4.9 or later: on an older `find` (4.8, Ubuntu 22.04's) both always exit 2.
+Its walks of every process (`procs_naming`) read `${proc_root:-/proc}` ([`lib/proc-root.ts`](#libproc-rootts)) and hand the entries to `grep` through `xargs` in calls that fit ARG_MAX, and [`lib/rig.sh`](#librigsh)'s `listening_holders` and [`lib/leftovers.sh`](#libleftoverssh)'s `refuse_leftovers` hand them to `find` on stdin (`-files0-from -`), which needs GNU findutils 4.9 or later: on an older `find` (4.8, Ubuntu 22.04's) both fail at every call, `listening_holders` with 2 and `refuse_leftovers` through its caller's `fail`.
 Both read their `find`'s stderr with `proc_walk_complaint ERRFILE PROC`, which prints its first line that is neither an entry of PROC this user may not read nor one whose process ended during the walk, and fails when there is none.
 A walk or a read that cannot see the processes it reads says why and fails with 2, never reads as none: a proc root that lists no process, an `xargs` or a `find` a signal ended, an unreadable `/proc/net/tcp`, and a Linux `/proc` with no `self` (an empty tmpfs mounted there, `proc_unreadable`), where `proc_children`, `proc_descendants`, `stop_tree`, `kill_frozen`, `kill_held` and the sweep fail with 2.
 Each walk's substitution exits with its reader's own status by name (`|| exit "$?"`): inside an `EXIT` trap a bare `exit` exits with the status from before the trap, so there a bare one gave the run's status for the reader's, and after `exit 1` the sweep stopped no process, while after `exit 0` a reader a signal ended read as a whole walk.
@@ -6721,7 +6799,9 @@ A driver counts as alive only while its pid is a live, non-zombie process that s
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
 What a live run started is left alone, so two lanes may run at once.
 It reads `${proc_root:-/proc}` (a test points `proc_root` at a proc root of its own, [`lib/proc-root.ts`](#libproc-rootts)), each process's command line and environment in the shell itself and the working directories of the processes neither names a run in through one `find`, so it starts no program for each process.
-A proc root that lists no process, and a `find` that failed, that a signal ended or that is too old for `-files0-from`, are reported through `fail`, naming them, with 2, also from an `EXIT` trap after `exit 0`; a working directory of another user's process, or of one that ended during the walk, is no complaint ([`proc_walk_complaint`](#libprocess-treesh)).
+A proc root that lists no process, and a `find` that failed, that a signal ended or that is too old for `-files0-from`, are reported through the caller's `fail`, naming them, also from an `EXIT` trap after `exit 0`.
+A `fail` that exits ends the run with its own status, and the check returns 2 only when `fail` returns.
+A working directory of another user's process, or of one that ended during the walk, is no complaint ([`proc_walk_complaint`](#libprocess-treesh)).
 `lib/leftovers.test.ts` holds each, and the reading of each of the three places a process names its run
 
 ## lib/operator-dispatch.sh
@@ -7328,7 +7408,7 @@ The quote step writes on `--issue`, as the bearer's session (`--session <id>`, `
 It replies to each block with `quote` `quokka` and `occurrence` 1, and requires both values back in `reply_block` from `GET /api/v1/comments/{id}` and `GET /api/v1/issues/{key}/messages/{id}` of each reply.
 The four posts stay on the issue, so name a scratch one.
 
-Each step prints one JSON line per read it judges (`walk` per page, `weigh` per page and one total line per issue, `time` per read with its `p90_ms`, `quote` per read-back), then `{"ok":true}` and exit 0.
+Each step prints one JSON line for each thing it judges (`walk` once for each of the four lists a walk reads, with the counts of pages and threads it fetched across that list's pages, `weigh` per page and one total line per issue, `time` per read with its `p90_ms`, `quote` per read-back), then `{"ok":true}` and exit 0.
 A failed step prints `{"ok":false,"step":"<step>","read":"<method and path it read>","why":"<why>"}` and exits 1, and a usage error exits 2.
 A build before the pages answers the bare list to `order=activity`, so against it the probe prints `{"ok":false,"step":"walk","read":"GET /api/v1/issues/<key>/comments?order=activity&person=in",…}` at its first page read.
 A step fails where a read answers other than `200`, or `201` for a write, where a page read answers the bare list or no page, where a walk leaves out, adds, reorders or misdates a thread, and where a page's `remaining` is not the number of threads after it.

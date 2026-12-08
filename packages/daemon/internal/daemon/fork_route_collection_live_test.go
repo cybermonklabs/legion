@@ -35,6 +35,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -84,9 +85,23 @@ var forkDayName = regexp.MustCompile(`^fork-route-journal-(\d{4}-\d\d-\d\d)\.jso
 // whether the tool reported a failure. answered is false for a call no result names.
 type forkToolCall struct {
 	sessionsCall
+	id               string
+	jobs             []forkTaskJob
 	result           string
 	resultAt         time.Time
 	answered, failed bool
+}
+
+type forkTaskJob struct {
+	ID      string `json:"id"`
+	JobID   string `json:"jobId"`
+	AgentID string `json:"agentId"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+}
+
+func (j forkTaskJob) identity() string {
+	return cmp.Or(j.ID, j.JobID, j.AgentID)
 }
 
 // ran is the call's bash command, and false for a call of any other tool, a call no tool result
@@ -107,21 +122,58 @@ func (c forkToolCall) ran() (string, bool) {
 func forkToolCalls(body []byte) []forkToolCall {
 	var calls []forkToolCall
 	index := map[string]int{}
+	pendingBash := map[string]int{}
 	for line := range bytes.Lines(body) {
 		var entry struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Message   *struct {
+			Type       string          `json:"type"`
+			Timestamp  string          `json:"timestamp"`
+			CustomType string          `json:"customType"`
+			Content    json.RawMessage `json:"content"`
+			Details    struct {
+				Jobs []forkTaskJob `json:"jobs"`
+			} `json:"details"`
+			Message *struct {
 				Role       string          `json:"role"`
 				Content    json.RawMessage `json:"content"`
 				ToolCallID string          `json:"toolCallId"`
 				IsError    bool            `json:"isError"`
+				Details    struct {
+					Jobs  []forkTaskJob `json:"jobs"`
+					Async *struct {
+						State string `json:"state"`
+						JobID string `json:"jobId"`
+						Type  string `json:"type"`
+					} `json:"async"`
+				} `json:"details"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(line, &entry) != nil || entry.Type != "message" || entry.Message == nil {
+		if json.Unmarshal(line, &entry) != nil {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)
+		if entry.Type == "custom_message" && entry.CustomType == "async-result" {
+			calls = append(calls, forkToolCall{sessionsCall: sessionsCall{name: "async-result", at: at}, jobs: entry.Details.Jobs, answered: true})
+			outputs := forkAsyncJobOutputs(sessionsText(entry.Content), entry.Details.Jobs)
+			for _, job := range entry.Details.Jobs {
+				if job.Type != "bash" {
+					continue
+				}
+				id := job.identity()
+				i, ok := pendingBash[id]
+				if !ok {
+					continue
+				}
+				delete(pendingBash, id)
+				out, hasOut := outputs[id]
+				calls[i].answered = true
+				calls[i].failed = job.Status != "completed" || !hasOut
+				calls[i].result, calls[i].resultAt = out, at
+			}
+			continue
+		}
+		if entry.Type != "message" || entry.Message == nil {
+			continue
+		}
 		switch entry.Message.Role {
 		case "assistant":
 			var parts []struct {
@@ -136,6 +188,7 @@ func forkToolCalls(body []byte) []forkToolCall {
 					continue
 				}
 				call := forkToolCall{sessionsCall: sessionsToolCall(part.Name, part.Arguments)}
+				call.id = part.ID
 				call.at = at
 				index[part.ID] = len(calls)
 				calls = append(calls, call)
@@ -145,20 +198,96 @@ func forkToolCalls(body []byte) []forkToolCall {
 			if !ok || calls[i].answered {
 				continue
 			}
+			if async := entry.Message.Details.Async; async != nil && async.Type == "bash" && async.State == "running" && async.JobID != "" && !entry.Message.IsError {
+				pendingBash[async.JobID] = i
+				continue
+			}
 			calls[i].answered, calls[i].failed = true, entry.Message.IsError
 			calls[i].result, calls[i].resultAt = sessionsText(entry.Message.Content), at
+			calls[i].jobs = entry.Message.Details.Jobs
 		}
 	}
 	return calls
 }
 
-// forkCollectorCall is the first bash tool call among calls, made at or after since, whose command
-// runs the collector with --output out and that a result answered with no failure, and false where
-// none is.
-func forkCollectorCall(calls []forkToolCall, out string, since time.Time) (forkToolCall, bool) {
+// forkAsyncJobOutputs extracts each job's rendered output from an async-result custom_message
+// (Oh My Pi's prompts/tools/async-result.md), keeping batched job outputs isolated by job id.
+func forkAsyncJobOutputs(text string, jobs []forkTaskJob) map[string]string {
+	body := strings.TrimSpace(text)
+	body = strings.TrimPrefix(body, "<system-notice>")
+	body = strings.TrimSuffix(body, "</system-notice>")
+	body = strings.TrimPrefix(body, "\n")
+	body = strings.TrimSuffix(body, "\n")
+	out := map[string]string{}
+	if len(jobs) == 0 || body == "" {
+		return out
+	}
+	if len(jobs) == 1 {
+		id := jobs[0].identity()
+		if id == "" {
+			return out
+		}
+		first, rest, ok := strings.Cut(body, "\n")
+		if !ok {
+			return out
+		}
+		prefix := "Background job " + id
+		if strings.HasPrefix(first, prefix+" ") || strings.HasPrefix(first, prefix+"(") {
+			out[id] = rest
+		}
+		return out
+	}
+	lines := strings.Split(body, "\n")
+	type section struct {
+		id    string
+		start int
+	}
+	var sections []section
+	pos := 0
+	for _, job := range jobs {
+		id := job.identity()
+		if id == "" {
+			continue
+		}
+		for i := pos; i < len(lines); i++ {
+			if forkAsyncBatchHeader(lines[i], id) {
+				sections = append(sections, section{id: id, start: i})
+				pos = i + 1
+				break
+			}
+		}
+	}
+	for i, sec := range sections {
+		end := len(lines)
+		if i+1 < len(sections) {
+			end = sections[i+1].start
+		}
+		if sec.start+1 <= end {
+			out[sec.id] = strings.Join(lines[sec.start+1:end], "\n")
+		}
+	}
+	return out
+}
+
+func forkAsyncBatchHeader(line, id string) bool {
+	for _, marker := range []string{"--", "──"} {
+		prefix := marker + " Job " + id
+		suffix := " " + marker
+		if !strings.HasSuffix(line, suffix) {
+			continue
+		}
+		if line == prefix+suffix || strings.HasPrefix(line, prefix+" (") && strings.HasSuffix(line, ")"+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// forkCollectorCall requires the exact command given to the controller, not a quoted command.
+func forkCollectorCall(calls []forkToolCall, expected string, since time.Time) (forkToolCall, bool) {
 	for _, call := range calls {
 		command, ok := call.ran()
-		if ok && !call.at.Before(since) && strings.Contains(command, forkCollectorScript) && strings.Contains(command, out) {
+		if ok && !call.at.Before(since) && command == expected {
 			return call, true
 		}
 	}
@@ -170,7 +299,7 @@ func forkCollectorCall(calls []forkToolCall, out string, since time.Time) (forkT
 // collectionRow is case controller's collection proof, after its other rows, so it reads every
 // unit the run registered.
 func (f *forkRoute) collectionRow() {
-	f.row(forkCollectionRow, "the-collector-reads-the-registrations-and-day-journals-through-dispatch-as-the-operator-and-as-the-daemons-controller", nil, f.collect)
+	f.row(forkCollectionRow, "collection", nil, f.collect)
 }
 
 // forkCollected is a collected manifest.json, the fields of the reader's interface and no other.
@@ -375,7 +504,7 @@ func (f *forkRoute) collectAsController(window [2]string, out string) forkMeasur
 	held, _ := f.heldClaim(f.controller)
 	f.sessionFiles[held.SessionFile] = true
 	body, _ := os.ReadFile(held.SessionFile)
-	if call, found = forkCollectorCall(forkToolCalls(body), out, at); !found {
+	if call, found = forkCollectorCall(forkToolCalls(body), command, at); !found {
 		f.fails("controller-launch", "the controller's session %s holds no bash tool call since %s that ran %s with --output %s and was answered with no failure",
 			session, clockAt(at), forkCollectorScript, out)
 	}
@@ -1140,6 +1269,7 @@ func TestForkRouteToolEvidenceIsTheModelsOwnCall(t *testing.T) {
 		runs               int
 	}{
 		{"quoted only", echoes, false, false, 0},
+		{"quoted bash command", append(slices.Clone(echoes), call("toolu_collector", "echo '"+collector+"'"), result("toolu_collector", collector, false)), false, false, 0},
 		{"real calls answered", append(slices.Clone(echoes), call("toolu_collector", collector), result("toolu_collector", "manifest manifest.json sha256:00", false),
 			call("toolu_runs", runs), result("toolu_runs", `{"result":"time","requests":"3"}`, false)), true, true, 1},
 		{"calls no result answered", append(slices.Clone(echoes), call("toolu_collector", collector), call("toolu_runs", runs)), false, false, 0},
@@ -1151,7 +1281,7 @@ func TestForkRouteToolEvidenceIsTheModelsOwnCall(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := forkToolCalls(sessionsFixture(t, tc.entries...))
-			if _, launched := forkCollectorCall(calls, out, time.Time{}); launched != tc.launched {
+			if _, launched := forkCollectorCall(calls, collector, time.Time{}); launched != tc.launched {
 				t.Errorf("forkCollectorCall = %v, want %v", launched, tc.launched)
 			}
 			if answered := forkRunsAnswered(calls, forkResultTime); answered != tc.answered {
@@ -1318,5 +1448,77 @@ func TestForkRoutePhysicalCountHoldsTheJournal(t *testing.T) {
 	}
 	if physical := forkComparePhysical([]byte(whole), forkAnswers([]byte(journal), ""), from, to); physical.Journaled["curl"] != 1 || physical.Counted["rest"] != 2 || physical.Counted["graphql"] != 1 {
 		t.Errorf("the totals that agree are kept as %v counted and %v journaled, want rest 2, graphql 1 and one curl request", physical.Counted, physical.Journaled)
+	}
+}
+
+// list_finding is outside a unit's signed observation array, after its close in the day file.
+func (f *forkRoute) requireListFinding(unit, list string, total, cap, pages int) {
+	found := false
+	for _, artifact := range f.reportArtifacts() {
+		if !forkDayName.MatchString(artifact.Name) {
+			continue
+		}
+		version := 0
+		for _, v := range artifact.Versions {
+			version = max(version, v.Number)
+		}
+		status, body := f.dispatch(http.MethodGet, "/api/v1/issues/"+f.keys.report+"/artifacts/"+url.PathEscape(artifact.Slug)+"/versions/"+strconv.Itoa(version)+"?download=true", nil)
+		if status != http.StatusOK {
+			f.fails("list-finding", "could not read the published day file")
+		}
+		for line := range bytes.Lines(body) {
+			var record struct {
+				Finding map[string]string `json:"list_finding"`
+			}
+			if json.Unmarshal(line, &record) != nil || record.Finding == nil {
+				continue
+			}
+			fields := record.Finding
+			if fields["unit"] == unit && fields["list"] == list && fields["total_count"] == strconv.Itoa(total) &&
+				fields["cap"] == strconv.Itoa(cap) && fields["pages"] == strconv.Itoa(pages) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		f.fails("list-finding", "no list_finding for unit=%s list=%s total_count=%d cap=%d pages=%d", unit, list, total, cap, pages)
+	}
+}
+
+func (f *forkRoute) requireAboveBound(registered time.Time) {
+	start := registered.UTC().Truncate(time.Hour)
+	end := start.Add(time.Hour)
+	dir := filepath.Join(f.work, "s35-journals")
+	if err := f.collectAsOperator([2]string{start.Format(time.RFC3339), end.Format(time.RFC3339)}, dir); err != nil {
+		f.fails("above-bound-collection", "%v", err)
+	}
+	f.keepCollected("s35", dir)
+	// Call the unchanged adapter's own reader and renderer without the legacy CI network reads.
+	// The input is the published census, not a rewritten cap or a manufactured observation.
+	script := `import json,runpy,sys,types
+m=runpy.run_path(sys.argv[1])
+a=types.SimpleNamespace(controller_census=sys.argv[2],controller_journals=sys.argv[3])
+c=m["ctl_load"](a)
+manifest,terms,lines=m["ctl_reading"](c,m["when"](sys.argv[4]),m["when"](sys.argv[5]),int(sys.argv[6]))
+print(json.dumps({"terms":terms,"lines":lines}))
+`
+	cmd := exec.Command("python3", "-c", script, os.Getenv("FORK_ROUTE_READER"), os.Getenv("FORK_ROUTE_READER_INPUT"),
+		dir, start.Format(time.RFC3339), end.Format(time.RFC3339), strconv.Itoa(int(f.tick/time.Second)))
+	cmd.Env = f.collectorEnv()
+	out, err := cmd.CombinedOutput()
+	writeProofFile(f.t, filepath.Join(f.evidence, "s35-reader.json"), string(out))
+	if err != nil {
+		f.fails("unchanged-reader", "the unchanged reader failed: %v", err)
+	}
+	var result struct {
+		Terms struct {
+			Findings []string `json:"findings"`
+		} `json:"terms"`
+		Lines []string `json:"lines"`
+	}
+	if json.Unmarshal(out, &result) != nil || !slices.ContainsFunc(result.Terms.Findings, func(finding string) bool {
+		return strings.HasPrefix(finding, start.Format(time.RFC3339)+" is above the bound:")
+	}) {
+		f.fails("above-bound-hour", "the unchanged reader reported no above-bound finding for %s", start)
 	}
 }

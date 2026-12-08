@@ -8,13 +8,13 @@ Send each finding to the brief's destination.
 
 ## Start
 
-1. At each start, check the brief's six items (steps file, Step 1).
+1. At every controller launch, a resumed session included, check the brief's eight items (steps file, Step 1).
    An `APPROVE`, bypass or direct-merge grant fails this check.
    The outside-reply citation must link to the owner's standing exclusion.
    A paragraph with no link is insufficient.
    On failure, stop all fork-route work and report on the report issue.
 
-2. At each fresh start, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
+2. At every controller launch, a resumed session included, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
    Then reconcile past the spacing of step 4.
 
 3. Act only on the activation record's state `on`, set after the readiness proof (`skill://legion-controller/references/fork-contributions-lists.md#activation`).
@@ -27,6 +27,7 @@ Send each finding to the brief's destination.
 5. Reconcile the due population, as the lists file says, with step 9's page rule.
 
 6. Keep one fork record for each fork pull request (lists file, "The fork record").
+   Post each comment and each review as `skill://legion-controller/references/fork-contributions-posts.md` says.
 
 ## Decide
 
@@ -46,7 +47,7 @@ Send each finding to the brief's destination.
 
    - A conflicting head, or a base whose workflows lack the fork entry (`ci-fork.yaml`): ask for an updated push or a retarget.
 
-   - A held run created before the denial reached its base, or an expired run: ask for a new push.
+   - A held run created before the denial reached its base, or an expired run, as `skill://legion-controller/references/fork-contributions-runs.md#run-age` defines them: ask for the new push or the retarget that it names.
 
    - No head repository in the event or in GitHub's read: approve nothing.
      An event can veto an approval, never override GitHub's current head, runs or reviews.
@@ -61,10 +62,7 @@ Send each finding to the brief's destination.
 
    - The three run refusals name one next step, a new push or a close and a reopen, each the first decision at its head.
 
-   - **The run and jobs reads, and a list past one page:** read the runs with `legion fork-runs`, and the jobs of each `ci-fork.yaml` run at the head that is not held, and of no other run: step 10 uses those jobs and reads none.
-     A run, jobs, check-runs or reviews list past one page is read whole all the same, and so is a list past the brief's cap.
-     Such a list, or a head with more of those runs than the brief's `ci_fork_jobs_runs_per_head`, is a finding (bounds file).
-     The run read's result decides as `skill://legion-controller/references/fork-contributions-runs.md` says.
+   - **The run and jobs reads, and a list past one page:** read the runs and their jobs as the runs file says, and each list whole, as the bounds file's "Pages" says.
      Steps 5, 10 and 14 follow this rule.
 
 10. Read the head and the base again.
@@ -73,15 +71,13 @@ Send each finding to the brief's destination.
     A refused call is no decision: record it word for word as a finding.
     When none is held and one is in flight or ran `ci`, by step 9's jobs, call no approval, and read both journals, published and local, for the route's own `approve` of each run:
 
-    - A run the route approved is the first decision, with no finding.
+    - When it approved some, those approvals are the first decision, with no comment, and each other run gets the note and the finding.
 
-    - When it approved none, the no-hold comment is the first decision, its middle sentence only when a run started before the fork record's diff read.
-
-    - When it approved some, those approvals are the first decision, and each other run gets the note and the finding.
+    - When it approved none, the no-hold comment is the first decision.
 
     - With the local journal gone and an unclosed published unit of this `--subject`, post the not-held comment: that unit may have approved runs.
 
-    - Note each such run's id on the fork record, with a finding: the route approved none of them, and the diff read came after a run started, first, or in unknown order.
+    - Note on the fork record the id of each run it did not approve, with a finding on those runs alone: it approved none of them, and the diff read came after a run started, first, or in unknown order.
 
     - When step 9 refuses the head or step 7 finds a drill, that comment is the first decision, with no second one, and the finding still goes.
 
@@ -90,16 +86,19 @@ Send each finding to the brief's destination.
 
 ## Review and merge
 
-12. Commission `task(agent="reviewer")` with the task of the steps file, then `wait`.
-    Handle a delivery during the wait after it.
+12. Retry an open `pending` verdict line that still applies, as the posts file says, with no new reviewer task.
+    Else commission `task(agent="reviewer")` with the task of the steps file, then `wait`, and handle a delivery during the wait after it.
     Read the head again: when it moved, discard the verdict, and start at the new head.
-    Else post a `COMMENT` review with `commit_id` that SHA, never `APPROVE`, or, when GitHub refuses a review on a closed pull request, a comment of the SHA and the verdict.
-    Record the verdict on the fork record, with its public object's kind and node id.
+    Else post the verdict: a `COMMENT` review with `commit_id` that SHA, never `APPROVE`, on a pull request open when you post it.
+    On a closed pull request, post a plain comment that names the SHA and the verdict.
+    The fork record's `verdict` line holds that object's kind and node id, which step 14 reads.
 
 13. Once the technical review is recorded, ask the owner once, with a `dispatch ask` on the fork record, to approve that exact SHA on GitHub (options `Done` and `Can't`).
 
-14. When the owner's approving review names the current head, read again, just before the action, the head, the owner's effective decision, the verdict, the required checks at the head by name, and the code-owner approval where `.github/CODEOWNERS` names a changed path, as the bounds file says, under step 9's page rule.
-    When each names the same SHA, send it to the merge path the brief's newest direction names at that submission (`enqueuePullRequest` with `expectedHeadOid`, or a `READY` line), unless a hold covers it (lists file, "Due").
+14. When the owner's approving review names the current head, read its guards again, just before the action.
+    They are the head, the owner's effective decision, the verdict, the required checks and the code owners' approvals.
+    Read them as the bounds file's "Filtered reads" says, under step 9's page rule.
+    When each applies to the same SHA, send it to the merge path the brief's newest direction names at that submission (`enqueuePullRequest` with `expectedHeadOid`, or a `READY` line), unless a hold covers it (lists file, "Due").
     When the owner's effective decision stops approving the queued head, call `dequeuePullRequest` and record the answer.
     After a `READY`, that change or a new head gets `WITHDRAW`.
 

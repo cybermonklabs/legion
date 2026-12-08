@@ -65,11 +65,13 @@ For this reason, no change under `.github/` runs from a fork.
 
 ### How a change under `.github/` can merge
 
-The controller's comment on such a pull request explains this refusal.
-In the same comment, the controller links a maintainer task that covers the change, or asks the project to make one.
+The controller's comment on such a pull request explains this refusal and names the two ways to go on.
+To go on in your own pull request, remove those paths and push again.
+For the change under `.github/` itself, the comment points to the maintainer route below.
+That route starts only when the repository's owner asks for the change: then the controller files a maintainer task for it.
 A maintainer task is an item of work in the project's own tracker, done through the project's normal process for new code.
 You do not need to make the task, and you cannot do its steps.
-When the owner wants the change, a Legion implementer agent does that task:
+A Legion implementer agent does that task:
 
 1. The implementer reads your files only as data, and it runs none of them.
 
@@ -111,7 +113,7 @@ Each review and approval in this part applies to one exact head: one commit, whi
    No approving review from anyone else, a maintainer or an agent, and no merge come before it.
 
 3. The controller then checks the current head.
-   The owner's approval, an accepting technical review and passing required checks (`ci-ok` and `pr-title`) must all apply to that head.
+   The owner's approval, a technical review of that head and passing required checks (`ci-ok` and `pr-title`) must all apply to that head.
    Where `.github/CODEOWNERS` names a path that the pull request changes, a code owner's approval of that head must apply too.
    When they do, the controller sends that head to the project's merge path, which squashes it into one commit on `main`, as [Pull requests and merging](#pull-requests-and-merging) says.
 
@@ -139,7 +141,7 @@ These are the steps that you cannot do, and who does each one:
 
 - The controller sends an approved head to the merge path.
 
-- A Legion implementer agent writes a change under `.github/` again, on a branch of `cybermonklabs/legion`.
+- Once the owner asks for a change under `.github/`, a Legion implementer agent writes it again, on a branch of `cybermonklabs/legion`.
 
 ## Pull requests and merging
 

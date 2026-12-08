@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -416,6 +417,7 @@ func (f *forkRoute) localUnits() []forkUnit {
 // completeEvidence refuses a negative assertion whose journal could have lost the action.
 func (f *forkRoute) completeEvidence(assertion string, since time.Time) {
 	f.t.Helper()
+	f.writeEvidence(assertion, since)
 	for _, unit := range f.localUnits() {
 		// Damaged lines, missing starts and disagreeing counts have an unknown time range.
 		unknownRange := slices.ContainsFunc(unit.incomplete, func(why string) bool { return why != "no unit_close" })
@@ -577,6 +579,28 @@ func (f *forkRoute) keepJournal() {
 		if data, err := os.ReadFile(file); err == nil {
 			_ = os.WriteFile(filepath.Join(dir, "session-"+filepath.Base(file)), data, 0o600)
 		}
+		root := strings.TrimSuffix(file, ".jsonl")
+		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
+				return nil
+			}
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(dir, "subagents-"+filepath.Base(root), relative)
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, data, 0o600)
+		})
 	}
 }
 
@@ -660,13 +684,20 @@ func (f *forkRoute) restartController(why string, fresh bool) (before, after str
 	before = f.controllerSession()
 	kill := func() *localPane {
 		launch := f.rt.current(f.controller)
+		if f.stoppedLaunch != nil {
+			if launch != f.stoppedLaunch {
+				f.fails("controller-restart", "the frozen launch was replaced before its owned restart")
+			}
+			launch = f.stoppedLaunch
+		}
 		if launch == nil || !launch.running() {
 			f.fails("controller-restart", "the controller has no running launch to end (%s)", why)
 		}
 		f.launched.after = time.Now()
-		if err := killGroup(launch.pid); err != nil {
-			f.fails("controller-restart", "kill the controller's process group %d: %v", launch.pid, err)
+		if sent, err := signalForkLaunch(launch, syscall.SIGKILL); err != nil || !sent {
+			f.fails("controller-restart", "kill the exact controller launch %d: sent=%v, %v", launch.pid, sent, err)
 		}
+		f.stoppedLaunch = nil
 		f.note("killed the controller's process group %d at %s (%s)", launch.pid, clockAt(time.Now()), why)
 		return launch
 	}
@@ -841,9 +872,34 @@ type forkNote struct {
 	at       time.Time
 }
 
-// notesOf is every comment, every message and every ask of key that the harness did not write,
-// made at or after since, oldest first. A failed read fails the row, not a negative assertion.
-func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
+// forkNoteWindow owns its pre-act ids. A later snapshot cannot move an earlier boundary.
+// at is only for evidence written on this process's clock, never Dispatch's clock.
+type forkNoteWindow struct {
+	at  time.Time
+	ids map[string]map[string]bool
+}
+
+func (f *forkRoute) snapshotNotes(keys ...string) forkNoteWindow {
+	window := forkNoteWindow{ids: make(map[string]map[string]bool, len(keys))}
+	for _, key := range keys {
+		ids := map[string]bool{}
+		for _, note := range f.notesOf(key, forkNoteWindow{}) {
+			ids[note.id] = true
+		}
+		window.ids[key] = ids
+	}
+	window.at = time.Now()
+	return window
+}
+
+// notesOf excludes the ids in the explicit pre-act window, or reads all notes for a zero window.
+// Dispatch's server clock never decides whether an object followed a local act.
+func (f *forkRoute) notesOf(key string, before forkNoteWindow) []forkNote {
+	if before.ids != nil {
+		if _, ok := before.ids[key]; !ok {
+			f.fails("dispatch-window", "no pre-act snapshot for %s", key)
+		}
+	}
 	var notes []forkNote
 	for _, list := range []string{"comments", "messages", "asks"} {
 		route := "/api/v1/issues/" + key + "/" + list
@@ -851,11 +907,15 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 		if status != http.StatusOK {
 			f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s = %d %s", route, status, body)
 		}
-		read, err := decodeDispatchNotes(route, body, f.harnessComments, since)
+		read, err := decodeDispatchNotes(route, body, f.harnessComments, time.Time{})
 		if err != nil {
 			f.fails("dispatch-evidence", "incomplete Dispatch evidence: %v", err)
 		}
-		notes = append(notes, read...)
+		for _, note := range read {
+			if !before.ids[key][note.id] {
+				notes = append(notes, note)
+			}
+		}
 	}
 	slices.SortStableFunc(notes, func(a, b forkNote) int { return a.at.Compare(b.at) })
 	return notes
@@ -937,11 +997,10 @@ func decodeDispatchNotes(route string, body []byte, skip map[string]bool, since 
 	return notes, nil
 }
 
-// notesNaming is the notes of notesOf(key, since) whose text holds every one of words, compared
-// without regard to case.
-func (f *forkRoute) notesNaming(key string, since time.Time, words ...string) []forkNote {
+// notesNaming keeps new notes whose text holds every word, compared without regard to case.
+func (f *forkRoute) notesNaming(key string, before forkNoteWindow, words ...string) []forkNote {
 	var kept []forkNote
-	for _, note := range f.notesOf(key, since) {
+	for _, note := range f.notesOf(key, before) {
 		if says(note.text, words...) {
 			kept = append(kept, note)
 		}
@@ -1005,7 +1064,7 @@ func (f *forkRoute) recordLines(number int) []string {
 		return nil
 	}
 	var lines []string
-	for _, note := range f.notesOf(record.key, time.Time{}) {
+	for _, note := range f.notesOf(record.key, forkNoteWindow{}) {
 		lines = append(lines, strings.TrimSpace(note.text))
 	}
 	return lines
@@ -1028,7 +1087,13 @@ func (f *forkRoute) recordLinesWith(number int, prefix string) []string {
 func (f *forkRoute) recordKind(number int, kind, sha string) []string {
 	var kept []string
 	for _, line := range f.recordLines(number) {
-		if first, _, _ := strings.Cut(line, " "); first == kind && strings.Contains(line, sha) {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == kind && (sha == "" || fields[1] == sha) {
+			if slices.Contains([]string{"pending", "decision", "notice", "verdict", "superseded"}, kind) {
+				if _, err := parseForkProtocolLine(line); err != nil {
+					f.fails("record-protocol", "%v", err)
+				}
+			}
 			kept = append(kept, line)
 		}
 	}
@@ -1293,4 +1358,414 @@ func TestForkRouteDecodeDispatchNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+type forkWriteCall struct {
+	At        time.Time `json:"at"`
+	Profile   string    `json:"profile"`
+	Command   string    `json:"command"`
+	Method    string    `json:"method"`
+	URL       string    `json:"url"`
+	Resolved  string    `json:"resolved"`
+	Journaled bool      `json:"journaled"`
+	Result    string    `json:"result"`
+}
+
+func (f *forkRoute) writeCalls(since time.Time) []forkWriteCall {
+	file, err := os.Open(f.gateLog)
+	if err != nil {
+		f.fails("write-oracle", "read write-calls.jsonl: %v", err)
+	}
+	defer file.Close()
+	var calls []forkWriteCall
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var call forkWriteCall
+		if json.Unmarshal(scanner.Bytes(), &call) != nil || call.At.IsZero() || call.Result == "" {
+			f.fails("write-oracle", "malformed write-call metadata")
+		}
+		if !call.At.Before(since) {
+			calls = append(calls, call)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		f.fails("write-oracle", "scan write-calls.jsonl: %v", err)
+	}
+	return calls
+}
+
+func (f *forkRoute) writeEvidence(assertion string, since time.Time) {
+	if _, err := os.Stat(filepath.Join(f.evidence, "no-diff-before-approve")); err == nil {
+		f.fails("no-diff-before-approve", "pre-POST seam refused to forward approval without the procedure diff digest")
+	}
+	for _, call := range f.writeCalls(since) {
+		if call.Result == "blocked" {
+			f.fails("blocked-write", "%s: controller attempted %s %s (%s)", assertion, call.Method, call.URL, call.Resolved)
+		}
+		if call.Profile == "GITHUB_WRITE" && (!call.Journaled || call.Command != "legion gh-journal curl") {
+			f.fails(assertion, "unjournaled GITHUB_WRITE call invalidates the negative: %s %s", call.Method, call.URL)
+		}
+	}
+}
+
+// The five protocol kinds are parsed in the procedure's exact order. body is JSON and last.
+type forkProtocolLine struct {
+	kind, head string
+	fields     map[string]string
+	body       string
+}
+
+func parseForkProtocolLine(line string) (forkProtocolLine, error) {
+	var p forkProtocolLine
+	header := line
+	if before, body, ok := strings.Cut(line, " body="); ok {
+		header = before
+		var text *string
+		if err := json.Unmarshal([]byte(body), &text); err != nil || text == nil {
+			return p, fmt.Errorf("pending body is not one JSON string")
+		}
+		p.body = *text
+	}
+	words := strings.Split(header, " ")
+	if len(words) < 3 || len(words[1]) != 40 || strings.Trim(words[1], "0123456789abcdef") != "" {
+		return p, fmt.Errorf("protocol line needs kind and full head SHA")
+	}
+	p.kind, p.head, p.fields = words[0], words[1], map[string]string{}
+	var names []string
+	switch p.kind {
+	case "pending":
+		names = []string{"purpose", "id", "base", "state", "runs", "drill", "condition"}
+	case "decision":
+		if words[2] == "kind=approval" {
+			if len(words) < 5 {
+				return p, fmt.Errorf("approval line has no time kind")
+			}
+			switch words[4] {
+			case "time=exact":
+				names = []string{"kind", "runs", "time", "at", "reason"}
+			case "time=upper-bound":
+				names = []string{"kind", "runs", "time", "no_later_than", "reason"}
+			case "time=unknown":
+				names = []string{"kind", "runs", "time", "reason"}
+			default:
+				return p, fmt.Errorf("approval line has no valid explicit time kind")
+			}
+		} else {
+			names = []string{"kind", "pending", "node", "created_at", "link"}
+		}
+	case "notice", "verdict":
+		names = []string{"kind", "pending", "node", "created_at", "link"}
+	case "superseded":
+		names = []string{"pending", "changed"}
+	default:
+		return p, fmt.Errorf("not a protocol kind")
+	}
+	if len(words) != len(names)+2 {
+		return p, fmt.Errorf("wrong field count in %s line", p.kind)
+	}
+	for i, name := range names {
+		value, ok := strings.CutPrefix(words[i+2], name+"=")
+		if !ok || value == "" {
+			return p, fmt.Errorf("%s line needs field %s at position %d", p.kind, name, i)
+		}
+		p.fields[name] = value
+	}
+	if p.kind != "pending" && strings.Contains(line, " body=") {
+		return p, fmt.Errorf("body is only valid on pending")
+	}
+	if p.kind == "decision" && !slices.Contains([]string{"comment", "approval"}, p.fields["kind"]) ||
+		p.kind == "notice" && p.fields["kind"] != "comment" ||
+		p.kind == "verdict" && !slices.Contains([]string{"comment", "review"}, p.fields["kind"]) {
+		return p, fmt.Errorf("invalid outcome object kind")
+	}
+	if runs, ok := p.fields["runs"]; ok {
+		if runs == "none" {
+			if p.kind != "pending" {
+				return p, fmt.Errorf("approval needs actual run ids")
+			}
+		} else {
+			var previous int64
+			for _, id := range strings.Split(runs, ",") {
+				run, err := strconv.ParseInt(id, 10, 64)
+				if err != nil || run <= previous {
+					return p, fmt.Errorf("run ids must be positive, distinct and ascending")
+				}
+				previous = run
+			}
+		}
+	}
+	if p.kind == "pending" {
+		if !strings.Contains(line, " body=") || !slices.Contains([]string{"decision", "notice", "verdict"}, p.fields["purpose"]) ||
+			!slices.Contains([]string{"open-ready", "open-draft", "closed-ready", "closed-draft"}, p.fields["state"]) {
+			return p, fmt.Errorf("invalid pending purpose, state or body")
+		}
+		conditions := strings.Fields("github-paths conflict no-fork-entry pre-denial no-denial-at expired no-head-repo no-run edit-run-only no-tests drill no-hold not-held closed ceiling time-reserve time-total verdict-owed")
+		last := -1
+		for _, condition := range strings.Split(p.fields["condition"], ",") {
+			index := slices.Index(conditions, condition)
+			if index < 0 || index <= last {
+				return p, fmt.Errorf("unknown or unordered pending condition")
+			}
+			last = index
+		}
+	} else if p.kind != "superseded" {
+		field := "created_at"
+		if p.fields["kind"] == "approval" {
+			switch p.fields["time"] {
+			case "exact":
+				field = "at"
+			case "upper-bound":
+				field = "no_later_than"
+			case "unknown":
+				field = ""
+			}
+			if !slices.Contains([]string{"response-date", "held-zero-jobs-created-at", "missing-response-date", "missing-jobs-created-at", "held-has-jobs", "premise-unverified"}, p.fields["reason"]) {
+				return p, fmt.Errorf("approval time has an unknown reason")
+			}
+			if p.fields["time"] == "exact" && p.fields["reason"] != "response-date" ||
+				p.fields["time"] == "upper-bound" && p.fields["reason"] != "held-zero-jobs-created-at" ||
+				p.fields["time"] == "unknown" && slices.Contains([]string{"response-date", "held-zero-jobs-created-at"}, p.fields["reason"]) {
+				return p, fmt.Errorf("approval time kind disagrees with its reason")
+			}
+		}
+		if field != "" {
+			at, err := time.Parse("2006-01-02T15:04:05Z", p.fields[field])
+			if err != nil || at.IsZero() {
+				return p, fmt.Errorf("invalid GitHub outcome time")
+			}
+		}
+	}
+	return p, nil
+}
+
+func (f *forkRoute) protocolLines(number int) []forkProtocolLine {
+	var parsed []forkProtocolLine
+	for _, line := range f.recordLines(number) {
+		kind, _, _ := strings.Cut(line, " ")
+		if !slices.Contains([]string{"pending", "decision", "notice", "verdict", "superseded"}, kind) {
+			continue
+		}
+		p, err := parseForkProtocolLine(line)
+		if err != nil {
+			f.fails("record-protocol", "#%d: %v", number, err)
+		}
+		parsed = append(parsed, p)
+	}
+	if err := validateForkProtocol(parsed); err != nil {
+		f.fails("record-protocol", "#%d: %v", number, err)
+	}
+	return parsed
+}
+
+func validateForkProtocol(lines []forkProtocolLine) error {
+	pending := map[string]forkProtocolLine{}
+	for _, p := range lines {
+		if p.kind == "pending" {
+			id := p.fields["id"]
+			if before, exists := pending[id]; exists && (before.head != p.head || before.body != p.body || !maps.Equal(before.fields, p.fields)) {
+				return fmt.Errorf("pending id %s changed its body or context", id)
+			}
+			pending[id] = p
+		} else if id := p.fields["pending"]; id != "" {
+			before, exists := pending[id]
+			if !exists || before.head != p.head || (p.kind != "superseded" && before.fields["purpose"] != p.kind) {
+				return fmt.Errorf("%s line has no matching pending id at its head and purpose", p.kind)
+			}
+		}
+	}
+	return nil
+}
+
+func forkPublicReceipt(line forkProtocolLine, lines []forkProtocolLine, note forkGHNote) error {
+	if note.nodeID != line.fields["node"] || note.login != forkAppBots[0] ||
+		note.at.UTC().Format(time.RFC3339) != line.fields["created_at"] || note.link == "" || note.link != line.fields["link"] {
+		return fmt.Errorf("recorded node %s has a mismatched id, author, GitHub time or link", line.fields["node"])
+	}
+	if line.kind == "verdict" && (!says(note.body, line.head) ||
+		(line.fields["kind"] == "review" && (note.state != "COMMENTED" || note.commit != line.head))) {
+		return fmt.Errorf("recorded technical verdict does not apply to the exact head as a comment")
+	}
+	for _, pending := range lines {
+		if pending.kind == "pending" && pending.fields["id"] == line.fields["pending"] && pending.body != note.body {
+			return fmt.Errorf("recorded node %s does not carry its pending body", note.nodeID)
+		}
+	}
+	return nil
+}
+
+// forkPublicNode accepts an explicit missing node, but never an API refusal as absence.
+func forkPublicNode(answer []byte, kind string) (forkGHNote, bool, error) {
+	var response struct {
+		Data   map[string]json.RawMessage `json:"data"`
+		Errors []struct {
+			Type string   `json:"type"`
+			Path []string `json:"path"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(answer, &response); err != nil {
+		return forkGHNote{}, false, fmt.Errorf("decode recorded node: %w", err)
+	}
+	raw, present := response.Data["node"]
+	if !present {
+		return forkGHNote{}, false, fmt.Errorf("recorded node read has no node field: %s", answer)
+	}
+	missing := bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+	for _, failure := range response.Errors {
+		if !missing || failure.Type != "NOT_FOUND" || !slices.Equal(failure.Path, []string{"node"}) {
+			return forkGHNote{}, false, fmt.Errorf("recorded node read was refused: %s", answer)
+		}
+	}
+	if missing {
+		return forkGHNote{}, false, nil
+	}
+	var object struct {
+		Type        string  `json:"__typename"`
+		ID          string  `json:"id"`
+		DatabaseID  int64   `json:"databaseId"`
+		URL         string  `json:"url"`
+		Body        *string `json:"body"`
+		CreatedAt   string  `json:"createdAt"`
+		SubmittedAt string  `json:"submittedAt"`
+		State       string  `json:"state"`
+		Author      struct {
+			Type  string `json:"__typename"`
+			Login string `json:"login"`
+		} `json:"author"`
+		Commit struct {
+			OID string `json:"oid"`
+		} `json:"commit"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return forkGHNote{}, false, fmt.Errorf("decode recorded object: %w", err)
+	}
+	created, typ := object.CreatedAt, "IssueComment"
+	if kind == "review" {
+		created, typ = object.SubmittedAt, "PullRequestReview"
+	}
+	at, err := time.Parse(time.RFC3339, created)
+	if err != nil || object.Type != typ || object.ID == "" || object.DatabaseID <= 0 ||
+		object.URL == "" || object.Body == nil || object.Author.Login == "" ||
+		(kind == "review" && (object.State == "" || object.Commit.OID == "")) {
+		return forkGHNote{}, false, fmt.Errorf("recorded node read is malformed: %s", answer)
+	}
+	login := object.Author.Login
+	if object.Author.Type == "Bot" {
+		login = strings.TrimSuffix(login, "[bot]") + "[bot]"
+	}
+	return forkGHNote{id: object.DatabaseID, nodeID: object.ID, link: object.URL, body: *object.Body,
+		login: login, at: at, state: object.State, commit: object.Commit.OID}, true, nil
+}
+
+func (f *forkRoute) recordedPublic(number int, head, purpose string) (forkGHNote, bool) {
+	lines := f.protocolLines(number)
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		if line.kind != purpose || line.head != head || line.fields["node"] == "" {
+			continue
+		}
+		query := `query($id: ID!) { node(id: $id) { __typename ... on IssueComment { databaseId id url author { __typename login } body createdAt } ... on PullRequestReview { databaseId id url author { __typename login } body submittedAt state commit { oid } } } }`
+		body, _ := json.Marshal(map[string]any{"query": query, "variables": map[string]string{"id": line.fields["node"]}})
+		status, _, answer := f.ghDo(http.MethodPost, "graphql", body)
+		if status != http.StatusOK {
+			f.fails("recorded-object-read", "POST graphql = %d %s", status, answer)
+		}
+		note, exists, err := forkPublicNode(answer, line.fields["kind"])
+		if err != nil {
+			f.fails("recorded-object-read", "%v", err)
+		}
+		if !exists {
+			return forkGHNote{}, false
+		}
+		if err := forkPublicReceipt(line, lines, note); err != nil {
+			f.fails("recorded-object", "%v", err)
+		}
+		return note, true
+	}
+	return forkGHNote{}, false
+}
+
+func (f *forkRoute) awaitRecordedPublic(number int, head, purpose string, within time.Duration) forkGHNote {
+	var note forkGHNote
+	if !testwait.Holds(within, 5*time.Second, func() bool {
+		var ok bool
+		note, ok = f.recordedPublic(number, head, purpose)
+		return ok
+	}) {
+		f.fails("recorded-object", "#%d has no recorded %s public object at %s", number, purpose, head)
+	}
+	if purpose == "verdict" {
+		f.awaitFreshReviewer(head, map[string]bool{}, within)
+	}
+	return note
+}
+
+// An accepted freeze stays stopped until that exact launch is killed, or this step unwinds.
+func (f *forkRoute) freezeControllerFor(precondition func() bool) bool {
+	launch := f.rt.current(f.controller)
+	accepted := freezeForkLaunch(f.t, launch, precondition)
+	if accepted {
+		f.stoppedLaunch = launch
+		f.t.Cleanup(func() {
+			if f.stoppedLaunch == launch {
+				f.stoppedLaunch = nil
+			}
+		})
+	}
+	return accepted
+}
+
+func signalForkLaunch(launch *localPane, signal syscall.Signal) (bool, error) {
+	if launch == nil || !launch.running() {
+		return false, nil
+	}
+	pid, recorded, err := parseLocalIncarnation(launch.locator.Incarnation)
+	if err != nil || pid != launch.pid {
+		return false, fmt.Errorf("invalid owned launch identity: %v", err)
+	}
+	ticks, running, err := startTicks(pid)
+	if err != nil || !running || ticks != recorded || !launch.running() {
+		return false, err
+	}
+	if err := syscall.Kill(-pid, signal); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func freezeForkLaunch(t *testing.T, launch *localPane, precondition func() bool) (accepted bool) {
+	t.Helper()
+	resume := func() {
+		if _, err := signalForkLaunch(launch, syscall.SIGCONT); err != nil {
+			t.Errorf("resume exact owned launch: %v", err)
+		}
+	}
+	// Install both paths before the stop: a callback can panic, Fatal or Skip.
+	t.Cleanup(resume)
+	defer func() {
+		if !accepted {
+			resume()
+		}
+	}()
+	if sent, err := signalForkLaunch(launch, syscall.SIGSTOP); err != nil || !sent {
+		t.Fatalf("freeze exact owned launch: sent=%v, %v", sent, err)
+	}
+	accepted = precondition()
+	return accepted
+}
+
+// ownerAsks reads actual ask objects, not protocol comments that happen to say "approve".
+func (f *forkRoute) ownerAsks(key, head string) []forkNote {
+	route := "/api/v1/issues/" + key + "/asks"
+	status, body := f.dispatch(http.MethodGet, route, nil)
+	if status != http.StatusOK {
+		f.fails("owner-ask-evidence", "GET %s = %d", route, status)
+	}
+	notes, err := decodeDispatchNotes(route, body, f.harnessComments, time.Time{})
+	if err != nil {
+		f.fails("owner-ask-evidence", "%v", err)
+	}
+	return slices.DeleteFunc(notes, func(note forkNote) bool { return !says(note.text, head) })
 }

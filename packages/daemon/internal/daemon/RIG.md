@@ -86,8 +86,10 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
 `PATTERN` is the driver's `-test.run`, `EXPECT` is `pass` (the default) or `fail`, and `MODEL` is `standin`, `gateway` or `either` (the default).
-Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 for every other failure.
-A failed `proof` is the one exception: it is printed, `teardown` still runs, and the run then exits 1.
+Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an explicit input refusal and exit 1 for every other failure.
+A failed `proof` is printed and `teardown` still runs.
+The run then exits 1, including for a driver panic or timeout whose raw status is 2.
+Only a driver's explicit preflight refusal, recorded in the wrapper-owned `LIVE_RIG_INPUT_ERROR_FILE`, preserves exit 2.
 The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)`.
 
 | Check | What it holds |
@@ -271,6 +273,35 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
+
+### The fork-route controller's write boundary
+
+`scripts/e2e/fork-route.sh` uses `localRuntime.claimEnvironment` to give only its controller a gated `agent-secrets` on PATH.
+`lib/live-rig.sh` installs `lib/write-gate.sh` in the run's work directory and records the real client's path separately.
+The driver supplies the current part's mode and an owned-drill target set, including pull request node ids and recorded run ids.
+The gate resolves each mutation before the real client runs.
+The gate accepts one journaled curl command, directly or in the documented credential shell.
+It resolves quoted positional arguments without executing that shell and rejects extra commands or unresolved targets.
+Read-only, captured and history parts allow no mutation.
+Before a non-live part, the driver disables the activation record and waits for existing route work to finish.
+It restores the previous activation only after that part ends, and runs no drill cleanup inside the non-live part.
+The evidence's `write-calls.jsonl` holds call metadata, never a credential, header value or request body.
+The credential-write check resolves its first executable through that same gate-first PATH and requires its owned comment's forwarded entry in `write-calls.jsonl`.
+
+The fork-route manifest, `scripts/e2e/fork-route-rows.txt`, is also the selection and result inventory.
+Invalid selections exit 2 before the rig or mutable setup; an unmarked driver exit 2 is a proof failure, exit 1.
+Each driver names its exact manifest part; missing, duplicate and extra drivers fail the inventory.
+Each part has its own result in `rows.txt`; a read-only observation cannot become a live PASS.
+The e2e-tagged harness regressions need no live rig, and `bash scripts/e2e/lib/write-gate.test.sh` needs no network.
+Dispatch witnesses retain explicit pre-act object-id snapshots, including a new boundary before an approval is dismissed or changed.
+Recorded public outcomes resolve their GraphQL node and compare the returned link, identity, author, time, body and exact-head form with the receipt.
+S36b uses a separate owned drill pull request, so its failing files cannot affect later green-check rows.
+S36 and S36c keep a pending-only negative only while its check remains pending; a completion during the observation gives WAIT.
+Their command seam keeps only the head, journal unit and allowlisted `filter` value in `check-read-values-<row>.jsonl`; a journal query key alone proves no value.
+S70's `cap-reached` part interrupts three POSTs of one change, then requires no fourth POST, a private finding and an owed or unknown decision, with no invented outcome.
+Every physical pending reservation counts across purposes, units and recovery; identical retries retain one logical pending UUID and body.
+The live driver stays a build-Job binary: do not compile the daemon's e2e package in a pod whose memory limit is below its measured build requirement.
+
 
 ## The controls
 

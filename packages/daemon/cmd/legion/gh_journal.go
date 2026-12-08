@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -54,9 +55,9 @@ const (
 	ghJournalFile    = "journal.jsonl"
 	ghJournalSeqFile = "seq"
 	ghJournalLost    = "unacknowledged"
-	// ghJournalLockBound bounds a recorder's wait for the unit's lock, whose holders do only file
-	// work: a request whose record cannot take it within the bound goes on unrecorded, and its
-	// collection_error says so.
+	// ghJournalLockBound caps both recorder lock waits. The request's context may end either
+	// wait sooner: an expired admission sends nothing (start), and a response that cannot take
+	// the lock is listed as lost (answered).
 	ghJournalLockBound = 10 * time.Second
 	// ghJournalCloseBound bounds close's wait for the lock behind a recorder's.
 	ghJournalCloseBound = 30 * time.Second
@@ -153,8 +154,9 @@ func ghJournalFor(env map[string]string) *ghJournal {
 
 func (j *ghJournal) path(name string) string { return filepath.Join(j.dir, name) }
 
-func (j *ghJournal) withLock(bound time.Duration, work func() error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), bound)
+// withLock runs work under the unit's lock, which it waits for until ctx ends or bound passes.
+func (j *ghJournal) withLock(ctx context.Context, bound time.Duration, work func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	return ghWithDirLock(ctx, j.dir, j.uid, work)
 }
@@ -305,6 +307,7 @@ func ghJournalRoute(target *url.URL) string {
 // ghJournalRequest is one upstream attempt of a unit; seq 0 is one that got no sequence number.
 type ghJournalRequest struct {
 	journal                     *ghJournal
+	ctx                         context.Context
 	seq                         int64
 	client, method, host, route string
 	started                     time.Time
@@ -312,29 +315,40 @@ type ghJournalRequest struct {
 
 // start records an attempt before it is sent: it takes the unit's next sequence number and
 // appends the start, under the unit's lock. It answers nil for a nil journal, so a call with no
-// unit records nothing. A failure is recorded as lost and never stops the request.
-func (j *ghJournal) start(client, method string, target *url.URL) *ghJournalRequest {
+// unit records nothing. It waits for the lock until ctx, the request's own, ends or
+// ghJournalLockBound passes. Where ctx ends first, it records nothing, takes no sequence number
+// and answers ctx's error: the caller sends no attempt. Any other failure is recorded as lost and
+// never stops the request.
+func (j *ghJournal) start(ctx context.Context, client, method string, target *url.URL) (*ghJournalRequest, error) {
 	if j == nil {
-		return nil
+		return nil, nil
 	}
-	r := &ghJournalRequest{journal: j, client: client, method: strings.ToUpper(method),
+	r := &ghJournalRequest{journal: j, ctx: ctx, client: client, method: strings.ToUpper(method),
 		host: strings.ToLower(target.Host), route: ghJournalRoute(target)}
 	reason := "lock"
-	_ = j.withLock(ghJournalLockBound, func() error {
+	_ = j.withLock(ctx, ghJournalLockBound, func() error {
+		// ghWithDirLock takes a free lock once even after ctx ended.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		started := time.Now()
 		seq, err := j.nextSeq()
 		if err != nil {
 			reason = "sequence"
 			return err
 		}
-		r.seq, r.started = seq, time.Now()
+		r.seq, r.started = seq, started
 		j.write(r.record("request_start"))
 		return nil
 	})
 	if r.seq == 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		r.started = time.Now()
 		j.lost(r.record("request_start"), "", reason)
 	}
-	return r
+	return r, nil
 }
 
 func (r *ghJournalRequest) record(kind string) map[string]any {
@@ -355,8 +369,9 @@ func (r *ghJournalRequest) record(kind string) map[string]any {
 }
 
 // answered records the answer whose headers arrived at at: its status and the headers
-// ghJournalAnswer reads. An attempt with no answer gets no response record, so close counts it
-// unanswered.
+// ghJournalAnswer reads. Its lock wait retains start's context without changing at; a free lock
+// permits a response even after cancellation, and an expired contended wait lists it as lost.
+// An attempt with no answer gets no response record, so close counts it unanswered.
 func (r *ghJournalRequest) answered(at time.Time, status int, header http.Header) {
 	if r == nil || r.seq == 0 {
 		return
@@ -364,7 +379,7 @@ func (r *ghJournalRequest) answered(at time.Time, status int, header http.Header
 	record := r.record("response")
 	record["response_at"], record["status"] = ghJournalTime(at), strconv.Itoa(status)
 	ghJournalAnswer(record, header)
-	if err := r.journal.withLock(ghJournalLockBound, func() error {
+	if err := r.journal.withLock(r.ctx, ghJournalLockBound, func() error {
 		r.journal.write(record)
 		return nil
 	}); err != nil {
@@ -548,7 +563,7 @@ func ghJournalDigest(observations map[string][]byte) string {
 // unacknowledged IDs, those the unacknowledged file lists and each numbered request whose start
 // the journal lacks. A unit is closed once.
 func (j *ghJournal) close() error {
-	return j.withLock(ghJournalCloseBound, func() error {
+	return j.withLock(context.Background(), ghJournalCloseBound, func() error {
 		file, _, err := ghOpenPrivate(j.dir, ghJournalFile, j.uid)
 		if err != nil {
 			return errors.New("the journal is not a private regular file")
@@ -822,14 +837,16 @@ func newGhJournalCurlCommand(stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// runGhJournalCurl runs curl with argv, its header file one of its own (-D, in a private
-// directory under the role's /tmp), the CONNECT answers of a proxy left out of that file
-// (--suppress-connect-headers) and no .curlrc (-q), and records the request before curl starts
-// and the last answer the header file holds once curl ends. curl gets this process's streams and
-// environment as they are, so a token it is handed reaches it alone: the recorder reads none of
-// its arguments' values but the URL, the method and an upload file's name, and none of its
-// output. It answers curl's exit status, and forwards SIGTERM and SIGHUP to it as runGhChild
-// forwards them to gh.
+// runGhJournalCurl runs curl with argv, its header file a FIFO of its own (-D, in a private
+// directory under the role's /tmp), the CONNECT answers of a proxy left out of it
+// (--suppress-connect-headers) and no .curlrc (-q). It records the request before curl starts,
+// and the final answer the moment its header block reaches the FIFO (ghJournalCurlHeaders), while
+// curl may still be reading the answer's body. It returns only once that reading has ended, so a
+// close after it finds the record; no header is kept but the record's columns. curl gets this
+// process's streams and environment as they are, so a token it is handed reaches it alone: the
+// recorder reads none of its arguments' values but the URL, the method and an upload file's name,
+// and none of its output. It answers curl's exit status, and forwards SIGTERM and SIGHUP to it as
+// runGhChild forwards them to gh.
 func runGhJournalCurl(ctx context.Context, j *ghJournal, method string, target *url.URL, argv []string, stderr io.Writer) int {
 	curl, err := exec.LookPath("curl")
 	if err != nil {
@@ -857,22 +874,29 @@ func runGhJournalCurl(ctx context.Context, j *ghJournal, method string, target *
 		fmt.Fprintf(stderr, "legion gh-journal curl: %v\n", cause)
 		return 1
 	}
-	child := exec.Command(curl, append([]string{"-q", "--suppress-connect-headers", "-D", headers}, argv...)...)
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
-	request := j.start("curl", method, target)
-	if err := child.Start(); err != nil {
+	stream, keeper, err := ghJournalHeaderStream(headers)
+	if err != nil {
 		fmt.Fprintf(stderr, "legion gh-journal curl: %v\n", err)
 		return 1
 	}
-	stop := forwardTo(child.Process, signals)
-	err = child.Wait()
-	ended := time.Now()
-	stop()
-	if data, readErr := ghJournalReadHeaders(headers); readErr == nil {
-		if status, header := ghJournalCurlAnswer(data); status >= 200 {
-			request.answered(ended, status, header)
-		}
+	defer stream.Close()
+	child := exec.Command(curl, append([]string{"-q", "--suppress-connect-headers", "-D", headers}, argv...)...)
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// With no deadline of its own, the start waits for the lock its bound alone, and never fails.
+	request, _ := j.start(context.Background(), "curl", method, target)
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		ghJournalCurlHeaders(stream, request)
+	}()
+	if err = child.Start(); err == nil {
+		stop := forwardTo(child.Process, signals)
+		err = child.Wait()
+		stop()
 	}
+	// curl has ended: with keeper closed, the stream ends after the last byte curl wrote to it.
+	_ = keeper.Close()
+	<-read
 	var exited *exec.ExitError
 	switch {
 	case err == nil:
@@ -884,34 +908,58 @@ func runGhJournalCurl(ctx context.Context, j *ghJournal, method string, target *
 	return 1
 }
 
-func ghJournalReadHeaders(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// ghJournalHeaderStream makes path a FIFO, curl's header file, and opens it: stream, the end the
+// recorder reads, and keeper, a writer that holds it open until curl has ended, so the stream
+// ends then and only then, whether curl opened its header file once, more than once or not at
+// all. Neither open waits for the other side, and neither descriptor reaches curl.
+func ghJournalHeaderStream(path string) (stream, keeper *os.File, err error) {
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		return nil, nil, err
 	}
-	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, 1<<20))
+	if stream, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err != nil {
+		return nil, nil, err
+	}
+	if keeper, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err != nil {
+		_ = stream.Close()
+		return nil, nil, err
+	}
+	return stream, keeper, nil
 }
 
-// ghJournalCurlAnswer is the status and headers of the last answer a curl header file (-D)
-// holds: a 1xx before its final answer writes a block of its own, and the last status line is the
-// final answer's. A file with no status line, a request that got no answer, is status 0.
-func ghJournalCurlAnswer(data []byte) (int, http.Header) {
+// ghJournalCurlHeaders reads curl's header stream (-D), to which curl writes each header line as
+// it arrives, and records request's answer the moment the final answer's header block ends: the
+// empty line after a status line whose status is not 1xx, whose arrival is its response_at. A 1xx
+// before the final answer writes a block of its own, and is no answer. It reads at most 1 MiB of
+// headers, and drains the stream to its end, so curl never waits on a full pipe. A stream that
+// ends with no final block, a request that got no answer, records nothing.
+func ghJournalCurlHeaders(stream io.Reader, request *ghJournalRequest) {
+	defer func() { _, _ = io.Copy(io.Discard, stream) }()
+	lines := bufio.NewReader(io.LimitReader(stream, 1<<20))
 	status, header := 0, http.Header(nil)
-	for line := range strings.Lines(string(data)) {
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
 		line = strings.TrimRight(line, "\r\n")
-		if strings.HasPrefix(line, "HTTP/") {
+		switch {
+		case strings.HasPrefix(line, "HTTP/"):
 			status, header = 0, http.Header{}
 			if fields := strings.Fields(line); len(fields) >= 2 && len(fields[1]) == 3 {
 				status, _ = strconv.Atoi(fields[1])
 			}
-			continue
-		}
-		if name, value, ok := strings.Cut(line, ":"); ok && header != nil {
-			header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+		case line == "":
+			if status >= 200 {
+				request.answered(time.Now(), status, header)
+				return
+			}
+			status, header = 0, nil
+		default:
+			if name, value, ok := strings.Cut(line, ":"); ok && header != nil {
+				header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+			}
 		}
 	}
-	return status, header
 }
 
 // ghJournalCurlValued are curl's long options that take a value (curl 8.14.1's `curl --help
@@ -949,8 +997,10 @@ func init() {
 // not see, or send a request whose method or route its URL does not name. --anyauth, --digest,
 // --ntlm and --negotiate, and their --proxy- forms, send a request with no credential first, to
 // learn what the server or the proxy asks for, and then the one that carries it.
+// --no-suppress-connect-headers would mistake a proxy's CONNECT answer for the upstream answer.
 var ghJournalCurlRefused = map[string]string{
-	"location": "L", "location-trusted": "", "retry": "", "retry-all-errors": "", "retry-connrefused": "",
+	"location": "L", "location-trusted": "", "follow": "", "no-suppress-connect-headers": "",
+	"retry": "", "retry-all-errors": "", "retry-connrefused": "",
 	"retry-delay": "", "retry-max-time": "", "config": "K", "next": ":", "parallel": "Z",
 	"parallel-immediate": "", "dump-header": "D", "request-target": "", "url-query": "", "get": "G",
 	"help": "h", "manual": "M", "version": "V", "anyauth": "", "digest": "", "ntlm": "", "negotiate": "",
@@ -969,12 +1019,15 @@ var ghJournalCurlKinds = map[string]string{
 
 // ghJournalCurlRequest reads the method and the URL of the one request curl's argv makes, and
 // refuses argv the recorder cannot read for certain: no URL or more than one, a URL that is no
-// http or https URL or that curl would expand into several (globbing, unless the last of
-// -g/--globoff and --no-globoff is -g), an upload file (-T) curl would expand into several, an
-// upload to a URL whose path is empty or ends in /, which curl sends to that path with the
+// http or https URL, whose path holds a literal . or .. segment curl would normalize, or that
+// curl would expand into several (globbing, unless the last of -g/--globoff and --no-globoff is -g),
+// an upload file (-T) curl would expand into several, an upload to a URL whose path is empty or
+// ends in /, which curl sends to that path with the
 // file's name added, two kinds of request (ghJournalCurlKinds), an option of
-// ghJournalCurlRefused, or curl's variable expansion (--expand-*). The method is the last -X,
-// else the kind's, else GET.
+// ghJournalCurlRefused, curl's variable expansion (--expand-*), or a long option written
+// --<name>=<value>, which curl reads as the option with that value from 8.16 on, and so a method
+// or a retry this reader does not see. A refusal names no value. The method is the last -X, else
+// the kind's, else GET.
 func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 	var urls []string
 	method, kind, globoff, upload := "", "", false, false
@@ -1023,6 +1076,9 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 			i = len(argv)
 		case strings.HasPrefix(arg, "--"):
 			name := arg[2:]
+			if option, _, valued := strings.Cut(name, "="); valued {
+				return "", nil, fmt.Errorf("gh-journal curl reads each option's value from the argument after it, so it refuses curl's --%s written with =<value>: give the value as the next argument", option)
+			}
 			if _, refused := ghJournalCurlRefused[name]; refused || strings.HasPrefix(name, "expand-") {
 				return "", nil, fmt.Errorf("gh-journal curl records one request whose method and route its URL names, so it refuses curl's %s", arg)
 			}
@@ -1072,6 +1128,11 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 	target, err := url.Parse(urls[0])
 	if err != nil || (target.Scheme != "https" && target.Scheme != "http") || target.Host == "" {
 		return "", nil, errors.New("the request's URL is no http or https URL")
+	}
+	for segment := range strings.SplitSeq(target.EscapedPath(), "/") {
+		if segment == "." || segment == ".." {
+			return "", nil, errors.New("curl normalizes URL dot segments, so gh-journal curl needs a URL path with no . or .. segment")
+		}
 	}
 	if !globoff && strings.ContainsAny(urls[0], "{}[]") {
 		return "", nil, errors.New("curl would expand the URL's braces or brackets into several requests: give -g, or none")

@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func ghCacheBoundary(t *testing.T) *ghRelayCache {
@@ -596,6 +598,48 @@ func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 			<-stored
 			ghCacheBoundaryHit(t, cache, uri, body)
 		})
+	}
+}
+
+func TestTheCacheFinalizationKeepsTheEarlierExplicitDeadline(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	held := ghHoldRelayLock(t, cache.dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	request := ghCacheBoundaryRequest(t, "/explicit-cutoff").WithContext(ctx)
+	failures := 0
+	read := cache.request(request, func() { failures++ })
+	response := &http.Response{StatusCode: http.StatusOK, Header: ghRelayOK().Headers,
+		ContentLength: int64(len(ghRelayBody)), Body: io.NopCloser(strings.NewReader(ghRelayBody))}
+	_, capture := read.response(response)
+	if capture == nil {
+		t.Fatal("eligible response has no capture")
+	}
+	defer capture.release()
+	if _, err := io.Copy(capture, response.Body); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	cancel() // A disconnect must not remove the earlier explicit cutoff during finalization.
+	capture.store()
+	if late := time.Since(deadline); late < 0 || late > time.Second {
+		t.Errorf("completed store ended %s after its cutoff; want between zero and one second, not the full finalization bound", late)
+	}
+	held.requireHeld(t)
+	if failures != 1 {
+		t.Errorf("expired finalization counted %d cache errors, want one", failures)
+	}
+	if _, err := os.Stat(filepath.Join(cache.dir, ghCacheKey(request))); !os.IsNotExist(err) {
+		t.Errorf("expired finalization published an entry: %v", err)
+	}
+	// Publication must be released even on expiry, so another eligible read can proceed.
+	next := make(chan *ghCacheRead, 1)
+	fresh := ghCacheBoundaryRequest(t, "/explicit-cutoff").WithContext(testwait.Context(t))
+	go func() { next <- cache.request(fresh, nil) }()
+	if got := testwait.Receive(t, "the next lookup after expired publication", next); got == nil || got.entry != nil || fresh.Header.Get("If-None-Match") != "" {
+		t.Errorf("lookup after expired finalization = %+v, want an unvalidated cache miss", got)
 	}
 }
 

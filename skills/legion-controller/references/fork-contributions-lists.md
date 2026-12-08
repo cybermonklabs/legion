@@ -23,11 +23,16 @@ The proof comes after the merge, once the native cache denial is in force on the
 
 5. Record a refusal word for word, and send it to the brief's destination with the run untouched: the route stays `off`.
 
+The activation record also holds `denial_at` for each base: when the denial of the fork entry reached that base.
+For the default branch, it is the `merged_at` of the pull request that put `ci-fork.yaml` on it.
+The production tester writes it with the activation's prerequisites, and you only read it (step 9).
+
 ## Due
 
 A fork pull request inside the activation record's scope stays due while it has route work open:
 
 - It has no first decision at its current head.
+  A `pending` line with no outcome line is no decision.
 
 - Its head, state, base or the owner's effective decision changed since its recorded decision, or it turned from draft to ready.
   Its fork record holds the change it last decided, so the event and reconcile paths decide each change once.
@@ -37,7 +42,8 @@ A fork pull request inside the activation record's scope stays due while it has 
 
 - Its current head, open or closed, has a first decision of any kind and no technical verdict, or one whose public object step 14 found missing or not matching, until the verdict is on the pull request and on its fork record.
   Or it is open and accepted, with a verdict and no owner ask.
-  The next turn commissions a fresh review at the current head, or asks the owner.
+  The next turn retries an open `pending` verdict line that still applies, as `skill://legion-controller/references/fork-contributions-posts.md` says, with no new reviewer task.
+  Else it commissions a fresh review at the current head, or asks the owner.
   A closed pull request keeps its technical review, and its closed-state comment stays its first decision.
 
 - The owner approved its current head, and that head waits for its technical verdict, its required checks, the code-owner approval or the merge path.
@@ -51,7 +57,8 @@ A fork record is an issue of your project, a child of the report issue, found or
 It is `in_progress` while the pull request is open, `done` once it closes, with no `legion` label and no route.
 Repeated events reuse it.
 
-Its comments are one line each, opening with its kind, each with its SHA: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (its first-decision deadline D), `diff` (digest, time), `runs` (each id, status and conclusion), `read` (each `legion fork-runs` call's result and read time), `total` (the head's run-read time with no `complete`), `notice` (the head's time notice), `late` (the late mark at D with no first decision), `decision` (kind, time, link), `approve` (run, answer), `verdict` (verdict, its public object's kind and node id), `ask`, `owner`, `merge` (action, answer), or `outside the scope`.
+Its comments are one line each, opening with its kind, each with its SHA: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (its first-decision deadline D), `diff` (digest, time), `runs` (each id, status and conclusion), `read` (each `legion fork-runs` call's result and read time), `total` (the head's run-read time with no `complete`), `late` (the late mark at D with no first decision), `approve` (run, answer), `ask`, `owner`, `merge` (action, answer), `outside the scope`, or a line of the comment protocol: `pending`, `decision`, `notice`, `verdict` or `superseded`.
+Those five take the forms of `skill://legion-controller/references/fork-contributions-record.md#the-lines`, the answer's node id, `created_at` and link among them.
 
 The first-decision deadline D is activation plus 24 hours for each of the activation record's frozen pull requests, those that closed before activation included, and for every other pull request open at activation.
 For a pull request opened after activation, D is its opening plus 24 hours.

@@ -4,25 +4,37 @@ body: |-
   (`references/fork-contributions.md`, its commands in `references/fork-contributions-steps.md`,
   the commands of each journal unit in `references/fork-contributions-journal.md`, its activation
   proof, due population, fork record and list reads in `references/fork-contributions-lists.md`,
-  its request bounds, journal units and spacing in `references/fork-contributions-bounds.md`, and
-  its run read with its time rules in `references/fork-contributions-runs.md`).
+  its request bounds, journal units and spacing in `references/fork-contributions-bounds.md`, its
+  run read with its time rules in `references/fork-contributions-runs.md`, the forms of the fork
+  record's comment lines and the first decision in `references/fork-contributions-record.md`, and
+  how it posts each comment or review, recovers an interrupted one and caps them in
+  `references/fork-contributions-posts.md`).
   For a repository its deployment instructions name as active, the controller subscribes to the
-  fork lane at each fresh start before triage, and reconciles the repository's fork pull requests at
-  its start and on each tick, spaced by the journal it publishes on its report issue. It reads each
-  diff as data, approves held runs or comments with the condition that blocks them, has a fresh
-  `reviewer` task review each exact head, posts that verdict as a `COMMENT` review, asks the owner
-  to approve that head, sends an owner-approved head to the merge path the instructions name, and
-  takes a queued head out of the queue when the owner's approval of it ends. It records each GitHub
-  request with `legion gh-journal` and reads a head's runs with `legion fork-runs`. These writes, and
-  `legion gh-journal` and `legion fork-runs` from bash, are the one exception to the controller's
-  rules against GitHub writes, merges and `legion` from bash: it never posts an approving review,
-  bypasses a check or merges. Before a unit's first GitHub request, the controller publishes the
-  unit's `unit_open` line to the day's journal on the report issue, then uploads the unit's local
-  journal file, which holds only that line, as version 1 of `fork-route-unit-<unit id>.jsonl`.
-  Version 1 of that file is the unit's registration, independent of the day's journal, and readers
-  use that fixed version, not a newer one. It makes no request for a unit when either upload fails.
-  Each registration file and each version of each day's journal stays at least 14 days, and the
-  procedure deletes none of them.
+  fork lane at every launch, a resumed session included, before triage, and reconciles the
+  repository's fork pull requests at its start and on each tick, spaced by the journal it publishes
+  on its report issue. It reads each diff as data, approves held runs or comments with the
+  condition that blocks them, has a fresh `reviewer` task review each exact head, posts that
+  verdict as a `COMMENT` review, or as a comment on a closed pull request, asks the owner to
+  approve that head, sends an owner-approved head whose required checks passed to the merge path
+  the instructions name, and takes a queued head out of the queue when the owner's approval of it
+  ends. Before each comment or review, it writes a `pending` line with the whole text on the pull
+  request's fork record, and after GitHub's answer an outcome line. Each `pending` line, a repeated
+  one included, counts toward the cap of three comment or review POSTs for one head in one
+  context, across every unit and every recovery. Under that cap, after a turn that stops between a
+  `pending` line and its outcome line, it writes the same `pending` line again and posts the same
+  text, or none of it when the pull request changed. An open `pending` line of purpose `verdict`
+  posts its stored text with no new reviewer task. At the cap it posts nothing more, sends a
+  finding to the brief's destination, and leaves the decision or the review owed. It
+  records each GitHub request with `legion gh-journal` and reads a head's runs with
+  `legion fork-runs`. These writes, and `legion gh-journal` and `legion fork-runs` from bash, are
+  the one exception to the controller's rules against GitHub writes, merges and `legion` from
+  bash: it never posts an approving review, bypasses a check or merges. Before a unit's first
+  GitHub request, the controller publishes the unit's `unit_open` line to the day's journal on the
+  report issue, then uploads the unit's local journal file, which holds only that line, as version
+  1 of `fork-route-unit-<unit id>.jsonl`. Version 1 of that file is the unit's registration,
+  independent of the day's journal, and readers use that fixed version, not a newer one. It makes
+  no request for a unit when either upload fails. Each registration file and each version of each
+  day's journal stays at least 14 days, and the procedure deletes none of them.
 time: 2026-12-07T04:49:57Z
 custom:
     Issue: pr7687

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""CJ1 to CJ9: collect-journals.py run against a stand-in `dispatch` on PATH.
+"""CJ1 to CJ11: collect-journals.py run against a stand-in `dispatch` on PATH.
 
-Run: python3 scripts/e2e/fork-drill/collect-journals.test.py
-Needs python3 (standard library only), and no network.
+Run: python3 scripts/e2e/fork-drill/collect_journals_test.py
+or, from scripts/e2e/fork-drill: python3 -m unittest -v collect_journals_test
+Needs python3 (standard library only), bash, and no network.
 
 The stand-in answers `dispatch api --path <path>` as Dispatch's CLI does: the report issue's list
 of artifacts as JSON, and a numbered version's bytes with ?download=true, from a state file of
@@ -11,9 +12,9 @@ other than the ones its metadata's sha256 names.
 
 CJ1   a window's day files at their newest version and its registrations at version 1, each
       reference the artifact's slug, each digest the bytes' sha256, each published_at version 1's
-      created_at as Dispatch gives it; a registration's later version is never read; a day after
-      the reading's last day, and a registration published after its last hour, are not
-      collected; standard output holds no record's body.
+      created_at as Dispatch gives it; a registration's later version is never read; the day after
+      the reading's last day is collected, and a registration published after its last hour is
+      not; standard output holds no record's body.
 CJ2   a whole unit lost from the day files across midnight: the registration of a unit
       registered on the day before the window, whose lines no day file holds, is collected with
       that day's file.
@@ -29,11 +30,22 @@ CJ7   version metadata with no sha256, or a registration with no version 1: exit
 CJ8   a usage error (a time that is not UTC, an end not after the start, an output directory
       that is not empty, no issue key): exit 2, and nothing is read.
 CJ9   a day file holding a line that is no record is collected byte for byte.
+CJ10  a unit registered at 23:50 UTC whose lines are published in the next day's file at 00:10,
+      read over a window whose last hour ends at 24:00: the collector, launched as the fork route's
+      proof launches it as the operator and as the daemon's controller, takes every day file the
+      list holds, the next day's among them, each at its newest version and digest, and the unit
+      whole with its registration; both launches write the same manifest.
+CJ11  a unit registered at 23:50 UTC on the reading's last day whose lines are published at 01:00
+      two UTC days later, collected after that publication: both launches take that day file, with
+      no fixed one-day allowance, and the unit whole; the units of the later days, started after
+      the window, reach the reader only as lines of their day files, at their own recorded times,
+      and their registrations, published after the window's last hour, are not taken.
 """
 
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -44,6 +56,8 @@ from pathlib import Path
 PROGRAM = Path(__file__).resolve().with_name("collect-journals.py")
 ISSUE = "ACME-7"
 CANARY = "a-record-body-canary-session"
+# The two launches of the collector in the fork route's proof (fork_route_collection_live_test.go).
+LAUNCHES = ("operator", "controller")
 
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -92,6 +106,11 @@ def unit_lines(unit, started, requests=(), close=True, subject=None):
     return lines
 
 
+def journal(*units):
+    """A day file's bytes: each unit's lines in order, one a line."""
+    return "".join(l + "\n" for unit in units for l in unit).encode("utf-8")
+
+
 class Issue:
     """The report issue as the stand-in serves it: its files, each with versions of bytes."""
 
@@ -133,19 +152,62 @@ class CollectJournals(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir)
 
-    def run_collector(self, issue, start, end):
+    def run_collector(self, issue, start, end, launch="operator", out=None):
+        """The collector over [start, end) into out (self.out where none is given), launched as the
+        fork route's proof launches it: "operator" runs its words as a process of the harness
+        (collectAsOperator), and "controller" gives bash the same words, each shell-quoted, as one
+        command line, from a working directory of its own, as the daemon's controller runs it with
+        its bash tool (collectAsController)."""
         state = self.dir / "state.json"
         state.write_text(json.dumps({"issue": ISSUE, "artifacts": issue.artifacts, "bytes": issue.bytes,
                                      "refuse": issue.refuse}))
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", STUB_STATE=str(state),
                    STUB_LOG=str(self.log))
         args = [sys.executable, str(PROGRAM), "--issue", ISSUE, "--start", start, "--end", end,
-                "--output", str(self.out)]
-        return subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
+                "--output", str(out or self.out)]
+        cwd = None
+        if launch == "controller":
+            cwd = self.dir / "controller"
+            cwd.mkdir(exist_ok=True)
+            args = ["bash", "-c", shlex.join(args)]
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
 
-    def manifest(self, run):
+    def manifest(self, run, out=None):
         self.assertEqual(run.returncode, 0, run.stderr)
-        return json.loads((self.out / "manifest.json").read_text())
+        return json.loads(((out or self.out) / "manifest.json").read_text())
+
+    def collect_as(self, launch, issue, start, end):
+        """The collector launched as launch over [start, end) into a directory of that launch: the
+        directory and its manifest, whose sha256 the run printed, as the proof holds the
+        controller's call's result to the manifest it left."""
+        out = self.dir / f"out-{launch}"
+        run = self.run_collector(issue, start, end, launch, out)
+        m = self.manifest(run, out)
+        self.assertIn("manifest manifest.json sha256:" + hashlib.sha256((out / "manifest.json").read_bytes()).hexdigest(),
+                      run.stdout)
+        return out, m
+
+    def assert_newest(self, issue, out, m):
+        """Each day file m names is its artifact's newest listed version, with that version's sha256,
+        and its bytes under out are that version's."""
+        listed = {a["name"]: a for a in issue.artifacts}
+        for f in m["files"]:
+            entry = listed[f["path"]]
+            newest = max(v["number"] for v in entry["versions"])
+            data = bytes.fromhex(issue.bytes[f"{entry['slug']}@{newest}"])
+            self.assertEqual((f["artifact"], f["version"], f["digest"]),
+                             (f"dispatch://{ISSUE}/artifact/{entry['slug']}", newest, "sha256:" + hashlib.sha256(data).hexdigest()))
+            self.assertEqual((out / f["path"]).read_bytes(), data)
+
+    def assert_whole(self, out, m, lines):
+        """What the reader reads under out holds the unit of lines whole: each of its lines in a
+        collected day file, and its registration, holding its unit_open line alone."""
+        unit = json.loads(lines[0])["unit_id"]
+        collected = {l for f in m["files"] for l in (out / f["path"]).read_text().splitlines()}
+        self.assertEqual([l for l in lines if l not in collected], [], f"lines of {unit} no collected day file holds")
+        registration = [g for g in m["registrations"] if g["unit_id"] == unit]
+        self.assertEqual(len(registration), 1, f"the registrations of {unit} collected: {registration}")
+        self.assertEqual((out / registration[0]["path"]).read_text(), lines[0] + "\n")
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -166,7 +228,8 @@ class CollectJournals(unittest.TestCase):
         # b's registration has a later version, which is never read.
         issue.artifacts[-1]["versions"].append({"number": 2, "created_at": "2026-12-07T05:00:00Z", "sha256": "0" * 64})
         issue.registration("late", "2026-12-07T03:30:00.000001Z", "2026-12-07T03:30:01Z")
-        tomorrow = issue.day("2026-12-08", unit_lines("tomorrow", "2026-12-08T00:10:00.000001Z"))
+        tomorrow_lines = unit_lines("tomorrow", "2026-12-08T00:10:00.000001Z")
+        tomorrow = issue.day("2026-12-08", tomorrow_lines)
         issue.add("notes.md", [("2026-12-07T00:00:00Z", b"# notes\n")])
         run = self.run_collector(issue, "2026-12-07T01:00:00Z", "2026-12-07T02:30:00Z")
         m = self.manifest(run)
@@ -174,8 +237,12 @@ class CollectJournals(unittest.TestCase):
         self.assertEqual((m["schema_version"], m["repository"]), (1, "cybermonklabs/legion"))
         self.assertEqual(m["files"], [{"path": "fork-route-journal-2026-12-07.jsonl", "day": "2026-12-07",
                                        "artifact": f"dispatch://{ISSUE}/artifact/{day_slug}", "version": 2,
-                                       "digest": "sha256:" + hashlib.sha256(v2).hexdigest()}])
+                                       "digest": "sha256:" + hashlib.sha256(v2).hexdigest()},
+                                      {"path": "fork-route-journal-2026-12-08.jsonl", "day": "2026-12-08",
+                                       "artifact": f"dispatch://{ISSUE}/artifact/{tomorrow}", "version": 1,
+                                       "digest": "sha256:" + hashlib.sha256(journal(tomorrow_lines)).hexdigest()}])
         self.assertEqual((self.out / "fork-route-journal-2026-12-07.jsonl").read_bytes(), v2)
+        self.assertEqual((self.out / "fork-route-journal-2026-12-08.jsonl").read_bytes(), journal(tomorrow_lines))
         self.assertEqual([g["unit_id"] for g in m["registrations"]], ["a", "b"])
         for g, slug, published in ((m["registrations"][0], reg_a, "2026-12-07T01:10:01.123456789Z"),
                                    (m["registrations"][1], reg_b, "2026-12-07T02:20:00.5+00:00")):
@@ -188,7 +255,6 @@ class CollectJournals(unittest.TestCase):
         self.assertIn(versions_of_b + "1?download=true", self.calls())
         self.assertNotIn(versions_of_b + "2?download=true", self.calls())
         self.assertFalse(any("fork-route-unit-late" in c for c in self.calls()), "a registration after the window was read")
-        self.assertFalse(any(tomorrow in c for c in self.calls()), "a day after the reading's last day was read")
         self.assertNotIn(CANARY, run.stdout + run.stderr)
         self.assertIn("manifest manifest.json sha256:" + hashlib.sha256((self.out / "manifest.json").read_bytes()).hexdigest(),
                       run.stdout)
@@ -307,6 +373,59 @@ class CollectJournals(unittest.TestCase):
         self.assertEqual([f["day"] for f in m["files"]], ["2026-12-01"])
         self.assertEqual((self.out / "fork-route-journal-2026-12-01.jsonl").read_bytes(),
                          "".join(l + "\n" for l in ended + ["{not a record"]).encode())
+
+    def test_cj10_publication_after_midnight(self):
+        issue = Issue()
+        before = unit_lines("before", "2026-12-07T23:10:00.000001Z", ["2026-12-07T23:10:01.000000Z"])
+        beside = unit_lines("beside", "2026-12-07T23:20:00.000001Z", ["2026-12-07T23:20:01.000000Z"])
+        issue.add("fork-route-journal-2026-12-07.jsonl", [("2026-12-07T23:11:00Z", journal(before)),
+                                                          ("2026-12-07T23:21:00Z", journal(before, beside))])
+        issue.registration("before", "2026-12-07T23:10:00.000001Z", "2026-12-07T23:10:00.5Z")
+        issue.registration("beside", "2026-12-07T23:20:00.000001Z", "2026-12-07T23:20:00.5Z")
+        # Registered at 23:50, its lines published in the next day's file at 00:10.
+        late = unit_lines("late", "2026-12-07T23:50:00.000001Z", ["2026-12-07T23:50:01.000000Z"])
+        issue.registration("late", "2026-12-07T23:50:00.000001Z", "2026-12-07T23:50:00.5Z")
+        issue.add("fork-route-journal-2026-12-08.jsonl", [("2026-12-08T00:10:00Z", journal(late))])
+        manifests = {}
+        for launch in LAUNCHES:
+            with self.subTest(launch=launch):
+                # The reading's last hour ends at 24:00.
+                out, m = self.collect_as(launch, issue, "2026-12-07T23:00:00Z", "2026-12-08T00:00:00Z")
+                self.assertEqual([f["day"] for f in m["files"]], ["2026-12-07", "2026-12-08"])
+                self.assert_newest(issue, out, m)
+                self.assertEqual([g["unit_id"] for g in m["registrations"]], ["before", "beside", "late"])
+                self.assert_whole(out, m, late)
+                manifests[launch] = m
+        self.assertEqual(manifests.get("operator"), manifests.get("controller"))
+
+    def test_cj11_publication_two_days_late(self):
+        issue = Issue()
+        before = unit_lines("before", "2026-12-07T23:10:00.000001Z", ["2026-12-07T23:10:01.000000Z"])
+        issue.day("2026-12-07", before)
+        issue.registration("before", "2026-12-07T23:10:00.000001Z", "2026-12-07T23:10:00.5Z")
+        # Registered at 23:50 on the reading's last day, its lines published at 01:00 two UTC days later.
+        late = unit_lines("late", "2026-12-07T23:50:00.000001Z", ["2026-12-07T23:50:01.000000Z"])
+        issue.registration("late", "2026-12-07T23:50:00.000001Z", "2026-12-07T23:50:00.5Z")
+        # Units started after the window: one of the day between, and one in the late day's file.
+        between = unit_lines("between", "2026-12-08T10:00:00.000001Z", ["2026-12-08T10:00:01.000000Z"])
+        issue.day("2026-12-08", between)
+        issue.registration("between", "2026-12-08T10:00:00.000001Z", "2026-12-08T10:00:00.5Z")
+        after = unit_lines("after", "2026-12-09T00:30:00.000001Z", ["2026-12-09T00:30:01.000000Z"])
+        issue.registration("after", "2026-12-09T00:30:00.000001Z", "2026-12-09T00:30:00.5Z")
+        issue.add("fork-route-journal-2026-12-09.jsonl", [("2026-12-09T00:31:00Z", journal(after)),
+                                                          ("2026-12-09T01:00:00Z", journal(after, late))])
+        manifests = {}
+        for launch in LAUNCHES:
+            with self.subTest(launch=launch):
+                out, m = self.collect_as(launch, issue, "2026-12-07T23:00:00Z", "2026-12-08T00:00:00Z")
+                self.assertEqual([f["day"] for f in m["files"]], ["2026-12-07", "2026-12-08", "2026-12-09"])
+                self.assert_newest(issue, out, m)
+                self.assert_whole(out, m, late)
+                # The later units reach the reader only as day-file lines at their own recorded times,
+                # after the window: their registrations, published after its last hour, are not taken.
+                self.assertEqual([g["unit_id"] for g in m["registrations"]], ["before", "late"])
+                manifests[launch] = m
+        self.assertEqual(manifests.get("operator"), manifests.get("controller"))
 
 
 if __name__ == "__main__":

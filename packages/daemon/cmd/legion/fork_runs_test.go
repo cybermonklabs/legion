@@ -1,26 +1,32 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rows of "Test rows: the run enumeration" (RE1 to RE5) of the plan of INFRA-8112's task
-// controller-procedure, each named in its test's comment, against forkRunsGitHub, which answers a
-// run search as GitHub's REST reference says it does: at most 1,000 results a search, pages past
-// them empty, and total_count the search's true count.
+// Run enumeration rows RE1 to RE11 use forkRunsGitHub, which answers a run search as GitHub's REST
+// reference describes: at most 1,000 results a search and pages past them empty. Each test's
+// comment names its row; counted, emptied and raw simulate incomplete search answers.
 
 const forkRunsTestHead = "4d61115b3740aa1b2c3d4e5f60718293a4b5c6d7"
 
@@ -44,15 +50,21 @@ type forkRunsSearch struct {
 // every search with 1,000 results or more instead, each page full: a head whose every slice keeps
 // the ceiling, down to one second (RE5). at, where set, is the read's clock, which each answer
 // records. emptied, where set, picks the pages it answers with no run, their total_count
-// unchanged, as GitHub answers a page whose runs it no longer lists. raw, where set, is the body
-// of every answer, status 200, in place of the page's run list.
+// unchanged, as GitHub answers a page whose runs it no longer lists. counted, where set, is the
+// total_count of every answer, in place of the runs the search holds: a search that counts more
+// runs than it lists. straddle, where set, holds runs it lists, and counts, in each created slice
+// that holds their creation or the second after it, so two slices that meet at that second both
+// list them (RE10). raw, where set, is the body of every answer, status 200, in place of the
+// page's run list.
 type forkRunsGitHub struct {
-	t       *testing.T
-	runs    []forkRun
-	ceiling bool
-	at      func() time.Time
-	emptied func(created string, page int) bool
-	raw     string
+	t        *testing.T
+	runs     []forkRun
+	ceiling  bool
+	at       func() time.Time
+	emptied  func(created string, page int) bool
+	counted  int
+	straddle map[int64]bool
+	raw      string
 
 	mu       sync.Mutex
 	searches []forkRunsSearch
@@ -103,9 +115,10 @@ func (g *forkRunsGitHub) answer(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		search.since, search.before = since, before
+		within := func(at time.Time) bool { return !at.Before(since) && !at.After(before) }
 		matching = slices.DeleteFunc(slices.Clone(g.runs), func(run forkRun) bool {
 			created, _ := time.Parse(time.RFC3339, run.CreatedAt)
-			return created.Before(since) || created.After(before)
+			return !within(created) && !(g.straddle[run.ID] && within(created.Add(time.Second)))
 		})
 	}
 	var listed []forkRun
@@ -117,6 +130,9 @@ func (g *forkRunsGitHub) answer(w http.ResponseWriter, r *http.Request) bool {
 		}
 	} else {
 		search.total = len(matching)
+		if g.counted > 0 {
+			search.total = g.counted
+		}
 		visible := matching[:min(len(matching), forkRunsCeiling)]
 		listed = visible[min(len(visible), (page-1)*forkRunsPerPage):min(len(visible), page*forkRunsPerPage)]
 	}
@@ -549,6 +565,107 @@ func TestForkRunsLeavesASliceIncompleteWhereAPageComesBackEmpty(t *testing.T) {
 	})
 }
 
+// RE7: a search whose total_count is 100 and whose one page lists one run listed fewer runs than
+// it counted: the read keeps the one run, answers time, and leaves the search's slice, the whole
+// range for the head's own search, incomplete.
+func TestForkRunsLeavesASearchIncompleteThatListsFewerRunsThanItCounts(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
+	g := &forkRunsGitHub{t: t, runs: forkRunsAt(forkRunsNewest), counted: 100}
+	result := forkRunsServe(t, g, func() time.Time { return start }, time.Time{})
+	if whole := []forkRunsSlice{{forkRunsFloor, start.Unix()}}; result.Result != forkRunsTime || result.Requests != 1 || !slices.Equal(result.Incomplete, whole) {
+		t.Errorf("the read = %s, %d requests, incomplete %v; want time after its one page, the whole range left", result.Result, result.Requests, result.Incomplete)
+	}
+	forkRunsListed(t, result, g.runs)
+}
+
+// RE8: a search whose total_count is 250 and whose three pages list 100, 100 and 1 run, a last
+// page with fewer runs than its place needs and none of them empty, listed fewer runs than it
+// counted: the read reads the three pages, keeps the 201 runs, answers time and leaves the whole
+// range incomplete.
+func TestForkRunsLeavesASearchIncompleteWhoseLastPageIsShort(t *testing.T) {
+	t.Parallel()
+	var times []time.Time
+	for i := range 201 {
+		times = append(times, forkRunsNewest.Add(-time.Duration(i)*14*time.Second))
+	}
+	start := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
+	g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...), counted: 250}
+	result := forkRunsServe(t, g, func() time.Time { return start }, time.Time{})
+	if whole := []forkRunsSlice{{forkRunsFloor, start.Unix()}}; result.Result != forkRunsTime || result.Requests != 3 || !slices.Equal(result.Incomplete, whole) {
+		t.Errorf("the read = %s, %d requests, incomplete %v; want time after its 3 pages, the whole range left", result.Result, result.Requests, result.Incomplete)
+	}
+	forkRunsListed(t, result, g.runs)
+}
+
+// RE9: a search whose total_count is 200 and whose two pages list the same 100 runs listed 100
+// distinct runs of the 200 it counted: the read keeps the 100 runs, each once, answers time and
+// leaves the whole range incomplete.
+func TestForkRunsLeavesASearchIncompleteWhosePagesRepeatRuns(t *testing.T) {
+	t.Parallel()
+	var times []time.Time
+	for i := range forkRunsPerPage {
+		times = append(times, forkRunsNewest.Add(-time.Duration(i)*14*time.Second))
+	}
+	runs := forkRunsAt(times...)
+	body, err := json.Marshal(forkRunsPage{TotalCount: 200, Runs: runs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
+	g := &forkRunsGitHub{t: t, raw: string(body)}
+	result := forkRunsServe(t, g, func() time.Time { return start }, time.Time{})
+	if whole := []forkRunsSlice{{forkRunsFloor, start.Unix()}}; result.Result != forkRunsTime || result.Requests != 2 || !slices.Equal(result.Incomplete, whole) {
+		t.Errorf("the read = %s, %d requests, incomplete %v; want time after its 2 pages, the whole range left", result.Result, result.Requests, result.Incomplete)
+	}
+	forkRunsListed(t, result, runs)
+}
+
+// RE10: a head's search of 1,000, split into created slices each full and consistent, two runs
+// listed in the two slices of the first halving, is complete, and lists every run once: a slice
+// counts the runs its own pages list, those another slice or the head's own search listed too
+// included.
+func TestForkRunsCountsTheRunsItsSlicesShareInEachSlice(t *testing.T) {
+	t.Parallel()
+	// The first halving of [forkRunsFloor, newest] ends its older half at mid: the two shared runs
+	// are created at mid, and listed in the older half and in the newer one, which holds mid+1.
+	mid := forkRunsFloor + (forkRunsNewest.Unix()-forkRunsFloor)/2
+	times := []time.Time{time.Unix(mid, 0), time.Unix(mid, 0)}
+	for i := range 400 {
+		times = append(times, time.Unix(mid-1-int64(i), 0))
+	}
+	for i := range 598 {
+		times = append(times, forkRunsNewest.Add(-time.Duration(i)*time.Minute))
+	}
+	runs := forkRunsAt(times...)
+	shared := map[int64]bool{9_000_000_000: true, 9_000_000_001: true}
+	g := &forkRunsGitHub{t: t, runs: runs, straddle: shared}
+	result := forkRunsServe(t, g, time.Now, time.Time{})
+	if result.Result != forkRunsComplete || len(result.Incomplete) != 0 {
+		t.Errorf("the read = %s, incomplete %v; want complete", result.Result, result.Incomplete)
+	}
+	forkRunsListed(t, result, runs)
+	listedIn := map[int64]map[string]bool{}
+	for _, search := range g.taken() {
+		if search.created == "" || search.total >= forkRunsCeiling {
+			continue
+		}
+		for _, id := range search.listed {
+			if shared[id] {
+				if listedIn[id] == nil {
+					listedIn[id] = map[string]bool{}
+				}
+				listedIn[id][search.created] = true
+			}
+		}
+	}
+	for id := range shared {
+		if len(listedIn[id]) != 2 {
+			t.Errorf("run %d was listed in the slices %v, want the two of the first halving", id, listedIn[id])
+		}
+	}
+}
+
 // A 200 whose answer holds no total_count or no workflow_runs list, absent or null, says nothing
 // of the runs the search holds: the read refuses it, with an error naming the endpoint and the
 // field. An answer with both, a count of 0 and an empty list, is a head with no run.
@@ -659,15 +776,13 @@ func TestForkRunsJournalsEachRequestInTheUnit(t *testing.T) {
 	}
 }
 
-// RE5: the command itself, `legion fork-runs --until <2 seconds ahead>`, against a server whose
-// every slice keeps the ceiling, prints the result time with the slices left, and ends no later
-// than the deadline plus its longest request. It reads the deadline before each request, so
-// every request but its last reached the relay before the deadline, and the last one less than
-// one request's time after it (the relay journals a start as it sends it upstream, a moment after
-// the command's own reading of the clock).
+// RE5: the command itself reads until a deadline two seconds ahead, against searches that keep
+// reaching the ceiling. It returns time with the slices left. Every journaled start and every
+// server-observed request precedes --until. The last local page attempt may be canceled before
+// journal admission or before reaching the server; every earlier answer's runs stay listed.
 func TestForkRunsReturnsByItsDeadlineWhenEverySliceKeepsTheCeiling(t *testing.T) {
 	t.Parallel()
-	g := &forkRunsGitHub{t: t, ceiling: true}
+	g := &forkRunsGitHub{t: t, ceiling: true, at: time.Now}
 	env, _ := forkRunsRig(t, g)
 	ghJournalOpenUnit(t, env, "fork-runs-deadline")
 	env[ghJournalUnitVar] = "fork-runs-deadline"
@@ -691,25 +806,276 @@ func TestForkRunsReturnsByItsDeadlineWhenEverySliceKeepsTheCeiling(t *testing.T)
 			}
 		}
 	}
-	if len(starts) != result.Requests {
-		t.Fatalf("the journal holds %d starts, and the output counts %d requests", len(starts), result.Requests)
+	if len(starts) < result.Requests-1 || len(starts) > result.Requests {
+		t.Fatalf("the journal holds %d starts, and the output counts %d local attempts; want at most the last attempt not admitted", len(starts), result.Requests)
 	}
-	for i, started := range starts[:len(starts)-1] {
+	for i, started := range starts {
 		if !started.Before(until) {
-			t.Errorf("request %d of %d started at %s, at or after the deadline %s", i+1, len(starts), started, until)
+			t.Errorf("request %d of %d started at %s, at or after its deadline %s", i+1, len(starts), started, until)
 		}
 	}
-	if last := starts[len(starts)-1]; last.Sub(until) > longest {
-		t.Errorf("the last request started %s after the deadline, more than the longest request's %s", last.Sub(until), longest)
-	}
-	// What the command does after its last answer: print the object, close the relay, write its
-	// call's line and exit.
+	// Print the object, close the relay, write the call's line and exit.
 	const exiting = time.Second
 	if late := ended.Sub(until); late > longest+exiting {
 		t.Errorf("the command ended %s after its deadline, past its longest request (%s) and %s to exit", late, longest, exiting)
 	}
-	if len(g.taken()) != result.Requests {
-		t.Errorf("the server answered %d searches, and the output counts %d", len(g.taken()), result.Requests)
+	searches := g.taken()
+	if len(searches) < len(starts)-1 || len(searches) > len(starts) {
+		t.Errorf("the server answered %d searches and the journal holds %d starts; want at most the last admitted attempt not sent", len(searches), len(starts))
+	}
+	forkRunsBefore(t, g, until)
+	listed := map[int64]int{}
+	for _, run := range result.Runs {
+		listed[run.ID]++
+		if listed[run.ID] != 1 {
+			t.Errorf("run %d is listed more than once", run.ID)
+		}
+	}
+	for _, search := range searches[:max(0, len(searches)-1)] {
+		for _, id := range search.listed {
+			if listed[id] != 1 {
+				t.Errorf("run %d from an answered page was not retained", id)
+			}
+		}
+	}
+}
+
+// RE11: the command itself, `legion fork-runs --until <3 seconds ahead>`, run while the test holds
+// the unit's journal lock, makes no request: the relay's journal waits for the lock only as long
+// as the request's context, which ends at --until, so the read answers time with the whole range
+// left and one local page attempt counted, the journal holds no start, before or after --until,
+// and the server sees no request. The command ends at its deadline, not the journal's lock bound.
+func TestForkRunsSendsNothingWhoseJournalAdmissionOutlastsItsDeadline(t *testing.T) {
+	t.Parallel()
+	g := &forkRunsGitHub{t: t, runs: forkRunsAt(forkRunsNewest)}
+	env, proxy := forkRunsRig(t, g)
+	ghJournalOpenUnit(t, env, "fork-runs-admission")
+	env[ghJournalUnitVar] = "fork-runs-admission"
+	var code int
+	var stdout, stderr string
+	var until, ended time.Time
+	if err := ghWithDirLock(context.Background(), filepath.Dir(ghJournalPath(env, "fork-runs-admission")), os.Getuid(), func() error {
+		until = time.Now().Add(3 * time.Second)
+		code, stdout, stderr = legionIn(t, t.TempDir(), env, "", "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead,
+			"--until", until.UTC().Format(time.RFC3339Nano))
+		ended = time.Now()
+		return nil
+	}); err != nil {
+		t.Fatalf("the test could not hold the unit's lock: %v", err)
+	}
+	result := forkRunsOutput(t, code, stdout, stderr)
+	if result.Result != forkRunsTime || result.Requests != 1 || len(result.Runs) != 0 || len(result.Incomplete) != 1 || result.Incomplete[0]["from"] != forkRunsSecond(forkRunsFloor) {
+		t.Errorf("legion fork-runs = %s, %d local attempts, %d runs, slices left %v; want time, one attempt, nothing read and the whole range left", result.Result, result.Requests, len(result.Runs), result.Incomplete)
+	}
+	if sent := proxy.relayTake(); len(sent) != 0 || len(g.taken()) != 0 {
+		t.Errorf("the server saw %d requests, want none", len(sent))
+	}
+	if shape := ghJournalShape(ghJournalRead(t, env, "fork-runs-admission")); !slices.Equal(shape, []string{"unit_open"}) {
+		t.Errorf("the journal holds %q, want the registration alone", shape)
+	}
+	dir := filepath.Dir(ghJournalPath(env, "fork-runs-admission"))
+	if seq := readRecord(t, filepath.Join(dir, ghJournalSeqFile)); seq != "0\n" {
+		t.Errorf("expired admission consumed sequence %q, want zero", seq)
+	}
+	if lost := readRecord(t, filepath.Join(dir, ghJournalLost)); lost != "" {
+		t.Errorf("expired admission fabricated unacknowledged observations: %q", lost)
+	}
+	// Allow process cleanup and scheduling, not another recorder lock wait.
+	const allowance = time.Second
+	if late := ended.Sub(until); late > allowance {
+		t.Errorf("the command ended %s after its deadline; want at most %s for cleanup", late, allowance)
+	}
+}
+
+// Hold child notification while the root records its cause, as cancellation propagation can
+// do when the relay observes the root before the native HTTP client's child is notified.
+type forkRunsHeldCancellation struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (c forkRunsHeldCancellation) Done() <-chan struct{} { return c.done }
+
+func TestForkRunsUsesTheExplicitDeadlineCauseWithoutHidingRealErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, wantError string
+		status                int
+		cause                 error
+		eof, until, complete  bool
+	}{
+		{name: "root cutoff before child notification", cause: errForkRunsUntil, eof: true, until: true},
+		{name: "genuine EOF without a cutoff", eof: true, wantError: "EOF"},
+		{name: "genuine EOF after the read clock passes until", eof: true, until: true, wantError: "EOF"},
+		{name: "another cancellation cause", cause: errors.New("signal cancellation"), eof: true, until: true, wantError: "EOF"},
+		{name: "request timeout is not until", cause: context.DeadlineExceeded, eof: true, until: true, wantError: "EOF"},
+		{name: "upstream 502", status: http.StatusBadGateway, body: `{"message":"upstream unavailable"}`, until: true, wantError: "HTTP 502: upstream unavailable"},
+		{name: "upstream 429", status: http.StatusTooManyRequests, body: `{"message":"rate limit"}`, until: true, wantError: "HTTP 429: rate limit"},
+		{name: "malformed answer", status: http.StatusOK, body: "{", until: true, wantError: "the answer is no run list"},
+		{name: "completed answer at cutoff", cause: errForkRunsUntil, until: true, status: http.StatusOK, body: `{"total_count":0,"workflow_runs":[]}`, complete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, pass, cancel := testwait.StandInDeadline(context.Background())
+			defer cancel()
+			notify := make(chan struct{})
+			defer close(notify)
+			parent := forkRunsHeldCancellation{Context: root, done: notify}
+			var late atomic.Bool
+			base := ghJournalServe(t, func(w http.ResponseWriter, _ *http.Request) {
+				late.Store(true)
+				if tc.cause != nil {
+					pass(tc.cause)
+				}
+				if tc.eof {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			repo, err := ghrepo.Parse("the test's repository", "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := forkRunsClient{http: &http.Client{}, base: base, repo: repo, head: forkRunsTestHead}
+			read := forkRunsRead{client: client, now: func() time.Time {
+				if late.Load() {
+					return forkRunsNewest.Add(2 * time.Hour)
+				}
+				return forkRunsNewest
+			}}
+			if tc.until {
+				read.until = forkRunsNewest.Add(time.Hour)
+			}
+			result, err := read.run(parent)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || read.stopped {
+					t.Fatalf("read = %+v, %v, stopped %t; want the real error %q", result, err, read.stopped, tc.wantError)
+				}
+			} else if tc.complete {
+				if err != nil || result.Result != forkRunsComplete || result.Requests != 1 || len(result.Incomplete) != 0 {
+					t.Fatalf("completed read = %+v, %v; cleanup at the cutoff must not make it incomplete", result, err)
+				}
+			} else if err != nil || result.Result != forkRunsTime || result.Requests != 1 || len(result.Incomplete) != 1 || len(result.Runs) != 0 {
+				t.Fatalf("cutoff read = %+v, %v; want time, one local attempt and the whole range left", result, err)
+			}
+		})
+	}
+}
+
+func TestForkRunsBoundsResponseRecordingAndCompletedCacheFinalizationByUntil(t *testing.T) {
+	t.Parallel()
+	for _, cacheStore := range []bool{false, true} {
+		t.Run("cache-store="+strconv.FormatBool(cacheStore), func(t *testing.T) {
+			t.Parallel()
+			g := &forkRunsGitHub{t: t, runs: forkRunsAt(forkRunsNewest)}
+			env, proxy := forkRunsRig(t, g)
+			const unit = "fork-runs-answer-lock"
+			ghJournalOpenUnit(t, env, unit)
+			env[ghJournalUnitVar] = unit
+			reached, release := make(chan struct{}, 1), make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			body, err := json.Marshal(forkRunsPage{TotalCount: 1, Runs: g.runs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy.relayHandler(func(w http.ResponseWriter, request *http.Request) bool {
+				reached <- struct{}{}
+				select {
+				case <-release:
+				case <-request.Context().Done():
+					return true
+				}
+				if cacheStore {
+					w.Header().Set("ETag", ghRelayETag)
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+				}
+				return g.answer(w, request)
+			})
+			t.Cleanup(free)
+			until := time.Now().Add(3 * time.Second)
+			cmd := legionCommand(t, t.TempDir(), env, "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead,
+				"--until", until.UTC().Format(time.RFC3339Nano))
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan struct{})
+			var waited error
+			go func() { waited = cmd.Wait(); close(ended) }()
+			t.Cleanup(func() {
+				free()
+				select {
+				case <-ended:
+				default:
+					_ = cmd.Process.Kill()
+					<-ended
+				}
+			})
+			testwait.Receive(t, "the admitted request to reach upstream", reached)
+			lockDir := filepath.Dir(ghJournalPath(env, unit))
+			if cacheStore {
+				lockDir = filepath.Join(env["XDG_CACHE_HOME"], "legion-gh")
+			}
+			held := ghHoldRelayLock(t, lockDir)
+			free()
+			// One second covers teardown and scheduling, not the five- or ten-second lock wait.
+			testwait.ReceiveWithin(t, time.Until(until)+time.Second, "fork-runs to exit at --until", "recorder or cache finalization waited past the explicit cutoff", ended)
+			held.requireHeld(t)
+			if waited != nil {
+				t.Fatalf("fork-runs failed instead of printing its result: %v, stdout %q, stderr %q", waited, stdout.String(), stderr.String())
+			}
+			result := forkRunsOutput(t, 0, stdout.String(), stderr.String())
+			records := ghJournalRead(t, env, unit)
+			if result.Requests != 1 || len(g.taken()) != 1 || len(proxy.relayTake()) != 1 {
+				t.Fatalf("read made more than its one admitted page attempt: %+v", result)
+			}
+			if cacheStore {
+				if result.Result != forkRunsComplete || len(result.Runs) != 1 || result.Runs[0].ID != g.runs[0].ID || len(result.Incomplete) != 0 {
+					t.Errorf("completed run data changed during cache finalization: %+v", result)
+				}
+				if shape := ghJournalShape(records); !slices.Equal(shape, []string{"unit_open", "request_start 1", "response 1"}) {
+					t.Errorf("the completed request's journal holds %q", shape)
+				}
+				entries, err := os.ReadDir(lockDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if !strings.HasPrefix(entry.Name(), ".") {
+						t.Errorf("expired cache finalization published %q", entry.Name())
+					}
+				}
+			} else {
+				if result.Result != forkRunsTime || len(result.Runs) != 0 || len(result.Incomplete) != 1 {
+					t.Errorf("response recording past cutoff = %+v, want time and the whole range left", result)
+				}
+				if shape := ghJournalShape(records); !slices.Equal(shape, []string{"unit_open", "request_start 1", "collection_error 1"}) {
+					t.Fatalf("the journal holds %q, want a visibly lost response", shape)
+				}
+				summary, _ := records[2]["summary"].(map[string]any)
+				if summary["reason"] != "lock" || summary["failed_observation_id"] != unit+"/1/response" {
+					t.Errorf("lost response accounting = %v", records[2])
+				}
+			}
+			held.release()
+			ghJournalClose(t, env, unit)
+			responses := "0"
+			var lost []string
+			if cacheStore {
+				responses = "1"
+			} else {
+				lost = []string{unit + "/1/response"}
+			}
+			ghJournalCheckSummary(t, ghJournalSummary(t, ghJournalRead(t, env, unit), unit), "1", responses, "1", lost...)
+		})
 	}
 }
 

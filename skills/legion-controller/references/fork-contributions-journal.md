@@ -26,7 +26,25 @@ The journal of each unit:
 
 5. Write with `GITHUB_WRITE`, narrowed to `<repo>`.
    Read `skill://agent-secrets` and use the run form that `agent-secrets --help` gives.
-   Inside that grant, pass the credential header on standard input to `legion gh-journal curl --unit <id> -- -sS -H @- -X <method> [--json @<body file>] https://api.github.com/<route>`.
+   Inside that grant, pass the header through file descriptor 3, never through an argument or a regular file:
+
+   ```sh
+   legion gh-journal curl --unit <id> -- -sS -H @/dev/fd/3 -X <method> [--json @<body file>] https://api.github.com/<route> 3<<EOF
+   Authorization: Bearer $token
+   EOF
+   ```
+
+   Read `$token` inside the granted command, as `skill://agent-secrets` says.
+   For approval calls alone, add `--include`.
+   Capture stdout in a mode-0600 scratch file.
+   Split the included HTTP headers from the body before reading either.
+   Accept CRLF or LF separators and skip proxy CONNECT and interim header blocks.
+   Use only the final response's `Date`, converted to UTC, as the exact approval time.
+   A missing or invalid final `Date` means unknown time, even if an earlier block has a date.
+   Record the time as `skill://legion-controller/references/fork-contributions-record.md#the-lines` says.
+   On recovery, preserve a retained date or apply that reference's explicit jobs-created upper bound.
+   Pass no `-D` or `--dump-header`: the recorder owns its header FIFO.
+   Leave comments and reviews without `--include`.
 
 6. `legion gh-journal close --unit <id>`, then publish.
 

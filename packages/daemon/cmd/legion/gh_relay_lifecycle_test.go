@@ -633,6 +633,48 @@ func TestTheRelayStreamsUntilDisconnectOrClose(t *testing.T) {
 	}
 }
 
+func TestTheRelayEndsItsNativeRequestsWithTheSharedDeadline(t *testing.T) {
+	t.Parallel()
+	reached, canceled := make(chan struct{}), make(chan struct{})
+	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+		close(reached)
+		<-request.Context().Done()
+		close(canceled)
+		panic(http.ErrAbortHandler)
+	})
+	root, pass, cancel := testwait.StandInDeadline(context.Background())
+	defer cancel()
+	call := ghCallForTest(t, nil)
+	relays := call.relays
+	relays.base = root
+	relays.cache = nil
+	var stderr testlog.Buffer
+	relays.stderr = &stderr
+	_, routed := gitCredentialBundle(t)
+	environ, err := relays.child([]string{"GH_CONFIG_DIR=" + routed, "SSL_CERT_FILE=" + roots}, ghKindRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := relays.children[0]
+	child.transport.TLSClientConfig.ServerName = "example.com"
+	ghRelayRedirectUpstream(child, upstream)
+	request := ghCacheBoundaryRequest(t, "/native-deadline")
+	_, answered := ghRelayStartRequest(t, envValue(environ, "GH_CONFIG_DIR"), request)
+	testwait.Receive(t, "the native request to reach upstream", reached)
+	pass(errForkRunsUntil)
+	testwait.Receive(t, "the shared deadline to cancel upstream without a client disconnect", canceled)
+	if answer := testwait.Receive(t, "the native request to end without a fabricated HTTP answer", answered); answer.err == nil {
+		t.Errorf("deadline abort produced an HTTP answer: %+v", answer)
+	}
+	relays.close()
+	relays.reportFailures()
+	if got := stderr.String(); got != "" {
+		t.Errorf("the explicit cutoff was reported as an upstream failure: %q", got)
+	}
+	line := ghReportLine(t, call, true)
+	ghRelayWantTotals(t, []map[string]any{line}, 0, 0, 0)
+}
+
 func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []string{"revalidate", "shutdown", "deadline"} {
