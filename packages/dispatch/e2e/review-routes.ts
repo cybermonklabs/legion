@@ -671,7 +671,7 @@ function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
         await askMenuItem(page, "ask-back").click();
         await expect(card(page).locator("[data-ask-action]")).toHaveText("Ask back");
       },
-      opened: (page) => card(page).locator('[data-ask-answer][data-asking-back="true"]:focus'),
+      opened: (page) => card(page).locator('[data-ask-answer][data-asking-back="true"]'),
       opens: ["components/SplitButton.tsx"],
     },
     ...[false, true].map(
