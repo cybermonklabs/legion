@@ -361,6 +361,10 @@ func (s *server) putForceStartDecision(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if project == "" {
+		writeError(w, r, apicode.IssueNotFound, "issue not found")
+		return
+	}
 	if !ownProjectDaemon(writer, project) {
 		writeError(w, r, apicode.RoleHolderForbidden,
 			"only this project's Legion daemon may publish a Force start decision, using its own broker credential holding legion-status")
