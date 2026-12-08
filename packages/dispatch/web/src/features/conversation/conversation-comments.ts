@@ -203,11 +203,11 @@ export function useCommentRows(pages: ConversationCommentPages | undefined): Com
 }
 
 /**
- * The newest activity the pages have not read past: while another page follows and the last read
- * of a next page did not fail, the `last_activity_at` of the last thread of the last page read,
- * else undefined. Every thread the route has not answered yet is at or before it, including
- * timestamp ties that pagination orders by id. The tab uses it to place conversations while
- * older pages are out.
+ * While another page follows and the next-page read has not failed, the `last_activity_at` of
+ * the last thread that is not `carried`, scanning pages and their threads from the end.
+ * Returns undefined otherwise, or when no such thread exists. The tab uses it to defer older
+ * conversations while older pages are out. It is not a bound on unanswered threads: a reply can
+ * move a thread above a read cursor in the non-atomic walk, so pages carry omitted rows.
  */
 export function activityFrontier(
   pages: ConversationCommentPages | undefined,
