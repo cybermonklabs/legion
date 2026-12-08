@@ -1,22 +1,15 @@
 import { beforeAll, expect, test } from "bun:test";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/testing";
+import { within } from "@testing-library/react";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { createEditor, editorAttributes, type StoredMark } from "./editor";
+import { createEditor, type StoredMark } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
-});
-
-test("editorAttributes expose the editor as a multiline textbox", () => {
-  expect(editorAttributes).toEqual({
-    "aria-label": "Document editor",
-    "aria-multiline": "true",
-    role: "textbox",
-  });
 });
 
 // Two documents relaying every update to each other, as the room relays one browser's.
@@ -97,6 +90,7 @@ test("bindRemoteMarks keeps an accepted suggestion's text when its projection ar
 // `createEditor` installs Dispatch's typed-block node views in `beforeBuild` rather than after the
 // build resolves, so no second `view.setProps({ nodeViews })` forces ProseMirror to destroy and
 // redraw the whole document once the batches have finished.
+// Its first visible batch is already the named multiline textbox, before the handle arrives.
 test("an editor built through createEditor still holds the element its first batch drew for a block", async () => {
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
@@ -111,10 +105,19 @@ test("an editor built through createEditor still holds the element its first bat
   fragment.insert(0, blocks);
 
   const root = document.body.appendChild(document.createElement("div"));
+  const firstBatch = Promise.withResolvers<void>();
+  const lastBatches = Promise.withResolvers<void>();
   let firstBatchElement: Element | null = null;
   let batches = 0;
-  const handle = await createEditor(root, {
+  let resolved = false;
+  const building = createEditor(root, {
     awareness: null,
+    betweenBatches: async (batchesDone) => {
+      if (batchesDone === 1) {
+        firstBatch.resolve();
+        await lastBatches.promise;
+      }
+    },
     blockSchema: compiledBlockSchema,
     onAskBlockHosts: () => {},
     onBatch: () => () => {
@@ -126,13 +129,31 @@ test("an editor built through createEditor still holds the element its first bat
     watchPicture: () => () => {},
     user: { color: "#f59e0b", name: "alice" },
     ydoc,
+  }).then((handle) => {
+    resolved = true;
+    return handle;
   });
   try {
+    await firstBatch.promise;
+    expect(batches).toBe(1);
+    expect(resolved).toBe(false);
+    const textbox = within(root).getByRole("textbox", { name: "Document editor" });
+    expect(textbox).toBeVisible();
+    expect(textbox).toHaveAttribute("aria-multiline", "true");
+    expect(root).toHaveAttribute("data-write-path", "live");
+    expect(firstBatchElement).not.toBeNull();
+    expect(textbox.contains(firstBatchElement)).toBe(true);
+
+    lastBatches.resolve();
+    const handle = await building;
     expect(batches).toBeGreaterThan(1);
     expect(firstBatchElement).not.toBeNull();
+    expect(handle.view.dom).toBe(textbox);
     expect(handle.view.dom.contains(firstBatchElement)).toBe(true);
     expect(handle.view.dom.querySelector('[data-block-id="block-0"]')).toBe(firstBatchElement);
   } finally {
+    lastBatches.resolve();
+    const handle = await building;
     await handle.destroy();
     root.remove();
   }
