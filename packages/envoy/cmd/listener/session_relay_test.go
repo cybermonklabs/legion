@@ -186,9 +186,10 @@ func (rig *relayRig) storeEvent(t *testing.T, subject string) (contracts.Envelop
 
 // relayedFrame is a frame a session stand-in received on its relay subject.
 type relayedFrame struct {
-	msg  *natsgo.Msg
-	item contracts.Envelope
-	seq  uint64
+	msg     *natsgo.Msg
+	item    contracts.Envelope
+	seq     uint64
+	arrived time.Time
 }
 
 // listener is the reply inbox the frame is to be answered on, which names the listener that relayed
@@ -236,6 +237,7 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 	standIn := &sessionStandIn{t: t, conn: conn, flushes: testnats.Context(t), frames: make(chan relayedFrame, 256)}
 	t.Cleanup(standIn.close)
 	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
+		arrived := time.Now()
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			standIn.probeReply.Store(&msg.Reply)
 			standIn.probed.Add(1)
@@ -246,7 +248,7 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 			}
 			return
 		}
-		frame := relayedFrame{msg: msg}
+		frame := relayedFrame{msg: msg, arrived: arrived}
 		if err := json.Unmarshal(msg.Data, &frame.item); err != nil {
 			t.Errorf("decode a frame for %s: %v", sessionID, err)
 			return

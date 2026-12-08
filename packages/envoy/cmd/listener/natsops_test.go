@@ -88,6 +88,26 @@ func (o natsClientOp) reply() string {
 	return ""
 }
 
+// body is a publish's data, without HPUB headers or the protocol's trailing CRLF.
+// Invalid header lengths return no body, so they cannot produce a forcing witness.
+func (o natsClientOp) body() []byte {
+	if !o.publishes() || len(o.payload) < 2 {
+		return nil
+	}
+	data := o.payload[:len(o.payload)-2]
+	if strings.EqualFold(o.fields[0], "HPUB") {
+		if len(o.fields) < 4 {
+			return nil
+		}
+		headers, err := strconv.Atoi(o.fields[len(o.fields)-2])
+		if err != nil || headers < 0 || headers > len(data) {
+			return nil
+		}
+		data = data[headers:]
+	}
+	return data
+}
+
 // bytes is the whole operation as its sender sent it.
 func (o natsClientOp) bytes() []byte {
 	return append(o.line, o.payload...)

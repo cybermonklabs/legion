@@ -61,20 +61,21 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // The signal comes then. M1's forward is released once the run's server lists the listener's role
 // lane connection closed, which the lane's drain does before the shutdown waits for the forwards
 // the lane handed over, M1's among them, and only then drains the main client (roleLane.drain).
-// That wait is the drain this test exists to hold: it keeps a forward's reply subscription and its
-// connection open until the stream's acknowledgement comes. Released at the signal, the forward is
-// acknowledged while the session relays stop, before the shutdown reaches the lane, and a shutdown
-// that closed the main client without that wait would pass.
+// That wait keeps the main connection open for final settlement. The stop cancels
+// the original reply subscription and may forward M1 again under the same message
+// id. Settlement must finish within production's 2-second stop budget, whose
+// forward/keep share is about 875 ms, before the main client drains.
 //
 // M1's forward and M2's claim read each have a window of 2 s in a production build: the role
 // lane's forward window (listenerLaneForwardTimeout) and the bound of a read of a role's claim
-// (listenerClaimReadTimeout). The test builds the listener with heldWindowsListenerBinary, so that
-// neither ends inside a step the test holds and only the shutdown ends them.
+// (listenerClaimReadTimeout). heldWindowsListenerBinary extends only these ordinary
+// forward and claim windows, so the shutdown ends them, not an ordinary timeout.
+// It does not extend the stop budget or the final settlement share.
 // Each verdict names its message:
 //
 //   - M1 reached the holder, and the listener logged its forward after its signal: the shutdown
-//     kept the forward's reply subscription and its connection open until the stream's
-//     acknowledgement came, which a connection that is already draining refuses.
+//     kept the main connection open for final settlement, including a possible
+//     re-forward under the same message id, before draining that connection.
 //   - B's session relay did not give M2 back before the signal, which it logs when its claim read
 //     ends unanswered: the read stood at the proxy when the signal came, so the run held M2
 //     across it. The read's window outlasts the test binary, so a give-back before the signal is

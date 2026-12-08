@@ -361,16 +361,34 @@ Each item below names a script, then what it proves.
   ```
 
   Run the first form in a builds Job whose pod has no sandbox, never in an issue pod: it loads every CPU it can run on, and a gVisor pod's `/proc/loadavg` reads 0, so there the load never reaches L and the run fails.
-  Needs `go` with cgo for the race detector, `awk`, `nproc` and GNU coreutils, in a checkout of the commit it judges.
-  It first compiles the test's packages under the race detector with no load (`go test -race -c`, whose compiled packages the build cache keeps), so under the load `go test` only links the test binary again.
+  Needs `go` with cgo for the race detector, `jq`, `awk`, `nproc`, `taskset` and GNU coreutils.
+  The checkout must contain the commit under test.
+  It records CPU affinity and `nproc`, then compiles the test packages once before starting load.
   It then starts L busy loops for each CPU at once, and one more for each CPU every 10 s while the 1-minute load for each CPU is below L, up to four times as many loops and `ROLE_LANE_FIELD_LOAD_WAIT` seconds (default 900), and fails at once when the load has not reached L by then.
   It prints the load at the start and at the end, and fails when either is below L.
-  It runs `ROLE_LANE_P99_REPORT_ONLY=1 go test -count=N -race -timeout 40m -v -run '^TestRoleLaneForwardsOneRoleWithoutDelayingAnother$' ./cmd/listener/` in `packages/envoy` with `CGO_ENABLED=1`, keeps `go test`'s exit status, and leaves its output in `go-test.log` in a directory of the run's own under `TMPDIR`, whose path it prints.
-  The test prints `role lane: <n> of 400 messages received` on every run, a loss included, and, with `ROLE_LANE_P99_REPORT_ONLY` set, its p99 verdict as `p99 verdict (reported only): …` rather than fail on it.
-  The script prints one line for each run, with its count, its result and its p99 verdict, then each failure line and one summary line.
-  It passes only when `go test` exited 0, N runs started, each printed one count line of 400 of 400 and its `--- PASS` line, no run was skipped, and no race report (`WARNING: DATA RACE`, or the testing package's `race detected`) and no failure line (a `--- FAIL` or `FAIL` line, a panic or fatal error, a shared wait that gave up, or `no tests to run`) was printed.
-  The p99 verdict decides nothing.
-  `--from-log` judges a saved `go test -v` output of that command, whose `go test` exited with `--status`, by the same reading and rule, and measures no load.
+  It schedules N independent `ROLE_LANE_P99_REPORT_ONLY=1 go test -count=1 -race -timeout 40m -v -run '^TestRoleLaneForwardsOneRoleWithoutDelayingAnother$' ./cmd/listener/` processes in `packages/envoy`, with `CGO_ENABLED=1`.
+  Each process has its own deadline.
+  The same load continues across every scheduled process, including after a failure.
+  A failed repetition is not retried.
+  The evidence directory under `TMPDIR` holds each command, complete raw log, true status and JSON classification.
+  It also holds the combined `go-test.log`, `processes.jsonl`, load readings and `summary.json`.
+  Each holder receives through its real session consumer.
+  Arrival timestamps come from the recipient callback, and a concurrent collector drains its unchanged 256-frame buffer.
+  The test checks uniqueness and stored copies before its acknowledgement-floor and marker proof excludes extra delivery.
+  It prints `role lane: <n> of 400 messages received`, plus JSON after `role lane receipts:`.
+  That record includes received and missing event ids, the count published, and whether gathering completed.
+  In forced-loss mode, JSON after `role lane forcing:` identifies each listener, mode, actual loss count and dropped event id.
+  These witnesses precede gathering, which remains the base control's failure.
+  Each process is a `clean pass`, `expected forced loss` or `inconclusive`.
+  A clean pass needs status 0, the row and package pass summaries, 400 unique events, and every other assertion.
+  Expected loss needs a gathering failure, status 1, both preceding count-1 witnesses, and a matching dropped id for every missing event.
+  Any other failure, cleanup failure, skip, race report or incomplete record is inconclusive.
+  Normal invocation passes only if every scheduled process is a clean pass and both load readings meet L.
+  The base-control driver reads the classifications and requires at least one expected loss and no inconclusive process.
+  The test reports p99 without judging it only when `ROLE_LANE_P99_REPORT_ONLY` is nonempty.
+  Normal runs and the separate forced control keep the p99 assertion active.
+  `--from-log` reads saved or concatenated real process logs without measuring load.
+  Its supplied `--status` applies to every parsed repetition, so status 1 cannot turn a passing-looking log into a pass.
   Exit statuses: 0 the check passes; 1 it fails, with `field shape: FAIL: …` naming each run below 400 of 400 and every other reason; 2 a usage error or a missing tool.
 
 - `verification-results.sh`

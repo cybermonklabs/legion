@@ -15,7 +15,7 @@ const roleLaneProjectDropLine = "listener role lane refused a role named under a
 // even once the listener stops: the lane drops it, reported no_holder, before the stop's keep, so
 // no kept copy waits under the role's bare claim key for the role's own project's holder. A lane
 // that judged the project only where it resolves a holder keeps the message at the stop on
-// legion-infra-reviewer's kept lane, whose handover gives INFRA's reviewer PRIV's message.
+// legion-acme-reviewer's kept lane, whose handover gives ACME's reviewer PRIV's message.
 // Control: a message on the role's own lane at the stop is kept.
 func TestARoleLaneOfAnotherProjectIsDroppedNotKeptAtTheStop(t *testing.T) {
 	t.Parallel()
@@ -24,20 +24,20 @@ func TestARoleLaneOfAnotherProjectIsDroppedNotKeptAtTheStop(t *testing.T) {
 	cfg.roleForwards.stopHolding()
 	deliver := func(project, key string) contracts.Envelope {
 		t.Helper()
-		item := listenerTestEnvelope(contracts.RoleSubject(project, "legion-infra-reviewer"), key)
+		item := listenerTestEnvelope(contracts.RoleSubject(project, "legion-acme-reviewer"), key)
 		coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		return item
 	}
 	other := deliver("PRIV", "project-at-the-stop-other")
-	own := deliver("INFRA", "project-at-the-stop-own")
+	own := deliver("ACME", "project-at-the-stop-own")
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()
 	if got := countLogged(logs, keptLine, own.EventID); got != 1 {
-		t.Fatalf("control: the message on INFRA's own lane was kept %d times at the stop, want 1:\n%s", got, logs)
+		t.Fatalf("control: the message on ACME's own lane was kept %d times at the stop, want 1:\n%s", got, logs)
 	}
 	if got := countLogged(logs, keptLine, other.EventID); got != 0 {
-		t.Fatalf("the message on %s was kept %d times at the stop, for INFRA's reviewer, want none:\n%s", other.Topic, got, logs)
+		t.Fatalf("the message on %s was kept %d times at the stop, for ACME's reviewer, want none:\n%s", other.Topic, got, logs)
 	}
 	if got := countLogged(logs, roleLaneProjectDropLine, other.EventID); got != 1 {
 		t.Fatalf("the message on %s was dropped as another project's %d times, want 1:\n%s", other.Topic, got, logs)

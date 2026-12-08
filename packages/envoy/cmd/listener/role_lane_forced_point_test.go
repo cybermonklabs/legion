@@ -56,11 +56,12 @@ type forcedProxy struct {
 	// (startStallProxy), which withholding an answer takes.
 	answers bool
 
-	mu      sync.Mutex
-	subject string
-	armed   bool
-	fired   int
-	conns   map[net.Conn]struct{}
+	mu             sync.Mutex
+	subject        string
+	armed          bool
+	fired          int
+	droppedEventID string
+	conns          map[net.Conn]struct{}
 	// stall is the stall policy (stallWith), nil for none; withheld holds the reply subject of each
 	// publish it passed with its answer withheld, and stalled counts the publishes it acted on.
 	stall    func(natsClientOp) stallAct
@@ -172,15 +173,22 @@ func (p *forcedProxy) arm(subject string) {
 	p.subject, p.armed = subject, true
 }
 
-// take reports whether a publish to subject is the forced point, and disarms the proxy if it is.
-func (p *forcedProxy) take(subject string) bool {
+// take records the armed publish and disarms the proxy. In lose mode its decoded
+// event id witnesses the operation join drops, not merely the configured fault.
+func (p *forcedProxy) take(op natsClientOp) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.armed || subject != p.subject {
+	if !p.armed || op.subject() != p.subject {
 		return false
 	}
 	p.armed = false
 	p.fired++
+	if p.mode == "lose" {
+		var item contracts.Envelope
+		if json.Unmarshal(op.body(), &item) == nil {
+			p.droppedEventID = item.EventID
+		}
+	}
 	return true
 }
 
@@ -188,6 +196,13 @@ func (p *forcedProxy) firedCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.fired
+}
+
+// lossWitness reads the count and dropped event together under the proxy's lock.
+func (p *forcedProxy) lossWitness() (int, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fired, p.droppedEventID
 }
 
 func (p *forcedProxy) track(conns ...net.Conn) {
@@ -254,7 +269,7 @@ func (p *forcedProxy) join(client net.Conn) {
 		if op.publishes() && p.stallOf(op) == stallSwallow {
 			continue
 		}
-		if op.publishes() && p.take(op.subject()) {
+		if op.publishes() && p.take(op) {
 			switch p.mode {
 			case "drop":
 				return
@@ -389,7 +404,7 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	role := "role-lane-forced-" + id.New()
 	holderID := claimRoleThrough(t, listener, role)
 	holders := connectPublisher(t, uri)
-	liveFrames := receiveRoleForwards(t, holders.Conn, holderID)
+	liveFrames := observeRoleForwardPublishes(t, holders.Conn, holderID)
 	exceptions := make(chan string, 8*messages)
 	exceptionSub, err := holders.Conn.Subscribe(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
 		var item contracts.Envelope
