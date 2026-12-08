@@ -1,5 +1,6 @@
 import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "../../api/types";
 import { buildDispatchReference } from "../refs/routes";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 
 /**
  * The entries of the Decisions read (`GET /api/v1/issues/{key}/decisions`), which every view of
@@ -35,6 +36,23 @@ export function isDecisionEntry(entry: Pick<DecisionEntry, "answer_state" | "kin
  *  the node's shape, `agent` whoever decided it. */
 export function isPersonDecision(entry: Pick<DecisionEntry, "decided_by" | "kind">): boolean {
   return entry.kind === "person" || entry.decided_by?.kind === "person";
+}
+
+/**
+ * The source of the words an entry of the Decisions read holds, which a `#id` in them resolves
+ * against. An ask's entry holds the ask's own texts (its question, its answer), so its source is
+ * the ask, naming the document the read named for this reader (`question_document`: absent where
+ * no read named one, which reads the ask's own binding). A `decision` block's entry holds a block
+ * of the document it stands in, `documentId` (`decisionDocumentId`), which names itself.
+ */
+export function decisionTextSource(
+  entry: Pick<DecisionEntry, "node" | "question_document">,
+  documentId: string | undefined,
+  issueKey: string | undefined
+): TextSource | undefined {
+  return entry.node.kind === "ask"
+    ? textSourceOf("ask", entry.node.id, issueKey, entry.question_document)
+    : documentSourceOf(documentId, issueKey);
 }
 
 /**

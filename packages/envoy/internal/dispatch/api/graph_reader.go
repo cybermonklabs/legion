@@ -53,8 +53,11 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 //     into the document every reader of that document reads;
 //   - a comment list (answerCommentList, and the pages of it /api/v2 answers,
 //     listIssueCommentsV2 and listArtifactCommentsV2) is kept in listAnswers under its owner and
-//     its ETag and handed to the next reader whose request names the same pair, so an answer read
-//     for one person would be served to another;
+//     its ETag, and each reply's block, its mentions and its delivery attempts are read as
+//     everyReader, as every reader was answered them before. The document each comment's text
+//     resolves against is the one part read for the request's own reader (hydrateCommentReads),
+//     and that reader's credential and the evidence of those documents are in the ETag the
+//     answer is kept under (writeReaderScopes), so no reader is handed another's;
 //   - the judgment of the form of The Spec (approvedSpecTexts) reads the approved documents under
 //     a root alike for each person whose request or approval it judges, and a reopen keeps its
 //     findings as the reason of a request that every reader of the issue reads.

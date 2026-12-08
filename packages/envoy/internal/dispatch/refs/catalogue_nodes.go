@@ -21,7 +21,7 @@ import (
 // no project, has no parent, and is always project-visible, so every viewer reads it; it is read
 // through the predicate all the same, as every node is. One the store holds gone is absent, as a
 // node that does not exist is.
-func loadLensKindNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadLensKindNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
@@ -56,7 +56,7 @@ func loadLensKindNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 // no standard (standingText). Through the predicate of its kind, which compares the author a
 // credential proved, a constraint reserved for its author reaches that author alone. One the store
 // holds gone is absent.
-func loadConstraintNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadConstraintNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,

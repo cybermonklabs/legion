@@ -161,12 +161,13 @@ function ReferencesDisclosure({
 }
 
 /** The record whose text a references row's name is the head of, against whose document a `#id`
- *  in the name is read: the far node where it is a comment, an ask or a message. Any other node
- *  is named by a document's name, an issue's title or a component's, which is the text of no
- *  record a `#id` could name a question of. */
+ *  in the name is read: the far node where it is a comment, an ask or a message, with the
+ *  document the read named for it (`question_document`). Any other node is named by a
+ *  document's name, an issue's title or a component's, which is the text of no record a `#id`
+ *  could name a question of. */
 function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
-    ? textSourceOf(node.kind, node.id, node.issue_key)
+    ? textSourceOf(node.kind, node.id, node.issue_key, node.question_document)
     : undefined;
 }
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -426,7 +427,7 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
 		}
 	}
-	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", lookups)
+	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", allScopes, lookups)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +688,7 @@ func foldsAnswers(query Query) bool {
 // its frames (interactionFrames), read behind that predicate too. An edge at either shows only the
 // head of that text (excerptOf), and an edge at a run no frame of it.
 func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRefKey bool) (model.GraphNode, bool, error) {
-	nodes, err := resolveNodes(ctx, q, who, byRefKey, []edgeRow{{otherKind: kind, otherID: id}})
+	nodes, err := resolveNodes(ctx, q, who, byRefKey, allScopes, []edgeRow{{otherKind: kind, otherID: id}})
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
@@ -711,7 +712,7 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // to side of an edge addresses them (TargetOf), so an artifact's id is its ref_key, as in
 // TargetNames.
 func Nodes(ctx context.Context, q Queryer, who model.Actor, targets []Target) (map[Target]model.GraphNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, true, targets)
+	resolved, err := resolveTargets(ctx, q, who, true, noScopes, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -736,7 +737,7 @@ type ExcerptedNode struct {
 // is its ref_key, as in TargetNames; origins are the server's, whose dashboard URLs each excerpt
 // is cut around as references (excerptOf).
 func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]ExcerptedNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, true, targets)
+	resolved, err := resolveTargets(ctx, q, who, true, noScopes, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -764,6 +765,10 @@ func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []T
 // of it, "" on an item of an issue and on every other target. Status is the issue's status as
 // its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
+//
+// Scope is the document a `#id` in Name resolves against for the reader the names were read for
+// (targetScope): read beside the node by its loader (ScopeColumn), so it costs no statement. A Gone
+// entry, which has no name, names none.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -774,6 +779,7 @@ type TargetName struct {
 	AskPart      string
 	DocumentName string
 	Status       string
+	Scope        model.TextScope
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -806,7 +812,7 @@ type TargetName struct {
 // nothing, whose post targets does not name too, costs one statement more per kind of post,
 // which reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
-	nodes, err := resolveTargets(ctx, q, who, true, targets)
+	nodes, err := resolveTargets(ctx, q, who, true, ownScopes, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -814,7 +820,7 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Scope: targetScope(node.GraphNode),
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -825,6 +831,24 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 		return nil, err
 	}
 	return names, nil
+}
+
+// targetScope is the document the text a target is named by resolves against for the reader its
+// node was resolved for, as refs.ScopeOf answers it for the text's holder: an ask's, a comment's or
+// a message's own scope and a document's own id, which their loaders read beside the node
+// (model.GraphNode.NamedDocument); for a block, whose text is its holder's, the binding of its
+// parent, the document or the item that holds it (model.NodeParent.NamedDocument); and none for
+// every other kind, whose text is no reference source's (an issue's title, a component's).
+func targetScope(node model.GraphNode) model.TextScope {
+	switch {
+	case node.Kind == "block" && node.Parent != nil:
+		return node.Parent.QuestionDocument
+	case node.Kind == "block":
+		return model.TextScope{Named: true}
+	case node.QuestionDocument.Named:
+		return node.QuestionDocument
+	}
+	return model.TextScope{Named: true}
 }
 
 // TargetNode is what TargetNodes answers for one target: its node's dispatch:// address (Ref,
@@ -855,7 +879,7 @@ type TargetNode struct {
 // It applies the node rule alone: whether who may see the project a node belongs to is the
 // project rule's (access), which a caller that reads across projects asks beside it.
 func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
-	nodes, err := resolveTargets(ctx, q, who, false, targets)
+	nodes, err := resolveTargets(ctx, q, who, false, noScopes, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -870,15 +894,15 @@ func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 
 // resolveTargets resolves each of targets for who through its kind's loader, as Node resolves one
 // and as the other end of an edge resolves (resolveNodes), byRefKey saying how a target names an
-// artifact: by its ref_key, as the to side of an edge addresses it (TargetOf), or by its uuid. It
-// is the one read Nodes, ExcerptedNodes, TargetNames and TargetNodes each make their answer from,
-// keyed by each target's kind and id.
-func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
+// artifact: by its ref_key, as the to side of an edge addresses it (TargetOf), or by its uuid, and
+// scopes which documents of the nodes' texts it names. It is the one read Nodes, ExcerptedNodes,
+// TargetNames and TargetNodes each make their answer from, keyed by each target's kind and id.
+func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, targets []Target) (map[[2]string]resolvedNode, error) {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
-	return resolveNodes(ctx, q, who, byRefKey, rows)
+	return resolveNodes(ctx, q, who, byRefKey, scopes, rows)
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
@@ -918,7 +942,7 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 	if len(blocks) == 0 {
 		return nil
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, posts)
+	nodes, err := resolveNodes(ctx, q, who, true, noScopes, posts)
 	if err != nil {
 		return err
 	}
@@ -934,7 +958,7 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 		if marks.DeletedAt == nil {
 			continue
 		}
-		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy}
+		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy, Scope: model.TextScope{Named: true}}
 		for _, target := range held {
 			names[target] = gone
 		}
@@ -978,15 +1002,57 @@ func (n resolvedNode) name(origins text.Origins) string {
 }
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may
-// see.
-func resolveNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, rows []edgeRow) (map[[2]string]resolvedNode, error) {
-	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
+// see, and naming the documents of the nodes' texts scopes names.
+func resolveNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {
+	return resolveNodesWith(ctx, q, who, byRefKey, scopes, rows, nodeRegistry)
+}
+
+// nodeScopes is which of the documents the texts of the nodes a read resolves resolve against
+// (model.NamedDocument) the read names, as Viewer.Documents says whether a read of the candidates
+// of an id prefix names theirs. A loader reads each such document as a column of the statement
+// that reads its nodes (ScopeColumn), a walk evaluated for every row, so a read names only those
+// it answers: in place of a column it does not, the loader selects null::text, so every scan
+// keeps its shape, and the node carries no question_document there (nodeScopes.named).
+type nodeScopes int
+
+const (
+	// noScopes names none, for a read that answers no text's document: TargetNodes, Nodes,
+	// ExcerptedNodes, and the marks of a deleted post deletedPostBlocks reads.
+	noScopes nodeScopes = iota
+	// ownScopes names the document of each node's own text (targetScope): an ask's, a comment's
+	// or a message's own scope, and a block's, whose text is its holder's and which its parent
+	// names. It leaves out the document of the item a comment or a message replies to, which that
+	// node's parent names. TargetNames reads at it.
+	ownScopes
+	// allScopes names the document of each node's own text and the one its parent names, for a
+	// read of the graph, which answers both: Edges, Node, Closure, BlockLinks and
+	// RemovedItemBlockNode.
+	allScopes
+)
+
+// column is column(), a scope column a loader selects, where the read names the documents of
+// level, and null::text in its place where it does not.
+func (scopes nodeScopes) column(level nodeScopes, column func() string) string {
+	if scopes < level {
+		return `null::text`
+	}
+	return column()
+}
+
+// named is the question_document of a text whose scope column the loader selected at level
+// (nodeScopes.column), scope being what that column answered: absent where the read names no
+// document of level, and the document, or null for none, where it does.
+func (scopes nodeScopes) named(level nodeScopes, scope *string) model.NamedDocument {
+	if scopes < level {
+		return model.NamedDocument{}
+	}
+	return model.NamedDocumentOf(model.ScopeNamed(scope))
 }
 
 // resolveNodesWith is resolveNodes resolving each kind through registry in place of nodeRegistry,
 // as a build whose registry is registry would: a test reads an older build's answer through it
 // without writing the package's registry under every other test of the process.
-func resolveNodesWith(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
+func resolveNodesWith(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
 	for _, row := range rows {
@@ -1006,7 +1072,7 @@ func resolveNodesWith(ctx context.Context, q Queryer, who model.Actor, byRefKey 
 			// longer exists is. A kind the registry resolves no nodes of is omitted the same way.
 			continue
 		}
-		if err := load(ctx, q, who, kind, byRefKey, ids, nodes); err != nil {
+		if err := load(ctx, q, who, kind, byRefKey, scopes, ids, nodes); err != nil {
 			return nil, err
 		}
 	}
@@ -1021,7 +1087,7 @@ func resolveNodesWith(ctx context.Context, q Queryer, who model.Actor, byRefKey 
 // present, and answers the state and the visibility its own row holds. None of the four carries a
 // dispatch:// address or belongs to a node here: what a session is part of is a tuple, which the
 // reads that show one follow for themselves.
-func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility from graph_nodes
 		where kind = $1 and id = any($2) and state <> $3 and `+VisibleRow("graph_nodes", "$4"),
@@ -1049,7 +1115,7 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
 // issue, which has no versions. Its status is read in the same statement, for TargetNames.
-func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
+func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
@@ -1109,7 +1175,7 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 // of unknown length as one of ten, so the read of one document was planned again on every
 // execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
 // c-read-cost).
-func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
 	if byRefKey {
 		column = `a.ref_key`
@@ -1163,7 +1229,8 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 			retiredIssues[lookup] = *issueKey
 			continue
 		}
-		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
+		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary),
+			NamedDocument: documentParentNamed(id)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
 			return err
 		}
@@ -1172,7 +1239,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 		case issueKey != nil:
 			node.Parent = issueParent(issueKey)
 		case session != nil:
-			node.Parent = &model.NodeParent{Kind: "session", ID: *session}
+			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 	}
@@ -1192,7 +1259,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	// The issue is read as the issue loader reads it, for who: an issue they may not see answers
 	// what an address nobody holds answers, as its own address would.
 	issues := make(map[[2]string]resolvedNode, len(keys))
-	if err := loadIssueNodes(ctx, q, who, "issue", false, keys, issues); err != nil {
+	if err := loadIssueNodes(ctx, q, who, "issue", false, scopes, keys, issues); err != nil {
 		return err
 	}
 	for lookup, key := range retiredIssues {
@@ -1215,7 +1282,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 // 5,000 blocks a list of links points from, answers thousands of them at once.
 //
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
-func loadBlockNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadBlockNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	held, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
@@ -1396,7 +1463,7 @@ func anchorVersion(alias string) string {
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
-func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
@@ -1406,7 +1473,8 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
-		       end, `+storedColumns+`
+		       end,
+		       `+scopes.column(ownScopes, askNodeScope)+`, `+storedColumns+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
@@ -1435,7 +1503,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, slug, name, question string
-		var issueKey *string
+		var issueKey, scope *string
 		var author, editedBy []byte
 		var createdAt time.Time
 		var editedAt *time.Time
@@ -1443,7 +1511,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
 		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
@@ -1451,6 +1519,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 			return err
 		}
 		setStored(&node, stored)
+		node.NamedDocument = scopes.named(ownScopes, scope)
 		node.Parent = issueParent(issueKey)
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
@@ -1464,23 +1533,25 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 // edits it, so its last change is its author at edited_at; a resolution is no change of it, and
 // a delete is no change of it either: it is the mark model.DeletedPostMark reads, which the node
 // carries beside the empty body a delete leaves. A reply that names a block it answers belongs to
-// that block, another reply to its thread's head comment, a comment in an ask's thread to the
-// ask, and another comment to the document it is written on: the one its anchor names, at the
-// anchored version, else the document that owns it, at the version current when it was written
-// (written_version). A comment written on no document belongs to its issue. A reply shares its
-// head's owner, and so the owner its reference, and the reference of the block it names, are
-// written under.
+// that block, which names the document its holder's text resolves against, since a block's text
+// is its holder's; another reply belongs to its thread's head comment, a comment in an ask's
+// thread to the ask, and another comment to the document it is written on: the one its anchor
+// names, at the anchored version, else the document that owns it, at the version current when it
+// was written (written_version). A comment written on no document belongs to its issue. A reply
+// shares its head's owner, and so the owner its reference, and the reference of the block it
+// names, are written under.
 //
 // A comment a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
-func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
+		       `+scopes.column(ownScopes, commentNodeScope)+`, `+scopes.column(allScopes, commentParentScope)+`,
 		       `+storedColumns+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
@@ -1497,7 +1568,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, slug, name, body string
-		var issueKey, replyTo, replyBlock, askID *string
+		var issueKey, replyTo, replyBlock, askID, scope, parentScope *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
@@ -1505,7 +1576,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -1516,13 +1587,15 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return fmt.Errorf("comment node %s: %w", id, err)
 		}
+		node.NamedDocument = scopes.named(ownScopes, scope)
+		parentNamed := scopes.named(allScopes, parentScope)
 		switch parent := document.parent(); {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock)
+			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock, parentNamed)
 		case replyTo != nil:
-			node.Parent = itemParent("comment", issueKey, project, slug, *replyTo)
+			node.Parent = itemParentNamed("comment", issueKey, project, slug, *replyTo, parentNamed)
 		case askID != nil:
-			node.Parent = itemParent("ask", issueKey, project, slug, *askID)
+			node.Parent = itemParentNamed("ask", issueKey, project, slug, *askID, parentNamed)
 		case parent != nil:
 			node.Parent, node.ParentVersion = parent, version
 		default:
@@ -1537,15 +1610,17 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 // edits it (PATCH /api/v1/messages/{id}, NOT_AUTHOR), so its last change is its author at
 // edited_at, as a comment's is, and a delete is the mark model.DeletedPostMark reads, which the
 // node carries beside the empty body a delete leaves. A reply that names a block it answers
-// belongs to that block, another reply to the message it answers, which shares its issue, and
-// another message to its issue; a direct message belongs to no node.
+// belongs to that block, a block of the message it answers, which names that message's document;
+// another reply belongs to the message it answers, which shares its issue, and another message
+// to its issue; a direct message belongs to no node.
 //
 // Its join to issues is a lateral probe by key (nodeLoader).
-func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
-		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, `+storedColumns+`
+		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
+		       `+scopes.column(ownScopes, messageNodeScope)+`, `+scopes.column(allScopes, messageParentScope)+`, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
@@ -1556,13 +1631,13 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, inReplyTo, replyBlock *string
+		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
 		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
-			&stored.State, &stored.Visibility); err != nil {
+			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
 		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
@@ -1573,11 +1648,13 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return fmt.Errorf("message node %s: %w", id, err)
 		}
+		node.NamedDocument = scopes.named(ownScopes, scope)
+		parentNamed := scopes.named(allScopes, parentScope)
 		switch {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock)
+			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock, parentNamed)
 		case inReplyTo != nil:
-			node.Parent = itemParent("message", issueKey, project, "", *inReplyTo)
+			node.Parent = itemParentNamed("message", issueKey, project, "", *inReplyTo, parentNamed)
 		default:
 			node.Parent = issueParent(issueKey)
 		}
@@ -1592,7 +1669,7 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 // component; component_facts records when, and a component with no row there, or one whose
 // times were never recorded, has none. A component belongs to its parent component while the
 // model holds it.
-func loadComponentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadComponentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("component", "c.project_key || '/' || c.id")
 	rows, err := q.Query(ctx, `
 		select c.project_key, c.id, c.title, f.made_at, f.changed_at, p.id, `+storedColumns+`
@@ -1621,7 +1698,7 @@ func loadComponentNodes(ctx context.Context, q Queryer, who model.Actor, _ strin
 		}
 		setStored(&node, stored)
 		if parent != nil {
-			node.Parent = &model.NodeParent{Kind: "component", ID: project + "/" + *parent, Ref: componentRef(project, *parent)}
+			node.Parent = &model.NodeParent{Kind: "component", ID: project + "/" + *parent, Ref: componentRef(project, *parent), NamedDocument: noParentDocument()}
 		}
 		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title}
 	}
@@ -1633,17 +1710,58 @@ func componentRef(project, id string) string {
 	return "dispatch://" + project + "/component/" + id
 }
 
-// issueParent is issue key as a node's parent, or nil for no issue.
+// issueParent is issue key as a node's parent, or nil for no issue. An issue's text belongs to no
+// document, so the parent names none (model.NodeParent.NamedDocument).
 func issueParent(key *string) *model.NodeParent {
 	if key == nil {
 		return nil
 	}
-	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key}
+	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key, NamedDocument: noParentDocument()}
 }
 
-// itemParent is the ask, comment, or message id, addressed as itemRef addresses it, as a node's parent.
-func itemParent(kind string, issueKey *string, project, slug, id string) *model.NodeParent {
-	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id)}
+// itemParentNamed is the ask, comment, or message id, addressed as itemRef addresses it, as a
+// node's parent, naming named: the document the parent's text resolves against for the read's
+// reader, which the loader read beside the node (nodeScopes.named).
+func itemParentNamed(kind string, issueKey *string, project, slug, id string, named model.NamedDocument) *model.NodeParent {
+	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id), NamedDocument: named}
+}
+
+// askNodeScope, commentNodeScope and messageNodeScope are the scope columns of the item's own
+// text the ask, comment and message node loaders select, and commentParentScope and
+// messageParentScope those of the text a comment's or a message's parent holds, each for the
+// reader bound at $2 and built once (ScopeColumn); a read that names none of them selects
+// null::text in its place (nodeScopes.column). A parent's is the scope of the item the comment
+// or message replies to, or, for a reply that names a block, the scope of the item that holds
+// the block (ReplyBlockScopeColumn), whose text the block's is: for a message that item is the
+// message it replies to. It is null for no reply. Each is rendered at its first use, as
+// linksOutQuery is: the predicates a scope column binds read the registry, which init fills after
+// every variable of the package (nodeRegistry).
+var (
+	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
+	commentNodeScope   = sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") })
+	commentParentScope = sync.OnceValue(func() string {
+		return `case
+		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
+		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
+		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
+		       end`
+	})
+	messageNodeScope   = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
+	messageParentScope = sync.OnceValue(func() string {
+		return `case when m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`
+	})
+)
+
+// noParentDocument is the question_document of a parent whose text belongs to no document for
+// any reader (ScopeOf): an issue, a session, a component.
+func noParentDocument() model.NamedDocument {
+	return model.NamedDocumentOf(model.TextScope{Named: true})
+}
+
+// documentParentNamed is the question_document of a document as a node's parent: the document
+// itself, which is what its own text resolves against (ScopeOf of a document version).
+func documentParentNamed(id string) model.NamedDocument {
+	return model.NamedDocumentOf(model.TextScope{Named: true, Document: id})
 }
 
 // documentColumns selects, from the artifacts row aliased alias, what a document parent's node
@@ -1671,7 +1789,7 @@ func (d documentParent) parent() *model.NodeParent {
 	if d.id == nil {
 		return nil
 	}
-	return &model.NodeParent{Kind: "artifact", ID: *d.id, Ref: ArtifactRef(d.issueKey, d.project, d.session, *d.slug, *d.kind, *d.primary)}
+	return &model.NodeParent{Kind: "artifact", ID: *d.id, Ref: ArtifactRef(d.issueKey, d.project, d.session, *d.slug, *d.kind, *d.primary), NamedDocument: documentParentNamed(*d.id)}
 }
 
 // storedActor decodes a single-actor column (a creator, an author, an event's actor, an edit's
