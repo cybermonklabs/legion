@@ -1,5 +1,5 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { createContext, useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
@@ -10,6 +10,7 @@ import {
   type KeptSurfaceWrite,
   type KeyedWriteOptions,
   keptNote,
+  type SubjectWrites,
   stoppedNote,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
@@ -167,12 +168,14 @@ function handOnWrite(
  * margin and its ask block, the Answers page - as the card's own write (`handOnWrite`), which
  * lives as long as the card. Nothing on those surfaces takes the ask out from under the card, so
  * nothing has to outlive it. Inside an Inbox the card shows the Inbox's write instead
- * (`useAskHandOnWrites`, `useInboxAskHandOn`).
+ * (`useAskHandOnWrites`, `useInboxAskHandOn`). `drawn` is whether the card shows this write: a
+ * card's menu runs this hook inside an Inbox too (`useCardAskHandOn`), drawn for no subject
+ * there, so it takes up no kept hand-on of the ask.
  */
-export function useAskHandOn(ask: Ask): AskHandOnWrite {
+export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
   const mutation = useKeyedWrite({
     ...handOnWrite(useQueryClient()),
-    drawnFor: handOnSubject(ask.id),
+    drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
   return {
     // A hand-on the reader stopped may have been made, and Retry makes it again (`retry`).
@@ -259,12 +262,40 @@ export function useAskHandOnWrites(): AskHandOnWrites {
  */
 export function useInboxAskHandOn(writes: AskHandOnWrites, ask: Ask): AskHandOnWrite {
   const subject = useInboxSubject(writes, ask.id, { drawnFor: handOnSubject(ask.id) }, false);
-  const write = writes.of(ask);
+  return inboxHandOn(writes.of(ask), subject);
+}
+
+/** The Inbox's hand-on of an ask with what a card reads of the ask's hand-ons beside it
+ *  (`useInboxAskHandOn`). */
+function inboxHandOn(write: AskHandOnShown, subject: SubjectWrites): AskHandOnWrite {
   return {
     ...write,
     kept: keptHandOn(subject.kept),
     pending: write.pending || subject.keptPending,
   };
+}
+
+/** What a card outside an Inbox reads the ask's hand-ons under (`useCardAskHandOn`): it owns no
+ *  press and is drawn for no subject, so it reads nothing. */
+const NO_INBOX_HAND_ONS = { owns: () => false } as const;
+
+/**
+ * The hand-on a card's menu makes and its turn line shows (`ask-body/useAskCardMenu.tsx`), by the
+ * rule `AskHandOn` draws by: inside an Inbox the Inbox's write of the ask, with the card's reads
+ * of its subject beside it (`useInboxAskHandOn`), and outside one the card's own
+ * (`useAskHandOn`). A hook runs on every render, so both run; only the one the card shows is
+ * drawn for the ask's subject, so a kept hand-on is taken up there alone.
+ */
+export function useCardAskHandOn(ask: Ask): AskHandOnWrite {
+  const inbox = useContext(AskHandOnWritesContext);
+  const own = useAskHandOn(ask, inbox === undefined);
+  const subject = useInboxSubject(
+    inbox ?? NO_INBOX_HAND_ONS,
+    ask.id,
+    { drawnFor: inbox === undefined ? undefined : handOnSubject(ask.id) },
+    false
+  );
+  return inbox === undefined ? own : inboxHandOn(inbox.of(ask), subject);
 }
 
 /**
@@ -284,11 +315,12 @@ export function useInboxAskHandOn(writes: AskHandOnWrites, ask: Ask): AskHandOnW
  * A question written as a decision block is drawn in the reading column by the document page's
  * own components - `ReadingPane` -> `DocumentPane` (which lives in `PaneDocument.tsx`) ->
  * `ProofDocument` -> `AskBlockCard` - which carry no prop of the Inbox's, and threading one
- * through them would leave the next host free to omit it exactly as that path did. `AskHandOn`
- * reads the writes from here instead, so every card under an Inbox has them and no host can be
- * written without them. The reader's answer, decline, question back and reply reach the Inbox's
- * writes the same way (`outstanding-answers.ts`), and so does every row's snooze
- * (`useAskSnoozeWrites`) and every Assign to me (`AskAssignWritesProvider`).
+ * through them would leave the next host free to omit it exactly as that path did. The card's
+ * menu (`ask-body/useAskCardMenu.tsx`) and `AskHandOn` read the writes from here instead, so
+ * every card under an Inbox has them and no host can be written without them. The reader's
+ * answer, decline, question back and reply reach the Inbox's writes the same way
+ * (`outstanding-answers.ts`), and so does every row's snooze (`useAskSnoozeWrites`) and every
+ * Assign to me (`AskAssignWritesProvider`).
  *
  * Reaching every card is also why the Inbox holds only rows it drew. Many cards under it speak
  * for an ask it draws no row for: the card of a Reply row's thread, whose ask can be one the
