@@ -798,9 +798,11 @@ absolute `use` paths, so every other module version is the one CI's own build li
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
 2.15.3 raises `antithesis-sdk-go`, `klauspost/compress`, `nats-io/jwt` and `nats-io/nkeys`
 to the releases its `go.mod` requires); for a module with no workspace, on a copy of the
-module's `go.mod`. A workspace that does not use the module, or that holds a replace, is
-refused, and so is a module whose `go.mod` replaces nats-server, since the hooked copy would
-take the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
+directory, is refused.
+Replacements whose targets are module versions remain in the copied workspace.
+A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
+the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -830,25 +832,28 @@ on a compile error. It fails, naming the package, when a package declares no `Te
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
 
-`-timeout <duration>` replaces go test's 10-minute `-timeout`, and an empty value is refused;
-`GO_TEST_TIMEOUT` does the same where the flag is not given, but a CI step gives the flag, since a
-`GO*` name in a step's env leaves its job's go commands unreduced. `forced-order.test.sh` checks
-ten cases: six refusals (a package whose tests all skip, an unknown `-drop` point, an empty
-`-server`, an empty `-C`, an empty `-timeout`, and a module that replaces nats-server), verbose test
-output with no gotestsum summary, two passing packages with interleaved events, a skip-only package
-whose `ok` event follows another package's output chunk with no newline, and a failing package
-whose `--- FAIL` event follows another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
-so on the version the workspace links, and with `-server 2.15.3`, each on
+`-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
+An empty flag value is refused.
+Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
+`forced-order.test.sh` checks
+eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty
+`-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace
+whose `go.work` replaces a module with a directory), verbose test output with no gotestsum
+summary, two passing packages with interleaved events, a skip-only package whose `ok` event
+follows another package's output chunk with no newline, and a failing package whose `--- FAIL`
+event follows another package's output chunk with no newline.
+`ci.yaml`'s `envoy-go-race` job runs the refusal harness and three server targets through Bazel.
+The linked-server and `-server 2.15.3` targets run
 `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/` and `./cmd/listener/`
-(whose forced-order row holds `dedupe.reset`) with `-timeout 25m`, since every session row runs on
-one copy, an R1 cluster and R3; and with `-server 2.10.29` on `./internal/testnats/hooktest/` and
-`./consumernames/` alone, since the session consumers and the listener refuse 2.10.29 and that
-version has no `dedupe.reset`, so their rows would all skip there, leaving a package whose every
-forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
-`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
-`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job counts each step's timeout in its time budget.
+with `-timeout 25m`, since every session row runs on one copy, an R1 cluster and R3.
+The `-server 2.10.29` target runs alone, with `./internal/testnats/hooktest/` and
+`./consumernames/` only. The session consumers and the listener refuse 2.10.29, which also lacks
+the `dedupe.reset` hook that the listener's forced-order row needs. Their rows would all skip
+there, leaving a package whose every forced-order test skipped.
+The `daemon-go` job runs the script with `-C packages/daemon`, with no `-server` and with
+`-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+When `go.mod` moves to a nats-server with no hooks, both unversioned targets fail until the hooks
+are ported. Each job includes its targets' timeouts in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes

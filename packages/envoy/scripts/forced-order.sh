@@ -14,9 +14,10 @@
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs, and 2.15.3
 # raises github.com/antithesishq/antithesis-sdk-go, github.com/klauspost/compress,
 # github.com/nats-io/jwt/v2 and github.com/nats-io/nkeys to the releases its go.mod requires;
-# neither changes any other version. A workspace that does not use the module, or that holds a
-# replace, is refused, since the build would then link other module versions than CI's, and so is
-# a module whose go.mod replaces nats-server, whose hooked copy would take the replacement's place.
+# neither changes any other version. A workspace that does not use the module, or that replaces a
+# module with a directory, is refused. Replacements whose targets are module versions remain in
+# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
+# copy would take the replacement's place.
 # A module with no workspace builds on a copy of its go.mod with the replace added (go test
 # -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
@@ -43,10 +44,9 @@
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
-# line is printed as a FAIL line. -timeout, else GO_TEST_TIMEOUT, replaces go test's 10-minute
-# -timeout, which the CI jobs that run this script count in their time budgets; a CI step gives the
-# flag, since a GO* name in a step's env leaves its job's go commands unreduced (ci_filter_coverage.py's
-# ENV_ALLOWED). The copies of go.mod and go.sum, or of
+# line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
+# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
+# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in

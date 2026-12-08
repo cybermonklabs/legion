@@ -372,13 +372,18 @@ jobs:
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
   # forced-order.sh's own refusal harness. Needs no Postgres service. Each forced-order run compiles
-  # a hooked nats-server and the packages above it under the detector and runs under
-  # forced-order.sh's -timeout of 10 minutes, and Bazel ends each of the four targets at its
-  # --test_timeout of 900 s, its compile included. Bazel runs three of them side by side on the
-  # runner's four CPUs, and then forced_order_v2_10_29_test alone, which its `exclusive` tag asks
-  # (packages/envoy/scripts/BUILD.bazel says why): the step ends 30 minutes past its own start and
-  # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
-  # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
+  # a hooked nats-server and the packages above it under the detector. The runs on the linked
+  # server and on v2.15.3 test four packages (hooktest, internal/bus, consumernames and
+  # cmd/listener) under their -timeout 25m, since every row of internal/bus and consumernames runs
+  # on one copy, an R1 cluster and R3, so each is an eternal target, which Bazel ends at this
+  # step's fourth --test_timeout, 1,680 s, its compile included: 28 minutes, 3 past go test's
+  # -timeout, which leaves the compile 3 minutes. The v2.10.29 run (hooktest and consumernames)
+  # takes forced-order.sh's -timeout from GO_TEST_TIMEOUT, 10 minutes, and it and the harness are
+  # long targets, which Bazel ends at 900 s. Bazel runs the linked, v2.15.3 and harness targets side
+  # by side on the runner's four CPUs, 28 minutes at the most, and then forced_order_v2_10_29_test
+  # alone, which its `exclusive` tag asks (packages/envoy/scripts/BUILD.bazel says why), 15 minutes
+  # at the most: the step ends 43 minutes past its own start and analysis at the latest, and with
+  # the setup's minute that is under 45, the most a new job may hold.
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
@@ -425,7 +430,7 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
+          flags: --test_timeout=900,900,900,1680 --test_env=GO_TEST_TIMEOUT=10m
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
