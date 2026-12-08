@@ -270,7 +270,9 @@ func (f *codeFollower) writeCode(r *codeRelation, w codeWrite, route string, s c
 			return
 		}
 	}
-	if w.inherits|w.routes != 0 {
+	// Only an inherited event, or a routed one of a partitioned table, reaches a descendant
+	// (descendants).
+	if w.inherits != 0 || (w.routes != 0 && r.kind == "p") {
 		f.descendants(r, w, route, s)
 	}
 }

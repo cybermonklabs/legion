@@ -46,12 +46,11 @@ type writeReading struct {
 	// reviewed are the enabled triggers a table may be admitted beside
 	// (CensusOptions.reviewedTriggers).
 	reviewed []reviewedTrigger
-	// migration is the migration's file name, and earlier the census of each pending migration
-	// that applies before it, in order (Census's report.Pending as it stands when Census reads the
-	// migration), whose statements the proof beside graph_tuples' question triggers reads
-	// (questionEarlier).
+	// migration is the migration's file name, and earlier each pending migration that applies
+	// before it, in order, with its statements as Census parsed them (pendingMigration), which the
+	// proof beside graph_tuples' question triggers reads (questionEarlier).
 	migration string
-	earlier   []MigrationCensus
+	earlier   []pendingMigration
 	// tuples is boundedWrites' verdict of graph_tuples, which questionProof reads before the code
 	// reader reads the migration, and which boundedWrites then answers again, so the census admits
 	// or refuses graph_tuples by the proof the code reader passed over its question triggers by;
@@ -63,12 +62,12 @@ type writeReading struct {
 // number of the migration's statements that touch it, each a bounded write, and the table's
 // enabled triggers, each of them on reviewedTriggers, whether or not those writes run it, without
 // the question triggers of graph_tuples boundedWrites proves run for none of them
-// (questionTupleTriggers), which unfired names; where it does not, why, in words that follow
-// "and".
+// (questionTupleTriggers), which unfired names with the table's oid and the indexes of the
+// statements that touch it (unfiredTriggers); where it does not, why, in words that follow "and".
 type boundedVerdict struct {
 	statements int
 	triggers   []string
-	unfired    []string
+	unfired    unfiredTriggers
 	why        string
 }
 
@@ -184,7 +183,8 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		}
 	}
 	// touching holds the indexes in w.statements of the statements that touch the table, so that a
-	// refusal can name a statement by its place in the migration.
+	// refusal can name a statement by its place in the migration, and so that the code reader passes
+	// over graph_tuples' unfired question triggers for those statements' own inserts alone (unfired).
 	var touching []int
 	writes := false
 	for i, s := range w.statements {
@@ -233,7 +233,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	case facts.rowSecurity:
 		return boundedVerdict{why: table + " has row-level security, whose policies can read any table for each row a write meets"}, nil
 	}
-	var unfired []string
+	var unfired unfiredTriggers
 	if unreviewed := unreviewedTriggers(table, facts.triggers, w.reviewed); len(unreviewed) > 0 {
 		if table != "graph_tuples" {
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed)}, nil
@@ -246,7 +246,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed) + ", and the census cannot prove that none of them runs for the migration's writes of " + table + ": " + why}, nil
 		}
 		facts.triggers = slices.DeleteFunc(facts.triggers, func(trigger string) bool { return slices.Contains(unreviewed, trigger) })
-		unfired = unreviewed
+		unfired = unfiredTriggers{oid: oid, triggers: unreviewed, statements: touching}
 	}
 	return boundedVerdict{statements: len(touching), triggers: facts.triggers, unfired: unfired}, nil
 }

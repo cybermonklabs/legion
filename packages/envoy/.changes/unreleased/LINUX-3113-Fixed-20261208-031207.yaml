@@ -24,8 +24,8 @@ body: |-
   every bounded-write admission away first, and that refusal names what the migration does but no
   place. No earlier pending migration may name `graph_tuples` but in such an insert, name a
   relation that a statement of the migration names but in a bounded write of it, create or
-  replace a view, function, procedure or trigger, or enable a trigger or rule: the refusal names
-  that migration and its statement, so a default, a check or a trigger an earlier migration gives
+  replace a view, function, procedure or trigger, or enable or disable a trigger or rule: the
+  refusal names that migration and its statement, so a default, a check or a trigger an earlier migration gives
   such a relation, or another table's foreign key `on update cascade` to it, refuses the
   migration. An earlier statement off the keep-on list takes every admission away, as above.
   The proof reads each statement's parse tree for `graph_tuples` in any schema and spelling

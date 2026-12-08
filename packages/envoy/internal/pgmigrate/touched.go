@@ -110,10 +110,11 @@ type TouchedTable struct {
 	// Route is the first route, in statement order, that reaches the table through code, through
 	// a view the migration writes, through a foreign key's action, through an ancestor whose write
 	// reaches it, or through the statement, for a table it locks that TouchedTables does not name;
-	// empty for direct names alone. A route that only locks the table, as an attach partition locks
-	// its partition, a create table … inherits its parents and a merge whose actions write nothing
-	// its target, gives way to the first later route that does more. A table a route reaches is
-	// sized without any exemption, even where a statement also names it.
+	// empty for direct names alone. A lock-only target is a route that only locks the table, as an
+	// attach partition locks its partition, a create table … inherits its parents and a merge whose
+	// actions write nothing its target (codeFollower.target). It gives way to the first later route
+	// that is not a lock-only target, whether or not that route writes the table. A table a route
+	// reaches is sized without any exemption, even where a statement also names it.
 	Route string
 	// Via says how Route reaches the table: "code", "a view", "a key", "an ancestor" or "the
 	// statement"; empty where Route is.
@@ -425,9 +426,10 @@ func reachedByForeignKeys(writes map[string]rowWrite, keys []foreignKey) map[str
 // statement does to its rows, whether the statement names it as the table a foreign key
 // references (referencedByItsPrimaryKey reads that), and whether a DO block's body names it
 // (TouchedTable.Conditional). A touch a route reaches has the route and how it reaches the table
-// (TouchedTable.Route, Via); lock says that route only locks the table, as an attach partition
-// locks its partition and a create table … inherits its parents (codeFollower.target), so the first
-// later route that does more is the table's Route (censusTables).
+// (TouchedTable.Route, Via); lock says that route is a lock-only target, one that only locks the
+// table, as an attach partition locks its partition and a create table … inherits its parents
+// (codeFollower.target), so the first later route that is not a lock-only target is the table's
+// Route (censusTables), whether or not it writes the table.
 type touch struct {
 	name        string
 	route, via  string

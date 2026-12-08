@@ -141,20 +141,21 @@ func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unrevie
 		return "an earlier pending migration can change what a name resolves to, so the census cannot resolve the names the migration writes and calls", nil
 	}
 	if len(w.earlier) > 0 {
-		// The relations that a statement of the migration names, but table, in order, so a refusal
-		// names the same one on every census: no earlier pending migration may change them
-		// (questionEarlier).
+		// The relations that a statement of the migration names, but table, sorted and once each,
+		// so a refusal names the same one on every census: no earlier pending migration may change
+		// them (questionEarlier).
 		var named []string
 		for _, s := range w.statements {
 			for _, relation := range s.names.relations {
-				if relation.Relname != table && !slices.Contains(named, relation.Relname) {
+				if relation.Relname != table {
 					named = append(named, relation.Relname)
 				}
 			}
 		}
 		slices.Sort(named)
+		named = slices.Compact(named)
 		for _, earlier := range w.earlier {
-			if why, err := w.questionEarlier(earlier.Migration, table, named); err != nil || why != "" {
+			if why, err := w.questionEarlier(earlier, table, named); err != nil || why != "" {
 				return why, err
 			}
 		}
@@ -212,16 +213,7 @@ func (w *writeReading) questionProof(ctx context.Context) (unfiredTriggers, erro
 		return unfiredTriggers{}, err
 	}
 	w.tuples = &verdict
-	if len(verdict.unfired) == 0 {
-		return unfiredTriggers{}, nil
-	}
-	unfired := unfiredTriggers{oid: oid, triggers: verdict.unfired}
-	for i, touched := range w.touched {
-		if slices.Contains(touched, table) {
-			unfired.statements = append(unfired.statements, i)
-		}
-	}
-	return unfired, nil
+	return verdict.unfired, nil
 }
 
 // questionStatement says why statement n of the migration, s, counted from 1, is none the proof
@@ -403,16 +395,19 @@ func questionNames(s statement, table string) (string, bool) {
 // not in named: a bounded update sets no column a foreign key references, so no ON UPDATE action
 // writes that table.
 //
-// voided refuses a migration after one that does not parse before the proof runs
-// (questionTriggersUnfired), so earlier parses; a migration parseMigration does not read is
-// refused here all the same, since the proof holds only where it reads every statement.
-func (w *writeReading) questionEarlier(earlier Migration, table string, named []string) (string, error) {
-	statements, err := parseMigration(earlier.SQL)
+// The proof reads earlier's statements as Census parsed them (pendingMigration), through
+// reparsed, so once a call of go-pgquery has panicked in this process it reads every earlier
+// pending migration as one that does not parse. voided refuses a migration after one that does
+// not parse before the proof runs (questionTriggersUnfired), so earlier parses; a migration whose
+// statements the census cannot read is refused here all the same, since the proof holds only where
+// it reads every statement.
+func (w *writeReading) questionEarlier(earlier pendingMigration, table string, named []string) (string, error) {
+	statements, err := reparsed(parsed[[]statement]{earlier.statements, earlier.parseErr})
 	if err != nil {
-		return fmt.Sprintf("the earlier pending migration %s, which applies before %s, does not parse, so the census cannot read what it changes", earlier.Name, w.migration), nil
+		return fmt.Sprintf("the earlier pending migration %s, which applies before %s, does not parse, so the census cannot read what it changes", earlier.migration.Name, w.migration), nil
 	}
 	at := func(j int) string {
-		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s,", j+1, earlier.Name, w.migration)
+		return fmt.Sprintf("statement %d of the earlier pending migration %s, which applies before %s,", j+1, earlier.migration.Name, w.migration)
 	}
 	for j, s := range statements {
 		relation := table

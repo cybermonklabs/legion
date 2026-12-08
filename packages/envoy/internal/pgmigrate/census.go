@@ -194,6 +194,17 @@ func (m *MigrationCensus) refuse(format string, args ...any) {
 	m.Refusals = append(m.Refusals, fmt.Sprintf(format, args...))
 }
 
+// pendingMigration is a pending migration with its statements as parseMigration read them, or
+// the error that says why they do not parse (parseErr). Census parses each pending migration
+// once, so it classifies the migration and reads its tables without parsing again, and the proof
+// beside graph_tuples' question triggers reads each earlier pending migration's statements from
+// here (questionEarlier).
+type pendingMigration struct {
+	migration  *Migration
+	statements []statement
+	parseErr   error
+}
+
 // Report is what Census found, with the bounds it applied.
 type Report struct {
 	VersionTable string
@@ -381,14 +392,6 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// statement names is of pg_catalog or reads one, since that read resolves no name
 	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
 	catalogTrusted := true
-	// pendingMigration is a pending migration with its statements as parseMigration read them, or
-	// the error that says why they do not parse, so the loop below classifies it and reads its
-	// tables without parsing again.
-	type pendingMigration struct {
-		migration  *Migration
-		statements []statement
-		parseErr   error
-	}
 	var pending []pendingMigration
 	names := make(map[string]struct{})
 	for i := range migrations {
@@ -444,7 +447,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
 	code := newCodeReader(ctx, tx, schema)
-	for _, p := range pending {
+	for i, p := range pending {
 		migration := p.migration
 		entry := MigrationCensus{Migration: *migration}
 		var catalog pgx.Tx
@@ -489,7 +492,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, schema: schema, changedBy: changedBy, reviewed: options.reviewedTriggers, migration: migration.Name, earlier: report.Pending}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, schema: schema, changedBy: changedBy, reviewed: options.reviewedTriggers, migration: migration.Name, earlier: pending[:i]}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":

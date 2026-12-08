@@ -5626,13 +5626,14 @@ Those tables are:
   the parent a `create table … partition of` names, which Postgres locks `ACCESS EXCLUSIVE`;
   and the existing default partition an attach, detach or partition creation locks `ACCESS EXCLUSIVE`.
   An attach scans the attached partition and checks the default partition against the new bound.
-  The census resolves the default partition through its ordered relation model and propagates a failed lookup.
-  Registering link changes in that model stays lazy; reading all the statement's lock targets can require the catalog.
+  The census reads the default partition from the links as the earlier statements leave them, before the statement changes them.
+  A link change reads no catalog until the census reads one of its two relations, but finding the default partition can read the parent's children from the catalog, and a read that fails ends the census with that error.
   A `no inherit` only reads its parent under `ACCESS SHARE`, so that parent stays out.
   The report prints such a table `touches <table> through the statement (<route>)`, or `through code (<route>)` in a body the census follows, and above the limit it is refused with no exemption.
   A copy's data is no part of the statement: Postgres reads each value with the input function of its column's type, which the census follows as it follows a literal's (below).
   A copy in the `binary` format, whose values each type's receive function reads, and a copy from a `program` are refused.
-  A route that only locks a table gives way to a later route that writes it, so an attached partition that a later insert reaches keeps the insert's route.
+  A route that only locks a table as one of these targets gives way to the first later route that is not such a lock-only target, even one that writes nothing, such as a called function's `lock table`.
+  So an attached partition that a later insert reaches keeps the insert's route.
   The runner's first locks still cover only the tables the statements name;
 
 - the table behind each index it drops or alters;

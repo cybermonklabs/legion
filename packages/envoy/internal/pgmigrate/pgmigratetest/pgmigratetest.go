@@ -174,10 +174,11 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 //   - a table a statement of the migration is read to name that the migration never locks: a
 //     misread statement, which would refuse a deploy over a table the migration leaves alone. A
 //     table a foreign key reaches is not held to this, since it is locked only when the migration
-//     writes a row there or in the table it is reached from; nor is one only a DO block, code or a
-//     foreign key's action reaches, or a base table of a view whose write an instead of trigger or
-//     rule takes over (TouchedTable.Conditional), since the body can branch on rows the audit's
-//     database does not hold, an action writes only rows that reference the ones written, and
+//     writes a row there or in the table it is reached from; nor is one only a DO block, code, a
+//     foreign key's action or a write of an ancestor reaches, or a base table of a view whose write
+//     an instead of trigger or rule takes over (TouchedTable.Conditional), since the body can
+//     branch on rows the audit's database does not hold, an action writes only rows that reference
+//     the ones written, the descendant reading includes partitions a row's values cannot reach, and
 //     Postgres does not lock such a base table. A base table of an automatically updatable view
 //     the migration writes is held to it, since Postgres locks it as it plans the write. A missing
 //     write lock is still refused for every table the reading misses.

@@ -341,10 +341,13 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.setSchema(n, s)
 		return
 	case *pg_query.CreateStmt:
+		as := " as a child table of"
+		if n.GetPartbound() != nil {
+			as = " as a partition of"
+		}
 		for _, parent := range n.GetInhRelations() {
-			words := "creates " + f.named(n.GetRelation(), s) + " as a child table of"
+			words := "creates " + f.named(n.GetRelation(), s) + as
 			if n.GetPartbound() != nil {
-				words = "creates " + f.named(n.GetRelation(), s) + " as a partition of"
 				f.defaultTarget(parent.GetRangeVar(), s)
 			}
 			f.target(parent.GetRangeVar(), 0, words, s)
@@ -944,7 +947,8 @@ func (f *codeFollower) named(rv *pg_query.RangeVar, s codeScope) string {
 // merge and copy … from targets and the additional relations a partition or inheritance statement
 // locks. It is a census-only route, words naming the step (Via "the statement", or "code" in a
 // body), so Census sizes it with no exemption and judges its holders without adding a runner first
-// lock (firstLockNames). A lock-only route gives way to a later write route (touch.lock).
+// lock (firstLockNames). A lock-only target, one whose writes is 0, gives way to the first later
+// route that is not a lock-only target, whether or not that route writes (touch.lock).
 func (f *codeFollower) target(rv *pg_query.RangeVar, writes rowWrite, words string, s codeScope) {
 	f.targetNamed(f.named(rv, s), writes, words, s)
 }
@@ -962,9 +966,10 @@ func (f *codeFollower) targetNamed(name string, writes rowWrite, words string, s
 }
 
 // defaultTarget records the default partition the partition operation on rv locks ACCESS EXCLUSIVE.
-// Its identity comes from the same ordered relation model as descendant writes, before this
-// operation changes the links. Finding it can require reading the parent's catalog children, even
-// where no later statement writes them; a failed read is fatal, not an empty target set.
+// It reads the default partition from the links as the earlier statements leave them, before this
+// operation changes them, as a descendant write reads the children (codeReader.loadChildren). That
+// can read the parent's children from the catalog even where no later statement writes them, and
+// a read that fails is the follower's fatal error (fail).
 func (f *codeFollower) defaultTarget(rv *pg_query.RangeVar, s codeScope) {
 	if f.err != nil {
 		return
