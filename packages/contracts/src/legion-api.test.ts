@@ -1399,7 +1399,9 @@ test("the state golden carries an issue at step and the role of the deployment t
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
   expect([atStep?.phase, atStep?.stepRole]).toEqual(["step", "checker"]);
-  expect(atStep?.startWaitsForPod).toEqual(["checker"]);
+  expect(atStep?.startWaitsForPod).toEqual([
+    { role: "checker", token: roleToken("legion", "LEGION-240", "checker") },
+  ]);
   expect(Object.keys(atStep?.workers ?? {})).toEqual([]);
   const held = state.issues["LEGION-241"];
   expect([held?.phase, held?.heldFrom, held?.stepRole]).toEqual(["held", "step", "checker"]);
