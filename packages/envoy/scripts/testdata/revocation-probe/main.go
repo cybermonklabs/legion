@@ -56,9 +56,9 @@ var buildCommit string
 // The controls REVOCATION_CHECK_CONTROL names, which the script passes as --control. Each makes
 // one row of its check fail; the rows of a run without one must all pass. receipt-validity,
 // undercounted-peak and short-steady are builds of this probe (renewerValidity above and the
-// patches the script applies), shared-bucket, watch-16s, json-jws, edge-gate-verify and
-// edge-trust-hint builds of the broker and baseline the baseline broker in the candidate's place,
-// all the script's; the other three are this process's.
+// patches the script applies), shared-bucket, watch-16s, json-jws, edge-gate-verify,
+// edge-trust-hint and bucket-moves-back builds of the broker and baseline the baseline broker in
+// the candidate's place, all the script's; the other three are this process's.
 const (
 	controlNone             = ""
 	controlReceiptValidity  = "receipt-validity"
@@ -73,6 +73,7 @@ const (
 	controlJSONJWS          = "json-jws"
 	controlEdgeGateVerify   = "edge-gate-verify"
 	controlEdgeTrustHint    = "edge-trust-hint"
+	controlBucketMovesBack  = "bucket-moves-back"
 )
 
 // options is what the command line says.
@@ -138,7 +139,7 @@ func run(args []string) int {
 	}
 	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
 		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s,
-		controlJSONJWS, controlEdgeGateVerify, controlEdgeTrustHint}
+		controlJSONJWS, controlEdgeGateVerify, controlEdgeTrustHint, controlBucketMovesBack}
 	if !slices.Contains(known, o.control) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --control %q is none of %s\n", o.control, strings.Join(known[1:], ", "))
 		return 2

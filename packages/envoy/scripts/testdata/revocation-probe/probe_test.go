@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,6 +145,40 @@ func TestBucketControlsRequireSuccessStatuses(t *testing.T) {
 	}
 	if !approvalControlsAnswered(200, 200, 302) {
 		t.Fatal("successful controls refused")
+	}
+}
+
+// TestDrainOverBoundCountsEach200AtItsArrival holds tokens.bucket.bounded's arithmetic at its
+// edge, with a burst of 4 and a rate of 2 a second: by the i-th 200 at a_i, at most 4 + 2*a_i.
+// Arrivals in any order answer as they do sorted.
+func TestDrainOverBoundCountsEach200AtItsArrival(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	for _, row := range []struct {
+		name     string
+		arrivals []time.Duration
+		worst    float64
+		index    int
+		at       time.Duration
+		within   bool
+	}{
+		{"no arrivals", nil, 0, 0, 0, false},
+		{"one at 500 ms", []time.Duration{500 * ms}, -4, 1, 500 * ms, true},
+		{"four at 0", []time.Duration{0, 0, 0, 0}, 0, 4, 0, true},
+		{"five at 0", []time.Duration{0, 0, 0, 0, 0}, 1, 5, 0, false},
+		{"four at 0 and one at 500 ms", []time.Duration{0, 0, 0, 0, 500 * ms}, 0, 4, 0, true},
+		{"four at 0 and one at 400 ms", []time.Duration{0, 0, 0, 0, 400 * ms}, 0.2, 5, 400 * ms, false},
+		{"one at 500 ms and four at 0", []time.Duration{500 * ms, 0, 0, 0, 0}, 0, 4, 0, true},
+		{"one at 400 ms among four at 0", []time.Duration{0, 400 * ms, 0, 0, 0}, 0.2, 5, 400 * ms, false},
+	} {
+		worst, index, at, count := drainOverBound(row.arrivals, 4, 2)
+		if math.Abs(worst-row.worst) > 1e-9 || index != row.index || at != row.at || count != len(row.arrivals) {
+			t.Errorf("%s: worst excess %g at 200 number %d, %v in, of %d; want %g at %d, %v in, of %d",
+				row.name, worst, index, at, count, row.worst, row.index, row.at, len(row.arrivals))
+		}
+		if within := count > 0 && worst <= 0; within != row.within {
+			t.Errorf("%s: within the bound with at least one 200 %t, want %t", row.name, within, row.within)
+		}
 	}
 }
 

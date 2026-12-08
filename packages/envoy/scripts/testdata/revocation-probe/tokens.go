@@ -55,6 +55,7 @@ var tokensRows = []string{
 	"tokens.validity.exhausted",
 	"tokens.validity.cache-expiry",
 	"tokens.bucket.drained",
+	"tokens.bucket.bounded",
 	"tokens.bucket.approval-control",
 	"tokens.bucket.signin-control",
 	"tokens.batch.mixed",
@@ -1333,8 +1334,13 @@ func (w *tokensWorld) cacheExpiryRow(ctx context.Context) {
 
 // introspectionBurst is the burst of the introspection bucket of one source address, 22,400
 // requests. It is written here, not read from the code under test (api.DefaultIntrospectionLimit),
-// so a broker whose limit changed fails tokens.bucket.drained.
+// so a broker whose limit changed fails tokens.bucket.drained or tokens.bucket.bounded.
 const introspectionBurst = 22400
+
+// introspectionRate is the rate the introspection bucket of one source address refills at, 2,800
+// requests a second. It is written here, not read from the code under test
+// (api.DefaultIntrospectionLimit), so a broker whose limit changed fails tokens.bucket.bounded.
+const introspectionRate = 2800
 
 // The answers the approval and sign-in controls are held to: each route's own success to a caller
 // it serves, from an address whose introspection bucket is dry. GET /v1/pending naming an approver
@@ -1354,10 +1360,31 @@ func approvalControlsAnswered(pending, lookup, page int) bool {
 	return pending == pendingControlStatus && lookup == lookupControlStatus && page == pageControlStatus
 }
 
+// drainOverBound holds a drain's 200s to its bucket from above. Each arrival is the time a 200
+// came back, counted from the first request's send: a bucket that allows burst requests at once
+// and refills at rate a second has allowed at most burst + rate*a requests by a time a after that
+// send, so by the i-th 200 (1-based, in order of arrival) at a_i at most burst + rate*a_i requests
+// were answered 200. It sorts arrivals in place and answers the largest excess of the count over
+// that bound, i - (burst + rate*a_i), with the i and a_i it occurs at, and the number of arrivals.
+// Of equal arrivals the last carries the full count, so checking each index in order is the
+// strict count; of equal excesses the first is answered. With no arrivals every answer is zero.
+func drainOverBound(arrivals []time.Duration, burst int, rate float64) (worst float64, index int, at time.Duration, count int) {
+	slices.Sort(arrivals)
+	for i, a := range arrivals {
+		excess := float64(i+1) - (float64(burst) + rate*a.Seconds())
+		if i == 0 || excess > worst {
+			worst, index, at = excess, i+1, a
+		}
+	}
+	return worst, index, at, len(arrivals)
+}
+
 // bucketRows drains the introspection bucket of drainAddress, and goes on draining it while the
 // approval and sign-in controls are sent from the same address, so the bucket is still dry when
 // each control arrives: the drain's answers that came while the controls were in flight are
-// counted, and the controls' rows require one of them to be 429.
+// counted, and the controls' rows require one of them to be 429. Every 200 the drain is answered,
+// those that came while the controls were in flight among them, is also held to the bucket from
+// above (drainOverBound).
 func (w *tokensWorld) bucketRows(ctx context.Context) {
 	b := w.candidate
 	from := http.Header{"X-Forwarded-For": {drainAddress}}
@@ -1373,6 +1400,10 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 	floor := introspectionBurst - drainWorkers
 	var mu sync.Mutex
 	sent, first429, failures := 0, 0, 0
+	// t0 is the first request's send, read under mu as its number is taken, so every later send
+	// comes after it; arrivals holds the arrival of each 200 the drain is answered, counted from t0.
+	var t0 time.Time
+	arrivals := make([]time.Duration, 0, introspectionBurst)
 	// controlsOn is set while the controls are in flight; during429 and duringOther count the
 	// drain's answers that arrived then, 429 and anything else.
 	controlsOn, during429, duringOther := false, 0, 0
@@ -1398,8 +1429,13 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 				}
 				sent++
 				n := sent
+				if n == 1 {
+					t0 = time.Now()
+				}
+				first := t0
 				mu.Unlock()
 				got, err := b.postForm(drainCtx, ciphertoken.IntrospectPath, url.Values{"token": {"drain-" + strconv.Itoa(n)}}, w.apiToken, from)
+				arrived := time.Since(first)
 				refused := err == nil && got.status == http.StatusTooManyRequests
 				mu.Lock()
 				switch {
@@ -1407,6 +1443,9 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 					failures++
 				case refused && (first429 == 0 || n < first429):
 					first429 = n
+				}
+				if err == nil && got.status == http.StatusOK {
+					arrivals = append(arrivals, arrived)
 				}
 				if controlsOn {
 					if refused {
@@ -1470,12 +1509,28 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 	<-finished
 
 	mu.Lock()
-	drainSent, drainFirst429, drainFailures := sent, first429, failures
+	drainSent, drainFirst429, drainFailures, drainOK := sent, first429, failures, arrivals
 	mu.Unlock()
 	w.rep.check("tokens.bucket.drained", drainFirst429 >= floor,
 		fmt.Sprintf("introspections from one source address run their own bucket dry (429) only past the literal burst of %d: the first 429 answers request %d or later (the burst less the %d concurrent senders)", introspectionBurst, floor, drainWorkers),
 		fmt.Sprintf("%d introspections from %s in %.1f s, until the controls had been answered; the first 429 answered request %d, %.1f s in; %d failed to send", drainSent, drainAddress, time.Since(started).Seconds(), drainFirst429, drained.Seconds(), drainFailures),
 		map[string]any{"sent": drainSent, "first_429": drainFirst429, "burst": introspectionBurst, "floor": floor})
+
+	worst, worstIndex, worstAt, okCount := drainOverBound(drainOK, introspectionBurst, introspectionRate)
+	bounded := fmt.Sprintf("0 drain responses from %s were 200; no 200 arrived, so the last-200 span and worst excess have no value or position", drainAddress)
+	var span time.Duration
+	if okCount > 0 {
+		span = slices.Max(drainOK)
+		margin := fmt.Sprintf("the smallest headroom, the bound less the count, was %.1f", -worst)
+		if worst > 0 {
+			margin = fmt.Sprintf("the largest excess of the count over the bound was %.1f", worst)
+		}
+		bounded = fmt.Sprintf("%d of the drain's answers from %s were 200, the last %.3f s after the first request's send; %s, at 200 number %d, %.3f s in", okCount, drainAddress, span.Seconds(), margin, worstIndex, worstAt.Seconds())
+	}
+	w.rep.check("tokens.bucket.bounded", okCount > 0 && worst <= 0,
+		fmt.Sprintf("introspections from one source address, %d senders at once, are answered 200 within their bucket from above: up to each 200's arrival, the 200s number at most the literal burst of %d plus %d for each second from the first request's send to that arrival, and at least one 200 arrives", drainWorkers, introspectionBurst, introspectionRate),
+		bounded,
+		map[string]any{"count": okCount, "worst_excess": worst, "at_index": worstIndex, "at_seconds": worstAt.Seconds(), "span_seconds": span.Seconds(), "burst": introspectionBurst, "rate": introspectionRate})
 
 	during := fmt.Sprintf("while the controls were in flight the drain from %s went on: %d of its answers were 429 and %d were not", drainAddress, stillDry, alsoAnswered)
 	w.rep.check("tokens.bucket.approval-control", errLogin == nil && approvalControlsAnswered(pending, lookup, page) && stillDry > 0,

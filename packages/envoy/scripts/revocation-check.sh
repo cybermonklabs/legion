@@ -114,6 +114,11 @@
 #                              for any hint the gate reads, without verifying the request object;
 #                              tokens.edge.outside-forged (and tokens.edge.outside-valid, whose
 #                              login then writes no credential request).
+#            bucket-moves-back  the candidate's broker and issuer-keys built as json-jws is, with
+#                              controls/bucket-moves-back.patch over internal/ratelimit: a take or
+#                              a change of rate stamped before a bucket's last update moves that
+#                              update back to its own stamp, so the next take refills the time
+#                              between the two a second time; tokens.bucket.bounded.
 #   airlock  baseline          CIPHER_BASELINE_BINARY in the candidate's place; the airlock.mint.*,
 #                              airlock.evict.* or airlock.etag.grant-isolation rows.
 #            header-shim       the probe adds Cipher-Proxy-Values-Removed to every 407 that carries
@@ -235,7 +240,7 @@ if [ "$MODE" = production ]; then
 fi
 case "$MODE" in
 tokens)
-  CONTROLS="receipt-validity json-jws edge-gate-verify edge-trust-hint"
+  CONTROLS="receipt-validity json-jws edge-gate-verify edge-trust-hint bucket-moves-back"
   ROLES=(candidate baseline)
   EDGE_ROLE=candidate
   RUN_DEFAULT=2400
@@ -279,7 +284,7 @@ fi
 
 tools=(go git jq psql curl)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -550,11 +555,11 @@ watch-16s)
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
   WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
   ;;
-json-jws | edge-gate-verify | edge-trust-hint)
+json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back)
   # The candidate role's broker runs this build in CIPHER_BINARY's place, and so does the probe's
   # issuer-keys on its database (--cipher-binary below); the baseline broker and both holders are
-  # the check's own. json-jws patches internal/cipher/jws, edge-gate-verify internal/cipher/record
-  # and edge-trust-hint internal/cipher/api.
+  # the check's own. json-jws patches internal/cipher/jws, edge-gate-verify internal/cipher/record,
+  # edge-trust-hint internal/cipher/api and bucket-moves-back internal/ratelimit.
   echo "revocation-check: building the $CONTROL control's broker from this checkout..." >&2
   control_overlay "$CONTROL" ||
     stack_failed "controls/$CONTROL.patch does not apply to this checkout"
