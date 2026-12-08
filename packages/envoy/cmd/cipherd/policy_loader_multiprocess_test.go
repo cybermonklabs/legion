@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const loaderPeriod = 300 * time.Second
@@ -93,9 +94,18 @@ func loaderResumeCleanup(t *testing.T, p *brokerProcess) {
 	t.Cleanup(func() { _ = p.Cmd.Process.Signal(syscall.SIGCONT) })
 }
 
+// loaderChildApp is child i's PostgreSQL application_name, which every connection of the child
+// carries, restarts included (launchChild), so a pg_stat_activity read tells its backends apart.
+func loaderChildApp(i int) string { return "loader-child-" + strconv.Itoa(i) }
+
 func (r *loaderFleet) launchChild(t *testing.T, i int, env ...string) *brokerProcess {
 	t.Helper()
-	p := r.launch(t, append([]string{"BROKER_MEMORY_SECRETS_FILE=" + r.files[i]}, env...))
+	// This BROKER_DATABASE_URL comes after the fleet's, and os/exec keeps the last value of a
+	// variable: the same database, with the child's application_name. The name goes in the URL,
+	// not in PGAPPNAME, because an application_name the server's URL already carries would
+	// override PGAPPNAME, while runnerDSN replaces that pair.
+	p := r.launch(t, append([]string{"BROKER_MEMORY_SECRETS_FILE=" + r.files[i],
+		"BROKER_DATABASE_URL=" + runnerDSN(t, r.databaseURL, loaderChildApp(i))}, env...))
 	loaderResumeCleanup(t, p)
 	return p
 }
@@ -378,6 +388,36 @@ func (r *loaderFleet) headLock(t *testing.T) pgx.Tx {
 		t.Fatal(err)
 	}
 	return tx
+}
+
+// loaderIdentityRead matches the text of the head identity read (store.ReadPolicyIdentity): the
+// head read whose last column is h.validated_at. The snapshot read (store.ReadPolicyHead) is the
+// same statement with ", r.snapshot" after h.validated_at, which this does not match.
+const loaderIdentityRead = `^select h\.revision, .*h\.validated_at\s+from policy_head h left join policy_revisions r on r\.revision=h\.revision where h\.singleton$`
+
+// awaitHeadCheck waits until child i's periodic head check at boundary has read the head: none of
+// the child's backends is inside a transaction or waits on a lock, and one of them last ran the
+// head identity read at or after boundary. That read is the evidence because it is the first
+// statement of the follow that the periodic check's wake starts (Current.follow), and the check
+// wakes the follower only after the boundary tick's claim transaction has ended
+// (Current.schedule). While the test holds the head lock, that read answers the old revision,
+// which the child already publishes, so that follow publishes and verifies nothing. The age
+// gauge's scrape reads the identity too, so the caller scrapes no metrics of child i between
+// boundary and this wait. Each poll is one pg_stat_activity read, and a give-up prints the last.
+func (r *loaderFleet) awaitHeadCheck(t *testing.T, i int, boundary time.Time) {
+	t.Helper()
+	type backends struct{ all, inTransaction, waiting, headReads int }
+	testwait.Until(t, fmt.Sprintf("child %d's periodic head check at %s to read the head", i, boundary.Format(time.RFC3339)), func() (backends, bool) {
+		var b backends
+		if err := r.conn.QueryRow(t.Context(), `select count(*), count(*) filter (where xact_start is not null),
+			count(*) filter (where `+lockwaittest.Waiting+`),
+			count(*) filter (where query ~ $2 and query_start >= $3)
+			from pg_stat_activity where datname = current_database() and application_name = $1`,
+			loaderChildApp(i), loaderIdentityRead, boundary).Scan(&b.all, &b.inTransaction, &b.waiting, &b.headReads); err != nil {
+			t.Fatal(err)
+		}
+		return b, b.inTransaction == 0 && b.waiting == 0 && b.headReads > 0
+	})
 }
 
 // hintCount drains a real LISTEN connection through a same-database notification barrier.
@@ -669,6 +709,11 @@ func TestTheBrokerFleetVerifiesAChangedHead(t *testing.T) {
 	claim := r.awaitClaim(t, boundary, false)
 	owner := r.claimant(t, claim)
 	old := (owner + 1) % 4
+	// Stop old only after its own periodic head check at this boundary has read the head. A
+	// check still pending at the stop runs after SIGCONT as a wake of its own beside the owner's
+	// head hint, and each wake that reads the changed head verifies once more. A stop inside
+	// old's claim transaction would also hold the period row while old is stopped.
+	r.awaitHeadCheck(t, old, boundary)
 	r.writeTo(t, r.files[old], r.secrets...)
 	loaderSignal(t, r.processes[old], syscall.SIGSTOP)
 	storetest.AwaitLockWaiters(t, r.conn, holder, 1)
@@ -712,9 +757,9 @@ func TestTheBrokerFleetVerifiesAChangedHead(t *testing.T) {
 	// already committed head, observation, audit and notification baseline unchanged.
 	stable := r.state(t)
 	loaderSignal(t, r.processes[old], syscall.SIGCONT)
-	testwait.Eventually(t, "old-view follower's one failed automatic verification List", func() bool {
+	testwait.Until(t, "old-view follower's one failed automatic verification List", func() (loaderSample, bool) {
 		s := loaderSampleOf(t, r.processes[old])
-		return s.lists-before[old].lists == 1 && s.loads["catch_up,failure"]-before[old].loads["catch_up,failure"] == 1
+		return s, s.lists-before[old].lists == 1 && s.loads["catch_up,failure"]-before[old].loads["catch_up,failure"] == 1
 	})
 	if s := loaderSampleOf(t, r.processes[old]); s.revision != float64(oldRevision) || s.loads["catch_up,success"] != before[old].loads["catch_up,success"] {
 		t.Fatalf("old store view was automatically published: %+v", s)
@@ -840,20 +885,26 @@ func TestTheBrokerFleetKeepsThePeerRereadShortcut(t *testing.T) {
 		loaderReread(t, p, session, "LOADER_AUTO")
 		partial := r.head(t).revision
 		var before [4]loaderSample
+		// Only the divergent peer stays stopped. Keep the other children running so their
+		// followers can handle the partial head's hint while that peer is held. A child
+		// stopped with that hint unhandled could verify the second head twice: once for the
+		// pending hint and once for the second head's own hint.
 		for i := range 3 {
 			adopted(t, r.processes[i], partial)
 			before[i] = loaderSampleOf(t, r.processes[i])
-			loaderSignal(t, r.processes[i], syscall.SIGSTOP)
 		}
 		revisions := r.count(t, `select count(*) from policy_revisions`)
 		loaderSignal(t, old, syscall.SIGCONT)
 		var complete int64
-		testwait.Eventually(t, "the divergent peer's anchored ordinary catch-up and new complete head", func() bool {
+		testwait.Until(t, "the divergent peer's ordinary catch-up and new complete head", func() (loaderSample, bool) {
 			s := loaderSampleOf(t, old)
 			complete = r.head(t).revision
-			return complete > partial && s.lists-oldBefore.lists == 1 &&
+			// Two describes: the fanned-out reread of LOADER_AUTO and the catch-up's describe of
+			// the differing second name. The memory store's ListLag is zero, so the catch-up
+			// keeps no reread anchor older than its start and describes none again.
+			return s, complete > partial && s.lists-oldBefore.lists == 1 &&
 				s.loads["catch_up,success"]-oldBefore.loads["catch_up,success"] == 1 && s.revision == float64(complete) &&
-				s.describes-oldBefore.describes >= 3 // the name reread, its retained anchor and the differing second name
+				s.describes-oldBefore.describes == 2
 		})
 		if h := r.head(t); h.validatedRevision == nil || *h.validatedRevision != complete {
 			t.Fatalf("ordinary catch-up did not fully validate its different head: %+v", h)
@@ -861,10 +912,9 @@ func TestTheBrokerFleetKeepsThePeerRereadShortcut(t *testing.T) {
 		stable := r.state(t)
 		for i := range 3 {
 			p := r.processes[i]
-			loaderSignal(t, p, syscall.SIGCONT)
-			testwait.Eventually(t, "one failed verification of the second head at each other child", func() bool {
+			testwait.Until(t, "one failed verification of the second head at each other child", func() (loaderSample, bool) {
 				s := loaderSampleOf(t, p)
-				return s.lists-before[i].lists == 1 && s.loads["catch_up,failure"]-before[i].loads["catch_up,failure"] == 1
+				return s, s.lists-before[i].lists == 1 && s.loads["catch_up,failure"]-before[i].loads["catch_up,failure"] == 1
 			})
 			if s := loaderSampleOf(t, p); s.revision != float64(partial) || s.loads["catch_up,success"] != before[i].loads["catch_up,success"] {
 				t.Fatalf("mismatching automatic verification published at child %d: %+v", i, s)
