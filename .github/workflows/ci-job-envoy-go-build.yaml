@@ -2,8 +2,8 @@ name: CI job envoy-go-build
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-build` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so neither job of this file carries an `if:`
-# of its own.
+# whole `if:` that decides whether these steps run, so no job of this file carries an `if:` of its
+# own.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -17,12 +17,14 @@ name: CI job envoy-go-build
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# The steps are in two jobs that run beside each other, each on a runner and a Bazel server of its
-# own: envoy-go-build runs every step but two, with the units envoy-go-build, services and
-# vet-darwin, and envoy-go-build-production-vet runs the untagged vet of the production build (unit
-# production-vet) and the check of dispatchd-test's OpenAPI documents. One Bazel server runs one
-# command at a time, so in envoy-go-build those two would wait for its darwin vet
-# (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-two-run-beside-each-other).
+# The steps are in three jobs that run beside each other, each on a runner and a Bazel server of
+# its own: envoy-go-build runs the units envoy-go-build and services and every step the other two
+# do not; envoy-go-build-production-vet runs the untagged vet of the production build (unit
+# production-vet) and the check of dispatchd-test's OpenAPI documents; and
+# envoy-go-build-vet-darwin runs the vet of the module as darwin compiles it (unit vet-darwin). One
+# Bazel server runs one command at a time, so in one job each of those Bazel steps would wait for
+# the one before it
+# (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-three-run-beside-each-other).
 #
 # envoy-go-build's checks that are no Bazel target run through .github/scripts/harness-pool.sh,
 # beside its Bazel steps: each of their steps queues its command and returns, the commands run
@@ -31,11 +33,11 @@ name: CI job envoy-go-build
 # report is their verdict, with each command's log, exit status and wall and CPU seconds in its log
 # and the job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
-# tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
-# build run beside each other. What stays synchronous: the checkout, the architecture-check and
-# spec-check composite actions and their count steps (both run before setup-go and fail the job
-# early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
-# setup-go and the two cache restores (every pooled command inherits the PATH, installed tools and
+# tests and its builds are targets of its two units, which bazel test and bazel build run beside
+# each other. What stays synchronous: the checkout, the architecture-check and spec-check
+# composite actions and their count steps (both run before setup-go and fail the job early on a
+# refused tree, and their count steps read their outputs), setup-bun, bun install, setup-go and
+# the go-envoy cache restore (every pooled command inherits the PATH, installed tools and
 # caches they leave); "Write the migration base the edited-migrations check and the pmdoc
 # differential compare with" before the differential is queued (it is the job's one command that
 # fetches with a depth, through .github/scripts/edited-migrations-base.sh and
@@ -93,12 +95,14 @@ jobs:
     # is the runner time this change exists to cut.
     # 15 minutes, the bound of this job on the build graph this file runs on; no work moved here
     # raises it. With the graph's four units in this one job, the job took 1,448 s in run
-    # 47984429760 and 1,503 s in run 48001661794, every step passing: each step that runs bazel
-    # waits for the one Bazel server, so the untagged vet (262 s) and the check of dispatchd-test's
-    # OpenAPI documents (75 s) ran after the darwin vet (671 s). Those two run in
-    # envoy-go-build-production-vet below, on a runner of its own beside this job, which keeps the
-    # units envoy-go-build, services and vet-darwin. It leaves room for the pmdoc differential's
-    # 3-minute limit.
+    # 47984429760 and 1,503 s in run 48001661794 (job 147264908552), every step passing: each step
+    # that runs bazel waits for the one Bazel server, so the untagged vet (262 s) and the check of
+    # dispatchd-test's OpenAPI documents (75 s), 337 s together, ran after the darwin vet (671 s).
+    # Those two run in envoy-go-build-production-vet below and the darwin vet in
+    # envoy-go-build-vet-darwin, each on a runner of its own beside this job, which keeps the units
+    # envoy-go-build and services. An estimate no run of this layout has measured yet: that run's
+    # steps less those 337 s and 671 s come to about 495 s (1,503 - 337 - 671), 8.3 minutes, which
+    # leaves room for the pmdoc differential's 3-minute limit.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -118,8 +122,6 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
         //.github/ci/jobs:envoy-go-build_steps
-      BAZEL_UNIT_2: envoy-go-build/vet-darwin
-      BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
       # The build step's unit: the services, and the four envoy packages whose listener calls
       # listenerwire's clients test type-checks with go list -deps -export. Bazel writes its own
       # outputs, not the host Go build cache that go list reads, so this build checks that they
@@ -202,21 +204,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # Restore darwin vet build cache before any Bazel step runs.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/go-build-darwin
-          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
       # Each is queued as soon as what it needs has run: the pack and the format check right after
-      # the two cache restores, longest first, and the pmdoc differential right after the step that
-      # writes its base. A multi-line script is the body of a shell function, pooled_<entry>, which
-      # the step exports and queues under `bash -e`, as GitHub runs a step's own script: nothing of
-      # it expands before the pool runs it, and actionlint's ShellCheck reads it as code
+      # the go-envoy cache restore, longest first, and the pmdoc differential right after the step
+      # that writes its base. A multi-line script is the body of a shell function, pooled_<entry>,
+      # which the step exports and queues under `bash -e`, as GitHub runs a step's own script:
+      # nothing of it expands before the pool runs it, and actionlint's ShellCheck reads it as code
       # (.github/ci-notes/ci.md#the-harness-pool says why).
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
@@ -316,16 +311,6 @@ jobs:
           bazel build --config=ci --config=testhooks //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --config=testhooks --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$BASE"
-      - name: Vet envoy for darwin, its tagged tests included
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        uses: ./.github/actions/bazel-test
-        with:
-          job: envoy-go-build
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: vet-darwin
-          flags: --config=testhooks --test_timeout=1800
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
@@ -381,14 +366,14 @@ jobs:
 
   # The untagged vet of the production build and the check of dispatchd-test's OpenAPI documents,
   # in a job of their own so that their Bazel commands run in a Bazel server of their own, beside
-  # envoy-go-build's darwin vet rather than after it
-  # (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-two-run-beside-each-other).
+  # envoy-go-build's Bazel steps and the darwin vet rather than after them
+  # (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-three-run-beside-each-other).
   # The job carries no `if:`: the OpenAPI check runs on every run of the caller, and the vet's
   # step keeps the `if:` that reads its unit in bazel_units.
   envoy-go-build-production-vet:
     # envoy-go-build's runner, so the restores below read the entries filled for it: go-envoy's
     # x64 leg, and the disk cache bazel/cache-fill.sh builds per ci.yaml job and runner, which
-    # holds this job's unit beside envoy-go-build's three.
+    # holds this job's unit beside the other three units of the ci.yaml job envoy-go-build.
     runs-on: ubuntu-24.04
     # In envoy-go-build the two steps took 262 s (the vet) and 75 s (the OpenAPI check) of run
     # 48001661794, 5.6 minutes, in a Bazel server that job's earlier steps had started. Here the
@@ -443,6 +428,88 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: production-vet
           flags: --test_timeout=1800
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The vet of the module as darwin compiles it, in a job of its own so that its Bazel command runs
+  # in a Bazel server of its own, beside envoy-go-build's Bazel steps rather than after them
+  # (.github/ci-notes/ci-job-envoy-go-build.md#which-job-runs-which-unit-and-why-the-three-run-beside-each-other).
+  # The go-envoy-darwin-vet restore is this job's too: the vet is the one step that reads it. The
+  # job carries no `if:`, as the file's header says, and the vet's step keeps the `if:` that reads
+  # its unit in bazel_units.
+  envoy-go-build-vet-darwin:
+    # envoy-go-build's runner, so the restores below read the entries filled for it: the x64 legs
+    # of go-envoy and go-envoy-darwin-vet, and the disk cache bazel/cache-fill.sh builds per
+    # ci.yaml job and runner, which holds this job's unit beside the other three units of the
+    # ci.yaml job envoy-go-build.
+    runs-on: ubuntu-24.04
+    # In envoy-go-build the darwin vet took 671 s of run 48001661794, in a Bazel server that job's
+    # earlier steps had started. On a build machine, the vet of every tag set over the whole module,
+    # as the step below runs it, took 761 s from a build cache warmed with main's sets, as main's
+    # go-envoy-darwin-vet entry is, and 61 s from a build cache that vet had warmed. Here the step
+    # starts the server itself, after setup-go, the two restores and setup-bazel's restores, and
+    # no run of this job is measured yet: the estimate, not measured, is the vet's 671 s plus that
+    # setup, which 15 minutes (900 s) leaves 229 s for. 15 minutes is no more than the 15 minutes
+    # of envoy-go-build, the job its work came from.
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: envoy-go-build/vet-darwin
+      BAZEL_TARGETS: //packages/envoy:go_vet_darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The host go the vet's target runs (go vet in packages/envoy, outside the sandbox), at
+      # go.mod's version, which is go.work's, the one rules_go's SDK is.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # The module cache the vet's go reads, from the entry envoy-go-build restores; its build cache
+      # is the darwin entry below.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # Restore darwin vet build cache before any Bazel step runs.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
+      # envoy-go-build's disk cache, which the fill builds with this unit in it, and the host go's
+      # GOCACHE, GOMODCACHE and GOROOT for the vet (export-go-env); the vet's step sets its own
+      # GOCACHE, the directory restored above.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+          export-go-env: 'true'
+      - name: Vet envoy for darwin, its tagged tests included
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: vet-darwin
+          flags: --config=testhooks --test_timeout=1800
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

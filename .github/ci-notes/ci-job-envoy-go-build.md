@@ -4,25 +4,32 @@ Derivations of `.github/workflows/ci-job-envoy-go-build.yaml`.
 The citations that point here name the sections below.
 The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
-## Which job runs which unit, and why the two run beside each other
+## Which job runs which unit, and why the three run beside each other
 
-`.github/workflows/ci.yaml#envoy-go-build` calls the file, and the file's two jobs run beside each other, each on an `ubuntu-24.04` runner and a Bazel server of its own.
-The job envoy-go-build runs every step but two, with the units `envoy-go-build`, `services` and `vet-darwin`.
-The job envoy-go-build-production-vet runs the other two: "Vet the production build untagged" (unit `production-vet`, `//packages/envoy:go_vet_production`) and "Check dispatchd-test's OpenAPI documents are generated from the route table" (`bazel build --config=ci --config=testhooks //packages/envoy/cmd/dispatch:dispatch`, then that binary's `openapi --check`).
+`.github/workflows/ci.yaml#envoy-go-build` calls the file, and the file's three jobs run beside each other, each on an `ubuntu-24.04` runner and a Bazel server of its own.
+The job envoy-go-build runs the units `envoy-go-build` and `services`, and every step the other two jobs do not.
+The job envoy-go-build-production-vet runs two steps: "Vet the production build untagged" (unit `production-vet`, `//packages/envoy:go_vet_production`) and "Check dispatchd-test's OpenAPI documents are generated from the route table" (`bazel build --config=ci --config=testhooks //packages/envoy/cmd/dispatch:dispatch`, then that binary's `openapi --check`).
+The job envoy-go-build-vet-darwin runs one: "Vet envoy for darwin, its tagged tests included" (unit `vet-darwin`, `//packages/envoy:go_vet_darwin`).
 One Bazel server runs one command at a time, so each step of a job that runs bazel waits for the one before it.
 With all four units in envoy-go-build, that job took 1,448 s in run 47984429760 and 1,503 s in run 48001661794, every step passing, under a 25-minute bound that the build graph's 15 minutes replaces.
-In the second (job 147264908552) the darwin vet took 671 s, and the untagged vet (262 s) and the OpenAPI check (75 s) ran after it.
-In a job of their own those two run in their own Bazel server, beside the darwin vet: that run's steps less their 337 s come to about 1,166 s, more than envoy-go-build's 15 minutes (900 s) from a Go cache that holds no `testhooks` build.
+In the second (job 147264908552) the darwin vet took 671 s, and the untagged vet (262 s) and the OpenAPI check (75 s), 337 s together, ran after it.
+That run's steps less those 337 s come to about 1,166 s, still more than envoy-go-build's 15 minutes (900 s) from a Go cache that holds no `testhooks` build, so the darwin vet runs in a job of its own too.
+Less its 671 s as well, they come to about 495 s (1,503 − 337 − 671): an estimate, which no run of this layout has measured yet.
 envoy-go-build-production-vet sets up what its two steps read and nothing else: setup-go and the go-envoy restore for the host `go vet ./...` the vet's target runs, and setup-bazel with envoy-go-build's disk cache, kept per ci.yaml job and runner, and with the host go's GOCACHE, GOMODCACHE and GOROOT exported for the vet.
 Its 15 minutes is the two steps' 5.6 minutes twice over and nearly 4 more for that setup and for the first Bazel command's start of the server, which no run of the job has measured yet, and no more than the 15 minutes of envoy-go-build, the job its work came from.
-Each of the two jobs ends with its own ci-ok report for envoy-go-build (.github/actions/ci-ok-report): the report posts the failing ci-ok of a merge-group run only for its own job's failure or cancellation, so a failure of envoy-go-build-production-vet reaches the queue at once only through a report of its own.
+envoy-go-build-vet-darwin sets up what its step reads and nothing else: setup-go, the go-envoy restore for the module cache the host go reads, the go-envoy-darwin-vet restore of the build cache the step's own `GOCACHE` names, and setup-bazel with envoy-go-build's disk cache and the host go's GOCACHE, GOMODCACHE and GOROOT exported, of which the step's `GOCACHE` takes the place of the first.
+No step of envoy-go-build reads the go-envoy-darwin-vet entry, so its restore is envoy-go-build-vet-darwin's alone.
+On a build machine, the vet of every tag set over the whole module, as the step runs it, took 761 s from a build cache warmed with main's sets, as main's go-envoy-darwin-vet entry is, and 61 s from a build cache that vet had warmed: most of that 761 s is the cache's misses.
+No run of the job is measured yet: the estimate, not measured, is the darwin vet's 671 s plus that setup, in which the first Bazel command starts the server.
+Its 15 minutes (900 s) is no more than the 15 minutes of envoy-go-build, the job its work came from; beside the vet's 671 s on this runner from main's entry, in job 147264908552, they leave 229 s for that setup.
+Each of the three jobs ends with its own ci-ok report for envoy-go-build (.github/actions/ci-ok-report): the report posts the failing ci-ok of a merge-group run only for its own job's failure or cancellation, so a failure of envoy-go-build-production-vet or of envoy-go-build-vet-darwin reaches the queue at once only through a report of its own.
 
 ## Which steps run in the pool, and in what order
 
-envoy-go-build's tests, its service and helper builds and its darwin vet are targets of three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
+envoy-go-build's tests and its service and helper builds are targets of two Bazel units (`envoy-go-build` and `services`), and each Bazel step runs its unit's reached targets beside each other.
 Three commands are no Bazel target, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential.
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
-The pack and the format check are queued right after the go-envoy and go-envoy-darwin-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
+The pack and the format check are queued right after the go-envoy cache restore, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
 The pmdoc differential (`--minutes 3`) is queued right after the plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output.
 That step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
 Every step that runs bazel stays a plain step, the public OpenAPI check, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
@@ -31,7 +38,7 @@ The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writ
 
 ## Which builds the checks compile
 
-The test unit and `vet-darwin` select `--config=testhooks`.
+The test unit, in envoy-go-build, and `vet-darwin`, in envoy-go-build-vet-darwin, select `--config=testhooks`.
 The Darwin target still vets every tag set `go_build_tags.py` generates, including sets without `testhooks` that compile the `!testhooks` twins.
 Its generated host-Go flags are the existing exception to the base-tag rule.
 `services` builds the production commands untagged, and `production-vet`, in envoy-go-build-production-vet, runs the untagged Linux vet of the module and its tests.
