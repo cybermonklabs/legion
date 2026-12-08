@@ -1690,6 +1690,18 @@ func goneDocumentBlocks(before []documentBlock, standing map[string]struct{}, wr
 	return first, after
 }
 
+// heldBlockIDs is the id of every block tree holds, at any depth.
+func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	ids := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids[id] = struct{}{}
+		}
+		return true
+	})
+	return ids
+}
+
 // movedDocumentBlocks are the blocks of after, the written tree's own, that stand in another
 // place than before, the tree before the batch, had them: the ones left over once the longest run
 // of them that is still in the document's old order is taken out (longestRunInOrder). Taking that
