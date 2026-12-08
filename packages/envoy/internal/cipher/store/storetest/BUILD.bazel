@@ -35,8 +35,8 @@ go_test(
         "url_test.go",
     ],
     data = [
-        ":storetest",  # keep
         ":library_go_srcs",  # keep
+        ":storetest",  # keep
         "//:go_work",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],

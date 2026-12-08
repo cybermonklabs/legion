@@ -91,14 +91,17 @@ exports_files(
 go_vet(
     name = "go_vet_live",
     timeout = "long",
-    flags = ["-tags", "pulumilive,natslive"],
-    packages = ["./..."],
     data = [
         ":tree",
         "//:go_work",
         "//packages/envoy:tree",
     ],
     directory = "packages/envoy/infra",
+    flags = [
+        "-tags",
+        "pulumilive,natslive",
+    ],
+    packages = ["./..."],
     tags = [
         "exclusive",
         "no-sandbox",

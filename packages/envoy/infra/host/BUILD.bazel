@@ -39,7 +39,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:go_work",  # keep
-    ] + select({  # keep
+    ] + select({
+        # keep
         ":pulumilive": ["//packages/envoy/infra/host/heldportwrapper:heldport_image"],
         "//conditions:default": [],
     }),

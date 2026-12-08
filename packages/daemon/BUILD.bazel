@@ -104,14 +104,17 @@ step_test(
 go_vet(
     name = "go_vet_e2e",
     timeout = "long",
-    flags = ["-tags", "e2e"],
-    packages = ["./..."],
     data = [
         ":tree",
         "//:go_work",
         "//packages/envoy:tree",
     ],
     directory = "packages/daemon",
+    flags = [
+        "-tags",
+        "e2e",
+    ],
+    packages = ["./..."],
     tags = [
         "no-sandbox",
         "requires-network",

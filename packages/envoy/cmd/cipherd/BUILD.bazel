@@ -335,9 +335,13 @@ go_srcs(
 # keep
 host_go_commands(
     name = "host_builds",
-    holder = "cipherd_test",
     command = {
         "directory": "packages/envoy/cmd/cipherd",
-        "describe": ["go", "run", "./builds/describe"],
+        "describe": [
+            "go",
+            "run",
+            "./builds/describe",
+        ],
     },
+    holder = "cipherd_test",
 )

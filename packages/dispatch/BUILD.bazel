@@ -397,7 +397,10 @@ filegroup(
     name = "e2e_data",
     testonly = True,
     # Keep the suite's sources, but resolve its nested workspace through projected fields.
-    srcs = glob(["**"], exclude = ["e2e/package.json"]) + [
+    srcs = glob(
+        ["**"],
+        exclude = ["e2e/package.json"],
+    ) + [
         ":build_inputs",
         ":e2e_binaries",
         ":e2e_dashboard",

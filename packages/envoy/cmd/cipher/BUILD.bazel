@@ -379,9 +379,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         ":host_builds",  # keep
-        "//packages/envoy/cmd/cipher/builds/describe",  # keep
         "//:go_work",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
+        "//packages/envoy/cmd/cipher/builds/describe",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
@@ -588,11 +588,15 @@ go_srcs(
 # keep
 host_go_commands(
     name = "host_builds",
-    holder = "cipher_test",
     command = {
         "directory": "packages/envoy/cmd/cipher",
-        "describe": ["go", "run", "./builds/describe"],
+        "describe": [
+            "go",
+            "run",
+            "./builds/describe",
+        ],
     },
+    holder = "cipher_test",
 )
 
 # This BUILD file, which //.github/scripts:go_cpu_record_test reads for the target

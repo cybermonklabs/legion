@@ -69,12 +69,12 @@ image_archive_test(
     timeout = "long",
     base = "//packages/envoy:smoke_image",
     build_timeout = 900,
-    dockerfile = "Dockerfile",
     data = [
         "Dockerfile",
         "Dockerfile.dockerignore",
         "//packages/envoy:tree",
     ],
+    dockerfile = "Dockerfile",
     tags = [
         "no-sandbox",
         "requires-network",

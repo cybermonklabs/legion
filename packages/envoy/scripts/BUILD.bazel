@@ -328,11 +328,11 @@ harness_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//scripts:package_fields",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
+        "//scripts:package_fields",
     ],
     tags = [
         "no-sandbox",
@@ -362,11 +362,11 @@ step_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//scripts:package_fields",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
+        "//scripts:package_fields",
     ],
     directory = "packages/envoy",
     tags = [
