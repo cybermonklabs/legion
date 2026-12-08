@@ -5,6 +5,7 @@ import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contrac
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import type { Issue, SearchResult } from "../web/src/api/types";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
+import { buildDispatchReference, documentRoute } from "../web/src/features/refs/routes";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
 import { setLiveSessions } from "./agents";
 import {
@@ -12,10 +13,13 @@ import {
   createPriority,
   createProject,
   createProjectDocument,
+  getArtifact,
   getArtifactText,
+  getIssue,
   syncArchitectureSource,
 } from "./api";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
+import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -909,6 +913,19 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
+    const expected = [...candidates.keys()].sort();
+    // Autosave can make the typed query find this spec and its own issue.
+    const autosaved = new Map<string, string>();
+    if (trigger !== "@") {
+      const host = await getIssue(document.owner.issue);
+      autosaved.set(`Issues: ${host.title}`, `dispatch://${host.key}`);
+      if (trigger === "[[") {
+        const spec = await getArtifact(document.id);
+        autosaved.set(`Documents: ${spec.name}`, buildDispatchReference(documentRoute(spec)));
+      }
+    }
+    const autosavedRows = [...autosaved.keys()];
+
     await openSpec(page, document.owner.issue, ANCHOR);
     await placeCaret(page, "after", ANCHOR);
     await page.keyboard.press("Enter");
@@ -916,14 +933,18 @@ for (const trigger of ["@", "#", "[["] as const) {
     const list = refPicker(page);
     const rows = list.getByRole("option");
     await expect
-      .poll(async () => new Set(await pickerRows(list)))
-      .toEqual(new Set(candidates.keys()));
+      .poll(async () => doorRowsFault((await pickerRows(list)).sort(), expected, autosavedRows), {
+        message: `the ${trigger} door's rows`,
+      })
+      .toBeUndefined();
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
-    // One read is safe here: the poll above settled both rows, and the selection moved already.
-    const picked = candidates.get((await pickerRows(list))[1]);
-    if (picked === undefined) throw new Error("The selected row was not a seeded reference");
+    // One read is safe here: the poll above settled the list, and the selection moved already.
+    const selected = (await pickerRows(list))[1];
+    const picked = candidates.get(selected) ?? autosaved.get(selected);
+    if (picked === undefined)
+      throw new Error("The selected row was not a seeded or autosaved reference");
     await page.keyboard.press("Enter");
     await expect(list).toHaveCount(0);
     await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toContain(picked);
