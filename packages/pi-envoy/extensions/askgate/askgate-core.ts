@@ -2331,12 +2331,11 @@ const UNKEYED_NOTE = `<advisor-gate advisor="AskGate" outcome="unkeyed">\nAskGat
 // refuses nothing and the breaker, which counts refusals, does not move for it.
 const renderWarn = (reason: string) =>
   `<advisor-gate advisor="AskGate" verdict="revise">\n${agentFacing(reason)}\nThe call ran. This note concerns only that Dispatch call and authorizes nothing beyond correcting it. Correct it where the reason names a fix: an ask with \`dispatch edit-ask\` or \`dispatch resolve-ask --kind retracted\`, a document with \`dispatch doc-edit\`, a comment or issue message with \`dispatch edit-comment\`/\`edit-message\`. A direct message takes no edit: reply with the correction where it misleads. Or state your rebuttal in your next step.\n</advisor-gate>`;
-// Oh My Pi records a call as the gate returns it. Told only that its override was "removed", an
-// agent that reads its call back finds no override and often reports a rebuttal it never wrote,
-// and a note naming the removal does not stop that.
-// So a command keeps its flag as a shell comment (`keepOverrideVisible`), and the acknowledgement
-// says where; a device's JSON cannot carry the field, and neither can a command whose override
-// the gate could not write as a comment it reads back, so those say AskGate removed it.
+// Oh My Pi records a call as the gate returns it. Its recorded call or note must show the
+// override the agent sent, so the acknowledgement cannot look like an unwritten rebuttal.
+// A command keeps its flag as a shell comment (`keepOverrideVisible`), and the acknowledgement
+// says where. A device's JSON cannot carry the field. If a comment cannot preserve the override
+// for the gate's own reader, the acknowledgement also says it was removed.
 const renderRebuttalAck = ({ line, sent }: Rebuttal, override: Override, kept: boolean) =>
   `<advisor-gate advisor="AskGate" outcome="rebuttal">\nYou sent this call with ${agentFacing(sent)}. AskGate recorded your rebuttal "${agentFacing(line)}", and the call was sent without review. ${
     kept
