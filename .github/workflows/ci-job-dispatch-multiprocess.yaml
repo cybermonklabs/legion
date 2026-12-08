@@ -237,12 +237,21 @@ jobs:
       - name: Check each forward migration the change adds
         run: |
           "$RUNNER_TEMP/dispatch-migration-locks" check --repository "$GITHUB_WORKSPACE" --database-url "$DISPATCH_TEST_DATABASE_URL" --summary "$GITHUB_STEP_SUMMARY"
-      # The check's own tests, on this job's service. They run after a failed check too, so a
-      # change to the check and to a migration gets both verdicts.
-      - name: Test the migration lock check
+      # Temporary scratch proof: complete control and hold baselines surround ten isolated
+      # program mutations. Each must fail its original assertions and restore every source byte.
+      - name: Prove the remaining migration lock negative controls
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-migration-locks.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 30m -v ./cmd/dispatch-migration-locks
+        run: python3 ../../.github/scripts/dispatch-migration-locks-negative-controls.py --binary "$RUNNER_TEMP/dispatch-migration-locks"
         working-directory: packages/envoy
+
+      - name: Upload the temporary negative-control proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-migration-locks-negative-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-migration-locks-negative-controls/
+          if-no-files-found: error
+          retention-days: 7
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
