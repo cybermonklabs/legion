@@ -94,8 +94,8 @@ Local callers without supplied binaries share one fallback build until `cmdtest.
 Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
 Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does, and keep each symbolic link as a link.
 
-The normal compiled page bound is candidate 1, with the unchanged two-second wait and maximum of three.
-This is a measurement candidate, not adoption of a production value.
+The normal compiled page bound is 1, with the two-second wait and maximum of three.
+These are the adopted values, measured by this driver in [CI run 48073437478](https://github.com/cybermonklabs/legion/actions/runs/48073437478): both two-minute delivery cases passed at them.
 Timed ordinary and writer-produced large-row cases, their bursts, no-load memory/native-piece/fill-budget groups, boot, prior-broker, migration and token-redial cases use ordinary binaries with the override absent.
 Only `exportNetwork`, the reader-resource `connections` family and maintenance's `runtimeGrantLogCapacity` use the tagged binary with `BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3`.
 An unset variable or `NAME=` is absent.
@@ -267,7 +267,7 @@ Rows of escaped text cut batches by encoded bytes, and a cut inside one transact
 Two contained 500m/1 GiB brokers drain a 25,000-row backlog and new ordinary rows within two minutes under the grant-log page bound (`api.GrantLogPageBound` pages building at once in each broker, a page past it refused after `api.GrantLogPageWait`), and a real CLI release succeeds.
 For the whole of that case, the ordinary two-minute case and `export-large`'s judged case, every reader account (`exportReaderAccounts`, each a listed access-review caller with its own token and bucket) reads real pages of the period that holds the 8-MiB row from each broker at the admitted rate, a page every 200 ms, so the places stay full and pages past the bound wait or are refused.
 The in-flight probe's and burst's pages stay inside an account's burst of 20.
-Each ordinary burst offers three real pages and requires `min(effective bound + 1, 4)` active work backends per broker: two at candidate 1.
+Each ordinary burst offers three real pages and requires `min(effective bound + 1, 4)` active work backends per broker: two at bound 1.
 The separate tagged reader-resource burst also offers three real pages and requires four active work backends at bound 3.
 Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.
 All samples remain in the gauge history, and every sample in the timed case is still judged.
