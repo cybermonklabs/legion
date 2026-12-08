@@ -103,6 +103,7 @@ filegroup(
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
+        "//tools/cmd/rename-only:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

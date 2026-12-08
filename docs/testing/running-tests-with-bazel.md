@@ -35,10 +35,17 @@ A configured prebuilt-binary branch needs no host-build inputs for its unexecute
 Fixture-only builds and `GOWORK=off` commands keep their own module boundaries; a workspace module-directory query needs the workspace files but no checkout package closure.
 External module files that the query then opens need declared pinned-source inputs too: neither `//:go_work` nor checkout `go_srcs` supplies them.
 A checkout target that holds `bun_checkout` keeps an existing developer `node_modules`.
-Where none exists, `with-tools.sh` stages the root install beside the checkout, on the same filesystem, then renames it into `node_modules` under the checkout-install lock.
-The checkout's parent must be writable and share its filesystem; a mount boundary is refused rather than copied across.
-Workspace installs are placed under the same lock, without replacing an existing workspace `node_modules`.
-Staging stays outside the checkout so a concurrent version check cannot traverse a directory that the install renames.
+Where none exists, `with-tools.sh` stages the root and every missing workspace install beside the checkout, outside both repository walks.
+Under the checkout-install lock it publishes each complete workspace before the root using the compiled `//tools/cmd/rename-only` executable that `bun_checkout` declares as `LEGION_RENAME_ONLY`.
+The checkout's parent must be writable.
+Publication uses `os.Rename`, with no copy fallback even across bind mounts whose device numbers match.
+A refused rename leaves no new destination, and failure removes only that invocation's unpublished staging.
+Previously published workspaces and existing developer root or workspace installs stay untouched, so another caller can finish an interrupted installation.
+`//bazel/tools:with_tools_test` declares the renamer directly, without installing into its own checkout.
+Its standalone harness takes the compiled executable's absolute path in `LEGION_RENAME_ONLY`.
+The separate `bazel/tools/testdata/mount-case_test.go` proof requires Linux user/mount namespaces and runs only on an authorized namespace-capable worker, not in an issue pod.
+Supply absolute `CHECKOUT_OLD_SCRIPT`, `WITH_TOOLS_SCRIPT` and `LEGION_RENAME_ONLY` paths, retaining the old and repaired source hashes, then run `go test -v -run '^TestSameDeviceBindMountRenameOnly$' "$PROOF_DIR/mount-case_test.go"`.
+It records the real same-device bind mount, the old script's copying publication and the repaired script's refusal with no destination.
 A Bun runner target holds its own workspace's `package.json` whole when it reads that manifest's scripts.
 Other manifest reads use that workspace's `package_fields` target (`bun_manifest_fields` in `bazel/bun/defs.bzl`, written by `tools/bazelci/cmd/bun-manifest-fields`).
 Its files include the fields of every workspace it links, transitively.

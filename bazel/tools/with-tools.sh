@@ -14,9 +14,11 @@
 #                      has no node_modules, the install's is placed there first, as
 #                      bazel/bun/runner.sh places it in its copy (the top level copied, its store
 #                      linked, and each workspace's own), under a lock, so the targets that start
-#                      at once place it once. Staging is beside the checkout, on the same
-#                      filesystem, so repository walks cannot enter a directory being moved.
+#                      at once place it once. Staging is beside the checkout, so repository walks
+#                      cannot enter a directory being published by LEGION_RENAME_ONLY.
 #                      A checkout that has node_modules (a developer's own install) keeps them.
+#   LEGION_RENAME_ONLY (a variable of LEGION_TOOL_FILES) the compiled rename-only executable;
+#                      publication refuses mount boundaries without copying into final paths.
 # A test whose env names none of them runs with its environment as Bazel made it. A second
 # run-under command a CI step names follows this one (`--run_under='//bazel/tools:with_tools
 # <command>'`), and runs with the tools in place.
@@ -58,26 +60,31 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
   exec 9>/tmp/legion-checkout-install.lock
   flock 9
-  if [ ! -e "$root/node_modules" ]; then
-    # A sibling stays outside repository walks; refuse a mount boundary rather than let mv copy.
-    if [ "$(stat -c %d "$root")" != "$(stat -c %d "$root/..")" ]; then
-      echo "with-tools.sh: the checkout and its parent must share a filesystem for atomic installation" >&2
-      exit 2
-    fi
+  if [ ! -e "$root/node_modules" ] && [ ! -L "$root/node_modules" ]; then
+    # One owned sibling holds every incomplete copy, outside both repository walks.
     staged=$(mktemp -d "$root/../.node_modules.XXXXXX")
     trap 'rm -rf "$staged"' EXIT
-    ln -s "$deps/node_modules/.bun" "$staged/.bun"
+    mkdir -m 700 "$staged/node_modules"
+    ln -s "$deps/node_modules/.bun" "$staged/node_modules/.bun"
     for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
       [ -e "$entry" ] || [ -L "$entry" ] || continue
       [ "${entry##*/}" = .bun ] && continue
-      cp -a "$entry" "$staged/"
+      cp -a "$entry" "$staged/node_modules/"
     done
+    workspaces=()
     while IFS= read -r workspace; do
-      if [ -d "$deps/$workspace/node_modules" ] && [ ! -e "$root/$workspace/node_modules" ]; then
-        cp -a "$deps/$workspace/node_modules" "$root/$workspace/"
+      if [ -d "$deps/$workspace/node_modules" ] &&
+        [ ! -e "$root/$workspace/node_modules" ] && [ ! -L "$root/$workspace/node_modules" ]; then
+        mkdir -p "$staged/workspaces/$workspace"
+        cp -a "$deps/$workspace/node_modules" "$staged/workspaces/$workspace/"
+        workspaces+=("$workspace")
       fi
     done < "$deps/workspaces.txt"
-    mv "$staged" "$root/node_modules"
+    for workspace in "${workspaces[@]}"; do
+      "$LEGION_RENAME_ONLY" "$staged/workspaces/$workspace/node_modules" "$root/$workspace/node_modules"
+    done
+    "$LEGION_RENAME_ONLY" "$staged/node_modules" "$root/node_modules"
+    rm -rf "$staged"
     trap - EXIT
   fi
   exec 9>&-
