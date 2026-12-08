@@ -1589,6 +1589,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tablecensus$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tablecensus/censusstore$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
