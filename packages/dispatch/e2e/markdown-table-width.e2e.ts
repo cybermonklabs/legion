@@ -197,23 +197,34 @@ const PROBE_SHEET = "markdown-table-width-probe";
 const PROBE_ATTRIBUTE = "data-markdown-table-width-probe";
 
 /**
- * Reads `table` once two reads a poll apart agree, since a cell's width is written in the frame
- * after what the cell draws changes, a reference's title landing among them: the frame, the
- * scroll box, the first row, each column's content width and each cell's lines. Each cell's
- * one-line width is the probe's own: for one layout, a sheet draws every cell's paragraph at
- * `width: max-content`, with no minimum or maximum, so it reads the words as drawn - their
- * weight, a code span's face, a reference's title - whatever rule the page sets on the
- * paragraph, and the sheet is off again before anything draws.
+ * Reads `table` - the frame, the scroll box, the first row, each column's content width and each
+ * cell's lines - once its words are final, its fonts have loaded and two frames have run, and
+ * then until two reads a poll apart agree. A cell's width is written in a frame asked for after
+ * its words are drawn, and a frame asked for later runs after it, so two frames taken once the
+ * words are final come after every such write. A Markdown body keeps `data-markdown-pending`
+ * until its last slice is in and asks for that frame before the mark goes, so the words are final
+ * once no ancestor of the table carries it; an editor's table has no such ancestor and passes at
+ * once. The wait is taken once, before the poll, so no read of the poll waits for a frame, which
+ * headless WebKit can hold back for seconds. Each cell's one-line width is the probe's own: for
+ * one layout, a sheet draws every cell's paragraph at `width: max-content`, with no minimum or
+ * maximum, so it reads the words as drawn - their weight, a code span's face, a reference's
+ * title - whatever rule the page sets on the paragraph, and the sheet is off again before
+ * anything draws.
  */
-function readTable(where: string, table: Locator): Promise<TableReading> {
-  return settledValue(`${where}: the table's widths`, () => readTableOnce(table));
-}
-
-/** One read of `table` (`readTable`), once its fonts have loaded and two frames have run. */
-async function readTableOnce(table: Locator): Promise<TableReading> {
+async function readTable(where: string, table: Locator): Promise<TableReading> {
+  await expect(
+    table.locator("xpath=ancestor::*[@data-markdown-pending]"),
+    `${where}: the table's body has drawn all of its words`
+  ).toHaveCount(0);
   await table.evaluate(() => document.fonts.ready.then(() => undefined));
   // A face lands in the frame after it loads, and the page may answer it in the frame after.
   await nextFrames(table.page());
+  return settledValue(`${where}: the table's widths`, () => readTableOnce(table));
+}
+
+/** One read of `table`'s boxes and the probe's widths (`readTable`), which waits for nothing:
+ *  `readTable` has waited for the fonts and two frames before its poll. */
+function readTableOnce(table: Locator): Promise<TableReading> {
   return table.evaluate(
     (element, { attribute, em, sheet }) => {
       if (!(element instanceof HTMLTableElement)) throw new Error("expected a table");
@@ -602,11 +613,11 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
 
 /**
  * A table's look: a header's and a body cell's borders and padding, the header's shade and
- * weight, and where the words of a centered and a right-aligned cell sit. It is read once no body
- * on the page still owes its formatting and two reads a poll apart agree, each read once the
- * fonts have loaded and two frames have run, as `readTable` reads: a cell's width is written in a
- * frame after its words are drawn, so a table can show every heading before its columns take
- * their widths.
+ * weight, and where the words of a centered and a right-aligned cell sit. Once no body on the
+ * page still owes its formatting, it waits once for the fonts to load and two frames to run, and
+ * then reads until two reads a poll apart agree, as `readTable` reads: a cell's width is written
+ * in a frame after its words are drawn, so a table can show every heading before its columns
+ * take their widths, and two frames that run after the words are final come after that write.
  */
 async function tableLook(where: string, table: Locator) {
   await expect(table).toBeVisible();
@@ -615,11 +626,11 @@ async function tableLook(where: string, table: Locator) {
     table.page().locator("[data-markdown-pending]"),
     `${where}: no body on the page still owes its formatting`
   ).toHaveCount(0);
-  return settledValue(`${where}: the table's look`, async () => {
-    await table.evaluate(() => document.fonts.ready.then(() => undefined));
-    // A face lands in the frame after it loads, and the page may answer it in the frame after.
-    await nextFrames(table.page());
-    return table.evaluate((element) => {
+  await table.evaluate(() => document.fonts.ready.then(() => undefined));
+  // A face lands in the frame after it loads, and the page may answer it in the frame after.
+  await nextFrames(table.page());
+  return settledValue(`${where}: the table's look`, () =>
+    table.evaluate((element) => {
       const cell = (selector: string) => {
         const node = element.querySelector(selector);
         if (node === null) throw new Error(`table has no ${selector}`);
@@ -665,8 +676,8 @@ async function tableLook(where: string, table: Locator) {
         shade: style.backgroundColor,
         weight: Number.parseFloat(style.fontWeight),
       };
-    });
-  });
+    })
+  );
 }
 
 // SLOW(>=2s): loads a spec and a comment and measures both in light and dark.
