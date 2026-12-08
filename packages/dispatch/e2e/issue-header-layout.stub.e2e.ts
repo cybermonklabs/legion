@@ -6,11 +6,11 @@
  *  against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record
  *  after a change to the stress layer or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
-import { expect, type Page } from "@playwright/test";
 
+import { pinFontFaces } from "@legion/design/layout/check";
+import { expect, type Page } from "@playwright/test";
 import { expectTimeout } from "./expect-timeout";
 import { issueDetailsButton } from "./issue-details";
-import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { routeLayoutSockets } from "./layout-sockets";
@@ -19,7 +19,7 @@ import { stubbed } from "./stub/stub-test";
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 
 // The rows measure text, so they draw it as the layout rows do: in the pinned faces
-// (`e2e/layout-check.ts`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
+// (`@legion/design/layout/check`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 /** How tall today's issue header may be below its title block, with Details closed, on the stress
@@ -30,7 +30,7 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 const BELOW_TITLE_MAX: Readonly<Record<number, number>> = { 360: 560, 1280: 360 };
 
 /** Opens the stress issue's Conversation at `width`, a minute after the seed as the layout rows
- *  hold the clock (`e2e/layout-check.ts`), and waits for its header and its tabs. */
+ *  hold the clock (`@legion/design/layout/check`), and waits for its header and its tabs. */
 async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<void> {
   await page.clock.setFixedTime(new Date(Date.parse(scene.seededAt) + 60_000));
   await page.setViewportSize({ height: 900, width });

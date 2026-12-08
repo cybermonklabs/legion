@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { collectClassTokens } from "@legion/design/checks/classes-in-build-css";
 import {
   ruleDeclarations,
   topLevelBlocks,
@@ -12,10 +13,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { designApp } from "../../../scripts/design-app";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
-import { collectClassTokens } from "../../theme/classes-in-build-css";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { RequirementMarks } from "./requirement-marks";
@@ -173,7 +174,7 @@ test("every colour the coverage marks draw is an exported constant's or a theme 
     await within(host.references).findByText("Nothing references this yet.");
     const open = slotClasses(host);
 
-    const exported = collectClassTokens();
+    const exported = await collectClassTokens(designApp);
     const tokens = themeColorTokens();
     const colours = [...new Set([...closed, ...open])].filter(
       (name) => isRawColorUtility(name) || namesThemeColor(name, tokens)

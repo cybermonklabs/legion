@@ -1,20 +1,18 @@
 import type { Oklch } from "./contrast";
 
 /**
- * Every colour this app renders, named. The Tailwind shades' OKLCH values are copied from
+ * The shared foundation's colours, named. The Tailwind shades' OKLCH values are copied from
  * `tailwindcss`'s default theme (`node_modules/tailwindcss/theme.css`) — Tailwind v4 defines its
  * default palette in OKLCH, not hex, and several hues moved meaningfully from Tailwind v3's
  * published hex constants (`sky-700` renders as `#0069a8` now, not v3's `#0369a1`), so this is
  * sourced from the real values rather than memorized hex.
  *
- * `classes.ts` is the only other module allowed to import this one for anything other than
- * tests: it is the sole place color *roles* (surface, text-primary, danger, ...) are assigned to
- * a swatch in each scheme. Each role is a colour token of `styles.css`, declared in `@theme` with
- * its light swatch and set to its dark swatch in the dark scheme's `:root`, so the class string
- * the two class modules (`classes.ts` and `shell-classes.ts`) build names one token for both
- * schemes.
- * Nothing outside `theme/` should import `palette.ts` directly or write a Tailwind color utility
- * literal — see `no-raw-colors.test.ts`, which enforces that mechanically.
+ * `classes.ts` assigns semantic colour roles (surface, text-primary, danger, ...) to a swatch
+ * in each scheme. Each role is a colour token of `css/tokens.css`, declared in `@theme` with
+ * its light swatch and set to its dark swatch in the dark scheme's `:root`.
+ * The two class modules build static utilities that name one token for both schemes.
+ * A component imports those recipes instead of a palette swatch.
+ * The portable `checks/no-raw-colors.ts` checks the package and each app's `DesignApp` roots.
  */
 export interface Swatch {
   readonly name: string;
@@ -111,13 +109,12 @@ export const RED_400 = swatch("red-400", 0.704, 0.191, 22.216);
 export const GRAY_400 = swatch("gray-400", 0.707, 0.022, 261.325);
 
 /**
- * The colours `styles.css` writes as hex or `rgb()` that no Tailwind v4 shade renders. A `-v3`
- * swatch is a Tailwind v3 hex constant: the delivery charts and a collaborator's presence read
- * their tokens as 6-digit hex, since the charts' library parses no `oklch()` and a presence
- * colour reaches the other collaborators as `#rrggbb`, and the margin sheet's shadow is v3's
- * `slate-900`. `pure-white` and `pure-black` are white and black under a hyphenated name, which
- * an annotation of `styles.css` needs (`css-colors.ts`'s `ANNOTATION_PATTERN`). Each OKLCH value
- * renders its hex exactly (`oklchToSrgb8`), so `styles-css-pin.test.ts` holds each literal to it.
+ * Hex and `rgb()` colours that no Tailwind v4 shade renders. A `-v3` swatch preserves a
+ * Tailwind v3 hex constant for readers that require six-digit hex rather than `oklch()`.
+ * `pure-white` and `pure-black` give white and black hyphenated names for stylesheet
+ * annotations (`checks/css-colors.ts`'s `ANNOTATION_PATTERN`).
+ * Each OKLCH value renders its hex exactly (`oklchToSrgb8`), and the portable
+ * `checks/styles-pin.ts` holds each annotated literal to it.
  */
 export const SLATE_300_V3 = swatch("slate-300-v3", 0.869, 0.0198, 252.8943);
 export const SLATE_400_V3 = swatch("slate-400-v3", 0.7107, 0.0351, 256.7878);

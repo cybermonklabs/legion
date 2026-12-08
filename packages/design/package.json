@@ -450,6 +450,66 @@
       "types": "./src/config.ts",
       "bun": "./src/config.ts",
       "default": "./src/config.ts"
+    },
+    "./checks/design-app": {
+      "types": "./src/checks/design-app.ts",
+      "bun": "./src/checks/design-app.ts",
+      "default": "./src/checks/design-app.ts"
+    },
+    "./checks/no-raw-colors": {
+      "types": "./src/checks/no-raw-colors.ts",
+      "bun": "./src/checks/no-raw-colors.ts",
+      "default": "./src/checks/no-raw-colors.ts"
+    },
+    "./checks/theme-tokens": {
+      "types": "./src/checks/theme-tokens.ts",
+      "bun": "./src/checks/theme-tokens.ts",
+      "default": "./src/checks/theme-tokens.ts"
+    },
+    "./checks/contrast": {
+      "types": "./src/checks/contrast.ts",
+      "bun": "./src/checks/contrast.ts",
+      "default": "./src/checks/contrast.ts"
+    },
+    "./checks/text-on-background": {
+      "types": "./src/checks/text-on-background.ts",
+      "bun": "./src/checks/text-on-background.ts",
+      "default": "./src/checks/text-on-background.ts"
+    },
+    "./checks/styles-pin": {
+      "types": "./src/checks/styles-pin.ts",
+      "bun": "./src/checks/styles-pin.ts",
+      "default": "./src/checks/styles-pin.ts"
+    },
+    "./checks/one-definition": {
+      "types": "./src/checks/one-definition.ts",
+      "bun": "./src/checks/one-definition.ts",
+      "default": "./src/checks/one-definition.ts"
+    },
+    "./checks/classes-in-build-css": {
+      "types": "./src/checks/classes-in-build-css.ts",
+      "bun": "./src/checks/classes-in-build-css.ts",
+      "default": "./src/checks/classes-in-build-css.ts"
+    },
+    "./checks/font-hash": {
+      "types": "./src/checks/font-hash.ts",
+      "bun": "./src/checks/font-hash.ts",
+      "default": "./src/checks/font-hash.ts"
+    },
+    "./checks/copy-search": {
+      "types": "./src/checks/copy-search.ts",
+      "bun": "./src/checks/copy-search.ts",
+      "default": "./src/checks/copy-search.ts"
+    },
+    "./layout/measure": {
+      "types": "./src/layout/measure.ts",
+      "bun": "./src/layout/measure.ts",
+      "default": "./src/layout/measure.ts"
+    },
+    "./layout/check": {
+      "types": "./src/layout/check.ts",
+      "bun": "./src/layout/check.ts",
+      "default": "./src/layout/check.ts"
     }
   },
   "scripts": {
@@ -480,6 +540,7 @@
     "react-router-dom": "^6",
     "tailwindcss": "^4.3.3",
     "typescript": "^5",
-    "vite": "^5"
+    "vite": "^5",
+    "jscpd": "5.4.3"
   }
 }

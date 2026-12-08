@@ -11,7 +11,9 @@
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
-    "check:classes": "bun web/src/theme/classes-in-build-css.ts",
+    "check:classes": "bun web/scripts/check-classes.ts",
+    "check:font-hash": "bun ../design/src/checks/font-hash.ts --built web/dist",
+    "copy-search": "bun ../design/src/checks/copy-search.ts --app web/scripts/design-app.ts",
     "check:asset-sizes": "bun web/src/asset-sizes-in-build.ts",
     "check:clones": "bun web/scripts/clone-gate.ts",
     "check:programs": "bun scripts/check-programs.ts",

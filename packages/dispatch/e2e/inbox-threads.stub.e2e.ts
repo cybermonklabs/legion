@@ -14,8 +14,8 @@
  */
 
 import { CONTROL } from "@legion/design/components/control-names";
+import { measureLayout } from "@legion/design/layout/measure";
 import { expect } from "@playwright/test";
-
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -33,7 +33,6 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
-import { measureLayout } from "./layout-measure";
 import { stubbed } from "./stub/stub-test";
 
 // ---------------------------------------------------------------------------

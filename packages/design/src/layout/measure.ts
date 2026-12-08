@@ -1,5 +1,4 @@
-/** The layout rule's instrument (`packages/dispatch/web/src/AGENTS.md`, "Layout";
- *  dispatch://INFRA-5200): what a page breaks of the rule, read off the live DOM. `measureLayout`
+/** The layout rule's instrument (`packages/design/AGENTS.md`, "Layout"): what a page breaks of the rule, read off the live DOM. `measureLayout`
  *  runs inside the page (`page.evaluate(measureLayout)`), so it is self-contained: it closes over
  *  nothing and imports nothing, and every helper is declared inside it. It reads sideways only: a
  *  box cut at its bottom, or one that scrolls down, is no breach of the rule.
@@ -85,7 +84,7 @@ export interface LayoutBreach {
 export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
 
 /** The viewport widths the layout rule holds a page to: a phone, a tablet, the wide layout's
- *  first width (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`), a laptop and a desktop. The rule
+ *  first width (1280 px), a laptop and a desktop. The rule
  *  holds at every width from 360 to 1920 px; these are the widths the test samples. */
 export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920] as const;
 

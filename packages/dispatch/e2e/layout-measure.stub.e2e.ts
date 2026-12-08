@@ -1,6 +1,6 @@
 /** @stack stub
- *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
- *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
+ *  The layout instrument's own controls: `measureLayout` (`@legion/design/layout/measure`) and
+ *  `judgeReading` (`@legion/design/layout/check`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
  *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
@@ -11,17 +11,19 @@
  *  these rows when it is broken. */
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-
-import { expect, type Page, type Route } from "@playwright/test";
-
 import {
   judgeReading,
   type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
-} from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+} from "@legion/design/layout/check";
+import {
+  type LayoutBreach,
+  type LayoutReading,
+  measureLayout,
+} from "@legion/design/layout/measure";
+import { expect, type Page, type Route } from "@playwright/test";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";

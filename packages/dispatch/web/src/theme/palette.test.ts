@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
+import { checkContrast } from "@legion/design/checks/contrast";
 import { CONTRAST_CHECKS } from "@legion/design/theme/classes";
 import { contrastRatio } from "@legion/design/theme/contrast";
+import { designApp } from "../../scripts/design-app";
 import "./classes";
 
 describe("dark-mode palette contrast", () => {
@@ -20,10 +22,11 @@ describe("dark-mode palette contrast", () => {
     }
   );
 
-  test("registers at least one check per callout, badge, and text role", () => {
+  test("registers at least one check per callout, badge, and text role", async () => {
     // A regression guard for the registration mechanism itself: if `classes.ts` stopped
     // exporting roles through `registerText`/`badge`, this count would collapse to near-zero
     // without any single check failing.
     expect(CONTRAST_CHECKS.length).toBeGreaterThanOrEqual(20);
+    expect(await checkContrast(designApp)).toEqual([]);
   });
 });

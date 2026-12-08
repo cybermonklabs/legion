@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { layoutRowTimeoutMs, loadRetryingNetworkChange, requiredGroupsOf } from "../layout-check";
+import { loadRetryingNetworkChange } from "@legion/design/layout/check";
+import { layoutRowTimeoutMs, requiredGroupsOf } from "../layout-check";
 import { layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */

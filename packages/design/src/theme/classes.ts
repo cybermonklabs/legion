@@ -10,15 +10,15 @@ import { badgeBlocking, primaryButtonBg, primaryButtonEnabledHoverBg } from "./s
  * utility classes to generate by reading source files as plain text; it does not evaluate
  * JavaScript, so a class name assembled at runtime by concatenating a prefix variable with a
  * swatch-name variable never appears as literal text anywhere, and Tailwind silently omits it
- * from the built stylesheet. `classes-in-build-css.ts`, run with `bun run check:classes` after
- * the production build, checks every token of both against the output CSS;
- * `no-raw-colors.test.ts` additionally rejects a hyphen glued directly onto a template
- * expression in either file, the construction that assembles a class name at runtime.
+ * from the built stylesheet. The portable `checks/classes-in-build-css.ts` checks every token
+ * against the production CSS selected by each app's `DesignApp`;
+ * `checks/no-raw-colors.ts` additionally rejects a hyphen glued directly onto a template
+ * expression, the construction that assembles a class name at runtime.
  *
- * Nothing outside `theme/` should write a `bg-`/`text-`/`border-`/`ring-`/`placeholder-` color
- * literal directly — `no-raw-colors.test.ts` greps `web/src` (excluding `theme/`) for exactly
- * that and fails on any hit, so a new component cannot bypass these modules and a re-color has
- * one place to change.
+ * A component imports its colour recipes instead of writing a colour utility literal directly.
+ * The portable `checks/no-raw-colors.ts` scans the source roots of each app's `DesignApp`,
+ * beside the package's own controls, with that app's explicit exemptions.
+ * A new component cannot bypass the recipes, and a colour change has one definition to edit.
  *
  * `CONTRAST_CHECKS` is built up alongside each role that pairs text against a background, using
  * the OKLCH swatches from `palette.ts` (contrast math has no Tailwind-scanning constraint — it

@@ -13,6 +13,7 @@
  *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
  *  own, and modules of data, locators and the waits built from them, none of which starts a
  *  server or reaches `./psql`. */
+import type { ReadingNeeds } from "@legion/design/layout/check";
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -133,7 +134,7 @@ export interface LayoutState {
   /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
-  readonly requiredGroups?: readonly string[];
+  readonly requiredGroups?: ReadingNeeds["groups"];
 }
 
 export interface LayoutRoute {
@@ -152,9 +153,9 @@ export interface LayoutRoute {
   readonly states?: readonly LayoutState[];
   /** The `data-layout-group` names the page must mark as it loads with the stress layer, so a
    *  growing group nobody marked fails rather than passing unmeasured. */
-  readonly requiredGroups?: readonly string[];
+  readonly requiredGroups?: ReadingNeeds["groups"];
   /** The fewest elements the page's own region (`[data-testid="main-content"]`) holds once drawn,
-   *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-check.ts`), with why. The route's ready
+   *  where it is fewer than `MIN_ELEMENTS` (`@legion/design/layout/check`), with why. The route's ready
    *  locators still have to be on the screen first, so a sign-in page or a skeleton still fails. */
   readonly minElements?: { readonly count: number; readonly reason: string };
 }
