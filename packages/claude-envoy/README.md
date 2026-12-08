@@ -1042,6 +1042,21 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+Both that file and `tests/legion-phase-hook-claude.test.ts` load a plugin built from this checkout's sources.
+They never load the package's existing `dist/` or `legion/`.
+The first row that needs the plugin builds it once per Bun process with `scripts/build.ts --out`.
+`tests/built-plugin-preload.ts` removes it after the run's last file.
+The build probes these roots in order and uses the first writable one whose path contains neither `?` nor `\`:
+
+1. The temporary directory from `tmpdir()`.
+2. Its nearest clean ancestor below `/`, only when the temporary path contains a refused character.
+3. `/tmp`.
+
+Each probe creates a directory and removes it immediately.
+Bun treats `?` as a query delimiter and `\` as a path separator.
+Claude Code also refuses a plugin path that contains `\`.
+Every other test directory retains the caller's temporary path and its characters.
+
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
@@ -1055,5 +1070,5 @@ To run `tests/answers-claude.test.ts` locally:
 
 ```bash
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"
-cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test tests/answers-claude.test.ts
+cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun run test tests/answers-claude.test.ts
 ```
