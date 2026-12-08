@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
 )
 
 // TestResolveHostAnswersALiteralWithNoZone: ResolveHost is the proxy's own resolver, and a host

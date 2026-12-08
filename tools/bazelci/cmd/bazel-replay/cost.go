@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/cybermonklabs/legion/tools/bazelci/bytehours"
 )
 
 // pricesRead is the day the prices below were read from AWS's Price List API, which the cost

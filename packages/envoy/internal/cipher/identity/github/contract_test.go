@@ -3,10 +3,10 @@ package github_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/github"
-	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/github"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/identitytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
 )
 
 const contractRun = "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main"

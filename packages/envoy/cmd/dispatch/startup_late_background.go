@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts"
 )
 
 func (state *startupState) startLateBackgroundLoops() {

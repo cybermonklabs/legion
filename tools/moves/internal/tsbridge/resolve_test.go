@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
+	. "github.com/cybermonklabs/legion/tools/moves/internal/tsbridge"
 )
 
 // writeTree writes files, slash paths to their contents, as the carry writes a skeleton: only a

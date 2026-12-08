@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 // TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile: an approved machine login,
