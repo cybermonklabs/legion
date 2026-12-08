@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fixtureenv",
+    srcs = ["fixtureenv.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/fixtureenv",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/runtime/workerbin",
+    ],
+)
+
+go_test(
+    name = "fixtureenv_test",
+    srcs = [
+        "fixtureenv_internal_test.go",
+        "fixtureenv_test.go",
+        "guardingpackages_test.go",
+        "imagewrappers_internal_test.go",
+        "live_internal_test.go",
+        "mustguard_internal_test.go",
+    ],
+    data = [
+        "//packages/daemon:tree",  # keep
+    ],
+    embed = [":fixtureenv"],
+    deps = [
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)

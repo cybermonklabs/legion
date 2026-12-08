@@ -1,13 +1,13 @@
 kind: Fixed
 body: |-
-  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.14`, in place of `v1.55.1-legion.7`, so
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.17`, in place of `v1.55.1-legion.8`, so
   an edit a browser sent just before its page closed is stored. A page that closes sends its last
   frames and a close frame, then drops its connection without waiting for the server's answer.
   When the document room wrote to that browser before it had read those frames, the write failed
   and ygo closed the connection, dropping the frames it had not read. ygo now stops writing to a
   browser whose write failed without closing the connection, and goes on reading what it sent
-  until its close frame, the end of the stream or the 5 s closing handshake wait, so those edits
-  are applied and stored.
+  until its close frame, the end of the stream or 5 s after the failed write, so those edits
+  are applied and stored. `v1.55.1-legion.17` keeps every member of `v1.55.1-legion.8`.
 time: 2026-12-08T01:53:48Z
 custom:
     Issue: pr6853
