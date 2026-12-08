@@ -34,8 +34,6 @@ var v1CodeExceptions = map[string]string{
 	"STATE_INVALID 400":           bothVersionRowCode,
 	"STEP_NOT_FOUND 404":          bothVersionRowCode,
 
-	"RECOVER_NO_ACCEPTANCE 409": "the new v1-only recover route found no acceptance of this attempt by this session",
-
 	// The marked status write's refusal of a body without status, expected_sequence or a UUID
 	// write_id (POST /api/v2/issues/{key}/status-writes).
 	"STATUS_WRITE_INPUT 400": bothVersionRowCode,

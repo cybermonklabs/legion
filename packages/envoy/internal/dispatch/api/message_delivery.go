@@ -889,12 +889,7 @@ func (s *server) completeMessageDelivery(
 	outcome sendOutcome,
 ) (model.MessageDelivery, error) {
 	state, failure := deliveryOutcome(outcome.failure, outcome.queued)
-	// The receipt this send owes, read off the row it is about to write.
-	receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
-		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-		SessionID: pending.resolved.attemptSessionID, State: state, Duplicate: outcome.duplicate, Error: failure,
-	}, pending.resolved.title)
-	return s.settleMessageDelivery(ctx, message, actor, pending, receipt,
+	return s.settleMessageDelivery(ctx, message, actor, pending,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4,
@@ -920,11 +915,14 @@ func (s *server) completeMessageDelivery(
 // It then appends only the receipt still owed for a reply under this sender's claim.
 func (s *server) settleMessageDelivery(
 	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
-	receipt model.Event,
 	settle func(context.Context, pgx.Tx) (model.MessageDelivery, error),
 	stated func(*store.WriteBatch, model.MessageDelivery) error,
 ) (model.MessageDelivery, error) {
-	return settleDeliveryAttempt(ctx, s, receipt, settle,
+	// Lock only the owner here. The actual receipt is built once, from the settled row.
+	owner := messageEvent(message, "message.delivery", actor, model.MessageDeliveryEventPayload{
+		Target: messageTarget(message.Target),
+	})
+	return settleDeliveryAttempt(ctx, s, owner, settle,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, bool, *string, error) {
 			var mine bool
 			answered, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -1085,11 +1083,7 @@ func (s *server) deliverMessageResuming(
 				}
 				// The row changed while the publish was in flight. Read it under the receipt's
 				// owner lock, without attempting to settle it using the publish result.
-				receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
-					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
-				}, pending.resolved.title)
-				return s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
+				return s.settleMessageDelivery(ctx, message, actor, pending, nil, nil)
 			}
 		}
 	}

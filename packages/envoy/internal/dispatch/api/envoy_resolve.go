@@ -468,7 +468,7 @@ func receiptError(failure *string) string {
 //
 // settle updates the pending row this sender claimed and returns it. When settle is nil or
 // returns pgx.ErrNoRows, answered reads the row, whether its claim is still this sender's, and
-// the reply that settled it. receipt supplies the owner to lock; buildReceipt constructs the
+// the reply that settled it. owner supplies only the owner to lock; buildReceipt constructs the
 // event from the returned row on either branch, including evidence recorded during the send.
 // Whether the attempt's receipt is still owed is a property of the row: both reply handlers append
 // the attempt's own delivery receipt on their error branch and only *.answered on their body
@@ -487,7 +487,7 @@ func receiptError(failure *string) string {
 func settleDeliveryAttempt[T any](
 	ctx context.Context,
 	s *server,
-	receipt model.Event,
+	owner model.Event,
 	settle func(context.Context, pgx.Tx) (T, error),
 	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
 	buildReceipt func(T) model.Event,
@@ -499,7 +499,7 @@ func settleDeliveryAttempt[T any](
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, receipt); err != nil {
+	if err := s.deps.Events.LockOwners(ctx, tx, owner); err != nil {
 		return zero, err
 	}
 	var attempt T
@@ -526,7 +526,7 @@ func settleDeliveryAttempt[T any](
 		// owner is the one locked above.
 		attempt = settled
 	}
-	receipt = buildReceipt(attempt)
+	receipt := buildReceipt(attempt)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, receipt, func(written model.Event) { event = written }); err != nil {

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -668,8 +671,15 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 			live, sent := true, []map[string]any{}
 			base := sessionListenerHandler(t, &live, &sent)
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !holding.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/s1" {
+				session, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+				if r.Method != http.MethodGet || !registry {
 					base(w, r)
+					return
+				}
+				if !holding.Load() {
+					WriteJSON(w, http.StatusOK, map[string]any{
+						"session_id": session, "capabilities": []string{"aside", "btw", "steer"},
+					})
 					return
 				}
 				mu.Lock()
@@ -701,10 +711,13 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 			world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.URL, clock: clocktest.Held(),
 			})
-			want := make([]string, 0, count)
-			due := make([]dueWriteReceipt, 0, count)
-			for index := range count {
-				response := postAgentMessage(t, world.handler, "s1", map[string]any{
+			// One more attempt shares the first session. It needs the same result, not
+			// another lookup, and must still reconcile after every earlier-due attempt.
+			want := make([]string, 0, count+1)
+			due := make([]dueWriteReceipt, 0, count+1)
+			for index := range count + 1 {
+				session := fmt.Sprintf("receipt-session-%d", index%count)
+				response := postAgentMessage(t, world.handler, session, map[string]any{
 					"body": fmt.Sprintf("Concurrent receipt %d", index), "delivery": "steer",
 				}, "alice")
 				if response.Code != http.StatusCreated {
@@ -712,7 +725,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 				}
 				world.message = decodeBody[model.Message](t, response)
 				world.accept(t, "required")
-				row := dueWriteReceipt{message: world.message.ID, attempt: 1, session: "s1"}
+				row := dueWriteReceipt{message: world.message.ID, attempt: 1, session: session}
 				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries
 					set write_receipt_due_at = now() - interval '1 hour' + $2::int * interval '1 second'
 					where message_id = $1 returning write_receipt_due_at`, world.message.ID, index).Scan(&row.due); err != nil {
@@ -1378,6 +1391,121 @@ func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutco
 			}
 			if err := world.server.reconcileWriteReceipt(t.Context(), stale); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestWriteReceiptPastCutsDoNotReadFutureNativeEvidence(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	before := databaseClock(t, world.database)
+	awaitDatabasePast(t, world.database, before)
+	written := world.accept(t, "written")
+	if written.WrittenAt == nil || !written.WrittenAt.After(before) {
+		t.Fatalf("native confirmation = %+v, want a write after %v", written, before)
+	}
+	for _, boundary := range []struct {
+		name    string
+		cut     time.Time
+		receipt string
+		written bool
+	}{
+		{name: "before the write", cut: before, receipt: model.WriteReceiptPending},
+		{name: "at written_at", cut: *written.WrittenAt, receipt: model.WriteReceiptWritten, written: true},
+	} {
+		t.Run(boundary.name, func(t *testing.T) {
+			got := readWithdrawnMessage(t, world.handler,
+				world.message.ID+"?as_of="+boundary.cut.UTC().Format(time.RFC3339Nano)).Deliveries
+			if len(got) != 1 || deref(got[0].WriteReceipt) != boundary.receipt ||
+				(got[0].WrittenAt != nil) != boundary.written ||
+				boundary.written && !got[0].WrittenAt.Equal(*written.WrittenAt) {
+				t.Fatalf("attempt at %v = %+v, want %s with written_at present=%t",
+					boundary.cut, got, boundary.receipt, boundary.written)
+			}
+		})
+	}
+}
+
+func TestWriteReceiptReschedulingRechecksTheLockedDeadlineAndOutcome(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"still pending", "host error", "written", "withdrawn", "new deadline"} {
+		t.Run(outcome, func(t *testing.T) {
+			world := newWriteReceiptWorld(t)
+			world.accept(t, "required")
+			row := world.due(t)
+			row.gone = false
+			callStore, pid := oneConnectionStore(t, world.server.deps)
+			worker := &server{deps: world.server.deps}
+			worker.deps.Store = callStore
+			hold, err := world.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hold.Rollback(t.Context())
+			if _, err := hold.Exec(t.Context(), `select from message_deliveries
+				where message_id = $1 and attempt = 1 for update`, world.message.ID); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- worker.reconcileWriteReceipt(t.Context(), row) }()
+			if err, early := storetest.WaitForQueuedBehind(t, hold, pid, done); early {
+				t.Fatalf("reconciliation answered before waiting on the attempt row: %v", err)
+			}
+			switch outcome {
+			case "host error":
+				_, err = hold.Exec(t.Context(), `update message_deliveries
+					set state = 'failed', error = 'A concurrent host refusal.' where message_id = $1`, world.message.ID)
+			case "written":
+				_, err = hold.Exec(t.Context(), `update message_deliveries
+					set write_receipt = 'written', written_at = now() where message_id = $1`, world.message.ID)
+			case "withdrawn":
+				_, err = hold.Exec(t.Context(), `update message_deliveries
+					set withdrawn_at = now() where message_id = $1`, world.message.ID)
+			case "new deadline":
+				_, err = hold.Exec(t.Context(), `update message_deliveries
+					set write_receipt_due_at = $2 where message_id = $1`, world.message.ID, row.due.Add(time.Hour))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := scanMessageDelivery(hold.QueryRow(t.Context(), `select `+messageDeliveryColumns+`
+				from message_deliveries where message_id = $1 and attempt = 1`, world.message.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hold.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the receipt worker to reconcile the committed row", done); err != nil {
+				t.Fatal(err)
+			}
+			if after := world.read(t); !reflect.DeepEqual(after, before) {
+				t.Fatalf("rescheduling replaced %s: before %+v, after %+v", outcome, before, after)
+			}
+			var deadline *time.Time
+			if err := world.database.Pool.QueryRow(t.Context(), `select write_receipt_due_at
+				from message_deliveries where message_id = $1 and attempt = 1`, world.message.ID).Scan(&deadline); err != nil {
+				t.Fatal(err)
+			}
+			switch outcome {
+			case "still pending":
+				if deadline == nil || !deadline.After(row.due) {
+					t.Fatalf("pending deadline was not rescheduled: %v, was %v", deadline, row.due)
+				}
+			case "new deadline":
+				if deadline == nil || !deadline.Equal(row.due.Add(time.Hour)) {
+					t.Fatalf("rescheduling replaced the concurrent deadline: %v, want %v", deadline, row.due.Add(time.Hour))
+				}
+			default:
+				if deadline != nil {
+					t.Fatalf("rescheduling retained an obsolete %s deadline: %v", outcome, deadline)
+				}
+			}
+			if receipts := messageDeliveryReceiptRows(t, world.database, world.message.ID); len(receipts) != 1 ||
+				receipts[0] != (deliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}) {
+				t.Fatalf("rescheduling appended a receipt: %+v", receipts)
 			}
 		})
 	}

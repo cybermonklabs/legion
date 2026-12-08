@@ -2967,8 +2967,9 @@ Listener or database outages delay confirmation rather than manufacture a gone s
 Once the session is gone, the attempt becomes failed with `write_receipt=unconfirmed` and `write_receipt_expired_at`, the time Dispatch recorded that expiry.
 This is not a session-authored command refusal.
 The person can resend, but the original message can still arrive if its session resumes.
-A late native receipt changes that unconfirmed attempt to written and sent.
-A later host failure, stored reply or native receipt clears `write_receipt_expired_at`, so a failed attempt without it is the host's own outcome, which settles the attempt.
+A late native receipt changes that unconfirmed attempt to written and sent, which clears `write_receipt_expired_at`.
+A later host failure or stored reply clears it too, so a failed attempt without it is the host's own outcome, which settles the attempt.
+Native evidence for an attempt a Stop already withdrew records the write without changing its withdrawal, failed state or `write_receipt_expired_at`.
 Settledness, the deadline worker's due index and the live view read that field, never the error text, which is only what the person reads.
 The live view therefore shows a host failure stored after the expiry in the host's own words, not as a message that may still arrive.
 The host reconciles its own transcript before suppressing a replay or writing another turn.

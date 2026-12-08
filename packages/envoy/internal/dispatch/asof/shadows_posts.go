@@ -396,12 +396,12 @@ func commentDeliveriesShadow(cut string) string {
 //   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
 //     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
-//   - write_receipt: the newest receipt's at the cut, else pending for a receipt-aware accept at
-//     or before the cut; written_at: the row's when it is at or before the cut;
-//     write_receipt_due_at: a deadline, null.
+//   - write_receipt: written once written_at is at or before the cut, else the newest receipt's,
+//     else pending for a receipt-aware accept at or before the cut; written_at: the row's when
+//     it is at or before the cut; write_receipt_due_at: a deadline, null.
 //   - write_receipt_expired_at: the newest receipt's at the cut, as error is, since a later host
-//     failure, reply or positive receipt clears the row's; null for an attempt a reply at the
-//     cut answered.
+//     failure, reply or receipt correcting the expiry clears the row's; null for an attempt a
+//     reply at the cut answered.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
@@ -430,7 +430,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
-		case when r.payload->>'write_receipt' is not null then r.payload->>'write_receipt'
+		case when d.written_at <= ` + cut + ` then 'written'
+			when r.payload->>'write_receipt' is not null then r.payload->>'write_receipt'
 			when d.accepted_at <= ` + cut + ` and d.write_receipt is not null then 'pending' end as write_receipt,
 		case when d.written_at <= ` + cut + ` then d.written_at end as written_at,
 		null::timestamptz as write_receipt_due_at,

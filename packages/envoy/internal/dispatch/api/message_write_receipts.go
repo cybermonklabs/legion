@@ -30,8 +30,8 @@ const writeReceiptLookupWorkers = 4
 // failure recoverable once the host accepted the Send; acceptance proves receipt, not a write.
 // Only Dispatch's own missing-write failure may be corrected by a late receipt: a failed attempt
 // is settled unless write_receipt_expired_at records that expiry, which reconcileWriteReceipt
-// alone sets and a later host failure, stored reply or positive receipt clears. A stored reply,
-// host failure or withdrawal stays settled. The partial index message_write_receipts_due
+// alone sets. A later host failure, stored reply or receipt that corrects the expiry clears it.
+// A stored reply, host failure or withdrawal stays settled. The partial index message_write_receipts_due
 // (migration 20261205040649) states the same predicate, so it keeps matching the worker's reads.
 const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
 	(state = 'failed' and write_receipt_expired_at is null))`
@@ -125,9 +125,9 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	updated := attempt
 	updated.WriteReceipt = new(model.WriteReceiptWritten)
 	updated.WrittenAt = new(writtenAt)
-	updated.WriteReceiptExpiredAt = nil
 	if reached {
 		updated.State, updated.Error = model.DeliveryStateSent, nil
+		updated.WriteReceiptExpiredAt = nil
 	}
 	var event model.Event
 	if updated.State != model.DeliveryStatePending {
@@ -135,9 +135,9 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", `update message_deliveries set written_at = $6, write_receipt = $3,
-			state = $4, error = $5, write_receipt_due_at = null, write_receipt_expired_at = null
+			state = $4, error = $5, write_receipt_due_at = null, write_receipt_expired_at = $7
 			where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
-			message.ID, number, model.WriteReceiptWritten, updated.State, updated.Error, updated.WrittenAt,
+			message.ID, number, model.WriteReceiptWritten, updated.State, updated.Error, updated.WrittenAt, updated.WriteReceiptExpiredAt,
 		).QueryRow(func(row pgx.Row) error {
 			var err error
 			updated, err = scanMessageDelivery(row)
@@ -205,41 +205,50 @@ func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	var due []dueWriteReceipt
-	for rows.Next() {
-		var row dueWriteReceipt
-		if err := rows.Scan(&row.message, &row.attempt, &row.session, &row.due); err != nil {
-			rows.Close()
-			return time.Time{}, err
-		}
-		due = append(due, row)
-	}
-	err = rows.Err()
-	rows.Close()
+	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dueWriteReceipt, error) {
+		var due dueWriteReceipt
+		err := row.Scan(&due.message, &due.attempt, &due.session, &due.due)
+		return due, err
+	})
 	if err != nil {
 		return time.Time{}, err
 	}
-	// Resolve independently, without a transaction or pooled connection held. Only the
+	// Resolve each session once, without a transaction or pooled connection held. Only the
 	// lookups run concurrently; reconciliation keeps the database's original due order.
 	if s.deps.Envoy != nil && len(due) != 0 {
+		type sessionLookup struct {
+			id   string
+			gone bool
+		}
+		bySession := make(map[string]int, len(due))
+		sessions := make([]sessionLookup, 0, len(due))
+		for _, row := range due {
+			if _, exists := bySession[row.session]; !exists {
+				bySession[row.session] = len(sessions)
+				sessions = append(sessions, sessionLookup{id: row.session})
+			}
+		}
 		group, lookups := errgroup.WithContext(ctx)
 		group.SetLimit(writeReceiptLookupWorkers)
-		for index := range due {
+		for index := range sessions {
 			if lookups.Err() != nil {
 				break
 			}
 			group.Go(func() error {
 				lookup, cancel := s.clock().WithTimeout(lookups, writeReceiptLookupBound)
-				found, err := s.deps.Envoy.Session(lookup, due[index].session)
+				found, err := s.deps.Envoy.Session(lookup, sessions[index].id)
 				cancel()
 				// Failure means unknown, never gone. A live or unresponsive session
 				// may be in an arbitrarily long model step.
-				due[index].gone = errors.Is(err, envoy.ErrNotFound) || err == nil && found.State == envoy.StateGone
+				sessions[index].gone = errors.Is(err, envoy.ErrNotFound) || err == nil && found.State == envoy.StateGone
 				return lookups.Err()
 			})
 		}
 		if err := group.Wait(); err != nil {
 			return time.Time{}, err
+		}
+		for index := range due {
+			due[index].gone = sessions[bySession[due[index].session]].gone
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -262,8 +271,14 @@ func (s *server) writeReceiptPass(ctx context.Context) (time.Time, error) {
 }
 
 func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt) error {
-	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", row.message)
-	if err != nil {
+	if !row.gone {
+		// UPDATE takes the row lock and rechecks the exact deadline and pending predicate
+		// against a concurrent writer's committed row. This branch appends no event.
+		_, err := s.deps.Store.Pool.Exec(ctx, `update message_deliveries set write_receipt_due_at =
+			case when coalesce(`+pendingWriteReceiptSQL+`, false)
+				then now() + $4::bigint * interval '1 microsecond' end
+			where message_id = $1 and attempt = $2 and write_receipt_due_at = $3`,
+			row.message, row.attempt, row.due, s.writeReceiptRetry().Microseconds())
 		return err
 	}
 	tx, err := s.begin(ctx)
@@ -292,13 +307,9 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 		}
 		return tx.Commit(ctx)
 	}
-	if !row.gone {
-		_, err = tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = now() + $3::bigint * interval '1 microsecond'
-			where message_id = $1 and attempt = $2`, row.message, row.attempt, s.writeReceiptRetry().Microseconds())
-		if err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+	message, err := s.loadMessage(ctx, tx, "", row.message)
+	if err != nil {
+		return err
 	}
 	attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
 		set write_receipt = 'unconfirmed', write_receipt_due_at = null, write_receipt_expired_at = now(),
