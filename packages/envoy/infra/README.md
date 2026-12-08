@@ -3740,6 +3740,18 @@ An execution role the component makes reads exactly the secrets its task injects
 you name gets the listener's policies on the token and, with `seedSecretArn`, the seed; it must
 already be able to read the others: the tailnet OAuth client and the GitHub and Slack secrets.
 
+An execution role a component makes is allowed `secretsmanager:GetSecretValue` on each secret you
+pass by ARN, and no KMS action. That is enough for a secret under the AWS-managed
+`aws/secretsmanager` key, which is Secrets Manager's default. A secret under a customer-managed key
+also needs `kms:Decrypt` on that key, and nothing in a component's inputs grants it: ECS then cannot
+inject the secret and the task does not start. Give it in the key's policy, which alone suffices for
+a role of the same account: a statement that allows `kms:Decrypt` to the execution role, with
+`kms:ViaService` `secretsmanager.<region>.amazonaws.com`. Name the role by its ARN, which
+`aws:Dispatch` and `aws:SecretsBroker` give it from `namePrefix` and the component's name, or by
+`aws:PrincipalArn` matching the name prefix the role is made with, since `aws:NatsService` and
+`aws:WebhookListener` add a random suffix to it; or, for those two, name an `executionRoleArn` that
+can decrypt. The same holds for an `existingDatabase`'s or `existingDatabaseServer`'s master secret.
+
 ### Names
 
 The components hold no deployment's names. Each child's logical name comes from the component's
