@@ -471,6 +471,57 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 	if got := testrepo.Git(t, dir, "status", "--porcelain"); got != "" {
 		t.Fatalf("refusal changed the checkout:\n%s", got)
 	}
+
+	t.Run("a go_decl_extract map keeps the apply retry", func(t *testing.T) {
+		const (
+			id          = "20261201120000-anchors"
+			modelDir    = "internal/model"
+			anchorsDir  = "wire/anchors"
+			anchorsFile = anchorsDir + "/anchor.go"
+		)
+		dir := testrepo.Init(t, map[string]string{
+			"go.mod":               "module example.com/m\n\ngo 1.27\n",
+			"README.md":            "readme\n",
+			modelDir + "/model.go": "package model\n\n// Anchor identifies a document mark.\ntype Anchor struct {\n\tVersion int\n}\n",
+			anchorsFile:            "package anchors\n\n// A different file already lives here.\n",
+		})
+		testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+		head := testrepo.Commit(t, dir, map[string]string{
+			manifest.RegistryDir + "/" + id + "/manifest.json": mapJSON(t, manifest.Manifest{
+				ID: id, Kind: manifest.GoDeclExtract,
+				Sources: []string{modelDir}, Destinations: []string{anchorsFile},
+				SourcePackage: "example.com/m/" + modelDir, DestPackage: "example.com/m/" + anchorsDir,
+				Types: []string{"Anchor"}, Aliases: true,
+				Reads: []string{modelDir}, Writes: []string{modelDir, anchorsDir},
+			}),
+		}, nil, "the move's map")
+		testrepo.Git(t, dir, "checkout", "-q", "main")
+		testrepo.Commit(t, dir, map[string]string{"README.md": "main changed\n"}, nil, "main advances")
+		testrepo.Git(t, dir, "checkout", "-q", "move")
+
+		direct := legionCarry("apply", "-C", dir, id)
+		refresh := legionCarry("apply", "-C", dir, id, "main")
+		retry := "legion-carry -C " + vcs.ShellQuoted(dir) + " apply " + vcs.ShellQuoted(id)
+		wantDirect := "run `" + retry + "` again"
+		wantRefresh := "run `" + retry + " 'main'` again"
+		for _, run := range []struct {
+			name, want string
+			out        cli
+		}{{"apply", wantDirect, direct}, {"apply onto main", wantRefresh, refresh}} {
+			_, next, _ := strings.Cut(run.out.stderr, "\nNext: ")
+			next, _, _ = strings.Cut(next, "\n")
+			if run.out.code != 1 || !strings.Contains(run.out.stderr, "REFUSED [occupied-destination]: "+anchorsFile+": ") ||
+				!strings.Contains(next, run.want) {
+				t.Errorf("%s must refuse the occupied destination with exit 1 and a Next line that says to %s:\n%s", run.name, run.want, run.out)
+			}
+		}
+		if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("refusal moved HEAD from %s to %s", head, got)
+		}
+		if got := testrepo.Git(t, dir, "status", "--porcelain"); got != "" {
+			t.Fatalf("refusal changed the checkout:\n%s", got)
+		}
+	})
 }
 
 // A command line the program does not take is refused like any other refusal: exit 1, with a
