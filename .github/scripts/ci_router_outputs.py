@@ -127,8 +127,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_ok_classes import classes  # noqa: E402
 
+# A quoted string of an expression, where a doubled single quote is one quote inside it.
+STRING = r"'(?:[^']|'')*'"
 TOKEN = re.compile(r"""\s*(?:
-    (?P<string>'(?:[^']|'')*')
+    (?P<string>""" + STRING + r""")
   | (?P<number>-?\d+(?:\.\d+)?)
   | (?P<op>==|!=|&&|\|\||!|\(|\)|\[|\]|,|\.)
   | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
@@ -401,7 +403,7 @@ def formatted(template, values):
 
 
 # A closing delimiter inside a quoted string is part of the expression.
-EMBEDDED = re.compile(r"\$\{\{((?:'(?:[^']|'')*'|.)*?)\}\}", re.S)
+EMBEDDED = re.compile(r"\$\{\{((?:" + STRING + r"|.)*?)\}\}", re.S)
 
 
 def interpolate(text, evaluator):

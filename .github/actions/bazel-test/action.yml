@@ -24,9 +24,10 @@ description: >-
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs). It also converts each Go test target's test.log with
-  `go tool test2json` into one `*.jsonl` file per target under `$RUNNER_TEMP/go-test-events/`.
-  The job's .github/actions/dispatch-results step reads these events whether or not CPU sampling
-  is enabled (`go-cpu-exec`).
+  `go tool test2json` into one `*.jsonl` file per target under `$RUNNER_TEMP/go-test-events/`,
+  whether or not CPU sampling is enabled (`go-cpu-exec`). .github/actions/go-test-events-upload
+  uploads them, `go_cpu_record.py coverage` checks them against the CPU record where there is
+  one, and .github/actions/dispatch-results reads them when its `report:` input names them.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -228,10 +229,10 @@ runs:
           done
 
     # Read each Go test target's test.log (-test.v=test2json, .bazelrc's ci configuration)
-    # into go test -json events under $RUNNER_TEMP/go-test-events/. dispatch-results reads
-    # these events independently of the optional CPU record in cpu/. With CPU records,
-    # go_cpu_record.py coverage checks that every package that ran has a record.
-    # BEP targetConfigured identifies go_test rules. The nearest go.mod supplies each
+    # into go test -json events under $RUNNER_TEMP/go-test-events/. The events do not depend on
+    # the optional CPU record in cpu/. With CPU records, go_cpu_record.py coverage checks that
+    # every package that ran has a record. BEP targetConfigured identifies go_test rules, and a
+    # BEP file that names none has nothing to convert. The nearest go.mod supplies each
     # target's module path, and the target's package supplies the rest of its import path.
     - name: Keep each Go test target's test2json events
       if: always() && inputs.list-only != 'true'
@@ -243,6 +244,7 @@ runs:
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
+        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
         events="$RUNNER_TEMP/go-test-events"
         mkdir -p "$events"
         jq -r 'select(.id.targetConfigured and .configured.targetKind == "go_test rule") | .id.targetConfigured.label' "$OUT/bep.json" |
