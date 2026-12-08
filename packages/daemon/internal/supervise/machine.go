@@ -6495,10 +6495,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 //
 // The record of the process's end is durable too (Claim.ProcessEnded). A gone verdict's normal
 // decision carries it with its judgement, after the take-back, so recording the fact adds no
-// write ahead of that decision's refusal boundary. A launch already waiting logs the observation
-// it drops, as it logs every one, and writes a fresh mark before returning. Any error after a
-// fresh gone mark writes that observation if the claim still records the same process. That
-// write publishes neither a tentative judgement nor a take-back.
+// write ahead of that decision's refusal boundary. Under a launch already waiting, judge logs
+// the dropped observation before persisting any fresh gone mark. Any error after a fresh gone
+// mark writes that observation if the claim still records the same process. That write publishes
+// neither a tentative judgement nor a take-back.
 // A row the store refuses still ends by rebuilding from its row: no later write of that decision
 // can make a current durable snapshot (claimWriteFailed, settleRefusal).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {

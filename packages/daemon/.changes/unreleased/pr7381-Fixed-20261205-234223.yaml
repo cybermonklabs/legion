@@ -33,6 +33,8 @@ body: |-
     time, even if the relaunch cannot queue. A failed take-back leaves the task confirmed, so it dates
     nothing. When no work is owed, an open turn terminated by the recorded process end dates idle
     from that end. A process already idle ends no turn when it dies and keeps its idle time.
+    The daemon again logs the first gone observation under a waiting launch without replacing its
+    wake or spending its refresh-gate credit.
 
     The daemon API entry 20261206033633 (`working-holder-times`) adds that time to the state's
     contract: at the entry and above, `admission.slots` of `legion state --json` carries
