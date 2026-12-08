@@ -1222,8 +1222,10 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# and ci-tools.sh, which the harness of .github/actions/install-elan copies into the checkout it
+# builds.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1301,6 +1303,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//.github/actions/install-elan:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
@@ -1316,6 +1319,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/install-elan:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],

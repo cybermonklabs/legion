@@ -4,8 +4,13 @@ description: >-
   airlock-fuzz leg of its formal-models-deep job use to build the airlock's Lean model.
   It sets ELAN_HOME to $RUNNER_TEMP/elan and adds its bin directory to PATH for later steps.
   Each restores the directory first, from the entry ci-caches.yaml's elan job fills, keyed on the
-  model's lean-toolchain file.
-  On a cache hit the tools are already present; on a miss `lake` installs the toolchain on its first build.
+  model's lean-toolchain file and on the digest of the runner's elan row, which a step before the
+  restore reads with `install.sh --row-digest`.
+  install.sh writes a marker of the row in the elan home after it installs elan. On a cache hit
+  the marker names the runner's row, so the install prints that row and fetches nothing, and the
+  toolchain is already there. Where the home holds no elan, no marker or the marker of another
+  row, it installs the row's elan over the home and keeps its toolchains, and on a miss `lake`
+  installs the toolchain on its first build. install.sh's header says how the marker decides.
 
   The `elan` row of .github/ci-tools.yaml, or its `elan-aarch64` row on an arm64 runner, names the
   version, the one sha256 of the whole release tarball that both sources are checked against, and

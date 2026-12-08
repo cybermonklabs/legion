@@ -626,7 +626,8 @@ refused spec tree on main cannot stop the note check.
 ## The entries that are no Go family
 
 Three entries ci-caches.yaml fills are no Go family: the elan home the model-airlock job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
+whose key is the content of the Lean toolchain the model names and the digest of the runner's elan
+row rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's entry is
 ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
@@ -803,8 +804,16 @@ formal-models-deep calls. The airlock's `lean-toolchain` names the only Lean too
 restores and ci-caches.yaml's elan job hash that file. If a second model needs another Lean
 toolchain, add its key to its jobs' restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
-The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
-`lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
+The key ends with the digest of the runner's elan row, which on these arm64 runners is the elan-aarch64 row of .github/ci-tools.yaml.
+A step before each of the two restores and before the elan job's lookup reads that digest with `.github/actions/install-elan/install.sh --row-digest`, so the three keys are one text, as rule 14 of check-workflow-files.sh requires.
+A new row is a new key: the elan job fills that entry once, and each reader then hits it.
+The elan job runs no setup-go and fills no Go family.
+install-elan puts elan under $RUNNER_TEMP/elan with the marker install-elan-row, which names the row it installed, and `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
+The elan job saves the home after install-elan has written the marker of the row the key names, so a reader that restores that entry finds the marker of its own row, and install-elan prints that row and fetches nothing.
+When install.sh is given a home with no marker or with the marker of another row, such as an elan home a person made, it runs the row's elan-init over the home, which keeps its toolchains, and writes the marker.
+An entry is never changed once it is saved, and the restores ask for their exact key alone, with no restore-keys.
+So under a key without the digest, an entry saved before the marker existed would hold no marker on every restore, and every run that restored it would run elan-init over it again.
+The digest makes the key one that no such entry was saved under.
 The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 
 ## The fuzz corpus family
