@@ -218,9 +218,9 @@ export interface AskBodyProps {
  * It sends no request of its own until the reader presses or reaches for a control (Rewrite,
  * Define, Show diff, Hand this question to…, the asker's popover), but the read of a decision
  * block's question where the body draws it outside its block (`useBlockQuestion`): it draws from
- * the ask its caller hands it and the form (`useAskAnswerForm`). The caller draws what its
- * surface alone draws - the card's frame and notch, the edit history, the references and the
- * thread - above the body or below it, never between its parts.
+ * the ask its caller hands it and the form (`useAskAnswerForm`). The open-card host draws its
+ * frame and urgency accent; the completed body's record draws its own notch. The caller draws
+ * the edit history, references and thread above the body or below it, never between its parts.
  */
 export function AskBody({
   agentNames,

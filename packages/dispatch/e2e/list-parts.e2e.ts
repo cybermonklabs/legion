@@ -1,20 +1,31 @@
-/** @stack real the list parts (`web/src/components/list/`) draw each mark of the Issues tab, the
- *  board and the Inbox with its seeded value and the accessibility it had before the parts moved */
+/** @stack real list parts draw independently seeded marks in Issues, the board and Inbox;
+ *  extraction accessibility and pinned merged-main presentation expectations are described below */
 import type { Ask, Comment, Issue } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
+  answerAsk,
   claimIssue,
   createAsk,
   createComment,
   createIssue,
   createProject,
+  getAsk,
   getIssue,
+  listMyReplies,
   mintAgentToken,
   patchIssue,
+  resolveAsk,
 } from "./api";
 import { drawer } from "./inbox-drawer";
-import { backToList, headControls, inboxPane, readingView, selectRow } from "./inbox-pane";
-import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import {
+  backToList,
+  headControls,
+  inboxPane,
+  readingView,
+  readingViewOf,
+  selectRow,
+} from "./inbox-pane";
+import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { sessionIds } from "./session-ids";
@@ -24,13 +35,14 @@ import { asUser } from "./users";
 /**
  * The rows of the `c-views` matrix of INFRA-8200 (its plan, "The `c-views` matrix"): each mark a
  * view draws is found by the markers of its list part (`data-list-part`, `data-list-form`) inside
- * its scope, and shows the value this file seeded with the accessibility the mark had on the
- * commit before the parts were extracted. That reading was taken on that commit's build, at
- * 1440 px and at the `iphone` project's phone width, and is what every expected role, name,
- * description and exposed text below repeats: a named form by its role, name and description, a
- * text-only form by the exact text a scoped `ariaSnapshot()` exposes, a decorative one hidden
- * from assistive technology, an age as a native `<time>` with its `dateTime`. The head's own
- * output sets none of them.
+ * its scope, and shows the value this file seeded. Existing extraction expectations repeat the
+ * pre-extraction browser reading taken at 1440 px and at the `iphone` project's phone width.
+ * Open-card and record presentation instead follows pinned merged main
+ * `50dd8299199091f54a5d714b1222d6d88d530593`, with independently seeded values; those expectations
+ * are source-based, not measurements from the pre-extraction build. A named form is checked by
+ * its role, name and description, a text-only form by its scoped `ariaSnapshot()`, a decorative
+ * form by its exclusion from assistive technology, and an age as a native `<time>` with its
+ * `dateTime`. The head's own output sets none of them.
  *
  * Every row runs at both widths (`@phone`): in `chromium` at 1440 px, and in `iphone` at its
  * phone. Where the two widths draw a form differently, the row says so beside the assertion and
@@ -123,6 +135,12 @@ interface Seeded {
   readonly clock: number;
 }
 
+interface SeededRecord {
+  readonly ask: Ask;
+  readonly state: "answered" | "resolved";
+  readonly urgency: "high" | "blocking";
+}
+
 /** One side's issue at its status, claimed by its holder session, with an open ask of urgency
  *  high that the holder asked and a thread the reader started that the reply session answered. */
 async function seedSide(
@@ -196,6 +214,55 @@ async function seedMatrix(): Promise<Seeded> {
     issues,
     parent: await getIssue(parent.key),
     threads: { inherits: seededInherits.thread, own: seededOwn.thread },
+  };
+}
+
+/** Like `seedAskThread`, but with explicit urgency. Answering joins the reader to an answered
+ *  ask's thread; a reader comment does so for a resolved one (`user_threads_comment`). The last
+ *  session reply restores each completed ask's Reply row after the reader's own write. */
+async function seedRecords(): Promise<{
+  readonly clock: number;
+  readonly records: readonly SeededRecord[];
+}> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Completed rollout questions" });
+  const records: SeededRecord[] = [];
+  for (const urgency of ["high", "blocking"] as const) {
+    for (const state of ["answered", "resolved"] as const) {
+      const ask = await createAsk(
+        issue.key,
+        {
+          options: [{ label: "Ship" }, { label: "Hold" }],
+          question: `Ship the ${urgency} work (${state})?`,
+          urgency,
+        },
+        asSession()
+      );
+      if (state === "answered") {
+        await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+      } else {
+        await createComment(issue.key, { ask_id: ask.id, body: "Has this been decided?" });
+        await resolveAsk(ask.id, { kind: "resolved", reason: "Decided in the rollout review." });
+      }
+      await createComment(
+        issue.key,
+        { ask_id: ask.id, body: `The ${urgency} ${state} decision is recorded.` },
+        asSession()
+      );
+      expect((await getAsk(ask.id)).ask).toMatchObject({ state, urgency });
+      records.push({ ask, state, urgency });
+    }
+  }
+  const replies = await listMyReplies({ state: "inbox" }, { login: READER });
+  expect(replies.rows).toEqual(
+    expect.arrayContaining(
+      records.map(({ ask }) => expect.objectContaining({ kind: "ask", thread_id: ask.id }))
+    )
+  );
+  return {
+    clock: Math.max(...records.map(({ ask }) => Date.parse(ask.created_at))) + CLOCK_SPAN_MS,
+    records,
   };
 }
 
@@ -347,6 +414,49 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   await expect(card).toHaveClass(/(^| )border-l-dot-warning( |$)/);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
+}
+
+/** `AskThreadBody` mounts `AskCard`; its completed branch draws `AskBody` -> `AskCompletionCard`
+ *  -> `RecordAskHeader`. The header draws `UrgencyNotch` above the frame, or through `StripMark`
+ *  into the phone reading strip. Expected values come from the seed, not the rendered header. */
+async function expectRecordNotch(
+  record: Locator,
+  seeded: SeededRecord,
+  clock: number,
+  strip?: Locator
+): Promise<void> {
+  await expect(record).toHaveCount(1);
+  await expect(record).toBeVisible();
+  await expect(record).toHaveRole("article");
+  await expect(record).toContainText(seeded.ask.question);
+  const header = record.locator("[data-ask-header]");
+  await expect(header).toHaveAttribute("data-ask-state", seeded.state);
+  await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
+  // RecordAskHeader puts Asked before the answer's trailing time, without shortUnder.
+  await expectAge(
+    listForm(record.locator("[data-ask-record-row]"), "age", "relative").first(),
+    seeded.ask.created_at,
+    expectedAgeWords(seeded.ask.created_at, clock, "long"),
+    true
+  );
+  const notch = listForm(strip ?? record, "urgency", "notch");
+  await expect(notch).toHaveCount(1);
+  await expect(notch).toHaveAttribute("data-ask-urgency-notch", "");
+  await expect(notch).toHaveText(seeded.urgency.toUpperCase());
+  await expectDecorative(notch);
+  if (strip !== undefined) {
+    await expect(listForm(record, "urgency", "notch")).toHaveCount(0);
+  } else {
+    await expect
+      .poll(() =>
+        notch.evaluate((mark) => {
+          const frame = mark.closest("[data-ask-record]")?.getBoundingClientRect();
+          const bounds = mark.getBoundingClientRect();
+          return frame !== undefined && bounds.top < frame.top && bounds.bottom > frame.top;
+        })
+      )
+      .toBe(true);
+  }
 }
 
 /** The ask header's age inside `card`: the long or the short relative form, as the card's width
@@ -609,7 +719,7 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
       await selectRow(page, id);
       // Beside the list from 1280 px the header says the long form; below it the reading view's
       // body under 32rem says the short form (`components/list/age.tsx`'s `SHORT_FORM_UNDER`).
-      // The reading view's strip holds no urgency notch for an open card either.
+      // The reading view's strip holds no urgency notch for an open card.
       const wide = hasReadingPane(page);
       const card = await expectAskCard(inboxPane(page), seeded, side);
       await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
@@ -624,6 +734,59 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
         await page.keyboard.press("Escape");
         await backToList(page);
       }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds four completed ask threads, then reads their records in the Inbox drawer.
+test("Inbox drawer completed high and blocking ask records draw decorative urgency notches above their frames @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedRecords();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await holdReadMarks(page);
+    const inbox = await openDrawer(page);
+    for (const record of seeded.records) {
+      const row = rowFrame(inboxListFrame(inbox), replyRowId(record.ask.id));
+      await expect(row).toHaveCount(1);
+      await expectRecordNotch(
+        row.locator(`[data-inbox-thread-card] [data-ask-record="${record.ask.id}"]`),
+        record,
+        seeded.clock
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds four completed ask threads, then opens each in the Inbox pane or phone view.
+test("Inbox reading pane and phone strip draw decorative urgency notches for completed high and blocking ask records @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedRecords();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await holdReadMarks(page);
+    await page.goto("/");
+    for (const record of seeded.records) {
+      const id = replyRowId(record.ask.id);
+      await expect(rowFrame(inboxListFrame(page), id)).toHaveCount(1);
+      await selectRow(page, id);
+      const frame = inboxPane(page).locator(
+        `[data-inbox-thread="${record.ask.id}"] [data-ask-record="${record.ask.id}"]`
+      );
+      // The portal belongs to this selected Reply row, not to another ask's card.
+      const strip = isPhone(page)
+        ? readingViewOf(page, id).locator("[data-inbox-reading-bar]")
+        : undefined;
+      if (strip !== undefined) await expect(strip).toBeVisible();
+      await expectRecordNotch(frame, record, seeded.clock, strip);
     }
   } finally {
     await alice.close();

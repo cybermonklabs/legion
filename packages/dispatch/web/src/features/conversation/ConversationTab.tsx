@@ -178,12 +178,12 @@ function UnreadMark(): ReactNode {
 
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
- * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
- * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
- * with a block of its own would drop every card under it by that block's height as it went,
+ * top-right corner, out of the flow, as a completed record's urgency notch hangs over its
+ * top-left (`RecordAskHeader`). The read mark clears about a second after the card is on screen.
+ * A mark with a block of its own would drop every card under it by that block's height as it went,
  * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
  * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
+ * positioned itself (`AskCard`) while staying under the docked composer's `z-[8]`, which
  * the list scrolls behind on a phone.
  */
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
@@ -1709,8 +1709,8 @@ export function ConversationTab({
               ref={register}
             >
               <div className="min-w-0 flex-1">
-                {/* The wrapper takes the card's own top margin, which an urgent ask carries for
-                    its notch, so the corner mark sits on the card's edge either way. */}
+                {/* The wrapper takes the completed record's top margin, which leaves room for
+                    its notch, so the corner mark sits on the frame's edge either way. */}
                 <div className="relative">
                   {item.unread ? (
                     <div className={CORNER_MARK}>

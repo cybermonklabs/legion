@@ -91,18 +91,16 @@ export function UrgencyBlockPill({ urgency }: { urgency: AskUrgency }): ReactNod
   );
 }
 
-/** Whether an ask draws its urgency notch, which hangs over the top edge of its card's own
- *  frame: that frame must be positioned and leave a row of room above it. A card inside a
- *  decision block draws none - the block's header has the urgency pill. */
+/** Whether a standalone record draws its urgency notch. Its positioned frame leaves room above
+ *  it for the notch; decision-block records draw their block pill instead. Open cards draw no
+ *  notch. */
 export function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   return !inBlock && (ask.urgency === "blocking" || ask.urgency === "high");
 }
 
-/** The urgency mark a record's frame wears (`hasUrgencyNotch`), each record's
- *  (`AskCompletionCard`, through the record's header), drawn as a child of the positioned frame
- *  it hangs over; an open card draws none (`AskCard`). In a phone's reading view it stands in the
- *  view's strip beside the title instead (`StripMark`), so the question starts under the strip
- *  whatever the urgency. */
+/** The urgency mark rendered by the record's header (`AskCompletionCard`), hanging over its
+ *  positioned frame. In a phone's reading view `StripMark` portals it into the strip beside the
+ *  title, so the question starts under the strip whatever the urgency. */
 export function UrgencyNotch({
   ask,
   inBlock,

@@ -162,11 +162,11 @@ function recordHeader(options: { anchored: boolean; notched: boolean }): Drawn {
 }
 
 /** An open issue holding every state a card and a record draw, each ask anchored in the spec and
- *  asked by the long-titled session: one waiting on the reader, blocking, so its card draws the
- *  urgency notch; one whose turn the reader's question handed back to the session; one the
- *  reader answered, high, so its record draws the notch too; one the reader resolved; one the
- *  session retracted, whose label is the longest word a resolution draws; and one the reader
- *  declined to answer, through the route the card's **Decline to answer** writes to. */
+ *  asked by the long-titled session: one waiting on the reader, blocking, whose open card draws
+ *  an urgency accent and no notch; one whose turn the reader's question handed back to the
+ *  session; one the reader answered, high, whose record draws the notch; one the reader resolved;
+ *  one the session retracted, whose label is the longest word a resolution draws; and one the
+ *  reader declined to answer, through the route the card's **Decline to answer** writes to. */
 async function seedAsks() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({

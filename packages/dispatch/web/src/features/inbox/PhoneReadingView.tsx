@@ -89,9 +89,9 @@ const SCROLL_SLACK = 4;
  * over its top. In this order, which is also the order of the focus and of a screen reader:
  *
  * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
- *   shortens, the item's marks (`StripMark`: a question's urgency), the previous and the next
- *   item, and **More**. Each control is a shape and no word
- *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
+ *   shortens, the item's marks (`StripMark`: a completed record's urgency), the previous and
+ *   next item, and **More**. Each control is a shape and no word (`phoneControl`). It slides away
+ *   as the reader scrolls the item down and comes back as they
  *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
  *   in place.
  *   While rows are marked, the selection bar takes the strip's place and the item's Previous

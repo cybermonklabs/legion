@@ -58,9 +58,8 @@ export const ASK_LINE_WORDS = Object.freeze({
     open: "Open",
     resolved: ASK_RESOLUTION_WORDS.resolved,
   } as const),
-  /** The urgency words the first line draws beside the kind (R17), only for an ask so urgent it
-   *  carries one: the card's notch's words for those urgencies (`URGENCY_LABELS`). An ask of
-   *  urgency `low` or `med` draws none. */
+  /** The inline urgency words the first line draws beside the kind (R17), from `URGENCY_LABELS`.
+   *  Only `blocking` and `high` draw one; an ask of urgency `low` or `med` draws none. */
   urgency: Object.freeze({
     blocking: URGENCY_LABELS.blocking,
     high: URGENCY_LABELS.high,

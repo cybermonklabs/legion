@@ -114,8 +114,8 @@ const ANSWERED_BLOCK_LINES: Lines = [
 /** The header's own parts on an open ask's first line, at each place a card is drawn: the
  *  header is the row holding the line and the question's words under it (`[data-ask-card-row]`),
  *  its row (`Drawn.row`) the line's end, and its layout follows the ask body's width, which the
- *  sweeps size. The urgency notch, the anchor and whose turn it is stand outside it, on the card
- *  and under the words. */
+ *  sweeps size. The anchor and whose turn it is stand outside it, on the card and under the
+ *  words. */
 export const CARD_HEADER: Drawn = {
   fields: {
     asked: "[data-ask-card-asked]",
