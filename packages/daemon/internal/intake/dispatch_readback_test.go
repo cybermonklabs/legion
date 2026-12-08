@@ -325,10 +325,8 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	})
 }
 
-// OpenConsumers requires the reader of Dispatch's events (D-1): a spec with none is refused, with
-// an error that names the field, before any consumer opens, since a consumer that trusted the
-// envelope, or dropped every Dispatch fact, would apply what no Dispatch stores or lose what it
-// does. The same spec with a reader opens.
+// OpenConsumers requires both readers of Dispatch's events. A missing reader is refused by name
+// before any consumer opens. The same spec with both readers opens.
 func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -336,15 +334,22 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	spec := consumerSpec(&lockedBuffer{})
-	spec.ReadDispatchEvent = nil
-	if _, err := OpenConsumers(ctx, js, pool, spec); err == nil || !strings.Contains(err.Error(), "ReadDispatchEvent") {
-		t.Errorf("OpenConsumers of a spec with no ReadDispatchEvent = %v, want a refusal that names ReadDispatchEvent", err)
+	for _, field := range []string{"ReadDispatchEvent", "ReadDispatchProjectEvent"} {
+		t.Run(field, func(t *testing.T) {
+			missing := spec
+			if field == "ReadDispatchEvent" {
+				missing.ReadDispatchEvent = nil
+			} else {
+				missing.ReadDispatchProjectEvent = nil
+			}
+			if _, err := OpenConsumers(ctx, js, pool, missing); err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("OpenConsumers without %s = %v, want a refusal naming that field", field, err)
+			}
+			if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+				t.Errorf("the durable lookup after the refusal = %v, want %v", err, jetstream.ErrConsumerNotFound)
+			}
+		})
 	}
-	if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		t.Errorf("the Dispatch durable's lookup after the refusal = %v, want %v: the spec is refused before any consumer opens",
-			err, jetstream.ErrConsumerNotFound)
-	}
-	spec.ReadDispatchEvent = newDispatchFeed().read
 	if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
 		t.Errorf("OpenConsumers of the same spec with a reader: %v, want the consumers opened", err)
 	}

@@ -595,6 +595,7 @@ func correctionConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: correctionProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "correctionConsumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "correctionConsumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

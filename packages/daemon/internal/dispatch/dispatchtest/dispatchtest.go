@@ -32,6 +32,23 @@ func NoStoredEventsReader(t testing.TB, standIn string) func(context.Context, st
 	}
 }
 
+// NoStoredProjectEvents fails an unexpected read of a project event and returns a failed read.
+func NoStoredProjectEvents(t testing.TB, standIn, project string, id int64) (json.RawMessage, bool, error) {
+	err := fmt.Errorf("%s serves no stored Dispatch project events: it cannot read back event %d of %s", standIn, id, project)
+	if t != nil {
+		t.Helper()
+		t.Errorf("%v", err)
+	}
+	return nil, false, err
+}
+
+// NoStoredProjectEventsReader is a project reader for a spec that expects no project-event read.
+func NoStoredProjectEventsReader(t testing.TB, standIn string) func(context.Context, string, int64) (json.RawMessage, bool, error) {
+	return func(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+		return NoStoredProjectEvents(t, standIn, project, id)
+	}
+}
+
 // Feed is the events a stand-in of Dispatch stores, by issue key and id, which a test fills
 // before it publishes each one, as Dispatch stores an event before it publishes it. Read is the
 // reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent, dispatch.Client.IssueEvent):

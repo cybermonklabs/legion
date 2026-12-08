@@ -1734,12 +1734,13 @@ var capturedRepositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"
 
 func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{
-		Project:           "CAPTURE",
-		Repositories:      capturedRepositories,
-		AckWait:           200 * time.Millisecond,
-		NakDelay:          25 * time.Millisecond,
-		Logger:            slog.New(slog.NewTextHandler(logs, nil)),
-		ReadDispatchEvent: readCapturedEvent,
+		Project:                  "CAPTURE",
+		Repositories:             capturedRepositories,
+		AckWait:                  200 * time.Millisecond,
+		NakDelay:                 25 * time.Millisecond,
+		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
+		ReadDispatchEvent:        readCapturedEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
 	}
 }
 
@@ -2355,10 +2356,11 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	review := PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", CommitID: "head"}
 	var asked []string
 	answering := func(canWrite bool, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"), ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
-			asked = append(asked, fmt.Sprintf("%s#%d %s", review.Repo, review.Number, review.Author))
-			return canWrite, err
-		}}
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review permission's spec"), ReviewPermission: func(_ context.Context, review PullRequestReview) (bool, error) {
+				asked = append(asked, fmt.Sprintf("%s#%d %s", review.Repo, review.Number, review.Author))
+				return canWrite, err
+			}}
 	}
 	withAuthor := func(review PullRequestReview, author string) PullRequestReview {
 		review.Author = author
@@ -2382,7 +2384,8 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 		{name: "a comment, which decides nothing whoever writes it", fact: withState(review, "commented"), spec: answering(true, nil),
 			wantAsks: nil},
 		{name: "an approval with no author", fact: withAuthor(review, ""), spec: answering(true, nil), wantAsks: nil},
-		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec")}, wantAsks: nil},
+		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review permission's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review permission's spec")}, wantAsks: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked = nil
@@ -2420,10 +2423,11 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 		Body: "a capped body", BodyTruncated: true}
 	var asked []PullRequestReview
 	answering := func(body string, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
-			asked = append(asked, review)
-			return body, err
-		}}
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
+				asked = append(asked, review)
+				return body, err
+			}}
 	}
 	t.Run("a truncated review is replaced with the answer and BodyTruncated is cleared", func(t *testing.T) {
 		asked = nil
@@ -2466,7 +2470,8 @@ func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
 		}
 	})
 	t.Run("a daemon with no reader leaves the capped body", func(t *testing.T) {
-		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec")}, truncated)
+		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec")}, truncated)
 		if err != nil {
 			t.Fatalf("resolve the review's body: %v", err)
 		}
@@ -2498,11 +2503,12 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 	view := dispatch.Issue{Key: "LEGION-755", Status: "backlog", HandedOver: true, PrimaryArtifactID: "art-1"}
 	var asked []DispatchArtifact
 	answering := func(issue *dispatch.Issue, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-			asked = append(asked, artifact)
-			artifact.Issue = issue
-			return artifact, err
-		}}
+		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
+				asked = append(asked, artifact)
+				artifact.Issue = issue
+				return artifact, err
+			}}
 	}
 	t.Run("a review is the fact the preparer returns", func(t *testing.T) {
 		asked = nil
@@ -2519,7 +2525,8 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 		}
 	})
 	t.Run("a daemon with no preparer applies the review as decoded", func(t *testing.T) {
-		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec")}, approval)
+		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
+			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec")}, approval)
 		if err != nil || !reflect.DeepEqual(got, Fact(approval)) {
 			t.Fatalf("with no preparer = %#v, %v; want the review unchanged", got, err)
 		}

@@ -48,10 +48,10 @@ const (
 // at AckWait. A review makes three — whether its pull request is recorded (recordedPullRequest),
 // its truncated body (resolveReviewBody) and its author's repository permission
 // (resolveReviewPermission) — and handleMessage makes them one after another, so they add up
-// rather than overlap. A Dispatch fact makes two windows, one after the other: its read-back from
-// Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent), then its one preparation of the
-// stored fact (prepareRepository or prepareArtifact). Every other fact makes one read or none. The
-// operator's sentence for the limit names the review's three reads in its own words
+// rather than overlap. A Dispatch fact makes at most two windows: its read-back from Dispatch
+// (readDispatchFact, ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent), then its preparation
+// (prepareRepository or prepareArtifact), if needed. Rank cues need no preparation.
+// Every other fact makes one read or none. The operator's sentence for the limit names the review's three reads
 // (daemon.IntakeHandlerLimitLine), written by hand there, so a read added here has to be named
 // there by hand too.
 const boundedReadsPerFact = 3
@@ -247,14 +247,19 @@ type ConsumerSpec struct {
 	// Dispatch stores no event of that id on the issue, and an error for a read that failed. It is
 	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
-	// nothing (readDispatchFact). The read is made within AckWait, before the fact's one
-	// preparation (PrepareRepository or PrepareArtifact), so a Dispatch fact's handling makes two
-	// bounded windows, the read-back and then the preparation, one fewer than a review's
-	// (boundedReadsPerFact). A read that fails is retried after the nak delay (nakDelay) and given
+	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
+	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
+	// windows, one fewer than a review (boundedReadsPerFact). A foreign rank cue needs only the
+	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
 	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
 	// dropped every Dispatch fact would lose the events Dispatch does store.
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
+	// ReadDispatchProjectEvent reads a project update by its subject's project and raw envelope id.
+	// It reads GET /api/v1/events/log?after=id-1&limit=1. An exact id and owner is a hit.
+	// A higher first id is a confirmed gap. An empty page is retryable, not a confirmed miss.
+	// It has the same AckWait bound as ReadDispatchEvent, and OpenConsumers requires both readers.
+	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 }
 
 // RetryLater is an error that asks for the delivery to be nacked with a delay of After, whole, or
@@ -328,9 +333,9 @@ type Consumers struct {
 // while the listing is read. A consumer that exists keeps its position and the policy that created
 // it, and takes the rest of this boot's configuration. A consumer that applied messages before and
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
-// facts are applied and positions kept. So is spec's ReadDispatchEvent, which every Dispatch fact
-// is read back by before it applies (D-1 of dispatch://INFRA-6845): a spec with none is refused,
-// naming the field, before any consumer opens.
+// facts are applied and positions kept. Both ReadDispatchEvent and ReadDispatchProjectEvent are
+// required for read-back before a Dispatch fact applies. A missing reader is refused by name,
+// before any consumer opens.
 //
 // Once the three are open, it deletes the consumers its earlier releases made for this project and
 // this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
@@ -353,7 +358,10 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, errors.New("intake consumers need the Postgres pool facts are applied on")
 	}
 	if spec.ReadDispatchEvent == nil {
-		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchEvent, the reader every Dispatch fact is read back by before it applies")
+		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchEvent, the reader issue events are read back by before they apply")
+	}
+	if spec.ReadDispatchProjectEvent == nil {
+		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchProjectEvent, the reader project updates are read back by before they apply")
 	}
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
@@ -970,8 +978,8 @@ const DroppedSettlementsKept = 4096
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
 // DispatchEventNotStoredLine is the warning that names a delivered Dispatch fact dropped because
-// its read-back (ConsumerSpec.ReadDispatchEvent) shows Dispatch stores no event of its id on the
-// subject's issue, or because its event_id names no event Dispatch could store. The fact is
+// its read-back shows Dispatch stores no event of its id on the subject's issue, or proves a gap
+// in the project log, or because its event_id names no event Dispatch could store. The fact is
 // recorded nowhere and applies nothing. It is one constant because the production check and the
 // troubleshooting page match its text.
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
@@ -1355,7 +1363,7 @@ type messageLog func(level slog.Level, line string, attributes ...any)
 func handleMessage(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler, dropped *droppedSettlements) messageOutcome {
 	// decoded.Fact is never nil here: consumeMessage acknowledges a message that decodes to none
 	// before it starts the keeper this work runs under, and a replay answers such a message no fact.
-	if decoded.Source == "dispatch" && !rankInput(decoded.Fact) {
+	if decoded.Source == "dispatch" {
 		stored, outcome, done := readDispatchFact(work, log, position, spec, pool, decoded)
 		if done {
 			return outcome
@@ -1421,27 +1429,12 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	return appliedOutcome()
 }
 
-// rankInput says whether fact is one of admission's rank inputs that come on a Dispatch subject: a
-// project's update (ProjectUpdated) or another project's issue event that a rank watch takes
-// (ForeignIssue). Neither is an event of an issue of the daemon's project, which the read-back
-// reads by the issue's key (readDispatchFact), and their event ids are rankEventID's, not
-// dispatch-<n>. Each applies only as a reason to read Dispatch's rank decision again
-// (admit.Admission's observeRankFact), never as a value of its payload, so a forged one costs an
-// admission pass and one read of Dispatch's rank decision, and decides nothing.
-func rankInput(fact Fact) bool {
-	switch fact.(type) {
-	case ProjectUpdated, ForeignIssue:
-		return true
-	}
-	return false
-}
-
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and
 // before its transaction (R1 of dispatch://INFRA-6845, whose plan's decisions the D-<n> below
 // name), so the fact applies only as Dispatch stores the event its envelope's event_id names, read
-// by the issue key of the subject the message came on (decodedMessage.IssueKey), never by the
-// envelope's topic or payload. It answers the message to handle in decoded's place, or the
-// outcome that ends the handling, and done:
+// by the subject's issue key (decodedMessage.IssueKey) or project (decodedMessage.ProjectKey),
+// never by the envelope's topic or payload. It answers the message to handle in decoded's place,
+// or the outcome that ends the handling, and done:
 //
 //  1. An event_id that is not dispatch-<n> (dispatchEventNumber) names no event Dispatch stores
 //     (D-3): the fact is dropped as not stored (dropNotStored), with no read.
@@ -1449,19 +1442,19 @@ func rankInput(fact Fact) bool {
 //     (D-16): recordDuplicate keeps a duplicate's bookkeeping, and the handling ends on
 //     duplicateOutcome with no read, no preparation and no handler, not even a Reader (D-2). An
 //     id recordDuplicate finds unmarked goes on to the read.
-//  3. The read, within AckWait (ConsumerSpec.ReadDispatchEvent). One that fails is a nak, so the
-//     message comes again and the intake gives it up at its bound, as a failed preparation is.
-//  4. Not stored: the fact is dropped (dropNotStored), the line naming Dispatch's answer.
-//  5. Stored: the event is decoded by the decoder the boot catch-up uses (DecodeDispatchEvent),
-//     with the subject's key and the daemon's project, and its fact, its unread fields, which are
-//     logged here, and its id dispatch-<stored id> take the place of the delivered ones. A stored
-//     event that decodes to no fact is acknowledged with no transaction (ackOutcome), as a
-//     delivered event that decodes to none is; one that does not decode is a failed handling.
+//  3. The read, within AckWait, by ReadDispatchEvent or ReadDispatchProjectEvent. A failed read
+//     naks the message. An empty project-log page is inconclusive and retries to the give-up bound.
+//  4. Not stored: an empty issue-feed answer or a higher first project-log id drops the fact
+//     (dropNotStored), the line naming Dispatch's answer.
+//  5. Stored: decode the event with its matching decoder, and check the rank watch on stored
+//     foreign blockers. Its fact and unread fields replace the delivered ones. The stored id
+//     keeps the daemon's rank namespace for rank cues. No fact acknowledges without a transaction.
+//     A stored event that does not decode is a failed handling.
 //
 // A replay takes the same steps (GiveUps.Replay), with no position: a fact not stored closes its
 // record as no fact, and one recorded closes it as already applied.
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {
-	id, ok := dispatchEventNumber(decoded.EventID)
+	id, ok := dispatchEventNumber(decoded.EnvelopeID)
 	if !ok {
 		outcome := dropNotStored(work, log, position, pool, decoded,
 			"reason", "its event_id is not dispatch-<n> with n a Dispatch event id, so it names no event Dispatch stores, and it was not read")
@@ -1482,23 +1475,45 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	}
 	read, cancel := context.WithTimeout(work, spec.AckWait)
 	defer cancel()
-	event, found, err := spec.ReadDispatchEvent(read, decoded.IssueKey, id)
+	var event json.RawMessage
+	var found bool
+	_, projectUpdate := decoded.Fact.(ProjectUpdated)
+	if projectUpdate {
+		event, found, err = spec.ReadDispatchProjectEvent(read, decoded.ProjectKey, id)
+	} else {
+		event, found, err = spec.ReadDispatchEvent(read, decoded.IssueKey, id)
+	}
 	if err != nil {
 		return decoded, nakOutcome("read the Dispatch event back", "nak the Dispatch event read-back", err), true
 	}
 	if !found {
-		// The reader answers a miss only for Dispatch's empty array (D-4): any other answer that
-		// is not the one event asked is a failed read.
-		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", "[]"), true
+		answer := "[]"
+		if projectUpdate {
+			answer = fmt.Sprintf("global log first event has an id higher than %d", id)
+		}
+		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
 	}
-	stored, err := decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
+	var stored dispatchDecoded
+	switch decoded.Fact.(type) {
+	case ProjectUpdated:
+		stored, err = decodeProjectUpdate(projectUpdatedSubject(decoded.ProjectKey), event)
+	case ForeignIssue:
+		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
+	default:
+		stored, err = decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
+	}
 	if err != nil {
 		return decoded, nakOutcome("decode the Dispatch event read back", "nak the Dispatch event read back", err), true
 	}
 	if stored.fact == nil {
 		return decoded, ackOutcome(), true
 	}
-	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, DispatchEventID(stored.id)
+	eventID := DispatchEventID(stored.id)
+	switch decoded.Fact.(type) {
+	case ProjectUpdated, ForeignIssue:
+		eventID = rankEventID(spec.Project, eventID)
+	}
+	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, eventID
 	for _, field := range decoded.Unread {
 		log(slog.LevelWarn, unreadFieldLine, "event_id", decoded.EventID, "field", field)
 	}
@@ -1513,14 +1528,14 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 // showed missing is acknowledged with a failure left for the sweep to give up; a delete that fails
 // is a failed handling, naked, and given up at the thresholds of any failed handling
 // (consumerRun.failed, D-20). Once nothing is left of it, the line DispatchEventNotStoredLine names
-// it at warn with its event_id, the issue of its subject, the sequence its payload claims (D-11)
-// and attributes, and the message is acknowledged (notStoredOutcome).
+// it at warn with its raw envelope id, subject owner and delivered sequence (D-11), then attributes.
+// The message is acknowledged (notStoredOutcome).
 func dropNotStored(work context.Context, log messageLog, position *streamPosition, pool store.TxPool, decoded decodedMessage, attributes ...any) messageOutcome {
 	if err := position.clearFailure(work, pool); err != nil {
 		return nakOutcome("delete the open failure of a Dispatch fact Dispatch does not store", "nak the Dispatch fact Dispatch does not store", err)
 	}
 	log(slog.LevelWarn, DispatchEventNotStoredLine,
-		append([]any{"event_id", decoded.EventID, "issue", decoded.IssueKey, "seq", decoded.ClaimedSeq}, attributes...)...)
+		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
 	return notStoredOutcome()
 }
 

@@ -26,7 +26,9 @@ import (
 type decodedMessage struct {
 	Source  string
 	EventID string
-	Fact    Fact
+	// EnvelopeID is the raw event_id. Rank cues keep a separate, project-scoped EventID.
+	EnvelopeID string
+	Fact       Fact
 	// Unread names each optional field the decoder could not read and took as absent. The consumer
 	// logs it; the message is not poison.
 	Unread []string
@@ -48,6 +50,8 @@ type decodedMessage struct {
 	// (subjectforms.IssueEventKey), the key the read-back reads the event by
 	// (ConsumerSpec.ReadDispatchEvent); "" for any other message.
 	IssueKey string
+	// ProjectKey is the project named by a project-update subject, not by its payload.
+	ProjectKey string
 	// ClaimedSeq is the sequence the payload of a delivered Dispatch event claims, which the line
 	// of a fact Dispatch does not store names (DispatchEventNotStoredLine); 0 for any other message.
 	ClaimedSeq int64
@@ -155,6 +159,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	var refused *checksRefusal
 	var foreign *foreignHead
 	var issueKey string
+	var projectKey string
 	var claimedSeq int64
 	switch {
 	case subject == legionWakeSubject:
@@ -176,7 +181,10 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
 		}
-		fact, err = decodeProjectUpdate(subject, envelope.Payload)
+		var dispatched dispatchDecoded
+		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
+		fact, claimedSeq = dispatched.fact, dispatched.seq
+		projectKey = strings.TrimSuffix(strings.TrimPrefix(subject, projectTopicPrefix), ".project.updated")
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
@@ -194,8 +202,8 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 	if _, rank := fact.(ProjectUpdated); rank {
 		eventID = rankEventID(project, eventID)
 	}
-	return decodedMessage{Source: envelope.Source, EventID: eventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
-		ForeignHead: foreign, IssueKey: issueKey, ClaimedSeq: claimedSeq}, nil
+	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
 // rankEventID is the processed-event id of a rank input that more than one project's daemon
@@ -377,24 +385,25 @@ func projectUpdatedSubject(project string) string {
 	return projectTopicPrefix + project + ".project.updated"
 }
 
-// decodeProjectUpdate reads the project and sequence from the event, not its subject.
-func decodeProjectUpdate(subject, payload string) (Fact, error) {
+// decodeProjectUpdate reads the event's id, project and sequence, checking the subject's owner.
+func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error) {
 	var event struct {
+		ID      int64           `json:"id"`
 		Type    string          `json:"type"`
 		Project string          `json:"project"`
 		Seq     int64           `json:"seq"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	if err := json.Unmarshal([]byte(payload), &event); err != nil {
-		return nil, fmt.Errorf("decode Dispatch project event: %w", err)
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project event: %w", err)
 	}
 	if event.Type != "project.updated" {
-		return nil, nil
+		return dispatchDecoded{id: event.ID, seq: event.Seq}, nil
 	}
 	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectUpdatedSubject(event.Project) || !isJSONObject(event.Payload) {
-		return nil, fmt.Errorf("invalid Dispatch project.updated event")
+		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch project.updated event")
 	}
-	return ProjectUpdated{Project: event.Project, Seq: event.Seq}, nil
+	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq}, id: event.ID, seq: event.Seq}, nil
 }
 
 // decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it
@@ -405,12 +414,30 @@ func decodeProjectUpdate(subject, payload string) (Fact, error) {
 // changes no rank. daemon is the daemon's own project, which the fact's processed-event id names
 // (rankEventID).
 func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
-	none := decodedMessage{LegacyName: legacy}
+	decoded := decodedMessage{LegacyName: legacy}
 	var envelope envoyEnvelope
-	if json.Unmarshal(data, &envelope) != nil || envelope.valid() != nil || envelope.Source != "dispatch" {
-		return none
+	if json.Unmarshal(data, &envelope) != nil {
+		return decoded
 	}
+	decoded.EnvelopeID = envelope.EventID
+	if envelope.valid() != nil || envelope.Source != "dispatch" {
+		return decoded
+	}
+	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)
+	if err != nil || event.fact == nil {
+		return decoded
+	}
+	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.factID())
+	decoded.Fact, decoded.IssueKey, decoded.ClaimedSeq = event.fact, key, event.seq
+	return decoded
+}
+
+// decodeForeignIssueEvent reads the rank fields of a delivered or stored foreign issue event.
+// The watch checks the event's own blockers. A stored event that cannot decode is a failed read,
+// while decodeWatchedForeignIssue ignores an undecodable delivery from another project.
+func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
 	var event struct {
+		ID       int64  `json:"id"`
 		Type     string `json:"type"`
 		IssueKey string `json:"issue_key"`
 		Seq      int64  `json:"seq"`
@@ -419,12 +446,20 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 			Blockers []string `json:"blocked_by"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal([]byte(envelope.Payload), &event) != nil || !isIssueEvent(event.Type) ||
-		event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" || !watch(key, event.Payload.Blockers) {
-		return none
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
 	}
-	fact := ForeignIssue{Key: key, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
-	return decodedMessage{Source: envelope.Source, EventID: rankEventID(daemon, envelope.factID()), Fact: fact, LegacyName: legacy}
+	decoded := dispatchDecoded{id: event.ID, seq: event.Seq}
+	if !isIssueEvent(event.Type) {
+		return decoded, nil
+	}
+	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" {
+		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
+	}
+	if watch != nil && watch(key, event.Payload.Blockers) {
+		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
+	}
+	return decoded, nil
 }
 
 type dispatchEvent struct {
@@ -460,9 +495,9 @@ func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
-// dispatchDecoded is one Dispatch event of the daemon's project as the decoder read it: its fact
-// (nil for none), the fields it took as unknown, and the event's id and sequence as its payload
-// gives them (0 for an event of another project, whose payload is not read).
+// dispatchDecoded is one Dispatch event as its matching decoder reads it: its fact (nil for none),
+// unread fields and stored identity. An own-project issue decoder skips foreign events before it
+// reads their payload. Rank cues use the project or foreign-issue decoder instead.
 type dispatchDecoded struct {
 	fact    Fact
 	unread  []string

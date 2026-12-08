@@ -86,7 +86,8 @@ func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 // failed (dispatchtest.NoStoredEventsReader), with no test to fail: the spec is made with none.
 func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec")}
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the wake durable's spec")}
 }
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of

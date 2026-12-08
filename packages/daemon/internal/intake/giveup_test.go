@@ -127,7 +127,8 @@ func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, hand
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
 	t.Helper()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now, ReadDispatchEvent: readCapturedEvent})
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now, ReadDispatchEvent: readCapturedEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
@@ -146,14 +147,18 @@ const notificationStreamMaxAge = 72 * time.Hour
 // metadata did not parse, waits the cap.
 func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	t.Parallel()
-	production, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the nak delay's spec")})
+	production, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak delay's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak delay's spec")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
 	if production.NakDelayCap != 5*time.Minute {
 		t.Fatalf("the cap a spec that sets none gets = %s, want 5m", production.NakDelayCap)
 	}
-	short := ConsumerSpec{NakDelay: 20 * time.Millisecond, NakDelayCap: 160 * time.Millisecond, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the nak delay's spec")}
+	short := ConsumerSpec{NakDelay: 20 * time.Millisecond, NakDelayCap: 160 * time.Millisecond,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak delay's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak delay's spec")}
 	for _, row := range []struct {
 		spec      ConsumerSpec
 		delivered uint64
@@ -675,7 +680,9 @@ func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 // stream's 72 hours less the margin.
 func TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage(t *testing.T) {
 	t.Parallel()
-	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the production schedule's spec")})
+	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the production schedule's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production schedule's spec")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}

@@ -22,16 +22,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The rig of the read-back tests (dispatch://INFRA-6845, R1): the daemon reads each delivered
-// Dispatch fact back from Dispatch by the subject's issue key and the envelope's id
-// (ConsumerSpec.ReadDispatchEvent) before it prepares or applies it, and applies the event Dispatch
-// stores under that id, or nothing where Dispatch stores none. Each row delivers a message to the
-// Dispatch durable of project ACME, the project of the captures in testdata/dispatch-readback, as
+// Dispatch fact back from Dispatch by the subject's owner and the raw envelope id
+// (ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent) before it prepares or applies it.
+// It applies only the stored event. Rows use project ACME, or another daemon project for foreign
+// issue captures, and deliver a message as
 // a recorded delivery (fakeDelivery): consumeMessage runs its handling to the end before it
 // returns, so a row reads what the handling asked of JetStream, of the reader, of the preparers and
 // of the handler right after, with no wait.
@@ -207,7 +208,8 @@ func (f *dispatchFeed) prepared() []feedStep {
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Now: func() time.Time { return readBackNow },
-		ReadDispatchEvent: f.read, PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
+		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
+		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
 }
 
 // factsHandler is a handler that keeps each fact it is handed, in order: each its ReadFact reads
@@ -305,7 +307,7 @@ func newReadBack(t *testing.T) *readBack {
 // message is the first delivery to the rig's durable of data on subject, stored as stream sequence
 // seq at stored.
 func (r *readBack) message(subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
-	return newDelivery(r.t, readBackConsumer, subject, data, seq, stored)
+	return newDelivery(r.t, dispatchConsumerName(r.run.spec.Project), subject, data, seq, stored)
 }
 
 // deliver runs the rig's durable on d, as consumeConsumer does, with the rig's handler, and

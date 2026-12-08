@@ -1779,10 +1779,11 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		RankWatch:  w.admission.RankWatch,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
-	// (intake.ConsumerSpec.ReadDispatchEvent). A workflow with no client sets no reader, and
-	// OpenConsumers refuses it, naming the field.
+	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
+	// client sets neither reader. OpenConsumers refuses it, naming the missing field.
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
+		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {

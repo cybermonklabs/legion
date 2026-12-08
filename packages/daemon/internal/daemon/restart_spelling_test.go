@@ -82,7 +82,8 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger(),
-		ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the restart's consumers")}); err != nil {
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the restart's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the restart's consumers")}); err != nil {
 		t.Fatal(err)
 	}
 	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.>") {
