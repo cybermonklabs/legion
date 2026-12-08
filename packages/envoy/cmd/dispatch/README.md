@@ -6416,7 +6416,9 @@ Native math node declarations come from the binary, not type nodes in the store.
 Math is readable at 16 and creatable only at 17; this migration enables no staged writer.
 It follows `20261201193844_graph_supertags_version_15`, and is numbered below `20261203165018_question_map_revisions` on purpose, as `20261125125701` is below `20261125125703_btree_gin`.
 When both are pending in one census, this migration comes first, so no earlier pending migration touches `graph_nodes` or `graph_tuples` with more than bounded writes and the census admits its bounded writes (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
-A store whose release before this one already applied `20261203165018` has its three `graph_tuples` triggers, which are not on the census's reviewed list, so the census refuses this migration in that order until it can prove that the pending writes cannot fire them (`TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers`).
+A store whose release before this one already applied the question map has its three `graph_tuples` triggers, which are not on the census's reviewed list.
+The census admits this order because every inserted row gives `kind` and `to_kind` as bare string constants, with no `copied_from` tuple to an `ask`, so none can fire those triggers (`TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers`).
+That test also changes one tuple row of the migration's text to `copied_from` and `ask` and requires a refusal naming `graph_tuples` and the question triggers.
 Apply `legion-envoy-v35.108.0` before this release: it first carries `20261202010918_pull_request_link_reads`, whose `create sequence` removes bounded-write admission from every later pending migration in the same census.
 The backfilled-store test models that released prerequisite without relaxing the census.
 If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.

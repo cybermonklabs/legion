@@ -238,9 +238,9 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 // purpose, as 20261125125701 sorts below 20261125125703_btree_gin: a census that holds both pending
 // reads the type migration first, before any pending migration touches graph_nodes or graph_tuples
 // with more than bounded writes. A store whose release before this one applied the question map
-// meets the type migration pending over its triggers, and the census refuses that order for those
-// of graph_tuples
-// (TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers).
+// meets the type migration pending over its triggers. The census admits that order because none
+// of the type migration's graph_tuples inserts can fire the question triggers
+// (TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers).
 const mathTypeMigration = 20261203165017
 
 var questionMapMigrations = []int{
@@ -259,20 +259,18 @@ var questionMapTriggers = map[string][]string{
 	"graph_tuples": {"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"},
 }
 
-// TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers runs the other
-// order a deployment can meet the two migrations in, the one the merge of this release waits out.
-// A release before this one carries every migration of the question map (questionMapMigrations)
-// and not mathTypeMigration, so its deploy applies the question map over the backfilled store
-// first (its step through the question map's last migration without the type migration). The
-// census of the next deploy, this release's, then reads graph_tuples with the question map's three
-// triggers enabled, none of them on pgmigrate's reviewedTriggers (questionMapTriggers). It must
-// refuse the type migration, as the deployment's `envoy-dispatch census` prints under the
-// migration's name before it exits 1 and the deployment rolls no image: one refusal, of
-// graph_tuples, naming those three triggers. It must still admit the type migration's bounded
-// writes of graph_nodes beside graph_nodes' reviewed triggers, the question map's three among
-// them, so the refusal is the tuple triggers' alone. The census refuses that order until it can
-// prove that the pending writes cannot fire them.
-func TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers(t *testing.T) {
+// TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers runs the other order
+// a deployment can meet the two migrations in. A release before this one carries every migration
+// of the question map (questionMapMigrations) and not mathTypeMigration, so its deploy applies the
+// question map over the backfilled store first. The next deploy's census then reads graph_nodes
+// and graph_tuples above the one-byte limit with the question map's triggers enabled. It admits
+// both tables for bounded writes with no refusal: graph_nodes' triggers are reviewed, and the
+// graph_tuples insert gives every row's kind and to_kind as bare string constants, with no
+// copied_from tuple to an ask, so the census proves none of its question triggers runs for those
+// rows. The report leaves those unfired tuple triggers out of the admission. The negative control
+// changes one tuple row of the real migration's text to copied_from and ask: the same census must
+// refuse graph_tuples and name the question triggers.
+func TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
 	ctx := context.Background()
@@ -288,33 +286,74 @@ func TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTr
 	questionMap := questionMapMigrations[len(questionMapMigrations)-1]
 	steps := deploySteps(t, ctx, pool, migrations, []deployStep{{through: questionMap, without: []int{mathTypeMigration}}})
 	applyTheDeploySteps(t, ctx, database, migrations, held, steps[:len(steps)-1])
-	report := pendingCensus(t, ctx, pool, migrations, steps[len(steps)-1])
+	step := steps[len(steps)-1]
+	report := pendingCensus(t, ctx, pool, migrations, step)
 	entry, pending := censusOf(t, []*pgmigrate.Report{report}, mathTypeMigration)
 	for _, version := range questionMapMigrations {
 		if slices.Contains(pending, version) {
 			t.Fatalf("the census that judged %d held %d pending as well (%v); want every migration of the question map applied before it", mathTypeMigration, version, pending)
 		}
 	}
-	nodes, ok := namedTable(entry, "graph_nodes")
-	if !ok {
-		t.Errorf("the census of %d read no graph_nodes", mathTypeMigration)
+	if len(entry.Refusals) != 0 {
+		t.Errorf("the census refused %d for %q; want its bounded writes admitted after the question map", mathTypeMigration, entry.Refusals)
 	}
-	for _, trigger := range questionMapTriggers["graph_nodes"] {
-		if nodes.BoundedWrites == 0 || !slices.Contains(nodes.Triggers, trigger) {
-			t.Errorf("the census read %d bounded writes of graph_nodes by %d beside the enabled triggers %q; want them admitted beside the question map's reviewed %s", nodes.BoundedWrites, mathTypeMigration, nodes.Triggers, trigger)
+	for _, name := range []string{"graph_nodes", "graph_tuples"} {
+		table, ok := namedTable(entry, name)
+		if !ok || !table.Exists || table.Bytes <= censusLimit {
+			t.Fatalf("the census of %d read %s as %+v (found %t); want it above the %d-byte limit", mathTypeMigration, name, table, ok, censusLimit)
+		}
+		if table.BoundedWrites == 0 {
+			t.Errorf("the census admitted no bounded writes of %s by %d; want them admitted beside the enabled question triggers", name, mathTypeMigration)
+		}
+		var enabled []string
+		if err := pool.QueryRow(ctx, `
+			select coalesce(array_agg(tgname::text order by tgname), '{}')
+			from pg_trigger
+			where tgrelid = $1::regclass and not tgisinternal and tgenabled <> 'D'
+		`, name).Scan(&enabled); err != nil {
+			t.Fatalf("read the enabled triggers of %s: %v", name, err)
+		}
+		t.Logf("%s has the enabled triggers %q", name, enabled)
+		for _, trigger := range questionMapTriggers[name] {
+			if !slices.Contains(enabled, trigger) {
+				t.Errorf("%s has the enabled triggers %q; want the question map's %s present during the census", name, enabled, trigger)
+			}
+			listed := slices.Contains(table.Triggers, trigger)
+			if name == "graph_nodes" && !listed {
+				t.Errorf("the census admitted graph_nodes beside %q; want its reviewed trigger %s named", table.Triggers, trigger)
+			}
+			if name == "graph_tuples" && listed {
+				t.Errorf("the census named %s beside the admitted graph_tuples writes; want the unfired question triggers left out", trigger)
+			}
 		}
 	}
-	if tuples, _ := namedTable(entry, "graph_tuples"); tuples.BoundedWrites != 0 {
-		t.Errorf("the census admitted %d for %d bounded writes of graph_tuples beside the enabled triggers %q; want it refused, since pgmigrate reviews none of the question map's", mathTypeMigration, tuples.BoundedWrites, tuples.Triggers)
-	}
-	if len(entry.Refusals) != 1 || !strings.Contains(entry.Refusals[0], "graph_tuples") {
-		t.Fatalf("the census refused %d for %q; want one refusal of graph_tuples", mathTypeMigration, entry.Refusals)
-	}
-	for _, name := range questionMapTriggers["graph_tuples"] {
-		if !strings.Contains(entry.Refusals[0], name) {
-			t.Errorf("the census refusal %q does not identify %s", entry.Refusals[0], name)
+
+	t.Run("a copied_from tuple to an ask is refused", func(t *testing.T) {
+		control := slices.Clone(migrations)
+		at := slices.IndexFunc(control, func(migration pgmigrate.Migration) bool { return migration.Version == mathTypeMigration })
+		if at < 0 {
+			t.Fatalf("the store's migrations hold no version %d", mathTypeMigration)
 		}
-	}
+		const row = "('supertag','callout','version','value',"
+		if strings.Count(control[at].SQL, row) != 1 {
+			t.Fatalf("the text of %s must hold exactly one %s row for the negative control", control[at].Name, row)
+		}
+		control[at].SQL = strings.Replace(control[at].SQL, row, "('supertag','callout','copied_from','ask',", 1)
+		control[at].Checksum = pgmigrate.Checksum([]byte(control[at].SQL))
+		report := pendingCensus(t, ctx, pool, control, step)
+		entry, _ := censusOf(t, []*pgmigrate.Report{report}, mathTypeMigration)
+		if tuples, ok := namedTable(entry, "graph_tuples"); !ok || tuples.BoundedWrites != 0 {
+			t.Errorf("the census read the control's graph_tuples as %+v (found %t); want no bounded-write admission for a copied_from tuple to an ask", tuples, ok)
+		}
+		if len(entry.Refusals) != 1 || !strings.Contains(entry.Refusals[0], "graph_tuples") {
+			t.Fatalf("the census refused the control of %d for %q; want one refusal of graph_tuples", mathTypeMigration, entry.Refusals)
+		}
+		for _, trigger := range questionMapTriggers["graph_tuples"] {
+			if !strings.Contains(entry.Refusals[0], trigger) {
+				t.Errorf("the census refusal %q does not identify %s", entry.Refusals[0], trigger)
+			}
+		}
+	})
 }
 
 // namedTable is the census entry's reading of table where the migration names it, and not as a
