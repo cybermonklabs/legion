@@ -94,19 +94,42 @@ func TestPrepare(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	root := t.TempDir()
+	// Distinct lock filenames may name identical bytes; every entry must survive staging.
 	packages := []archive{
-		testArchive(server.URL+"/a.deb", "a.deb", "original archive a"),
+		testArchive(server.URL+"/a.deb", "a_1%3a1_amd64.deb", "original archive a"),
 		testArchive(server.URL+"/b.deb", "b.deb", "original archive b"),
+		testArchive(server.URL+"/a.deb", "a_1:1_amd64.deb", "original archive a"),
 	}
 	packages[1].Architecture = "all"
-	args := testInputs(t, root, server.URL, packages)
-	runTestCommand(t, append([]string{"prepare"}, args...), 0, "")
-	assertFile(t, filepath.Join(root, "out/debs/a.deb"), "original archive a")
-	assertFile(t, filepath.Join(root, "out/debs/b.deb"), "original archive b")
-	assertFile(t, filepath.Join(root, "out/apt.postgresql.org.asc"), "the PGDG key")
-	assertFile(t, filepath.Join(root, "out/manifest.sha256"),
-		checksum("original archive a")+"  debs/a.deb\n"+checksum("original archive b")+"  debs/b.deb\n")
+	for _, mode := range []string{"prepare", "stage"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			args := append([]string{mode}, testInputs(t, root, server.URL, packages)...)
+			if mode == "stage" {
+				for index, contents := range []string{"original archive a", "original archive b", "original archive a"} {
+					writeTestFile(t, filepath.Join(root, "source/debs", packages[index].Filename), contents)
+				}
+				writeTestFile(t, filepath.Join(root, "source/key.asc"), "the PGDG key")
+				args = append(args, "--debs-dir", filepath.Join(root, "source/debs"), "--pgdg-key", filepath.Join(root, "source/key.asc"))
+			}
+			runTestCommand(t, args, 0, "")
+			var manifest strings.Builder
+			for index, contents := range []string{"original archive a", "original archive b", "original archive a"} {
+				filename := fmt.Sprintf("%d-%s.deb", index, checksum(contents))
+				assertFile(t, filepath.Join(root, "out/debs", filename), contents)
+				fmt.Fprintf(&manifest, "%s  debs/%s\n", checksum(contents), filename)
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "out/debs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != len(packages) {
+				t.Fatalf("staged %d archives, want %d", len(entries), len(packages))
+			}
+			assertFile(t, filepath.Join(root, "out/apt.postgresql.org.asc"), "the PGDG key")
+			assertFile(t, filepath.Join(root, "out/manifest.sha256"), manifest.String())
+		})
+	}
 }
 
 func TestPrepareFallbackOnHTTP503(t *testing.T) {
@@ -133,7 +156,7 @@ func TestPrepareFallbackOnHTTP503(t *testing.T) {
 	if first.Load() != 4 || second.Load() != 1 {
 		t.Fatalf("URL requests: primary=%d fallback=%d, want four primary attempts then one fallback", first.Load(), second.Load())
 	}
-	assertFile(t, filepath.Join(root, "out/debs/a.deb"), "original archive")
+	assertFile(t, filepath.Join(root, "out/debs", "0-"+pkg.SHA256+".deb"), "original archive")
 }
 
 func TestPrepareRejectsMismatchWithoutFallback(t *testing.T) {
@@ -162,12 +185,16 @@ func TestPrepareRejectsMismatchWithoutFallback(t *testing.T) {
 			pkg := testArchive(server.URL+"/primary", "a.deb", "original archive")
 			pkg.URLs = append(pkg.URLs, server.URL+"/fallback")
 			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "out/manifest.sha256"), "previous manifest\n")
 			runTestCommand(t, append([]string{"prepare"}, testInputs(t, root, server.URL, []archive{pkg})...), 1, tc.wantError)
 			if first.Load() != 1 || second.Load() != 0 {
 				t.Fatalf("URL requests after a mismatch: primary=%d fallback=%d, want one primary and no fallback", first.Load(), second.Load())
 			}
-			if _, err := os.Stat(filepath.Join(root, "out/debs/a.deb")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(root, "out/debs", "0-"+pkg.SHA256+".deb")); !os.IsNotExist(err) {
 				t.Fatalf("rejected archive was exposed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "out/manifest.sha256")); !os.IsNotExist(err) {
+				t.Fatalf("failed preparation retained a manifest: %v", err)
 			}
 		})
 	}
@@ -210,9 +237,9 @@ func TestStageDereferencesSymlinks(t *testing.T) {
 	args := append([]string{"stage"}, testInputs(t, root, server.URL, []archive{pkg})...)
 	args = append(args, "--debs-dir", filepath.Join(root, "debs"), "--pgdg-key", filepath.Join(root, "key.asc"))
 	runTestCommand(t, args, 0, "")
-	assertFile(t, filepath.Join(root, "out/debs/a.deb"), "original archive")
+	assertFile(t, filepath.Join(root, "out/debs", "0-"+pkg.SHA256+".deb"), "original archive")
 	assertFile(t, filepath.Join(root, "out/apt.postgresql.org.asc"), "the PGDG key")
-	assertFile(t, filepath.Join(root, "out/manifest.sha256"), checksum("original archive")+"  debs/a.deb\n")
+	assertFile(t, filepath.Join(root, "out/manifest.sha256"), pkg.SHA256+"  debs/0-"+pkg.SHA256+".deb\n")
 }
 
 func TestStageRejectsMissingOrCorruptInputs(t *testing.T) {
@@ -234,9 +261,13 @@ func TestStageRejectsMissingOrCorruptInputs(t *testing.T) {
 				writeTestFile(t, filepath.Join(root, "key.asc"), tc.key)
 			}
 			pkg := testArchive("http://127.0.0.1:1/a.deb", "a.deb", "original archive")
+			writeTestFile(t, filepath.Join(root, "out/manifest.sha256"), "previous manifest\n")
 			args := append([]string{"stage"}, testInputs(t, root, "http://127.0.0.1:1", []archive{pkg})...)
 			args = append(args, "--debs-dir", filepath.Join(root, "debs"), "--pgdg-key", filepath.Join(root, "key.asc"))
 			runTestCommand(t, args, 1, tc.wantError)
+			if _, err := os.Stat(filepath.Join(root, "out/manifest.sha256")); !os.IsNotExist(err) {
+				t.Fatalf("failed staging retained a manifest: %v", err)
+			}
 		})
 	}
 }
@@ -289,7 +320,7 @@ func TestPrepareRetriesTransientHTTPError(t *testing.T) {
 			if attempts.Load() != 2 {
 				t.Fatalf("requests = %d, want a failed attempt and one retry", attempts.Load())
 			}
-			assertFile(t, filepath.Join(root, "out/debs/a.deb"), "original archive")
+			assertFile(t, filepath.Join(root, "out/debs", "0-"+pkg.SHA256+".deb"), "original archive")
 		})
 	}
 }
@@ -319,9 +350,9 @@ func TestPrepareDownloadsInParallel(t *testing.T) {
 	root := t.TempDir()
 	var packages []archive
 	var manifest strings.Builder
-	for _, filename := range []string{"e.deb", "d.deb", "c.deb", "b.deb", "a.deb"} {
+	for index, filename := range []string{"e.deb", "d.deb", "c.deb", "b.deb", "a.deb"} {
 		packages = append(packages, testArchive(server.URL+"/"+filename, filename, "original archive"))
-		fmt.Fprintf(&manifest, "%s  debs/%s\n", checksum("original archive"), filename)
+		fmt.Fprintf(&manifest, "%s  debs/%d-%s.deb\n", checksum("original archive"), index, checksum("original archive"))
 	}
 	runTestCommand(t, append([]string{"prepare"}, testInputs(t, root, server.URL, packages)...), 0, "")
 	if maximum.Load() != 4 {
@@ -332,15 +363,17 @@ func TestPrepareDownloadsInParallel(t *testing.T) {
 
 func TestStageInputsRejectsStaleFiles(t *testing.T) {
 	for _, mode := range []string{"prepare", "stage"} {
-		t.Run(mode, func(t *testing.T) {
-			root := t.TempDir()
-			writeTestFile(t, filepath.Join(root, "out/debs/stale.deb"), "unverified archive")
-			pkg := testArchive("https://example.invalid/a.deb", "a.deb", "original archive")
-			err := stageInputs(mode, packageLock{Architecture: "amd64", Packages: []archive{pkg}}, keyPin{}, "", "", filepath.Join(root, "out"))
-			if err == nil || !strings.Contains(err.Error(), `stale input "stale.deb"`) {
-				t.Fatalf("stageInputs error = %v, want stale file rejection", err)
-			}
-		})
+		for _, filename := range []string{"stale.deb", "a_1%3a1_amd64.deb"} {
+			t.Run(mode+"/"+filename, func(t *testing.T) {
+				root := t.TempDir()
+				writeTestFile(t, filepath.Join(root, "out/debs", filename), "unverified archive")
+				pkg := testArchive("https://example.invalid/a.deb", "a_1%3a1_amd64.deb", "original archive")
+				err := stageInputs(mode, packageLock{Architecture: "amd64", Packages: []archive{pkg}}, keyPin{}, "", "", filepath.Join(root, "out"))
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("stale input %q", filename)) {
+					t.Fatalf("stageInputs error = %v, want stale file rejection", err)
+				}
+			})
+		}
 	}
 }
 
@@ -385,5 +418,5 @@ func TestPrepareRetriesTransportError(t *testing.T) {
 	if attempts.Load() != 2 {
 		t.Fatalf("requests = %d, want a failed attempt and one retry", attempts.Load())
 	}
-	assertFile(t, filepath.Join(root, "out/debs/a.deb"), "original archive")
+	assertFile(t, filepath.Join(root, "out/debs", "0-"+pkg.SHA256+".deb"), "original archive")
 }

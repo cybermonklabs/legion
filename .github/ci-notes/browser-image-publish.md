@@ -29,6 +29,9 @@ Four workers download the inputs, with at most three retries for transport error
 Requests have a 20-second limit, each file has a one-minute deadline and preparation has a 150-second overall deadline.
 Size or digest mismatches permit neither retries nor URL fallback.
 Both modes reject stale files in the output archive directory and write the manifest in lock order.
+Both modes name each local archive `<zero-based lock index>-<SHA-256>.deb`, so apt's local file-URI decoding cannot reinterpret URI escapes in a locked source filename.
+The index keeps distinct lock entries separate even when they have identical archive bytes.
+Staging writes directly to these names; the lock metadata, download URLs, Bazel source filenames and original archive bytes stay unchanged.
 The package-lock test holds the recorded base image to the Dockerfile's final `FROM`.
 Both builds pass the prepared directory as the named context `browser_inputs`.
 The Dockerfile verifies the checksums and exact archive set before installing offline with maintainer scripts enabled and `--network=none`.

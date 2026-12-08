@@ -130,9 +130,13 @@ func stageInputs(mode string, lock packageLock, key keyPin, debsDir, pgdgKey, ou
 	if err := os.MkdirAll(target, 0755); err != nil {
 		return err
 	}
+	filenames := make([]string, len(lock.Packages))
 	expected := make(map[string]bool, len(lock.Packages))
-	for _, pkg := range lock.Packages {
-		expected[pkg.Filename] = true
+	for index, pkg := range lock.Packages {
+		// Apt decodes local file URIs. Keep URI escapes out of staged names, and
+		// distinguish lock entries even when their archive digests are identical.
+		filenames[index] = fmt.Sprintf("%d-%s.deb", index, pkg.SHA256)
+		expected[filenames[index]] = true
 	}
 	entries, err := os.ReadDir(target)
 	if err != nil {
@@ -148,13 +152,13 @@ func stageInputs(mode string, lock packageLock, key keyPin, debsDir, pgdgKey, ou
 		return err
 	}
 	if mode == "prepare" {
-		if err := prepareInputs(lock, key, out); err != nil {
+		if err := prepareInputs(lock, key, filenames, out); err != nil {
 			return err
 		}
 	} else {
 		buffer := make([]byte, 32*1024)
-		for _, pkg := range lock.Packages {
-			if err := stageFile(filepath.Join(debsDir, pkg.Filename), filepath.Join(target, pkg.Filename), pkg.SHA256, pkg.Size, buffer); err != nil {
+		for index, pkg := range lock.Packages {
+			if err := stageFile(filepath.Join(debsDir, pkg.Filename), filepath.Join(target, filenames[index]), pkg.SHA256, pkg.Size, buffer); err != nil {
 				return fmt.Errorf("%s: %w", pkg.Filename, err)
 			}
 		}
@@ -164,13 +168,13 @@ func stageInputs(mode string, lock packageLock, key keyPin, debsDir, pgdgKey, ou
 	}
 	// Downloads can finish in any order; the manifest always follows the lock.
 	var manifest strings.Builder
-	for _, pkg := range lock.Packages {
-		fmt.Fprintf(&manifest, "%s  debs/%s\n", pkg.SHA256, pkg.Filename)
+	for index, pkg := range lock.Packages {
+		fmt.Fprintf(&manifest, "%s  debs/%s\n", pkg.SHA256, filenames[index])
 	}
 	return os.WriteFile(filepath.Join(out, "manifest.sha256"), []byte(manifest.String()), 0644)
 }
 
-func prepareInputs(lock packageLock, key keyPin, out string) error {
+func prepareInputs(lock packageLock, key keyPin, filenames []string, out string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	client := &http.Client{
@@ -195,12 +199,13 @@ func prepareInputs(lock packageLock, key keyPin, out string) error {
 			buffer := make([]byte, 32*1024)
 			for index := range jobs {
 				pkg := keyArchive
-				directory, name := out, "pgdg-key"
+				destination, name := "", "pgdg-key"
 				if index < len(lock.Packages) {
 					pkg = lock.Packages[index]
-					directory, name = filepath.Join(out, "debs"), pkg.Filename
+					destination, name = filepath.Join(out, "debs", filenames[index]), pkg.Filename
+				} else {
+					destination = filepath.Join(out, pkg.Filename)
 				}
-				destination := filepath.Join(directory, pkg.Filename)
 				if err := download(ctx, client, pkg.URLs, destination, pkg.SHA256, pkg.Size, buffer); err != nil {
 					select {
 					case failures <- fmt.Errorf("%s: %w", name, err):
