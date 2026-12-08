@@ -85,6 +85,7 @@ env:
       "private-names"
     ]
 
+# why: .github/ci-notes/ci.md#shared-router-conventions
 jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
   changes:
@@ -117,6 +118,8 @@ jobs:
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.worker_image }}
       # why: .github/ci-notes/ci.md#why-the-browser-images-build-carries-no-label-term
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.browser_image }}
+      # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-has-its-own-filter
+      pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.pgvector_textsearch_image }}
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts }}
@@ -183,10 +186,7 @@ jobs:
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
-      # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+      # why: .github/ci-notes/ci.md#dispatch-scope-references
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
@@ -322,7 +322,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # job limit
     # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
     permissions:
       contents: read
@@ -341,14 +341,14 @@ jobs:
         timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 9 # step limit
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Cut to fit: other 8 s (run 46694859222) leaves 9 min; floor rule: .github/ci-budgets.md#the-budgets-note
         timeout-minutes: 9
         env:
-          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 9 # step limit
         uses: ./.github/actions/ci-ok-report
         with:
           changes: ${{ toJSON(needs.changes) }}
@@ -417,7 +417,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-test.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: test
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
@@ -433,7 +432,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-test.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: tooling-checks
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
@@ -461,7 +459,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: plugin-pack
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -475,7 +472,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: step-models-chain
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -603,7 +599,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: pi-legion
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -617,7 +612,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: pi-legion-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -698,7 +692,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-go-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
@@ -713,7 +706,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-go-checks
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -741,7 +733,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-infra-go
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -755,7 +746,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-infra-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -918,7 +908,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-e2e-local
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -944,7 +933,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-refill
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -1006,9 +994,9 @@ jobs:
   browser-image:
     needs: changes
     if: needs.changes.outputs.browser_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    uses: ./.github/workflows/browser-image.yaml
+    uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
+    permissions: &image-build
       contents: read
       packages: write
       actions: read
@@ -1016,6 +1004,22 @@ jobs:
       id-token: write
       attestations: write
     with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      job: browser-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-has-its-own-filter
+  pgvector-textsearch-image:
+    needs: changes
+    if: needs.changes.outputs.pgvector_textsearch_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-image-build.yaml
+    # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
+    permissions: *image-build
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch
+      job: pgvector-textsearch-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
@@ -1039,7 +1043,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # job limit
     # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
     permissions:
       contents: read
@@ -1072,7 +1076,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 9 # step limit
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
@@ -1119,7 +1123,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10 # job limit
     permissions:
       actions: write
     steps:
@@ -1133,7 +1137,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 10 # step limit
         # why: .github/ci-notes/ci.md#the-cancel-started-jobs-budget
         # Unmeasured job: room is the job's limit, under arithmetic.
         timeout-minutes: 10
@@ -1197,13 +1201,14 @@ jobs:
       - proof-sdk-offline
       - worker-image
       - browser-image
+      - pgvector-textsearch-image
       - merge-window-image
     if: ${{ always() }}
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
     timeout-minutes: 189
     env:
-      JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 189 # job limit
     permissions:
       actions: read
       checks: write
@@ -1242,7 +1247,7 @@ jobs:
         # Fits: other work 9 s (run 47242151038) leaves 188 min.
         timeout-minutes: 14
         env:
-          STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 14 # step limit
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
@@ -1259,7 +1264,7 @@ jobs:
         # Fits: other work 10 s (run 47242151038) leaves 188 min; step unmeasured.
         timeout-minutes: 176
         env:
-          STEP_TIMEOUT_MINUTES: 176 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 176 # step limit
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.merge_group.base_ref }}
@@ -1275,7 +1280,7 @@ jobs:
         # Fits: other work 10 s (run 47242151038) leaves 188 min.
         timeout-minutes: 21
         env:
-          STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 21 # step limit
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_RUN_ID: ${{ job.check_run_id }}

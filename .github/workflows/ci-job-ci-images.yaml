@@ -48,7 +48,7 @@ jobs:
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 1 of 3)
-        # Rows 1-9 of .github/ci-images.yaml (mirror_part_rows), 9 copied: 9 x 2160 = 19440 s, a whole 324 min -> 325 min.
+        # Rows 1-9 of .github/ci-images.yaml (mirror_part_rows), 8 copied and 1 built: 8 x 2160 = 17280 s, a whole 288 min -> 289 min.
         # Cut to fit: other work 76 s (run 47242151038) leaves 23 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23
@@ -64,7 +64,7 @@ jobs:
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 3 of 3)
-        # Rows 19-25 of .github/ci-images.yaml (mirror_part_rows), 6 copied and 1 built, the browser row at 0 s: 6 x 2160 = 12960 s, a whole 216 min -> 217 min.
+        # Rows 19-26 of .github/ci-images.yaml (mirror_part_rows), 7 copied and 1 built: 7 x 2160 = 15120 s, a whole 252 min -> 253 min.
         # Cut to fit: other work 77 s (run 47242151038) leaves 23 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23
@@ -77,11 +77,11 @@ jobs:
       # 30 s an attempt - `urlopen(timeout=30)`, which bounds each blocking socket operation
       # rather than the attempt as a whole, so a resolution that hangs is outside it - is
       # 5 x 30 + 150 = 300 s. One manifest HEAD per row of
-      # .github/ci-images.yaml carries the same bound, 300 s each, and that file holds 25
-      # rows: 7500 s. The `crane config` that reads a `built` row's recipe label is bounded at
-      # 120 s an attempt, 5 x 120 + 150 = 750 s, and runs for each `built` row the package
-      # holds, of which that file has one. 300 + 7500 + 750 = 8550 s -> 143 min, and the row
-      # count is what moves it.
+      # .github/ci-images.yaml carries the same bound, 300 s each, and that file holds 26
+      # rows: 7800 s. The `crane config` that reads a `built` row's recipe label is bounded at
+      # 120 s an attempt, 5 x 120 + 150 = 750 s. It reads the browser image once and the two
+      # platform manifests of the pgvector-textsearch index. 300 + 7800 + 3 x 750 = 10350 s
+      # -> 173 min, and the row and platform counts are what move it.
       # Why no check prices this step, so this budget and the job's ceiling are held by hand:
       # .github/ci-budgets.md, "The ci-images job's ceiling and the tool copy".
       - name: Check the package holds every row of .github/ci-images.yaml

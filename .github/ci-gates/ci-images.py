@@ -16,10 +16,11 @@ GATE = gate("ci_images", "ci-images", reads=reads(
                           f"context, which is this directory, and refuses the built row whose "
                           f"published image carries another recipe's sha256 in its "
                           f"legion.browser-image.source-sha256 label"),
-    (".github/workflows/browser-image.yaml", f"the other half of that recipe: "
+    (".github/workflows/ci-image-build.yaml", f"part of every built image's recipe: "
                                              f"{at('ci-images', PACKAGE_STEP)} hashes this file "
                                              f"too, since its labels, outputs, platforms and "
                                              f"action pins decide the bytes the build pushes"),
+    (".github/pgvector-textsearch/**", f"{at('ci-images', PACKAGE_STEP)} hashes the pgvector-textsearch build context"),
     (".github/ci-tools.yaml", f"{TOOL_COPIES} "
                               "fill the copy of every ghcr-mirror row it holds, each its part of one machine"),
     (".github/scripts/mirror-ci-tools.sh", f"{TOOL_COPIES} run it"),

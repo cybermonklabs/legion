@@ -796,9 +796,9 @@ jobs:
         id: report-browser
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: browser-image.yaml's Build and push step key, the probe's 20 s, and its three retried calls' sleeps and measured failed attempts.
+        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: the measured cold browser build, its longest ladder, the probe's 20 s and its three retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 2213 s = the gate's price for this build, 71 + 1650 s (browser-image.yaml, the Build and push step's key: its measured build and its Dockerfile's longest single ladder), + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 2213 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest single ladder, + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
           .github/scripts/download-retry-proof.sh report browser \
             --what "the browser image (.github/docker/browser.Dockerfile)" \
             --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2213
@@ -823,9 +823,9 @@ jobs:
         id: report-browser-apt
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: browser-image.yaml's Build and push step key, the probe's 20 s, and its three retried calls' sleeps and measured failed attempts.
+        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: the measured cold browser build, its longest ladder, the probe's 20 s and its three retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 2213 s = the gate's price for this build, 71 + 1650 s (browser-image.yaml, the Build and push step's key: its measured build and its Dockerfile's longest single ladder), + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 2213 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest single ladder, + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
           .github/scripts/download-retry-proof.sh report browser-apt \
             --what "the browser image (.github/docker/browser.Dockerfile), the apt hosts alone" \
             --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 2213

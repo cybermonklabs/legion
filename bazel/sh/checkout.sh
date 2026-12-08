@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The src of a harness_test that runs in the checkout (bazel/sh/defs.bzl, checkout = True), and of
+# a step_test: a harness or a step that reads what no runfiles tree holds (git's index and HEAD,
+# the node_modules that bun install wrote, the tracked files of the whole tree, the binaries and
+# the Docker daemon the caller set up before the run) runs from the checkout, as the job
+# runs it there. The checkout is where the .bazelrc runfile links to (//:bazel_pins), as in
+# bazel/bun/runner.sh's --checkout. Such a target is tagged no-sandbox, and its data names every
+# file it reads, which is what the tool hashes; no sandbox holds the run to that list.
+#
+# Usage (the target's args):
+#   checkout.sh [--in <directory>] <script from the root> [<argument>...]
+#   checkout.sh [--in <directory>] -- <command> [<argument>...]
+# --in runs from that directory of the checkout (a step's working-directory), not its root; the
+# script is still named from the root. The second form runs a command found on PATH (bun, bash,
+# docker), as a step's run: line does.
+# An argument @<path> stands for the words of the file at <path> from the root, as a step's
+# $(<path>) does. Each ${NAME} in an argument stands for the value of the environment variable
+# NAME, which the caller passes with --test_env=NAME (a value such as the tag a job gives its
+# image), and the run fails when it is unset; Bazel expands make variables in args, so a BUILD file
+# writes it $${NAME}.
+set -euo pipefail
+
+usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]'
+directory=.
+if [ "${1:-}" = --in ]; then
+  directory=${2:?$usage}
+  shift 2
+fi
+root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+if [ "${1:-}" = -- ]; then
+  shift
+  program=${1:?$usage}
+else
+  program=$root/${1:?$usage}
+fi
+shift
+cd "$root/$directory"
+# Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, and the
+# steps Bazel runs at once from the checkout would share it (bazel/bun/runner.sh says why that
+# fails), so each run keeps its own.
+export PWTEST_CACHE_DIR="$TEST_TMPDIR/playwright-transform-cache"
+
+arguments=()
+for argument in "$@"; do
+  if [[ $argument == @* ]]; then
+    read -r -d '' -a words < "$root/${argument#@}" || true
+    arguments+=("${words[@]}")
+    continue
+  fi
+  expanded=
+  while [[ $argument =~ ^(([^$]|\$[^{])*)\$\{([A-Za-z_][A-Za-z0-9_]*)\}(.*)$ ]]; do
+    name=${BASH_REMATCH[3]}
+    [ -n "${!name+set}" ] || { echo "checkout.sh: $name is not set; pass it with --test_env=$name" >&2; exit 2; }
+    expanded+=${BASH_REMATCH[1]}${!name}
+    argument=${BASH_REMATCH[4]}
+  done
+  arguments+=("$expanded$argument")
+done
+exec "$program" "${arguments[@]}"

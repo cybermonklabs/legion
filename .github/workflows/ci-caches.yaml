@@ -346,12 +346,6 @@ jobs:
           go test -count=1 -run '^$' -tags natslive ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
         working-directory: packages/envoy
 
-      # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
-      # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
-      # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
-      # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
-      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
-      # is a line of its own, so that under bash -e a failed read fails the step.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
@@ -698,13 +692,63 @@ jobs:
           KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
+  bazel:
+    if: inputs.only != 'dispatch-builds'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30 # Gazelle's 195 s cold build plus a fresh runner's fetches
+    outputs:
+      bazel-repository-arm64: ${{ steps.saved.outputs.bazel-repository-arm64 }}
+      bazel-disk-lint-arm64: ${{ steps.saved.outputs.bazel-disk-lint-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: lint
+
+      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
+      - name: Build Gazelle as lint runs it, with no test, and keep what the build used
+        run: |
+          stamp="$RUNNER_TEMP/bazel-fill-stamp"
+          mkdir -p /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache
+          touch "$stamp"
+          bazel build --config=ci //:gazelle
+          find /tmp/legion-bazel/disk-cache -type f ! -newer "$stamp" -delete
+          find /tmp/legion-bazel/repository-cache -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
+            [ "$entry/file" -nt "$stamp" ] || rm -rf -- "$entry"
+          done
+          du -sh /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/repository-cache
+          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/disk-cache
+          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]-${{ github.sha }}
+
+      - name: Name the keys this job saved by its architecture
+        id: saved
+        env:
+          REPOSITORY: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          DISK: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]-${{ github.sha }}
+        run: |
+          echo "bazel-repository-${RUNNER_ARCH,,}=$REPOSITORY" >>"$GITHUB_OUTPUT"
+          echo "bazel-disk-lint-${RUNNER_ARCH,,}=$DISK" >>"$GITHUB_OUTPUT"
+
   # The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-  # go-envoy-darwin-vet and go-browser-binaries that the fills above replaced, deleted once each
-  # fill has saved its new one, three a leg at most, each read and each delete through the one
-  # retry at 30 s an attempt.
+  # go-envoy-darwin-vet, go-browser-binaries and lint's two Bazel caches that the fills above replaced,
+  # deleted once each fill has saved its new one, three a leg at most, each read and each delete
+  # through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#the-refill-superseded-job
   refill-superseded:
-    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries]
+    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries, bazel]
     if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
     strategy:
       fail-fast: false
@@ -721,6 +765,8 @@ jobs:
           - { job: envoy-race, family: go-envoy-race, arch: arm64 }
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
           - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
+          - { job: bazel, family: bazel-repository, arch: arm64 }
+          - { job: bazel, family: bazel-disk-lint, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
@@ -1118,16 +1164,7 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
-  # The bun family, ~/.bun/bin, which .github/actions/setup-bun restores in every job that calls
-  # it, keyed on the runner's OS and architecture, the build variant and the version .bun-version
-  # pins. This is the family's one saving job: the action saves only where its caller passes
-  # `save: 'true'` and the run is a push to main, and no other caller passes it, as each Go family
-  # above has one saving job. THE KEY NAMES THE RUNNER'S ARCHITECTURE, SO EACH ARCHITECTURE NEEDS
-  # AN ENTRY AND A SAVING JOB OF ITS OWN: a Bun binary runs on one architecture, and an entry an
-  # x64 leg saved is one no arm64 job restores. So one leg per runner the action's callers run on,
-  # ubuntu-24.04 (x64) and ubuntu-24.04-arm (arm64). The action's own restore is the lookup: a
-  # leg whose key is there restores the entry, finds the pinned Bun in it and saves nothing, so a
-  # run that finds both keys costs a checkout and a restore on each leg.
+  # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
   bun:
     if: inputs.only != 'dispatch-builds'
     strategy:

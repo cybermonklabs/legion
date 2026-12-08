@@ -6,4 +6,7 @@ GATE = harness("check_ci_images_test", "Test the CI image check", f"{SCRIPTS}/ch
     *ci_retry("the fixture links it in, and the package mode reads crane's permanent registry codes from it"),
     (f"{SCRIPTS}/testdata/permanent-answers/crane-*", "the crane cases replay crane's captured answers from this directory"),
     (".github/ci-images.yaml", "its last case runs the package mode over this repository's own rows"),
+    (".github/workflows/ci-image-build.yaml", "the real-tree case hashes the shared publishing workflow"),
+    (".github/docker/**", "the real-tree case hashes the browser build context"),
+    (".github/pgvector-textsearch/**", "the real-tree case hashes this context when the pgvector-textsearch row is present"),
 ])

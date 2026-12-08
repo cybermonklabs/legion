@@ -61,7 +61,7 @@
 #       which is the wide filter the narrow gating exists to avoid. Nothing here pushes or logs in
 #       to a registry. A faulted build exports nothing (`--output type=cacheonly`); the `none`
 #       build alone is `--load`ed into the runner's own daemon, and the runner is discarded.
-#       worker-image.yaml, browser-image.yaml and ci.yaml's envoy-smoke job are where these images
+#       worker-image.yaml, ci-image-build.yaml and ci.yaml's envoy-smoke job are where these images
 #       are built for real, through that action, and their triggers are what
 #       check-image-trigger-paths.sh proves.
 #

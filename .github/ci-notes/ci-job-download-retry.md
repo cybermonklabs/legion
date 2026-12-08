@@ -103,9 +103,9 @@ images jobs as the third term above says:
   --no-cache git` and `go mod download`): `go mod download`'s four failed attempts took 28.7 s, 29
   s rounded up, and `apk add` is charged four failed attempts of 1 s each, 4 s, for 33 s in all.
   11 + 3150 + 20 + 2 x 150 + 33 = 3514 s.
-- The browser image: the key of `.github/workflows/browser-image.yaml`'s "Build and push" step:
-  71 s, the slowest of the image's cold builds measured in that job (its comment names them),
-  plus the `apt-get install` of the package set in .github/docker/browser.Dockerfile,
+- The browser image: 71 s, the largest cold "Build and push" step in runs 42429205771,
+  45386202309 and 45689869465, plus the `apt-get install` of the package set in
+  .github/docker/browser.Dockerfile,
   5 x 300 + 150 = 1650 s, above the signing key's and the index read's 750 s each. Its one RUN
   line makes three retried calls, the signing key, `apt-get update` and `apt-get install`, and
   their failed attempts took 21.3 s, 22 s rounded up: the update's three, 21.2 s, and the key's

@@ -325,10 +325,10 @@ Nothing is pushed, and no registry credential is held.
 
 The builds are run through .github/scripts/download-retry-proof.sh rather than written into these steps, because .github/scripts/check-image-trigger-paths.sh refuses any image build it can read in a run step and cannot be told otherwise, and docker/build-push-action
 — the one form it reads — would hold this job's trigger paths to everything the four builds read, which is the wide filter this narrow gate exists to avoid.
-That check still proves the triggers of the builds that publish: worker-image.yaml's, browser-image.yaml's and the envoy-smoke job's.
+That check still proves the triggers of the builds that publish: worker-image.yaml's, ci-image-build.yaml's and the envoy-smoke job's.
 
 The filter names the four Dockerfiles, the retry, the fault and the rig, and no source file of anything the builds compile:
-worker-image, browser-image and envoy-smoke prove the builds, this job proves the retry inside them, and no source file changes that behaviour.
+worker-image, ci-image-build and envoy-smoke prove the builds, this job proves the retry inside them, and no source file changes that behaviour.
 
 Each build's proxy is probed before the build runs, in the step that starts it, as the download-retry job's sites are:
 a request to a host the fault names must be refused and one to that host under the reserved `.invalid` suffix must be answered by the proxy itself, and the step fails naming which reading was wrong.
