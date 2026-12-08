@@ -151,8 +151,8 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-At this checkout's two files, the row "(E) takes out only the owner's sentences on the choice of an agent" of rig.test.ts's "the owner-cases arms (D) and (E) of v-guidance-walk" holds E's two texts, since `owner-cases-E.txt` takes both, and the (D) row holds `owner-walk-E-choice-sentence.txt` too, in D's control with one drop line more.
-A change that deletes one of E's two texts fails the (E) row, as it stops the Job's build of E's tree: `label_tree` refuses a drop it finds other than once.
+At this checkout's two files, the row "(E) takes out only the owner's sentences on the choice of an agent" of rig.test.ts's "the owner-cases arms (D) and (E) of v-guidance-walk" holds `owner-walk-E-choice-sentence.txt`, which `owner-cases-E.txt` takes, and the (D) row holds it too, in D's control with one drop line more; `owner-walk-E-choice-paragraph.txt` occurs 0 times there, and `owner-cases-E.txt` takes that checkout's choice paragraph with a text of its own ("The owner-cases arms of v-guidance-walk", below).
+A change that deletes the text of either drop of `owner-cases-E.txt` fails the (E) row, as it stops the Job's build of E's tree: `label_tree` refuses a drop it finds other than once.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -171,7 +171,7 @@ what else must change with these lines.
 (D) is (H), that head's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
 (E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
 (H) and (N) take no manifest.
-D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-paragraph.txt` and `owner-walk-E-choice-sentence.txt`, the texts of the tables above: each occurs once at the change's head above, and 0 times at the base `06e38f48`.
+D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-sentence.txt`, texts of the tables above: each occurs once at the change's head above, and 0 times at the base `06e38f48`.
 Each text of the table below was read from the two files at that head, where `architect-common.md` is blob `e4b46dcc805f` and `plan.md` is blob `99757a9cb979`, and each line number is the text's line there.
 Those are the blobs `controls/pr-4902-head/` copies.
 
@@ -179,12 +179,14 @@ Those are the blobs `controls/pr-4902-head/` copies.
 | --- | --- | --- | --- | --- | --- |
 | `owner-cases-D-plans-sentence.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | the paragraph "Before you write a plan, read how the earlier plans of this project went: `dispatch plans --project <PROJECT>` prints …" (line 8) and the blank line above it (line 7) | D | 1 | 0 |
 | `owner-cases-D-plans-heading.txt` | `skills/legion-architect/references/plan.md` | the heading "Reading how plans went" (line 92) and the blank line above it (line 91) | D | 1 | 1 |
-| `owner-cases-E-choice-bullet.txt` | `skills/legion-architect/references/plan.md` | the second line of the bullet "This release gives each role one agent for each issue, …": "It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, …" (line 41) | E | 1 | 1 |
 
 D keeps `plan.md:94`, "`dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended", because it names neither `dispatch plans` nor the read of how finished plans went; with its heading gone, it ends the section "When to give it".
-E keeps the bullet's first sentence, "This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too" (line 40), because it says what Legion does and asks the owner for no choice.
-Unlike form E of owner-walk above, E takes the bullet's second line: the bullet stands at the head, and at a label that carries the skills trim (#5564) the drop would occur 0 times, so `label_tree` would build no tree of E there.
-At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:8` and `:10` and `plan.md:20`, `:41`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
+E takes the choice paragraph with a text of its own, `owner-cases-E-choice-paragraph.txt`, read from this checkout's `architect-common.md`: the paragraph "For every step of every task, your own `acceptance:owner` step included, write in the task's text which agent works it, and why. …" (line 17), after the newline that ends the blank line above it (line 16).
+So that blank line stays, and the key lines right under the paragraph (lines 18-26, from "Record a shared agent identity with the same key"), which follow it with no blank line between, stand as their own lines.
+This checkout's paragraph is not the change's head's: `owner-walk-E-choice-paragraph.txt` occurs 0 times in this checkout's file, and `owner-cases-E-choice-paragraph.txt` occurs once there and 0 times at the change's head and at the base `06e38f48`.
+E keeps this checkout's `plan.md:40`, "A step's key, `<role>:<key>`, names its agent: how Legion keeps that name across versions is in `skill://legion-architect/references/plan-changes.md`", and `architect-common.md:18`, "Record a shared agent identity with the same key, as in `steps="planner:a implementer:a tester reviewer"`", because they say what Legion does with a step's agent and ask the owner for no choice.
+Like form E of owner-walk above, E takes no third text: this checkout's `plan.md` holds no bullet that asks for the choice ("write the choice all the same"), so the task block's sentences are E's one text of that file.
+At this checkout, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds six lines, `architect-common.md:15` and `:17` and `plan.md:20`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
 
 rig.test.ts's rows of "the owner-cases arms (D) and (E) of v-guidance-walk" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
 

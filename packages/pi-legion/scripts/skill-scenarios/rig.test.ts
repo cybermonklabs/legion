@@ -4015,13 +4015,20 @@ describe("label_tree", () => {
     /** D's drop line of plan.md's heading "Reading how plans went". */
     const HEADING_DROP =
       "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n";
+    /** E's rule. E keeps plan.md's pointer to how Legion keeps a step's key and the key line of
+     * go/architect-common.md right under the choice paragraph E takes out: both say what Legion
+     * does with a step's agent, and ask the owner for no choice. */
     const E_RULE: ArmRule = {
       name: "AGENT_CHOICE",
       names: AGENT_CHOICE,
       keeps: [
         [
           "skills/legion-architect/references/plan.md",
-          "- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.",
+          "- A step's key, `<role>:<key>`, names its agent: how Legion keeps that name across versions is in `skill://legion-architect/references/plan-changes.md`.",
+        ],
+        [
+          "packages/daemon/internal/prompts/go/architect-common.md",
+          'Record a shared agent identity with the same key, as in `steps="planner:a implementer:a tester reviewer"`.',
         ],
       ],
     };
@@ -4163,9 +4170,10 @@ describe("label_tree", () => {
     // that leaves a drop's text other than once there), a drop of E that takes out more or fewer
     // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
     // many, or one that reaches into the next paragraph), one that leaves a line on that choice in
-    // its tree (a drop too few), one that adds a line other than the one its sentence drop
-    // shortens, and one that takes out the bullet's first sentence, which says what Legion does and
-    // stays.
+    // its tree (a drop too few, as E without its drop of the choice paragraph is), one that adds a
+    // line other than the one its sentence drop shortens (a paragraph drop that splits a line), and
+    // one that takes out plan.md's line on a step's key or the key line right under the choice
+    // paragraph, which say what Legion does with a step's agent and stay.
     test("(E) takes out only the owner's sentences on the choice of an agent", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-e");
@@ -4173,8 +4181,8 @@ describe("label_tree", () => {
       builtTree(repo, work, "arm-e", head, manifest);
       expect(readFileSync(path.join(work, "label-trees/arm-e/diff.numstat"), "utf8")).toBe(
         [
-          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
-          "1\t9\tskills/legion-architect/references/plan.md",
+          "0\t1\tpackages/daemon/internal/prompts/go/architect-common.md",
+          "1\t8\tskills/legion-architect/references/plan.md",
           "",
         ].join("\n")
       );
@@ -4198,22 +4206,26 @@ describe("label_tree", () => {
       expect(armProblems(work, "arm-e-more", armDiff(work, "arm-e-more", head), E_RULE)).toEqual([
         "skills/legion-architect/references/plan.md: a line is taken out that AGENT_CHOICE does not name: ## Reading how plans went",
       ]);
-      // E without its bullet line leaves the bullet's second line, which asks for the choice, in
-      // its tree.
-      const bullet =
-        "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-E-choice-bullet.txt\n";
-      expect(text).toContain(bullet);
+      // E without its paragraph drop leaves the choice paragraph, the line that drop takes out
+      // after the newline of the blank line above it, in its tree, and no other line.
+      const paragraph =
+        "drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/owner-cases-E-choice-paragraph.txt\n";
+      expect(text).toContain(paragraph);
       builtTree(
         repo,
         work,
-        "arm-e-no-bullet",
+        "arm-e-no-paragraph",
         head,
-        controlManifest("arm-e-no-bullet", text.replace(bullet, ""))
+        controlManifest("arm-e-no-paragraph", text.replace(paragraph, ""))
       );
+      const paragraphLine = readFileSync(
+        path.join(controls, "drops/owner-cases-E-choice-paragraph.txt"),
+        "utf8"
+      ).slice(1);
       expect(
-        armProblems(work, "arm-e-no-bullet", armDiff(work, "arm-e-no-bullet", head), E_RULE)
+        armProblems(work, "arm-e-no-paragraph", armDiff(work, "arm-e-no-paragraph", head), E_RULE)
       ).toEqual([
-        "skills/legion-architect/references/plan.md: a line is left in the tree that AGENT_CHOICE names:   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.",
+        `packages/daemon/internal/prompts/go/architect-common.md: a line is left in the tree that AGENT_CHOICE names: ${paragraphLine}`,
       ]);
     });
   });
