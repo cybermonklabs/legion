@@ -44,11 +44,24 @@ const (
 	// an older epoch. A transaction lock: it ends with the transaction, and it writes nothing to the
 	// heap. A writer takes it after each lock it holds before its commit, and after it only the locks
 	// its own commit takes: its key's row of request_keys for the commit mark, and the locks its
-	// deferred constraint triggers take at its COMMIT. Those conflict with no lock that a writer
-	// waiting at the gate or a raise holds (.dispatch/architecture/dispatch-store.md gives each), so
-	// a raise waits for none of them; it can wait behind a writer that holds the gate while that
-	// writer waits for one of them, up to RaiseLockTimeout. Two projects whose keys hash to one value
-	// share a gate, and wait only on each other's raise.
+	// deferred constraint triggers take at its COMMIT. Those are row locks on rows that only the
+	// triggers and the server's background fills write, or that the transaction wrote itself; the
+	// key-share locks their foreign keys take on referenced rows, which conflict with no lock a
+	// request statement takes (none takes FOR UPDATE on, deletes or rekeys an issues row); and the
+	// deployment-wide advisory lock priority_members_lock() (migration
+	// 20261203101732_priority_members), which the recomputes of priority_members and issue_resolved
+	// take exclusive, and the triggers that refresh a member's stored fields and events_session_title
+	// take shared through priority_members_lock_shared() (migration
+	// 20261206010100_priority_members_fields), or exclusive in a transaction that also queued an
+	// exclusive recompute; each batch of the background fills takes it exclusive too. The trigger
+	// projects_made_private_reached takes store.SessionOwnerLock locks and writes
+	// session_reached_projects as request statements do, but it fires only on a project made private
+	// (access.SetVisibility), which no route writes. A writer waiting at the gate and a raise hold
+	// none of them, nor any lock that conflicts with one, so a raise waits for none of them, and no
+	// wait closes a cycle with a writer; a raise can wait behind a writer that holds the gate while
+	// that writer waits for one of them, held by a fill's batch or another writer's commit, up to
+	// RaiseLockTimeout. Two projects whose keys hash to one value share a gate, and wait only on each
+	// other's raise.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
