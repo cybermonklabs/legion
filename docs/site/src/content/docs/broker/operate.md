@@ -2691,7 +2691,7 @@ The default allows only `GET` and `HEAD` at or under `/app` on the configured Gi
 With `github.operations: webhook-deliveries`, only `GET /app/hook/deliveries` and bodyless `POST /app/hook/deliveries/<decimal-id>/attempts` are allowed.
 The list accepts only `per_page`, `cursor` and `status` query keys.
 The POST accepts no query.
-Other methods, paths, bodies, query keys, malformed queries and method overrides are refused before GitHub.
+Other methods and paths, a body on the POST, unrecognized query keys, malformed queries and method overrides are refused before GitHub.
 The selector replaces the default scope rather than extending it.
 
 A call the proxy carried, or could not carry, writes `airlock proxy: a call to a bound host` at

@@ -866,7 +866,7 @@ type AirlockSecret struct {
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
-	// The proxy holds an App JWT to GET/HEAD under /app, unless GitHubOperations narrows it.
+	// The proxy holds an App JWT to GET/HEAD under /app unless GitHubOperations selects another scope.
 	GitHubValue string
 	// GitHubOperations is the profile's github.operations: empty for the default App scope,
 	// or policy.GitHubOperationsWebhookDeliveries for only the delivery list and redelivery.

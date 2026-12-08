@@ -1050,6 +1050,7 @@ This selects only these two operations on the configured GitHub API host:
 - `POST /app/hook/deliveries/<id>/attempts`, with no query or body.
   The id must contain one or more ASCII decimal digits.
 
+The kind's and profile's `allow` rules still apply to this pair, so a kind without `POST` can refuse redelivery.
 These paths must match exactly, without trailing slashes, extra segments, ambiguous encodings or method overrides.
 The selector does not add these operations to the default scope.
 It refuses `HEAD`, `/app`, `/app/installations`, single-delivery reads, hook changes, and installation mint or delete calls.
@@ -1995,6 +1996,7 @@ would serve a file, and what that file adds and removes against the one in force
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
 the file's `namespaces`.
 It prints each profile's `github` block, including `github.operations`, and its `google` block on separate lines.
+The profile block output is separate from the kind's `allow` rows.
 The `--against` report includes selector changes.
 It refuses, as the load does, a block on a profile
 whose kind's `ways` hold no `mint`, and, for a source whose type it knows (from `--secrets-json`),

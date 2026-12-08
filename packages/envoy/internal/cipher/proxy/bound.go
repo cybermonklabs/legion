@@ -385,9 +385,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		RawPath: r.URL.EscapedPath(),
 		Headers: headersOf(r.Header),
 		Query:   r.URL.RawQuery,
-		// The model never reads the body. The proxy streams normal requests unchanged.
-		// App redelivery checks the actual HTTP request's body framing below, and a Limited
-		// name's Slack post is read, bounded, by slackPostAllowed.
+		// The decision never reads the body. The airlock swaps headers alone, so nothing it
+		// decides depends on the body; reading one would mean holding every upload a command
+		// makes in the broker's memory before it could be forwarded, and the proxy streams
+		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
+		// below reads, bounded, to tell which Slack channel it posts to.
+		// webhookDeliveryAllowed checks the actual HTTP request's body framing without reading the body.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -520,19 +523,19 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp {
-		allowed := false
+		allowed := request.ConnectHost == s.gitHubAPIHost
 		if secret.GitHubOperations == "" {
-			allowed = request.ConnectHost == s.gitHubAPIHost &&
+			allowed = allowed &&
 				(request.Method == http.MethodGet || request.Method == http.MethodHead) &&
 				proxyrules.PathUnder("/app", request)
 		} else {
-			allowed = secret.GitHubOperations == policy.GitHubOperationsWebhookDeliveries &&
-				request.ConnectHost == s.gitHubAPIHost && webhookDeliveryAllowed(r, request)
+			allowed = allowed && secret.GitHubOperations == policy.GitHubOperationsWebhookDeliveries &&
+				webhookDeliveryAllowed(r, request)
 		}
 		if !allowed {
 			reason := "the App's JSON Web Token goes into GET and HEAD under /app on " + s.gitHubAPIHost + " alone"
 			if secret.GitHubOperations != "" {
-				reason = "the App's JSON Web Token with operations webhook-deliveries goes only into GET /app/hook/deliveries with per_page, cursor and status query keys, or bodyless POST /app/hook/deliveries/<decimal-id>/attempts with no query on " + s.gitHubAPIHost
+				reason = "the App's JSON Web Token with operations " + policy.GitHubOperationsWebhookDeliveries + " goes only into GET /app/hook/deliveries with per_page, cursor and status query keys, or bodyless POST /app/hook/deliveries/<decimal-id>/attempts with no query on " + s.gitHubAPIHost
 			}
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
 			return
@@ -827,7 +830,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	s.log.Info(callMessage, fields...)
 }
 
-// webhookDeliveryAllowed narrows the App scope after the shared path and override safety check.
+// webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
+// It applies the shared path and override safety check before checking either exact route.
 // POST bodies are refused by their actual HTTP framing, including unknown-length chunked bodies.
 // No body is read or buffered, so unrelated requests keep streaming.
 func webhookDeliveryAllowed(r *http.Request, request *proxyrules.Request) bool {

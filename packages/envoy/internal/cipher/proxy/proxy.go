@@ -13,7 +13,8 @@
 // under /app on the GitHub API host, or only the webhook-delivery list and bodyless redelivery
 // when the profile selects operations webhook-deliveries. After rewriting, it holds a Limited
 // name to posts to its private project's Slack channels (slack.go).
-// A CONNECT to any other host is a plain tunnel: the proxy opens no TLS, reads nothing, and copies bytes.
+// A CONNECT to any other host is a plain tunnel: the proxy opens no TLS, reads nothing, and copies
+// bytes.
 //
 // What this package adds to those two functions is everything around them: who the connection
 // is (the grant), where it may dial (address.go), what the request looks like as a

@@ -1,6 +1,6 @@
 // packages/envoy/internal/cipher/proxy/profile_test.go
 // The proxy in front of the broker's own release of a GitHub profile: a real requests.Machine on
-// a schema of its own, whose github-app minter mints against proxyrulestest's GitHub stand-in, read
+// a database of its own, whose github-app minter mints against proxyrulestest's GitHub stand-in, read
 // by the rig's proxy where every other row of this package reads fakeGrants. The stand-in answers
 // twice: on a plain service of its own, which the minter reaches, and as the service behind the
 // bound host, which the command's calls reach through the proxy. Both are one GitHubStand, so a

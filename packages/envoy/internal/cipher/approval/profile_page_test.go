@@ -68,10 +68,11 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 }
 
 // TestTheApprovalPagePrintsWhatAnAppProfileGrants: a profile whose github.value is app is the
-// App's own JSON Web Token, which has no account and no permission: through the proxy it reads
-// every GET and HEAD route under /app of the GitHub API host, for every installation of the App.
-// The page says that in place of the accounts, repositories, permissions and target of a scoped
-// token, none of which the token has, and a profile of the token value still prints those four.
+// App's own JSON Web Token, which has no account and no permission. By default, the proxy admits
+// GET and HEAD under /app on the GitHub API host, for every installation of the App. The selected
+// webhook-deliveries scope replaces that default with only the list and redelivery operations.
+// The page prints the applicable scope in place of the accounts, repositories, permissions and
+// target of a scoped token, none of which the App token has. A token profile still prints all four.
 func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
 	defaultScope := []string{"the App's own JSON Web Token", "GET and HEAD under /app", "GitHub API host", "every installation of the App"}
 	deliveries := []string{"only GET /app/hook/deliveries", "per_page, cursor, status", "POST /app/hook/deliveries/<decimal-id>/attempts", "no query or body", "not another App's"}

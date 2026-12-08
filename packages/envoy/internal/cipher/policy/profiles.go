@@ -121,8 +121,8 @@ type GitHubBlock struct {
 	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
 	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
-	// Operations narrows an app value to GitHubOperationsWebhookDeliveries.
-	// Empty keeps the default GET and HEAD scope under /app.
+	// Operations selects GitHubOperationsWebhookDeliveries for an app value in place of
+	// the default GET and HEAD scope under /app. Empty keeps that default.
 	Operations string `json:"operations,omitempty"`
 }
 
