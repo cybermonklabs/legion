@@ -16,6 +16,7 @@ import (
 // so the sessions route (List) never lists it and the reaper (goneCandidates, ReapSessions' input)
 // never takes it for a session gone silent, however late its clock reads.
 func TestSessionReadersDropTheReadBarrier(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
 	if err != nil {
@@ -68,6 +69,7 @@ func TestSessionReadersDropTheReadBarrier(t *testing.T) {
 // The known-session store drops a read barrier too: no record by id or by topic, and no row or
 // fence in its copy.
 func TestKnownSessionsDropTheReadBarrier(t *testing.T) {
+	t.Parallel()
 	known := openKnown(t, time.Now)
 	writeBarrier(t, known.watcher.KV())
 	// Written to the bucket directly, so only the watcher's delivery, which follows the barrier's,

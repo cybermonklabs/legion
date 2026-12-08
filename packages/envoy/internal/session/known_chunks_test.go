@@ -903,6 +903,7 @@ func TestAnEarlierBuildReadsAChunkedKnownSessionRecordAsTheSameSession(t *testin
 // alone: the copy of the records, asked about it, would name it as a record it lacks, a second
 // time.
 func TestKnownSessionsUnmarkedNamesEachCopysOwnKeys(t *testing.T) {
+	t.Parallel()
 	known := newKnownSessions(nil, knownSessionsOpts{now: time.Now})
 	cache := knownCache{known}
 	heldChunk, storedChunk := kvchunk.Prefix+rand.Text()+".0", kvchunk.Prefix+rand.Text()+".0"

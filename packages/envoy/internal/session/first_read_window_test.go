@@ -26,6 +26,7 @@ import (
 // does not complete while the deliveries are held: once its barrier is stored they are let
 // through, and the read completes holding the session.
 func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
 	if err != nil {
@@ -89,6 +90,7 @@ func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *t
 // once the consumer has delivered the record, and lists the session. Every wait here ends on its
 // fact, bounded by the test binary's deadline alone (testwait).
 func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
 	if err != nil {
