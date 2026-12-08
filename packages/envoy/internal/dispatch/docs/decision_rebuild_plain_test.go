@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -113,21 +114,31 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	writer, tree, fragment = nil, nil, nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedMarkQuote(service, issue.spec, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
-		t.Fatalf("mark the spec's comment anchor: %v", err)
-	}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: issue.spec, MarkID: commentID, Version: 2, Quote: kept})
 	if err != nil {
 		t.Fatalf("encode the spec's comment anchor: %v", err)
 	}
-	if _, err := issue.database.Pool.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, anchor)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
-	`, commentID, anchor); err != nil {
-		t.Fatalf("create the spec's anchored comment: %v", err)
-	}
-	if err := joinedProjectMark(service, issue.spec, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
-		t.Fatalf("write the spec's comment margin record: %v", err)
+	// The comment's mark, its row and its margin record are one transaction, so the margin record
+	// takes the fork and the rendering the mark left (applyMargin, reuseRendering) rather than
+	// reading and rendering the million-item history a second time. Its anchor names version 2,
+	// the spec's newest saved version: the transaction saves no version.
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.MarkQuote(ctx, issue.spec, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
+			return fmt.Errorf("mark the spec's comment anchor: %w", err)
+		}
+		tx, _ := txFromContext(ctx)
+		if _, err := tx.Exec(ctx, `
+			insert into comments (id, issue_key, author, body, anchor)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+		`, commentID, anchor); err != nil {
+			return fmt.Errorf("create the spec's anchored comment: %w", err)
+		}
+		if err := service.ProjectMark(ctx, issue.spec, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
+			return fmt.Errorf("write the spec's comment margin record: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("anchor the spec's comment: %v", err)
 	}
 
 	// A successful load is not enough: establish that the current whole state is decodable too.

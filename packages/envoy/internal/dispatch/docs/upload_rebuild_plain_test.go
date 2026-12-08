@@ -126,20 +126,26 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("anchor the comment: %v", err)
 	}
+	// Both attempts name one token, of the stored tree keptID comes from: no room holds the
+	// document (its settlement waits an hour), so that tree is the one a read outside any write
+	// takes the token of (documentTokenForReplacement). The refused attempt leaves the stored
+	// history as it was (rebuildRefused), so the token stands for the tree the retry's write
+	// reads, and that write checks it under its own locks as the first attempt's does.
 	before, err := service.storedTree(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
 	keptID := before.Children[0].Attrs.BlockID
+	token, err := nodeToken(before)
+	if err != nil {
+		t.Fatalf("read the document's token: %v", err)
+	}
+	precondition := &model.EditPrecondition{Document: token}
 	before = nil
 
 	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
 	// part of the margin the history left.
 	upload := version('z', 8192)
-	// The token is read once for both attempts: the refused attempt leaves the stored history as it
-	// was (rebuildRefused), so the token stands for the tree the retry's write reads, and that write
-	// checks it under its own locks as the first attempt's does.
-	precondition := liveDocumentToken(t, service, artifactID)
 	uploadIt := func() (WrittenText, error) {
 		var written WrittenText
 		err := joinedWrite(service, func(ctx context.Context) (err error) {
