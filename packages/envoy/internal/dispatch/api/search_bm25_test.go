@@ -51,6 +51,51 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	}
 }
 
+// A fill with no record leaves whether search_items holds every item unknown, so a search of the
+// present refuses as it does for a fill still running, 503 SEARCH_ITEMS_NOT_FILLED, on both
+// versions (searchItemsReady), where the store's missing row read as a missing resource, 404.
+func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createInteractionIssue(t, handler, "RGONE", "Orrery calibration", "")
+	if _, err := database.Pool.Exec(context.Background(), "delete from search_items_fill"); err != nil {
+		t.Fatal(err)
+	}
+	query := url.Values{"q": {"orrery"}, "project": {"RGONE"}, "keywords_only": {"true"}}.Encode()
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		response := searchRequestOn(t, handler, path, query)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
+			t.Errorf("GET %s?%s with no fill record answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
+		}
+	}
+}
+
+// Postgres's tsquery parser holds each dash before an operand on a stack of 32 operators and
+// answers XX000 past it, so search refuses more than searchQueryDashesMax dashes before one operand
+// with 400 INVALID_QUERY, which a 500 answered before. The limit is Postgres's own: the worst
+// case, an OR and an AND pending beside the dashes, parses at the limit and does not one past it.
+func TestSearchRefusesMoreDashesThanPostgresReads(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	at := "x or y z " + strings.Repeat("-", searchQueryDashesMax) + "w"
+	past := "x or y z " + strings.Repeat("-", searchQueryDashesMax+1) + "w"
+	if _, err := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", at); err != nil {
+		t.Fatalf("Postgres refuses %d dashes, the limit search reads: %v", searchQueryDashesMax, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), "select websearch_to_tsquery('english', $1)", past); err == nil {
+		t.Fatalf("Postgres reads %d dashes, so the limit refuses a query Postgres answers", searchQueryDashesMax+1)
+	}
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		if response := searchRequestOn(t, handler, path, url.Values{"q": {at}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
+			t.Errorf("GET %s with %d dashes answered %d %s; want 200", path, searchQueryDashesMax, response.Code, response.Body)
+		}
+		response := searchRequestOn(t, handler, path, url.Values{"q": {past}, "keywords_only": {"true"}}.Encode())
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("GET %s with %d dashes answered %d %s; want 400 INVALID_QUERY", path, searchQueryDashesMax+1, response.Code, response.Body)
+		}
+	}
+}
+
 // A search of the present reads search_items, which the server fills in the background on a
 // database whose items were written before the table existed. Until that fill has finished, the
 // table holds part of the corpus, so a search refuses with 503 SEARCH_ITEMS_NOT_FILLED instead of

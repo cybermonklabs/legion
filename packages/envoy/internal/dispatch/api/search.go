@@ -1989,8 +1989,18 @@ func searchTextProblem(searchText string) *apiError {
 		tooLong.message += "; " + contracts.SearchQueryHint
 		return tooLong
 	}
+	if dashes := readSearchQuery(searchText).dashes; dashes > searchQueryDashesMax {
+		return errorf(apicode.InvalidQuery, "q writes %d dashes before one word or phrase, more than the %d search reads; one dash excludes a word, and two cancel", dashes, searchQueryDashesMax)
+	}
 	return nil
 }
+
+// searchQueryDashesMax is the most dashes q may write before one operand. Postgres's tsquery
+// parser holds each as a NOT on a stack of 32 operators (STACKDEPTH, pushOpStack in
+// src/backend/utils/adt/tsquery.c), beside at most one pending OR and one pending AND, and answers
+// XX000 "tsquery stack too small" past it: `x or y z` with 30 dashes before `w` parses, and with
+// 31 does not (TestSearchRefusesMoreDashesThanPostgresReads).
+const searchQueryDashesMax = 30
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
 // read its own query into them, for the search origin names (searchorigin.FromRoute).

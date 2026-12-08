@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -627,12 +629,20 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) error {
 // read the table before the fill finished would answer, and count, the part filled so far as the
 // whole. The refusal is 503 SEARCH_ITEMS_NOT_FILLED, and the fill goes on meanwhile. A new
 // database holds a finished fill from its first migration, and a finished fill stays finished, so
-// the server reads the flag only until it reads it true (server.searchItemsFilled).
+// the server reads the flag only until it reads it true (server.searchItemsFilled). A fill whose
+// record is gone (store.ErrSearchItemsFillGone) leaves whether the table holds every item unknown,
+// and its loop stops for good (RunSearchItemsFill), so search refuses the same way and logs that
+// the record must be restored.
 func (s *server) searchItemsReady(ctx context.Context) error {
 	if s.searchItemsFilled.Load() {
 		return nil
 	}
 	done, err := s.deps.Store.SearchItemsFillDone(ctx)
+	if errors.Is(err, store.ErrSearchItemsFillGone) {
+		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
+		return errorf(apicode.SearchItemsNotFilled,
+			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
+	}
 	if err != nil {
 		return err
 	}
@@ -643,6 +653,11 @@ func (s *server) searchItemsReady(ctx context.Context) error {
 	s.searchItemsFilled.Store(true)
 	return nil
 }
+
+// searchItemsFillGoneLine is the line a search refused for a fill with no record writes: the row
+// 20261201082431 creates in search_items_fill, which the fill reads its place from, is gone, and
+// a row reinserted with done false makes the next boot's fill write every item's row again.
+const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
 // drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch comes
 // back short, where the server's process runs no search items worker

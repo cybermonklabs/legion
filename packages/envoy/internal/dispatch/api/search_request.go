@@ -171,6 +171,9 @@ type searchReading struct {
 	or       bool
 	exclude  bool
 	operands []searchOperand
+	// dashes is the longest run of dashes the query writes before one operand, or at its end
+	// (searchQueryDashesMax).
+	dashes int
 }
 
 // searchOperand is one operand of a query as websearch_to_tsquery reads it: a quoted phrase or a
@@ -190,7 +193,9 @@ type searchOperand struct {
 // holding no letter or digit is no word of anyone's, so a stray dash never becomes a word.
 func readSearchQuery(q string) searchReading {
 	var reading searchReading
-	for _, operand := range scanSearchQuery(q) {
+	operands, dashes := scanSearchQuery(q)
+	reading.dashes = dashes
+	for _, operand := range operands {
 		if operand.group > 0 {
 			reading.or = true
 		}
@@ -222,10 +227,11 @@ func readSearchQuery(q string) searchReading {
 // next operand, ANDed to this one. Operator characters are skipped in both states, and a space is
 // ASCII white space alone, as C's isspace on one byte reads it. An OR starts a new group, a dash
 // that no operand follows negates nothing, and an operand's text keeps the dashes, colons and
-// spaces inside it.
-func scanSearchQuery(q string) []searchOperand {
+// spaces inside it. It answers the operands and the longest run of dashes before one of them or
+// at q's end, each dash of which is a NOT Postgres's parser holds on its stack until the operand.
+func scanSearchQuery(q string) ([]searchOperand, int) {
 	var operands []searchOperand
-	group, negations, waiting := 0, 0, true
+	group, negations, dashes, waiting := 0, 0, 0, true
 	for i := 0; i < len(q); {
 		c := q[i]
 		if !waiting {
@@ -244,6 +250,7 @@ func scanSearchQuery(q string) []searchOperand {
 		switch {
 		case c == '-':
 			negations++
+			dashes = max(dashes, negations)
 			i++
 		case c == '"':
 			text := q[i+1:]
@@ -264,7 +271,7 @@ func scanSearchQuery(q string) []searchOperand {
 			negations, waiting, i = 0, false, end
 		}
 	}
-	return operands
+	return operands, dashes
 }
 
 // searchOrOperatorAt answers whether q holds the OR operator at i, as parse_or_operator in
