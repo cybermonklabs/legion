@@ -162,10 +162,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	stored := record.StoredWait{Entered: old.Entered, Withdrawn: slices.Clone(old.Withdrawn)}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
-	prior := record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved}
-	if old.Failed != nil {
-		prior = *old.Failed
-	}
+	prior := readTermsOf(old)
 	blocks := map[string]dispatch.CheckBlock{}
 	if view.answer != nil {
 		for _, block := range view.answer.Results.Checks {
@@ -279,11 +276,21 @@ func failedRead(view closeView, old record.StoredWait) (*record.WaitFailed, bool
 	if old.Failed != nil {
 		return old.Failed, old.Unread == nil && old.Failed.ReadAt.Equal(read.ReadAt)
 	}
-	kept := &record.WaitFailed{ReadAt: read.ReadAt, Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved}
+	kept := readTermsOf(old)
+	kept.ReadAt = read.ReadAt
 	if old.Unread != nil && len(kept.Checks) == 0 && len(kept.OpenChildren) == 0 && kept.Unapproved == nil {
 		return nil, false
 	}
-	return kept, old.Unread == nil
+	return &kept, old.Unread == nil
+}
+
+// readTermsOf is the terms only a read gives in old: the kept terms across failed reads when
+// present, otherwise old's own shown terms.
+func readTermsOf(old record.StoredWait) record.WaitFailed {
+	if old.Failed != nil {
+		return *old.Failed
+	}
+	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved}
 }
 
 // waitIssues is the issues keys name, each with its status in statuses and since when it stands:
@@ -862,37 +869,34 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 // writeWait writes the stored wait where its JSON changed. Only a change of the terms
 // close-wait.md renders queues its row: keeping or clearing Failed alone writes no version.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
-	before, err := json.Marshal(old)
-	if err != nil {
+	same, after, err := sameStoredWait(old, stored)
+	if err != nil || same {
 		return err
-	}
-	after, err := json.Marshal(stored)
-	if err != nil {
-		return err
-	}
-	if string(before) == string(after) {
-		return nil
 	}
 	issue.CloseWait = after
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return err
 	}
-	if old.Failed == nil && stored.Failed == nil {
-		return e.publishWait(ctx, tx, issue)
-	}
-	old.Failed, stored.Failed = nil, nil
-	before, err = json.Marshal(old)
-	if err != nil {
-		return err
-	}
-	after, err = json.Marshal(stored)
-	if err != nil {
-		return err
-	}
-	if string(before) == string(after) {
-		return nil
+	if old.Failed != nil || stored.Failed != nil {
+		old.Failed, stored.Failed = nil, nil
+		if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
+			return err
+		}
 	}
 	return e.publishWait(ctx, tx, issue)
+}
+
+// sameStoredWait marshals both waits and says whether their JSON is equal, returning b's bytes.
+func sameStoredWait(a, b record.StoredWait) (bool, json.RawMessage, error) {
+	before, err := json.Marshal(a)
+	if err != nil {
+		return false, nil, err
+	}
+	after, err := json.Marshal(b)
+	if err != nil {
+		return false, nil, err
+	}
+	return string(before) == string(after), after, nil
 }
 
 // readAgainSince is since when stored, the stored wait of view, has waited for what only a read

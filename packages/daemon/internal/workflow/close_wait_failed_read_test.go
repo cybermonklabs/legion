@@ -46,8 +46,8 @@ func keptReadTerms(t *testing.T, got, want record.StoredWait) {
 	}
 }
 
-// One failed read after a counted read writes no version of close-wait.md and queues no second
-// close read. The same answer read after it restores the full stored wait, including each since.
+// One failed read after a counted read writes no version of close-wait.md. The same answer read
+// after it restores the full stored wait, including each since.
 func TestOneFailedCloseReadWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -61,18 +61,12 @@ func TestOneFailedCloseReadWritesNoVersion(t *testing.T) {
 		t.Fatalf("the counted wait = %+v, want a check, an open child and an unapproved set", counted)
 	}
 	rig.ranOut(waitRoot, "close_wait_publish")
-	rig.ranOut(waitRoot, "close_read")
-	reads := rig.rows(waitRoot, "close_read")
 
 	rig.failRead()
 	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
 		t.Fatalf("close_wait_publish rows after one failed read = %d, want none", got)
 	}
 	keptReadTerms(t, rig.stored(waitRoot), counted)
-	if got := rig.rows(waitRoot, "close_read"); got != reads {
-		t.Fatalf("close_read rows after one failed read = %d, want the previous %d", got, reads)
-	}
-
 	rig.read(waitRoot, answer)
 	if got := rig.rows(waitRoot, "close_wait_publish"); got != 0 {
 		t.Fatalf("close_wait_publish rows after recovery = %d, want none", got)

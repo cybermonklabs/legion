@@ -54,14 +54,6 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 		}
 		return id
 	}
-	rowsOf := func(kind string) int {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = $2", issueKey, kind).Scan(&count); err != nil {
-			t.Fatalf("count %s's %s rows: %v", issueKey, kind, err)
-		}
-		return count
-	}
 	storedJSON := func() json.RawMessage {
 		t.Helper()
 		issue, err := runner.recordedIssue(ctx, issueKey)
@@ -80,7 +72,8 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	if err := json.Unmarshal(before, &counted); err != nil {
 		t.Fatal(err)
 	}
-	if len(counted.Checks) != 1 || counted.Checks[0].ID != "c-after" || counted.Unread != nil || rowsOf("close_read") != 0 {
+	if len(counted.Checks) != 1 || counted.Checks[0].ID != "c-after" || counted.Unread != nil ||
+		outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseRead) != 0 {
 		t.Fatalf("the first read's wait = %s, want the counted check and its outbox row finished", before)
 	}
 	if _, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind = 'close_wait_publish'", issueKey); err != nil {
@@ -93,22 +86,17 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the failed close read: %v", err)
 	}
-	var keptID int64
-	var attempts int
-	var nextAt time.Time
-	if err := pool.QueryRow(ctx, "select id, attempts, next_at from outbox where issue = $1 and kind = 'close_read'", issueKey).
-		Scan(&keptID, &attempts, &nextAt); err != nil {
-		t.Fatalf("read the failed row's retry: %v", err)
+	state := rowStateOf(t, pool, id)
+	if want := now.Add(record.RetryBackoff(0)); state.attempts != 1 || !state.nextAt.Equal(want) {
+		t.Fatalf("the failed row = attempts %d, next_at %s; want attempts 1, next_at %s", state.attempts, state.nextAt, want)
 	}
-	if want := now.Add(record.RetryBackoff(0)); keptID != id || attempts != 1 || !nextAt.Equal(want) {
-		t.Fatalf("the failed row = id %d, attempts %d, next_at %s; want id %d, attempts 1, next_at %s", keptID, attempts, nextAt, id, want)
-	}
-	if reads, publishes := rowsOf("close_read"), rowsOf("close_wait_publish"); reads != 1 || publishes != 0 {
+	if reads, publishes := outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseRead),
+		outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseWaitPublish); reads != 1 || publishes != 0 {
 		t.Fatalf("rows after the failure = %d close_read, %d close_wait_publish; want the one retry and no publish", reads, publishes)
 	}
 
 	board.resultsErr = nil
-	now = nextAt
+	now = state.nextAt
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the successful retry: %v", err)
 	}
@@ -123,7 +111,8 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	if !retried {
 		t.Fatal("the same close_read row's second attempt was not applied")
 	}
-	if reads, publishes := rowsOf("close_read"), rowsOf("close_wait_publish"); reads != 0 || publishes != 0 {
+	if reads, publishes := outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseRead),
+		outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseWaitPublish); reads != 0 || publishes != 0 {
 		t.Fatalf("rows after recovery = %d close_read, %d close_wait_publish; want none", reads, publishes)
 	}
 	if after := storedJSON(); !bytes.Equal(after, before) {
