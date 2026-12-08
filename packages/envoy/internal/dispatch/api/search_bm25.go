@@ -469,12 +469,22 @@ legs as (
 // from plainto_tsquery's, the query's analysed words ANDed, which it does where the query writes a
 // quoted phrase of two words or more, an exclusion, an OR or a hyphenated word. Its columns are
 // searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the tsquery holds.
-// The lexemes of the positive part are read with the 'simple' configuration, which keeps a lexeme
-// as it is, from the text of querytree, the tsquery without its negated parts; querytree answers T
-// where nothing but negated parts is left (`the -ferry`).
+// The text BM25 ranks a query of operators by is the query's own words whose English lexeme is one
+// of its positive part's, each once, in the query's order: the positive part's lexemes are read
+// with the 'simple' configuration, which keeps a lexeme as it is, from the text of querytree, the
+// tsquery without its negated parts, and querytree answers T where nothing but negated parts is
+// left (`the -ferry`). The words go rather than the lexemes because the English stemmer is not
+// idempotent (agreed is agre, and agre is agr; university is univers, and univers is univ), and
+// both to_bm25query and plainto_tsquery stem what they are given.
 const searchEngineReadingSQL = `select case when not q.operators then $1
             when querytree(q.full)::text = 'T' then ''
-            else coalesce((select string_agg(w, ' ' order by w) from unnest(tsvector_to_array(to_tsvector('simple', querytree(q.full)::text))) w), '') end,
+            else coalesce((select string_agg(w.word, ' ' order by w.at)
+                             from (select distinct on (lower(t.word)) t.word, t.at
+                                     from regexp_split_to_table($1, '[^[:alnum:]_]+') with ordinality as t(word, at)
+                                    where t.word <> ''
+                                      and tsvector_to_array(to_tsvector('english', t.word))
+                                          && tsvector_to_array(to_tsvector('simple', querytree(q.full)::text))
+                                    order by lower(t.word), t.at) w), '') end,
        case when q.operators then q.full::text else '' end,
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
        q.operators and position(' | ' in q.full::text) > 0,

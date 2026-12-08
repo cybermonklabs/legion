@@ -254,8 +254,11 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 
 // A search reads a query's operators as Postgres reads them (readSearchEngine): a query whose
 // websearch_to_tsquery is its plainto_tsquery writes no operator, ranks by its own text and asks
-// for no condition; any other has its websearch_to_tsquery as its conditions and ranks by the
-// lexemes of its positive part, and names the operator forms the tsquery holds.
+// for no condition; any other has its websearch_to_tsquery as its conditions, ranks by its own
+// words whose lexeme is one of its positive part's, and names the operator forms the tsquery holds.
+// Ranking by the words rather than the lexemes is what `university -spec` and `agreed -legion`
+// hold: the English stemmer reads univers as univ and agre as agr, so a lexeme stemmed again asks
+// for a word no item holds.
 func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -268,9 +271,11 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`spec -the`, `spec -the`, ``, []string{}},
 		{`legion -spec`, `legion`, `'legion' & !'spec'`, []string{"exclude"}},
 		{`signal -"segmentation fault"`, `signal`, `'signal' & !( 'segment' <-> 'fault' )`, []string{"phrase", "exclude"}},
-		{`"sad cat" or "fat rat"`, `cat fat rat sad`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
-		{`"red -ferry"`, `ferri red`, `'red' <-> 'ferri'`, []string{"phrase"}},
+		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' | 'fat' <-> 'rat'`, []string{"phrase", "or"}},
+		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
+		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
+		{`Legion legion -spec`, `Legion`, `'legion' & 'legion' & !'spec'`, []string{"exclude"}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
@@ -292,7 +297,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
 	comments := map[string]string{}
-	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay"} {
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec"} {
 		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
 	}
 	cases := []struct {
@@ -304,6 +309,8 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`"sad cat" or "fat rat"`, []string{"the fat rat sleeps"}, nil},
 		{`spec -the`, []string{"spec review notes"}, nil},
 		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
+		{`university -spec`, []string{"the university archive"}, []string{"the agreed university spec"}},
+		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the university archive"}},
 	}
 	for _, c := range cases {
 		for _, body := range c.want {
