@@ -1088,14 +1088,15 @@ waiting its turn. One wake has its session read its whole context again, which t
 as uncached input — a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
 1,327,888 — and the pacing is what spreads that over the minutes after a restart. A wave sustains
 about two thirds of the rate, about 5 a minute at the default, so a hundred claims take about
-twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
-own process died, and the merger's start after an architect signs off an issue wait in a first
-queue that the pacing lets out ahead of the rest, which keep one turn in four
-([legion.yaml](/legion/legion/running-legion/#legionyaml)); the line `supervise: wake ran` of a
-wake that queue let out names why in `reason` (`message`, `death` or `sign-off`). A restart
-forgets each waiting wake's place. The launches it finds unfinished, a
-claim launching with no process, and the relaunches of processes the previous daemon found dead go
-back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
+twenty minutes. Each wake waits in its issue's class: P0, where Dispatch resolves the issue to P0,
+or below P0. While both classes hold wakes, P0 takes three turns and the class below P0 the
+fourth. Inside each class, a wake for a role that has an Envoy message waiting, the relaunch of
+a role whose own process died, and the merger’s start after an architect signs off an issue, wait in a first queue that the pacing lets out ahead of the rest,
+which keep one turn in four of that class ([legion.yaml](/legion/legion/running-legion/#legionyaml)).
+The line `supervise: wake ran` names a first-queue wake’s `reason` (`message`, `death` or `sign-off`).
+A restart forgets each waiting wake's place. The launches it finds unfinished, a claim launching
+with no process, and the relaunches of processes the previous daemon found dead go back into the
+pacing's queues, each queue of each class in one order, the order their tasks were queued, the
 oldest first, so among those a claim that waited before the restart goes ahead of work owed after
 it; the stale-plugin pass takes its places as it reaches the gate, and while the project is paused
 the unfinished launches wait for the resume instead. A relaunch that reaches its gate an interval
@@ -1152,8 +1153,8 @@ controller, or a person's re-admission of its issue (a move of it or of its tree
 
 A claim whose process the daemon found dead before the restart is on that list as well.
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
-the restart's own wave and in the pacing's first queue, ahead of the launches the previous daemon
-did not finish, without waiting for the runtime to report the death a second time.
+the restart's own wave and in the first queue of its issue's class, ahead of the launches the
+previous daemon did not finish, without waiting for the runtime to report the death a second time.
 A merger started after an architect's sign-off whose launch had not run before the restart is on
 that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
 until the merger's session is ready or takes a turn, a later start of the merger runs, or the
@@ -1167,8 +1168,8 @@ sign-off priority: ...`); each boot logs how many such sign-offs still stand.
 A claim whose pod something outside it ended is on that list too: its record says that end was
 charged nothing, so it is relaunched charged nothing, in its own session, whichever of the boot's
 relaunch and the runtime's report of the ended pod reaches it first.
-That relaunch charges no death, so it waits in the pacing's second queue with the restart's
-backlog, which the pacing still lets out one turn in four.
+That relaunch charges no death, so it waits in the second queue of its issue's class with the
+restart's backlog, which the pacing still lets out one turn in four of that class.
 Where that end cut off its role's work, the role is told that its pod was ended from outside it;
 an end that cut off no work tells the role nothing, on purpose.
 Until its turn, such a claim reads the state it was in when its process ended, most often `working`

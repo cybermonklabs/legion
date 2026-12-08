@@ -248,11 +248,11 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	pacer, start := h.deps.WakePace.Pacer, h.clock.Now()
-	old := pacer.Join(wakepace.Second)
+	old := pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	h.clock.Advance(2 * wakeInterval)
-	recent := pacer.Join(wakepace.Second)
+	recent := pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	h.clock.Advance(wakeInterval / 2)
-	waiting := pacer.Join(wakepace.Second)
+	waiting := pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 	if _, out := old.Let(); !out {
 		t.Fatal("the first place the pacer was asked for waits, want it let out at its join")
 	}
@@ -1755,7 +1755,7 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 // whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {
-		pacer.Join(wakepace.First)
+		pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
 	}
 }
 
@@ -1782,7 +1782,7 @@ func TestTheBootsReplayMovesARelaunchItsReportParkedLaterToTheReplaysPlace(t *te
 	// The first launch after the restart takes the fresh bucket's one turn, so the places after it
 	// wait.
 	queueAhead(h, 1)
-	boot := pacer.Join(wakepace.First)
+	boot := pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
 	firstAhead(pacer, 3)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 	late := h.wantWaitingWake(WakeLaunch)
@@ -1835,7 +1835,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 			pacer := h.deps.WakePace.Pacer
 			var carried *wakepace.Place
 			if row.early {
-				carried = pacer.Join(wakepace.First)
+				carried = pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
 				h.advance(wakeInterval)
 			}
 			queueAhead(h, 1)
@@ -1849,7 +1849,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 				t.Fatalf("the report's relaunch publishes wake %+v with the project paused %v, want one only where no pause holds it", waiting, row.paused)
 			}
 			if carried == nil {
-				carried = pacer.Join(wakepace.First)
+				carried = pacer.Join(wakepace.Below, wakepace.First, wakepace.Priority{})
 			}
 
 			h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation, Place: carried})

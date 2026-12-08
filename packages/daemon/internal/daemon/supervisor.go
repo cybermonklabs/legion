@@ -46,6 +46,15 @@ type supervisor struct {
 	// durableState is the one callback every machine of this supervisor reports its durable
 	// transitions to (supervise.Machine.OnDurableState): ready, working and failed.
 	durableState func(supervise.Claim, supervise.ClaimState)
+	// Priority notifications do not take mu, which Create holds across a store
+	// admission. New machines read their issue, then merge the latest notification:
+	// Create reads the issue of the claim it admits (readPriority), and restore the
+	// issues of every stored claim in one read (readPriorities), which leaves out a key
+	// with no record. Each is nil where nothing is read, and a machine then starts below P0.
+	readPriority   func(context.Context, string) (issueWakePriority, error)
+	readPriorities func(context.Context, []string) (map[string]issueWakePriority, error)
+	priorityMu     sync.Mutex
+	priorities     wakePriorities
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
@@ -279,12 +288,22 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
 		}
 	}
+	// Read before the admission commits the claim row, so a failed read leaves no claim stored
+	// with no machine for it. A notification committed after this read reaches the machine in add
+	// (setInitialPriority).
+	var observation issueWakePriority
+	if s.readPriority != nil {
+		var err error
+		if observation, err = s.readPriority(ctx, c.Issue); err != nil {
+			return nil, false, err
+		}
+	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {
 		return nil, false, err
 	}
 	c = bound
-	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	m, err := s.newMachine(c, observation)
 	if err != nil {
 		return nil, false, err
 	}
@@ -320,6 +339,10 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
 // no process.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
+	observations, err := s.bootPriorities(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
 	var unfinished []claim.Token
 	for i, c := range claims {
 		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
@@ -345,7 +368,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if c.State == supervise.StateLaunchUncertain {
 			unfinished = append(unfinished, c.Token)
 		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
+		m, err := s.newMachine(c, observations[c.Issue])
 		if err != nil {
 			return nil, err
 		}
@@ -360,13 +383,17 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
 	queue := newInbox()
-	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
+	issue := m.Claim().Issue
+	s.members.Store(token, &member{machine: m, inbox: queue, issue: issue})
 	var all []*supervise.Machine
 	if held := s.all.Load(); held != nil {
 		all = *held
 	}
 	all = append(all, m)
 	s.all.Store(&all)
+	// Publish before reading the cache: a notification either sees this machine
+	// in supervised(), or this read sees that notification's observation.
+	s.setInitialPriority(m, issue)
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
 	// machine's, and each decision writes the claim through the store, so the machine works under

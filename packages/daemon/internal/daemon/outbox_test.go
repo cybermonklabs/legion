@@ -3069,7 +3069,7 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue record.Issue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(context.Background(), tx, issue)
+		return records.PutIssue(ctx, tx, issue)
 	}); err != nil {
 		t.Fatalf("put workflow issue: %v", err)
 	}

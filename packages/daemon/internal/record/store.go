@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 const maxInt64 = uint64(^uint64(0) >> 1)
@@ -6151,40 +6152,42 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 }
 
 // CatchUpLetOut is how the wake pacing let a held catch-up out, which its let-out writes on the
-// notice for the line its wake writes (ReleaseHeldCatchUp): the moment and the turns it waited
-// (Notice.PacedAt, PacedTurns), and for a row that waited in the queue, the due time its join was
-// given, the wakes that passed it and that left ahead of it, and how late its turn came
-// (Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate).
+// notice for the line its wake writes (ReleaseHeldCatchUp): the immutable turn (Notice.PacedLet,
+// with its moment, turns and lateness in PacedAt, PacedTurns and PacedLate), and for a row that
+// waited in the queue, the due time its join was given and the wakes that passed it and that left
+// ahead of it (Notice.PacedDue, PacedPassedBy, PacedLeftAhead).
 type CatchUpLetOut struct {
-	At                  time.Time
-	Turns               int
+	Let                 wakepace.Let
 	Due                 time.Time
 	PassedBy, LeftAhead int
-	Late                time.Duration
 }
 
-// ReleaseHeldCatchUp makes the held catch-up row id due at out.At, the moment the wake pacing let
-// its place out, and records that let-out on the notice for the line its wake writes: PacedAt
-// becomes out.At, and PacedTurns out.Turns, the turns it waited (Notice.PacedAt). PacedAt is the
-// real let-out moment for a row let out at its join too: such a row waited no turn (turns 0),
-// and its line reads no wait from PacedTurns (the daemon's wakeRan), so the time from the engine's
-// write to the join, which is the fact's commit, is neither a wait nor, from the let-out to the
-// publish, a turn's lateness. The account of a wait — the due time, the passes, the leaves and the
-// turn's lateness — is written only where it holds something, so a row let out at its join carries
-// none of those keys (Notice.PacedDue). It answers whether the row was held. A row a newer
-// catch-up dropped, or one let out already, is left as it is, so a let-out made twice, or made
-// after the drop, changes nothing.
+// ReleaseHeldCatchUp makes the held catch-up row id due at out.Let.At, the moment the wake pacing
+// let its place out, and records that let-out on the notice for the line its wake writes: PacedAt
+// becomes out.Let.At, PacedTurns its turns, and PacedLet the turn itself. PacedAt is the real
+// let-out moment for a row let out at its join too: such a row waited no turn (turns 0), and its
+// line reads a wait only from a count above zero (the daemon's catchUpWaited), so the time from the
+// engine's write to the join, which is the fact's commit, is neither a wait nor, from the let-out
+// to the publish, a turn's lateness. The account of a wait — the due time, the passes, the leaves
+// and the turn's lateness — is written only where it holds something, so a row let out at its
+// join carries none of those keys (Notice.PacedDue). It answers whether the row was held. A row a
+// newer catch-up dropped, or one let out already, is left as it is, so a let-out made twice, or
+// made after the drop, cannot replace the original turn.
 func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLetOut) (bool, error) {
+	metadata, err := json.Marshal(out.Let)
+	if err != nil {
+		return false, fmt.Errorf("encode catch-up let-out %d: %w", id, err)
+	}
 	var due any
 	if !out.Due.IsZero() {
 		due = out.Due.UTC()
 	}
 	tag, err := tx.Exec(ctx, `update outbox set next_at = $3,
-		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_at', to_jsonb($3::timestamptz))
-			|| jsonb_strip_nulls(jsonb_build_object('paced_due', $5::timestamptz, 'paced_passed_by', nullif($6::int, 0),
-				'paced_left_ahead', nullif($7::int, 0), 'paced_late', nullif($8::bigint, 0)))
+		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_let', $5::jsonb, 'paced_at', to_jsonb($3::timestamptz))
+			|| jsonb_strip_nulls(jsonb_build_object('paced_due', $6::timestamptz, 'paced_passed_by', nullif($7::int, 0),
+				'paced_left_ahead', nullif($8::int, 0), 'paced_late', nullif($9::bigint, 0)))
 		where id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`,
-		id, CatchUpHeldAt, out.At.UTC(), out.Turns, due, out.PassedBy, out.LeftAhead, int64(out.Late))
+		id, CatchUpHeldAt, out.Let.At.UTC(), out.Let.Turns, string(metadata), due, out.PassedBy, out.LeftAhead, int64(out.Let.Late))
 	if err != nil {
 		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
 	}
