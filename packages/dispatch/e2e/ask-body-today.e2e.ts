@@ -647,9 +647,10 @@ test("the first line stands above the question on every surface @phone", async (
       const body = shown.card.locator(BODY);
       await expect(body).toHaveCount(1);
       if (shown.asker === undefined) {
-        // carol's ask names her, the person her session acted for, beside the time.
+        // The session's name and its "(for carol)" attribution are separate in live controls.
+        // Measure only the marked name; the provenance still names the person it acted for.
         const asker = askerBesideTheTime(body);
-        await expect(asker).toContainText(/carol/i);
+        await expect(body.locator("[data-ask-card-asked]")).toContainText("(for carol)");
         await expectRow(body, shown.question, asker, { timeMayMoveUnderName: true });
       } else {
         await expectRow(body, shown.question, shown.asker);

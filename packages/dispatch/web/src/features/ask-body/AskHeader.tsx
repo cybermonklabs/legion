@@ -561,8 +561,9 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
  * remains; no title is added. The time keeps its full long form, unwrapped below 32rem, and wide
  * names and times may wrap as values.
  *
- * A session's host control, state mark and separate live link keep their own minimum widths;
- * only the name text truncates. The badge follows the time in a `--copy-box`-high wrapper,
+ * A session's host control, state mark and separate live link keep their own minimum widths.
+ * Its name and attribution text can truncate below 32rem, with their full accessible text
+ * retained. The badge follows the time in a `--copy-box`-high wrapper,
  * centred in every state and absent from layout while empty. Nothing reserves badge width
  * before it appears. Dots belong to the part after them (`SEPARATOR`); provenance's leading
  * dot is hidden on its own narrow line, as is the state label's dot where no kind precedes it.
@@ -591,7 +592,7 @@ function CardAskHeader({
   const layout = (part: keyof typeof LED) => (leads ? LED[part] : (UNLED[part] ?? ""));
   // Keep the name's full text in the DOM and its title only where tooltips are allowed. A
   // one-line clamp gives the flex control a small text floor without making the whole name its
-  // minimum width. The control, state mark and live link keep the rest of the asker's minimum.
+  // minimum width.
   const askerPart = `max-w-max ${layout("asker")}`;
   const askerName = (name: ReactNode, part = "") =>
     tooltips ? (
@@ -611,14 +612,19 @@ function CardAskHeader({
         {name}
       </span>
     );
+  // Below 32rem the wrapper can shrink below its min-content width: the attribution's full
+  // text plus the phone's fixed control/link targets otherwise push the time out of the row.
+  // The control keeps its content minimum, the live link its width, and only text truncates.
+  const narrowSessionParts =
+    "@max-[32rem]/ask-body:[&>button]:min-w-min @max-[32rem]/ask-body:[&>a]:shrink-0 @max-[32rem]/ask-body:[&>[data-agent-attribution]]:min-w-3 @max-[32rem]/ask-body:[&>[data-agent-attribution]]:overflow-hidden @max-[32rem]/ask-body:[&>[data-agent-attribution]]:text-ellipsis";
   // The wrapper gives live and cached controls the same narrow flex sizing. Wide NoTooltips
   // keeps its previous layout through `contents`. The live link remains outside the control.
   const sessionName = (name: ReactNode) => (
     <span
       className={
         tooltips
-          ? `flex min-h-(--copy-box) items-center ${askerPart}`
-          : `contents @max-[32rem]/ask-body:flex @max-[32rem]/ask-body:min-h-(--copy-box) @max-[32rem]/ask-body:items-center ${askerPart}`
+          ? `flex min-h-(--copy-box) items-center @max-[32rem]/ask-body:min-w-0 ${askerPart}`
+          : `contents @max-[32rem]/ask-body:flex @max-[32rem]/ask-body:min-h-(--copy-box) @max-[32rem]/ask-body:min-w-0 @max-[32rem]/ask-body:items-center ${askerPart}`
       }
     >
       {name}
@@ -640,7 +646,7 @@ function CardAskHeader({
           ? sessionName(
               <AgentName
                 actor={session}
-                className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap @max-[32rem]/ask-body:whitespace-pre"}`}
+                className={`flex min-h-(--copy-box) min-w-0 items-center ${narrowSessionParts} ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap @max-[32rem]/ask-body:whitespace-pre"}`}
                 control={(name) => control(askerName(name))}
                 kind="control"
               />

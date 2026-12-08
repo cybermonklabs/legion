@@ -152,9 +152,9 @@ function questionSelector(surface: Surface, original: boolean): string {
 
 /** Reads every part of `hand`'s card in one pass of the page, so no frame is drawn between two
  *  of its boxes. */
-function readCard(hand: Hand, question: string): Promise<Reading> {
+function readCard(hand: Hand, question: string, pictureExpected: boolean): Promise<Reading> {
   return hand.frame.evaluate(
-    (frame, { body, optional, options, parts, picture, question }) => {
+    (frame, { body, optional, options, parts, picture, pictureExpected, question }) => {
       const origin = frame.getBoundingClientRect();
       const boxOf = (rect: DOMRect): Box => ({
         height: rect.height,
@@ -219,10 +219,22 @@ function readCard(hand: Hand, question: string): Promise<Reading> {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
       const shown = one("question", question);
       if (shown !== undefined) {
-        // Require loaded pixels: pending or failed images can change the question's height.
-        const image = shown.querySelector<HTMLImageElement>(`img[src="${picture}"]`);
-        if (image === null || !image.complete || image.naturalWidth === 0) {
-          faults.push("the question's fixture image has not loaded successfully");
+        // Every source image must have loaded pixels before geometry is compared. The editor's
+        // source-less separator is not a picture. A block's Original is its ask row's plain
+        // text, unlike the document's question, so it draws no fixture picture.
+        const images = [...shown.querySelectorAll<HTMLImageElement>("img[src], img[srcset]")];
+        const pictures = images.filter((image) => image.getAttribute("src") === picture);
+        if (pictures.length !== (pictureExpected ? 1 : 0)) {
+          faults.push(
+            `${pictures.length} fixture images are drawn, expected ${pictureExpected ? 1 : 0}`
+          );
+        }
+        for (const image of images) {
+          if (!image.complete || image.naturalWidth === 0) {
+            faults.push(
+              `the question's image ${image.currentSrc || image.src} has not loaded successfully`
+            );
+          }
         }
         // The words' own box, read from the text that holds them: the first text node under the
         // question whose words include them.
@@ -273,6 +285,7 @@ function readCard(hand: Hand, question: string): Promise<Reading> {
       options: OPTIONS.length,
       parts: PARTS,
       picture: PICTURE_URL,
+      pictureExpected,
       question,
     }
   );
@@ -317,12 +330,13 @@ async function settledReading(
   hand: Hand,
   question: string,
   state: string | null,
-  what: string
+  what: string,
+  pictureExpected = true
 ): Promise<Reading> {
   let last: Reading | undefined;
   let settled: Reading | undefined;
   await expect(async () => {
-    const now = await readCard(hand, question);
+    const now = await readCard(hand, question, pictureExpected);
     const before = last;
     last = now;
     expect(now.faults, `${what}: every part is drawn, once`).toEqual([]);
@@ -539,7 +553,13 @@ async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promis
   // Every later reading: who asked on its line as before Rewrite, and each optional part drawn
   // or absent as it was then.
   const read = async (state: string | null, what: string, shown = question) => {
-    const reading = await settledReading(hand, shown, state, what);
+    const reading = await settledReading(
+      hand,
+      shown,
+      state,
+      what,
+      surface !== "decision block" || shown === question
+    );
     expectAskerUnderFirstLine(what, reading);
     expect
       .soft(reading.absent, `${what}: the optional parts not drawn are those before Rewrite`)
