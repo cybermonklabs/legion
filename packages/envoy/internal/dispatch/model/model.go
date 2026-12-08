@@ -3237,13 +3237,21 @@ type MyAnswersResponse struct {
 // and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
 // its author deleted, whose FirstLine is then empty.
 type MyReplyReply struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	Author    Actor      `json:"author"`
-	FirstLine string     `json:"first_line"`
-	CreatedAt time.Time  `json:"created_at"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Author    Actor  `json:"author"`
+	FirstLine string `json:"first_line"`
+	// FirstLineTree is FirstLine read as the document a reader is shown, present only for a
+	// caller that sent `Dispatch-Trees: 1` and only where FirstLine holds a line: a reply's in the
+	// body mode its comment or message is read in, an answer's in the latest mode its ask is read
+	// in. The Inbox draws the line through the one renderer every body is drawn with, so without
+	// the tree beside it the browser would parse the line itself
+	// (web/src/features/inbox/RowParts.tsx). It stands here for the reason SubjectTree stands on
+	// MyReplyRow: no event payload carries a reply row.
+	FirstLineTree DisplayTree `json:"first_line_tree,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
+	DeletedAt     *time.Time  `json:"deleted_at,omitempty"`
+	DeletedBy     *Actor      `json:"deleted_by,omitempty"`
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the

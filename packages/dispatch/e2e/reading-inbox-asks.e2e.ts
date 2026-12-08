@@ -30,6 +30,7 @@
  * and decides which closed asks the Inbox lists as Reply rows
  */
 import { answerAsk, createAsk, createComment, editAsk, resolveAsk } from "./api";
+import { listOf } from "./filters";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectReadsReferences, readingText, seedReadingWorld } from "./reading-rows";
@@ -173,8 +174,9 @@ test("ask-answer-history: an ask card's earlier answer draws every form of a sto
   await page.goto("/");
   await selectRow(page, replyRowId(ask.id));
   const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
-  await record.getByText("Show 1 earlier answer").click();
-  const history = record.locator("details").filter({ hasText: "Show 1 earlier answer" });
+  const earlier = record.getByRole("button", { name: "Show 1 earlier answer" });
+  await earlier.click();
+  const history = listOf(earlier);
   await expectReadsReferences(history, world, "link");
 });
 
@@ -207,11 +209,12 @@ test("earlier-chosen-option: the option an ask card's earlier answer chose draws
   await page.goto("/");
   await selectRow(page, replyRowId(ask.id));
   const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
-  await record.getByText("Show 1 earlier answer").click();
+  const earlier = record.getByRole("button", { name: "Show 1 earlier answer" });
+  await earlier.click();
   // The earlier answer chose that option and wrote no text, so the one rendered body of the
   // list is the option's label, drawn from the tree the answer carries beside it. The record's
   // own options above the list are the ask's, and `ask-option-text` reads those.
-  const history = record.locator("details").filter({ hasText: "Show 1 earlier answer" });
+  const history = listOf(earlier);
   await expectReadsReferences(history.locator(RENDERED_BODY), world, "link");
 });
 

@@ -159,7 +159,8 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     // The block hosts the shared ask card for its indexed row: it names the asker and reads
     // the thread the Inbox card would.
     const hosted = await block.findByRole("article", { name: "Urgency: High" });
-    expect(within(hosted).getByText("Architect for CORE-1")).toBeDefined();
+    const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
+    expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByLabelText("Your answer"));

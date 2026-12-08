@@ -847,9 +847,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "inbox-thread-title",
   },
   // A thread row's newest reply on the Inbox's compact rows, at every width: the first line of
-  // what the reply's writer wrote, which the replies read cuts and sends with no tree. The phone
-  // row draws it as its text and the row beside the reading pane after "writer: " on its line two
-  // (`ThreadReplyLine`, spec R9 and R15).
+  // what the reply's writer wrote, which the replies read cuts and sends with its tree
+  // (`reply.first_line_tree`). The phone row draws it as its text and the row beside the reading
+  // pane after "writer: " on its line two (`ThreadReplyLine`, spec R9 and R15).
   {
     files: ["packages/dispatch/web/src/features/inbox/RowParts.tsx"],
     reach: "/, a thread row's newest reply",

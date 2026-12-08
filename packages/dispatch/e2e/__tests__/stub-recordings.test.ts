@@ -725,6 +725,7 @@ describe("every committed recording answers the display tree of every stored tex
       "MessageWithTrees.body",
       "MyAnswerReply.body",
       "MyAnswerRow.question",
+      "MyReplyReply.first_line",
       "MyReplyRow.subject",
       "Priority.description",
       "PriorityRow.description",

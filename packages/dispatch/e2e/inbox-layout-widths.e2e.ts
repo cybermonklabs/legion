@@ -23,7 +23,7 @@ import {
   requestApproval,
   setGatedSteps,
 } from "./api";
-import { dragDividerTo, inboxList, inboxPane, selectRow } from "./inbox-pane";
+import { dragDividerTo, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -36,7 +36,7 @@ import {
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
-import { expect, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 /** R1: the widest window the phone layout may still draw, and the smallest list and pane. */
@@ -1752,6 +1752,133 @@ test("a list row holds the avatar, the checkbox by pointer, the status, the key,
     }
   }
   await recordNumbers(testInfo, numbers);
+});
+
+/** The page's address as the Inbox reads it: its path, and the row its `?item=` names. */
+function inboxAddress(page: Page): { item: string | null; path: string } {
+  const url = new URL(page.url());
+  return { item: url.searchParams.get("item"), path: url.pathname };
+}
+
+/** A link in one of the two lines of a list row, and the row a tap on it opens. */
+interface RowLink {
+  /** Another row, picked first with the pointer (`selectRow`), so the tap is read on a row the
+   *  reading pane is not showing yet. */
+  readonly from: string;
+  /** The row the link stands in. */
+  readonly id: string;
+  readonly link: Locator;
+  readonly what: string;
+}
+
+/**
+ * A finger's tap on `link` opens its own row (spec R15), as a press anywhere else in that row
+ * does: the row is the one the reading pane shows, and the address is still the Inbox's, naming
+ * that row, rather than the page the link names. `at` names the place, for the failure.
+ */
+async function tapOpensItsRow(
+  page: Page,
+  { from, id, link, what }: RowLink,
+  at: string
+): Promise<void> {
+  await selectRow(page, from);
+  await expect(link, `${at}, ${what} is drawn`).toBeVisible();
+  await link.tap();
+  await expect
+    .poll(() => inboxAddress(page), {
+      message: `${at}, a finger's tap on ${what} opens its own row on the Inbox's address`,
+    })
+    .toEqual({ item: id, path: "/" });
+  await expect(
+    inboxRow(page, id),
+    `${at}, the row of ${what} is the one the reading pane shows`
+  ).toHaveAttribute("data-inbox-selected", "true");
+}
+
+// R15 (c-list-row), its links: from the split width a list row is 56 px tall, and the links in
+// its two lines - a question's key, a thread's subject, a reference in an item's text - keep their
+// words' height under a coarse pointer, since the row is their target (styles.css). So a finger's
+// plain tap on any of them opens its own row, as the phone row's key opens its row below the split
+// width (R9), while the mouse of the same device, one with a touch screen, still follows the link.
+// Each kind of link is tapped once at 1440x900 and 1146x768, and the key and the reference again
+// at R7's narrowest list of 320 px, which leaves a title under 40 px out; the mouse's click comes
+// right after the last tap. The long texts of c-list-row's seed hold no link, so this case seeds a
+// question whose text cites another issue; the layout is c-list-row's to read, above.
+// SLOW(>=2s): three issues, a question and a thread seeded, then eight taps and one click at
+// three places.
+test("a finger's tap on a list row's key, a thread's subject or a reference in its text opens that row, and the same device's mouse follows the link", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const cited = await createIssue({ project: "CORE", title: "Mirror cutover" });
+  const asked = await createIssue({ project: "CORE", title: "Ledger rollout" });
+  const ask = await createAsk(
+    asked.key,
+    { question: `dispatch://${cited.key} first: may the ledger roll out before it lands?` },
+    asSession()
+  );
+  const replied = await createIssue({ project: "CORE", title: "Audit clock" });
+  const reply = replyRowId(
+    await seedCommentThread(
+      replied.key,
+      "Please fix the flaky clock test before the freeze.",
+      "Done: the clock test is green."
+    )
+  );
+  // A device with a touch screen and a mouse: Playwright's `tap` is its finger, and its `click`
+  // the mouse, a fine pointer.
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    const key: RowLink = {
+      from: reply,
+      id: ask.id,
+      link: inboxRow(page, ask.id).locator('[data-inbox-row-line="one"] a[data-inbox-key][href]'),
+      what: "the question's key",
+    };
+    const subject: RowLink = {
+      from: ask.id,
+      id: reply,
+      link: inboxRow(page, reply).locator("[data-inbox-row-title] a[data-inbox-owner][href]"),
+      what: "the thread's subject",
+    };
+    const reference: RowLink = {
+      from: reply,
+      id: ask.id,
+      link: inboxRow(page, ask.id).locator("[data-inbox-row-text] a[data-dispatch-ref][href]"),
+      what: "the reference in the question",
+    };
+    for (const { links, narrowest, size } of [
+      { links: [key, subject, reference], narrowest: false, size: { height: 900, width: 1440 } },
+      { links: [key, subject, reference], narrowest: false, size: { height: 768, width: 1146 } },
+      // R7's narrowest list leaves the thread's title out, under 40 px (c-list-row).
+      { links: [key, reference], narrowest: true, size: { height: 900, width: 1440 } },
+    ]) {
+      await page.setViewportSize(size);
+      await page.goto("/?group=none");
+      await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
+      if (narrowest) await dragDividerTo(page, 0);
+      const { list } = await columnWidths(page, "the columns the taps are read in");
+      const at = `at ${size.width}x${size.height} with a ${list} px list`;
+      // The reference is live: it names the issue it cites, and links to it.
+      await expect(reference.link, `${at}, the reference in the question`).toHaveAttribute(
+        "data-dispatch-ref",
+        `dispatch://${cited.key}`
+      );
+      for (const link of links) await tapOpensItsRow(page, link, at);
+    }
+    // The same device's mouse, right after its finger: a fine pointer's click on the key follows
+    // the link, to the question in its issue.
+    await key.link.click();
+    await expect
+      .poll(() => inboxAddress(page).path, {
+        message: "the mouse's click on the question's key follows it to the question in its issue",
+      })
+      .toMatch(new RegExp(`^/issues/${asked.key}(/|$)`));
+  } finally {
+    await alice.close();
+  }
 });
 
 // R15 (c-list-row), its second seed: the same twenty items, the project document named by 70

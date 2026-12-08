@@ -3,7 +3,7 @@
  * it was, drawn as read (INFRA-450). Only a dismiss takes a row out of the list.
  */
 
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -49,9 +49,14 @@ import { ThreadRowCard } from "./ThreadRowCard";
 // and the list heads every band; happy-dom's own window is 1024 px wide, inside the middle
 // widths, where the head is one row and the first band draws no heading over its first row
 // (spec R2 v12, c-fixes row 27). A row that reads another width sets its own, as one here does.
+// Put back the width this file found before the next file runs.
+let restoreWindowWidth: () => void = () => {};
 beforeAll(async () => {
-  setWindowWidth(1440);
+  restoreWindowWidth = setWindowWidth(1440);
   await warmMarkdownRenderer();
+});
+afterAll(() => {
+  restoreWindowWidth();
 });
 
 const AS_OF = "2026-10-12T02:00:00Z";

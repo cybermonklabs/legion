@@ -679,9 +679,18 @@ function threadRows(kind: "comment" | "message") {
     replyRow(POST, {
       kind,
       subject: OLD_WORDS,
+      subject_tree: WORDS_TREE,
       ...(kind === "comment" ? { anchor: INSERT_ANCHOR } : {}),
     }),
-    replyRow(OTHER, { kind, reply: { ...replyRow(OTHER).reply, first_line: OLD_WORDS, id: POST } }),
+    replyRow(OTHER, {
+      kind,
+      reply: {
+        ...replyRow(OTHER).reply,
+        first_line: OLD_WORDS,
+        first_line_tree: WORDS_TREE,
+        id: POST,
+      },
+    }),
   ];
 }
 

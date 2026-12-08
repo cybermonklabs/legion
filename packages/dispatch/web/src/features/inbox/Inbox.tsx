@@ -6,6 +6,8 @@ import {
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
+  type MouseEvent,
+  type PointerEvent,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -92,6 +94,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { isPlainClick } from "../refs/picture-lightbox";
 import {
   buildReferencePath,
   INBOX_FILTER_VOCABULARY,
@@ -378,6 +381,18 @@ function rowAround(node: Element | null): HTMLElement | null {
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
 
+/** A short row's props as the compact row beside the reading column takes them (spec R15). */
+interface CompactRowProps extends ShortRowProps {
+  /** Whether a finger's plain tap on a link in the row's two lines - the key, a thread's subject,
+   *  a reference or a picture in its text - opens the row rather than following the link, as the
+   *  phone row's key opens its row below the split width (`PhoneRowKey`, spec R9): the 56 px row
+   *  is then the link's 44 px target (WCAG 2.2's 2.5.8, an equivalent target), which is why those
+   *  links keep their words' height under a coarse pointer (`[data-inbox-compact-row]
+   *  [data-inbox-row-line] a[href]` in styles.css). The page's rows take it; the drawer's closed
+   *  rows, which draw these same rows, leave their links to themselves. */
+  tapOpensRow?: boolean;
+}
+
 /**
  * The compact row every short row draws beside the reading column (spec R15; the panels design,
  * 18.2): 56 px whichever pointer it is under, with no gap to the row above, in two lines.
@@ -402,6 +417,12 @@ const MARK_SELECTOR = 'input[type="checkbox"]';
  * thread's head), and `e` and the selection bar's Dismiss take a thread row that is not open out
  * of the list.
  *
+ * On the page (`tapOpensRow`) a finger's plain tap on a link in either line opens the row, as a
+ * press anywhere else in it does. The pointer that pressed decides, by the `pointerType` of the
+ * press's own `pointerdown`, not by whether the device has a touch screen: a mouse's click on a
+ * device that also has one, a click with a key held or of another button, and a key's click
+ * (`detail` 0, Enter on the link) still follow the link, as `o` does.
+ *
  * `children` is drawn under the row: a write of the column's for the row that is out or failed
  * while the column shows another row.
  */
@@ -419,10 +440,11 @@ function ShortRowFrame({
   section,
   selected,
   status,
+  tapOpensRow,
   text,
   title,
   unread = false,
-}: ShortRowProps & {
+}: CompactRowProps & {
   /** A thread's Move to Inbox in Done, at line two's end; undefined for a row with none. */
   actions?: ReactNode;
   /** When the row was last written in, as its own kind reads a time. */
@@ -447,6 +469,27 @@ function ShortRowFrame({
   /** Whether the row is a thread that holds what the reader has not read. */
   unread?: boolean;
 }): ReactNode {
+  /** The `pointerType` of the press under way in the two lines, from its `pointerdown` until the
+   *  click that ends it reads it; null once read. A click lands on what its press went down and
+   *  came up in, so a click on a link here follows its own press's `pointerdown` in that link. */
+  const pressedBy = useRef<string | null>(null);
+  const notePress = (event: PointerEvent<HTMLDivElement>) => {
+    pressedBy.current = event.pointerType;
+  };
+  /** Heard before the link's own handler and stopped there, so neither the router, the browser
+   *  nor a handler of the link's own follows a link a finger tapped: the row opens instead, as the
+   *  row's own press opens it (`InboxRowShell`). Only a link inside the two lines' own DOM is
+   *  theirs: a click in a portal bubbles through the row's React tree without standing in it. */
+  const openOnTap = (event: MouseEvent<HTMLDivElement>) => {
+    const pointer = pressedBy.current;
+    pressedBy.current = null;
+    if (pointer !== "touch" || event.detail === 0 || !isPlainClick(event.nativeEvent)) return;
+    const link = event.target instanceof Element ? closestMatching(event.target, "a[href]") : null;
+    if (link === null || !event.currentTarget.contains(link)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onSelect(rowId(row));
+  };
   return (
     <InboxRowShell
       group={groupKey}
@@ -465,7 +508,11 @@ function ShortRowFrame({
             <RowAvatar actor={rowAuthor(row)} type={rowType(row)} />
           </span>
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div
+          className="flex min-w-0 flex-1 flex-col gap-1"
+          onClickCapture={tapOpensRow ? openOnTap : undefined}
+          onPointerDownCapture={tapOpensRow ? notePress : undefined}
+        >
           <div className="flex h-5 min-w-0 items-center gap-2 text-sm" data-inbox-row-line="one">
             {/* The unread dot keeps its 8 px slot on every row, empty on an ask's and on a read
                 thread's, so every row's status and key start on one column (the Inbox list's
@@ -554,9 +601,10 @@ function AskShortRow({
   row,
   section,
   selected,
+  tapOpensRow,
   viewer,
 }: InboxRowProps &
-  ShortRowProps & {
+  CompactRowProps & {
     ask: InboxRow;
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
@@ -586,6 +634,7 @@ function AskShortRow({
       section={section}
       selected={selected}
       status={ask.issue?.status}
+      tapOpensRow={tapOpensRow}
       text={
         // The question's span: the line's text, in one line it cuts. The question is the span's
         // inline text (`inline`), so the span's own cut (`truncate`) puts the ellipsis at the
@@ -695,9 +744,10 @@ function ThreadShortRow({
   row,
   section,
   selected,
+  tapOpensRow,
   thread,
 }: InboxRowProps &
-  ShortRowProps & {
+  CompactRowProps & {
     /** How the thread got to Done, where it stands in Done. */
     handled?: Handled;
     thread: MyReplyRow;
@@ -728,6 +778,7 @@ function ThreadShortRow({
       section={section}
       selected={selected}
       status={thread.issue?.status}
+      tapOpensRow={tapOpensRow}
       text={<ThreadWriterLine thread={thread} />}
       title={
         <span className="flex min-w-0 grow basis-10 items-center gap-2" data-inbox-row-title="">
@@ -767,8 +818,9 @@ function AnsweredShortRow({
   row,
   section,
   selected,
+  tapOpensRow,
 }: InboxRowProps &
-  ShortRowProps & {
+  CompactRowProps & {
     answered: AnsweredAsk;
     handled: Handled | undefined;
   }): ReactNode {
@@ -789,6 +841,7 @@ function AnsweredShortRow({
       section={section}
       selected={selected}
       status={newest.owner.issue?.status}
+      tapOpensRow={tapOpensRow}
       text={
         <span className="min-w-0 grow basis-10 truncate" data-inbox-row-text="">
           <AnsweredQuestion answered={answered} />
@@ -4224,15 +4277,32 @@ function InboxBody({
           <PhoneThreadRow {...selectable} handled={handled?.word} key={id} thread={row.thread} />
         );
       }
+      // Beside the column a finger's tap on a link in a row's two lines opens the row (spec R15);
+      // the phone rows above keep their own key's rule (R9), and the drawer's rows below leave
+      // their links to themselves.
       if (row.kind === "ask") {
-        return <AskShortRow {...selectable} ask={row.ask} key={id} viewer={viewer} />;
+        return <AskShortRow {...selectable} ask={row.ask} key={id} tapOpensRow viewer={viewer} />;
       }
       if (row.kind === "answered") {
         return (
-          <AnsweredShortRow {...selectable} answered={row.answered} handled={handled} key={id} />
+          <AnsweredShortRow
+            {...selectable}
+            answered={row.answered}
+            handled={handled}
+            key={id}
+            tapOpensRow
+          />
         );
       }
-      return <ThreadShortRow {...selectable} handled={handled} key={id} thread={row.thread} />;
+      return (
+        <ThreadShortRow
+          {...selectable}
+          handled={handled}
+          key={id}
+          tapOpensRow
+          thread={row.thread}
+        />
+      );
     }
     // In the drawer one row is open at a time, and that one alone is the card: every other row
     // is the short row the list draws, with its mark checkbox, so the reader can mark a row and

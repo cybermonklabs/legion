@@ -141,10 +141,9 @@ export function ThreadReplyLine({
     );
   }
   return (
-    // The line reaches the page with no tree: the replies read sends none, so the preview parses
-    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`), against the record the reply is. The
-    // preview is the span's inline text, so the span's own cut puts the ellipsis at the line's
-    // end, as the ask row's question does.
+    // The line is drawn from the tree the replies read sends beside it (`reply.first_line_tree`),
+    // against the record the reply is. The preview is the span's inline text, so the span's own
+    // cut puts the ellipsis at the line's end, as the ask row's question does.
     <span className={tone}>
       <MarkdownPreview
         className="inline"
@@ -154,6 +153,7 @@ export function ThreadReplyLine({
         markdown={thread.reply.first_line}
         source={textSourceOf(replyRecord(thread), thread.reply.id, thread.issue?.key)}
         surface="inbox-phone-reply"
+        tree={thread.reply.first_line_tree}
       />
     </span>
   );

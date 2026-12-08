@@ -1,8 +1,18 @@
-import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, the reader's wheel in the reading column, which user-event has no form for, and a finger's press on a short row's link with the click that ends it, sent with the `pointerType`, the key held and the click's `detail` the row reads.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -105,9 +115,14 @@ import { SnoozeControl } from "./SnoozeControl";
 // and the list heads every band. happy-dom's own window is 1024 px wide, inside the middle
 // widths, where the head is one row and the first band draws no heading over its first row
 // (spec R2 v12, c-fixes row 27); a row that reads another width sets its own, as they do.
+// Put back the width this file found before the next file runs.
+let restoreWindowWidth: () => void = () => {};
 beforeAll(async () => {
-  setWindowWidth(1440);
+  restoreWindowWidth = setWindowWidth(1440);
   await warmMarkdownRenderer();
+});
+afterAll(() => {
+  restoreWindowWidth();
 });
 
 // A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
@@ -7200,6 +7215,78 @@ test("a click on a short row's owner link opens the ask inside its issue, and th
     expect(screen.queryByTestId("inbox-list")).not.toBeInTheDocument();
     expect(screen.getByText("The ask in its issue")).toBeTruthy();
   } finally {
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// R15 beside the column: a finger's plain tap on a link in a short row's two lines opens that row,
+// as the phone row's key opens its row below the split width, and does not follow the link. The
+// pointer that pressed decides, so the two presses on a touch screen that a browser row does not
+// make are read here: a finger's press with a key held, which is the link's, and a key's click on
+// the link (`detail` 0) after a finger's press the browser turned into a scroll, which is the
+// link's too, whatever pointer went down last. `e2e/inbox-layout-widths.e2e.ts` taps each kind of
+// link in a browser, and clicks the same device's mouse after the taps.
+test("beside the column a finger's tap on a short row's link opens that row, while a modified tap and a key's click on it follow the link", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderRoutedInbox();
+  // Whether the page left a click's default action - following the link - to the browser, read
+  // from `defaultPrevented` once the page's own handlers have run. The listener then cancels that
+  // default, so no click leaves the test's page (as `dismiss.test.tsx` reads the phone row's key).
+  const defaultsLeft: boolean[] = [];
+  const noteDefault = (event: Event) => {
+    defaultsLeft.push(!event.defaultPrevented);
+    event.preventDefault();
+  };
+  const ownerLink = (askId: string, key: string) =>
+    within(shortRow(askId)).getByRole("link", { name: new RegExp(key) });
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    await user.click(within(shortRow("ask-b")).getByText("Which format?"));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+
+    // A finger's tap, as the browser sends one: its pointer goes down and up, then its click.
+    const tapped = ownerLink("ask-a", "CORE-1");
+    fireEvent.pointerDown(tapped, { pointerType: "touch" });
+    fireEvent.pointerUp(tapped, { pointerType: "touch" });
+    fireEvent.click(tapped, { detail: 1 });
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    expect(address()).toBe("/?item=ask-a");
+
+    // The same tap with Control held is the link's: the page leaves its default action, the
+    // browser's tab of its own, to the browser, and the list stays on the row it was showing.
+    const held = ownerLink("ask-b", "CORE-2");
+    document.addEventListener("click", noteDefault);
+    fireEvent.pointerDown(held, { ctrlKey: true, pointerType: "touch" });
+    fireEvent.pointerUp(held, { ctrlKey: true, pointerType: "touch" });
+    fireEvent.click(held, { ctrlKey: true, detail: 1 });
+    document.removeEventListener("click", noteDefault);
+    expect(defaultsLeft).toEqual([true]);
+    expect(selectedIds()).toEqual(["ask-a"]);
+    expect(address()).toBe("/?item=ask-a");
+
+    // A finger's press the browser turned into a scroll sends no click. Enter on the link then
+    // clicks it with no pointer (`detail` 0), and the link takes the reader to the ask in its issue.
+    fireEvent.pointerDown(held, { pointerType: "touch" });
+    fireEvent.pointerCancel(held, { pointerType: "touch" });
+    act(() => held.focus());
+    await user.keyboard("{Enter}");
+    expect(address()).toBe("/issues/CORE-2/asks/ask-b");
+    expect(screen.queryByTestId("inbox-list")).not.toBeInTheDocument();
+  } finally {
+    document.removeEventListener("click", noteDefault);
     unmount();
     narrow();
     getAsk.mockRestore();

@@ -13,8 +13,9 @@
  *   From 768 px without the touch floor, `IssuePresets.tsx` gives it 7 px of padding
  *   above and below the 20 px text line, for a total of 34 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
- *   give it, read there. Below the Inbox's split width that link is a phone row's key
- *   (`PhoneRowKey`), which keeps its words' height because the row itself is its target;
+ *   give it, read there. Under touch that link keeps its words' height because the row itself is
+ *   its target: below the Inbox's split width it is a phone row's key (`PhoneRowKey`), and from
+ *   it the key of a compact row beside the reading pane (`ShortRowFrame` in `Inbox.tsx`);
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
  *   height at 1280 px is the one its classes give it, read there.
  *
@@ -33,7 +34,7 @@ import type { Locator, Page } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_ORDER } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
-import { askCard, inboxRow, readingView } from "./inbox-pane";
+import { askCard, inboxRow, readingView, selectRow } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
@@ -52,6 +53,11 @@ import { asUser } from "./users";
 
 const SPEC = "# Control floor\n\n## Requirements\n\nThe controls take their own size.\n";
 const QUESTION = "Which size does a control take with a mouse?";
+/** The touch row's second question: from the split width the reading pane always shows a row, so
+ *  the key's tap there is read on a row the pane is not showing yet. */
+const OTHER_QUESTION = "Which row does a tap on its key open?";
+/** Who asks the seeded questions. */
+const ASKER = { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" } as const;
 
 interface FloorSeed {
   readonly askId: string;
@@ -68,11 +74,7 @@ async function seedFloor(): Promise<FloorSeed> {
     spec: SPEC,
     title: "Floor",
   });
-  const ask = await createAsk(
-    issue.key,
-    { question: QUESTION },
-    { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" }
-  );
+  const ask = await createAsk(issue.key, { question: QUESTION }, ASKER);
   return { askId: ask.id, key: issue.key };
 }
 
@@ -165,9 +167,10 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
   }
 });
 
-// SLOW(>=2s): an issue and a question seeded, and each control read with touch on.
+// SLOW(>=2s): an issue and two questions seeded, and each control read with touch on.
 test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
+  const other = await createAsk(seed.key, { question: OTHER_QUESTION }, ASKER);
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
@@ -197,7 +200,7 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
     if (width < SPLIT_WIDTH) {
       // Below the Inbox's split width the key of a phone row keeps its words' height, since the
       // row itself is that link's target: a plain tap on the key opens the same row in place, as
-      // a press anywhere else in the row does (`PhoneRowKey` in `Inbox.tsx`, and the rule for
+      // a press anywhere else in the row does (`PhoneRowKey` in `PhoneRows.tsx`, and the rule for
       // `[data-inbox-row-head] a[data-inbox-owner][href]` in styles.css). The 44 px is then the
       // row's own box, an equivalent target (WCAG 2.2's 2.5.8), and both halves of that are read
       // here (INFRA-6758's architect's ruling,
@@ -212,7 +215,32 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
         "a plain tap on the Inbox key opens its own row in place, so the row is the key's target"
       ).toBeVisible();
     } else {
-      atLeast44(await box(link, "the Inbox link"), "the Inbox link");
+      // From the split width the key is a link in line one of a 56 px compact row, and it keeps
+      // its words' height under touch too (the rule for `[data-inbox-compact-row]
+      // [data-inbox-row-line] a[href]` in styles.css): a plain tap on the key opens its own row
+      // beside the reading pane, as a press anywhere else in the row does (`ShortRowFrame` in
+      // `Inbox.tsx`, spec R15), so the row is again the key's equivalent target. Both halves are
+      // read here, the tap on a row the pane is not showing yet: the row's box, and that the tap
+      // opens that very row on the Inbox's own address rather than following the link.
+      atLeast44(
+        await box(inboxRow(page, seed.askId).first(), "the Inbox key's row"),
+        "the Inbox key's row"
+      );
+      await selectRow(page, other.id);
+      await link.tap();
+      const address = () => {
+        const url = new URL(page.url());
+        return { item: url.searchParams.get("item"), path: url.pathname };
+      };
+      await expect
+        .poll(address, {
+          message: "a plain tap on the Inbox key opens its own row and keeps the Inbox's address",
+        })
+        .toEqual({ item: seed.askId, path: "/" });
+      await expect(
+        inboxRow(page, seed.askId).first(),
+        "a plain tap on the Inbox key selects its own row beside the reading pane"
+      ).toHaveAttribute("data-inbox-selected", "true");
     }
   } finally {
     await context.close();

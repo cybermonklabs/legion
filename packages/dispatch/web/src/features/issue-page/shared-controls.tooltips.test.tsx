@@ -2648,7 +2648,7 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
-// `MultiSelect`'s options and a repository row's "None" and its repository's text in Details among
+// `MultiSelect`'s options and a repository row's "None" and Edit controls among
 // them. This case also reads both search boxes and chips. `AskCard` is read whole, its children
 // of other files included - its option rows, its recipients, its replies and Decline to answer -
 // since the new issue page draws the card on its rows (`issue-page/AskRowCard.tsx`).
@@ -2687,8 +2687,14 @@ test("inside NoTooltips no shared control sets a title", async () => {
       ),
       (view) => [
         scope(view).getByRole("button", { name: `${CONTROL_LABELS.none}, Repository of CORE-3` }),
-        scope(view).getByRole("button", { name: "acme/app, Repository of CORE-4" }),
-        scope(view).getByRole("button", { name: "acme/site, Repository of CORE-5" }),
+        scope(view).getByRole("button", {
+          description: "acme/app",
+          name: `${CONTROL_LABELS.edit}, Repository of CORE-4`,
+        }),
+        scope(view).getByRole("button", {
+          description: new RegExp(`^acme/site\\s*, ${CONTROL_LABELS.repository_inherited}$`),
+          name: `${CONTROL_LABELS.edit}, Repository of CORE-5`,
+        }),
       ],
     ],
     [
@@ -2900,8 +2906,8 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     ]);
   });
 
-  // `RepoControl` says beside an inherited repository that it is inherited or the default: beside
-  // the box, and in a row of Details beside the repository's text.
+  // `RepoControl` keeps the words for an inherited or default repository beside the box. In
+  // Details, the repository text precedes Edit, whose description also says it is inherited.
   await readDrawn(
     mountNamed(
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one"
@@ -2916,11 +2922,12 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
           scope.getByRole("combobox", { name: "Repository of CORE-2" })
         )
       ).toBe(true);
-      expect(
-        drawn[1]?.parentElement?.contains(
-          scope.getByRole("button", { name: "acme/site, Repository of CORE-5" })
-        )
-      ).toBe(true);
+      const edit = scope.getByRole("button", {
+        description: new RegExp(`^acme/site\\s*, ${CONTROL_LABELS.repository_inherited}$`),
+        name: `${CONTROL_LABELS.edit}, Repository of CORE-5`,
+      });
+      expect(drawn[1]?.parentElement?.contains(edit)).toBe(true);
+      expect(edit.previousElementSibling?.textContent).toBe("acme/site");
     }
   );
 

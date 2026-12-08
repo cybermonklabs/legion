@@ -602,7 +602,8 @@ type myRepliesRead struct {
 	after    *myRepliesCursor
 	issue    string
 	artifact *string
-	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree.
+	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree and its
+	// reply's first_line_tree.
 	trees bool
 }
 
@@ -751,13 +752,18 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	// Each row's subject carries the reading of its own line, for the caller that asked for the
-	// trees. The Inbox draws that line through the one renderer every body is drawn with
-	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
-	// an Agent row's being an agent's comment. A subject is the thread root's first line cut by
+	// Each row's subject and its reply's first line carry the reading of their own line, for the
+	// caller that asked for the trees. The Inbox draws those lines through the one renderer every
+	// body is drawn with (web/src/features/inbox/ThreadTitle.tsx and RowParts.tsx), so the reading
+	// goes out beside each and no browser parses it. A line is read in the mode of the text it was
+	// cut from: a subject in its row's (texttrees.ModeOfKind), an Agent row's being an agent's
+	// comment, and a reply's first line in the body mode of the comment or message it is
+	// (displayTreeReader.body), or in the latest mode of the ask whose answer it is
+	// (displayTreeReader.text). ModeOfKind would read a reply's own kind, reply, in the latest
+	// mode, which keeps the HTML comments a body draws as nothing. Both lines are cut by
 	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
-	// (shapeBuilt), neither asked of the table nor stored in it.
+	// (shapeBuilt), neither asked of the table nor stored in it; an empty one, a deleted post's,
+	// has no tree.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -766,6 +772,11 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 				kind = "comment"
 			}
 			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
+			if row.Reply.Kind == "answer" {
+				reader.text(&row.Reply.FirstLineTree, row.Reply.FirstLine)
+			} else {
+				reader.body(&row.Reply.FirstLineTree, row.Reply.FirstLine)
+			}
 		}
 	})
 	return response, nil

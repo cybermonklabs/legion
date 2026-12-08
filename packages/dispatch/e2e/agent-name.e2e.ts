@@ -67,28 +67,21 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Inbox ask cards: the asker's copy-handles button stays, and the live link sits beside it,
-    // never inside it. The card is the pane's, beside the list from 1280 px (INFRA-575) and in
-    // place of it below (INFRA-5200), so each question is read on the card its row opens.
+    // The card's asker name is its live link, never inside a button. The card stands beside the
+    // list from 1024 px and in place of it below, so each question is read on the card its row
+    // opens.
     await page.goto("/");
     for (const [askId, id, name, running] of [
       [seeded.runAsk, runId, runCurrent, true],
       [seeded.stopAsk, stopId, stopStamped, false],
     ] as const) {
-      const card = await askCard(page, askId);
-      await expectAgent(card, id, { name, running });
-      const live = card.getByRole("link", {
-        exact: true,
-        name: `Open live conversation with ${name}`,
-      });
+      const byline = (await askCard(page, askId)).locator("[data-ask-byline]");
+      const asker = byline.locator(`[data-agent-name="${id}"]`);
+      await expect(asker).toHaveCount(1);
+      await expectAgent(byline, id, { name, running });
+      const live = asker.getByRole("link", { exact: true, name });
       await expect(live).toHaveAttribute("href", livePath(id));
       expect(await live.evaluate((link) => link.closest("button") === null)).toBe(true);
-      await expect(
-        card.getByRole("button", {
-          expanded: false,
-          name: new RegExp(name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")),
-        })
-      ).toBeVisible();
     }
 
     // Margin comments, each in its opened thread.

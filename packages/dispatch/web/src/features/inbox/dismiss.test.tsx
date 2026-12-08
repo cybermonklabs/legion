@@ -4,7 +4,7 @@
  * (INFRA-450).
  */
 
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   QueryClient,
   QueryClientProvider,
@@ -66,9 +66,14 @@ import { useInboxSelection } from "./useInboxSelection";
 // and the list heads every band; happy-dom's own window is 1024 px wide, inside the middle
 // widths, where the head is one row and the first band draws no heading over its first row
 // (spec R2 v12, c-fixes row 27). A row that reads another width sets its own, as two here do.
+// Put back the width this file found before the next file runs.
+let restoreWindowWidth: () => void = () => {};
 beforeAll(async () => {
-  setWindowWidth(1440);
+  restoreWindowWidth = setWindowWidth(1440);
   await warmMarkdownRenderer();
+});
+afterAll(() => {
+  restoreWindowWidth();
 });
 
 /** What a press carries for one of this file's Reply rows: the version the fixture draws them

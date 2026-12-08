@@ -1,8 +1,8 @@
 [
   {
-    "id": "ead7ee72-2c4c-4c8e-b114-d4cf611a82f8",
+    "id": "818c61a4-f49e-4613-ba59-2edc40f902ae",
     "issue_key": null,
-    "artifact_id": "c5f18efe-1c1f-406f-9550-eb94e9f80d90",
+    "artifact_id": "de6fe010-af5e-4bcd-9779-91a23c8e3bb9",
     "block_id": null,
     "author": {
       "kind": "session",
@@ -15,7 +15,7 @@
     "anchor": null,
     "state": "open",
     "opened_event_id": 5,
-    "created_at": "2026-12-06T09:11:44.093775Z",
+    "created_at": "2026-12-06T18:28:22.685173Z",
     "referenced_by_count": 0,
     "revision": 1,
     "edited_at": null,
@@ -43,7 +43,7 @@
       "followers": [
         {
           "session_id": "session-0123456789abcdef",
-          "since": "2026-12-06T09:11:44.093775Z"
+          "since": "2026-12-06T18:28:22.685173Z"
         }
       ],
       "claimant": null,
@@ -54,7 +54,7 @@
     }
   },
   {
-    "id": "1abd5cbe-61d7-41a0-a6b0-9c99fd134f8b",
+    "id": "e0b09b85-6ae9-4a80-bfa8-49e019a9a560",
     "issue_key": "TEST-1",
     "artifact_id": null,
     "block_id": null,
@@ -69,7 +69,7 @@
     "anchor": null,
     "state": "open",
     "opened_event_id": 3,
-    "created_at": "2026-12-06T09:11:44.064932Z",
+    "created_at": "2026-12-06T18:28:22.633945Z",
     "referenced_by_count": 0,
     "revision": 1,
     "edited_at": null,
@@ -98,7 +98,7 @@
       "followers": [
         {
           "session_id": "session-0123456789abcdef",
-          "since": "2026-12-06T09:11:44.064932Z"
+          "since": "2026-12-06T18:28:22.633945Z"
         }
       ],
       "claimant": null,

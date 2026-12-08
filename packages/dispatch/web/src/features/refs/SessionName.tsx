@@ -264,35 +264,60 @@ function splitKeyTail(name: string): { lead: string; tail: string } | undefined 
   return at <= 0 ? undefined : { lead: name.slice(0, at), tail: name.slice(at) };
 }
 
-/** A one-line name's words, each an atomic box of its own, so the ellipsis hides a word whole
- *  and the cut ends after a whole word. A word whose box ends past the run's edge is also
- *  clipped to nothing (`clip-path: inset(50%)`, the clip of `sr-only`), so none of it is drawn
- *  past the edge or beside the ellipsis. A clip moves no box: every word keeps its width and its
- *  place in the line and in the accessible name, with the name's own spaces and no duplicate
- *  text, and a clipped word is drawn whole again once the run is wide enough for its box.
- *
- *  The empty first box keeps even an oversized first word from being clipped halfway (CSS
- *  Overflow 3, `text-overflow`): such a run draws its ellipsis alone. Read the actual word boxes
- *  before paint and on resize or font loading: a character limit cannot tell which words the
- *  current face and width hold. */
+/** The ellipsis a cut name ends in, the one `text-overflow` draws. */
+const ELLIPSIS = "…";
+
+/** How far a box the browser lays out may be from a canvas's measure of the same text, in
+ *  pixels: each box is laid out to a fraction of a pixel the canvas does not round to
+ *  (`issue-page/one-line.ts`'s `ROUNDING`). */
+const ROUNDING = 1;
+
+/** A one-line name's words, each an atomic box of its own, so a cut ends after a whole word.
+ *  Where the name is cut, a word is drawn only while its box ends before the run's edge less the
+ *  ellipsis `text-overflow` draws after it, which would hide it; every other word is clipped to
+ *  nothing (`clip-path: inset(50%)`, `sr-only`'s clip), which moves no box, so the accessible
+ *  name keeps every word once and a clipped word returns once its box fits. The empty first box
+ *  keeps an oversized first word from being clipped halfway (CSS Overflow 3). Where no word
+ *  fits, a CSS-painted ellipsis has no text node for range-based layout readers. The first box
+ *  then holds the ellipsis as text, hidden from the accessible name, and the run clips without
+ *  painting a second one. The words are read from their boxes, before paint and on resize or
+ *  font loading, never counted in characters. */
 function WordRuns({ text, title }: { text: string; title: string | undefined }): ReactNode {
   const words = useMemo(() => text.split(" "), [text]);
   const [fit, setFit] = useState(Number.POSITIVE_INFINITY);
   const visible = Math.min(fit, words.length);
   const ref = useRef<HTMLSpanElement>(null);
+  const canvas = useRef<CanvasRenderingContext2D | null | undefined>(undefined);
   useLayoutEffect(() => {
     const run = ref.current;
     if (run === null) return;
+    // The ellipsis in the run's face, measured on a canvas, which lays out nothing.
+    const ellipsisWidth = (): number => {
+      if (canvas.current === undefined) {
+        canvas.current = document.createElement("canvas").getContext("2d");
+      }
+      const context = canvas.current;
+      if (context === null) return 0;
+      const style = getComputedStyle(run);
+      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return context.measureText(ELLIPSIS).width + ROUNDING;
+    };
     const read = () => {
       const edge = run.getBoundingClientRect();
-      if (edge.width <= 0) return;
-      let count = 0;
-      // Child zero is the empty first box. A clipped word keeps its box, so each word's end is
-      // read where it stands whether it is drawn or not, including words that can return when
-      // the run widens.
-      for (let word = run.children.item(1); word !== null; word = word.nextElementSibling) {
-        if (word.getBoundingClientRect().right > edge.right) break;
-        count++;
+      const first = run.firstElementChild;
+      const last = run.lastElementChild;
+      if (edge.width <= 0 || first === null || last === null) return;
+      // Every word stands the first box's width further on: the ellipsis it draws while no word
+      // is drawn, else nothing. A clipped word keeps its box, so it is read where it stands.
+      const shift = first.getBoundingClientRect().width;
+      let count = words.length;
+      if (last.getBoundingClientRect().right - shift > edge.right) {
+        const room = edge.right - ellipsisWidth();
+        count = 0;
+        for (let word = first.nextElementSibling; word !== null; word = word.nextElementSibling) {
+          if (word.getBoundingClientRect().right - shift > room) break;
+          count++;
+        }
       }
       if (count !== visible) setFit(count);
     };
@@ -306,10 +331,19 @@ function WordRuns({ text, title }: { text: string; title: string | undefined }):
       fonts?.removeEventListener("loadingdone", read);
     };
   }, [visible, words]);
+  // While no word is drawn, the first box draws the ellipsis and the run clips without a second.
+  const none = visible === 0;
   let at = 0;
   return (
-    <span className="min-w-0 truncate" data-name-cut="" ref={ref} title={title}>
-      <span aria-hidden="true" className="inline-block" />
+    <span
+      className={none ? "min-w-0 overflow-hidden whitespace-nowrap" : "min-w-0 truncate"}
+      data-name-cut=""
+      ref={ref}
+      title={title}
+    >
+      <span aria-hidden="true" className="inline-block">
+        {none ? ELLIPSIS : null}
+      </span>
       {words.map((word, index) => {
         const start = at;
         at += word.length + 1;

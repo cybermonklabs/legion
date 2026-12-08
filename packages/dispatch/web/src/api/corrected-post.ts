@@ -1212,7 +1212,7 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   const marks = deletionMarks(deletion);
   let marked = row;
   if (root) {
-    const { anchor, deleted_by: _by, ...rootKept } = row;
+    const { anchor, deleted_by: _by, subject_tree: _tree, ...rootKept } = row;
     marked = {
       ...rootKept,
       ...(anchor === undefined ? {} : { anchor: deletedAnchor(anchor, quoteCleared) }),
@@ -1221,7 +1221,7 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
     };
   }
   if (reply) {
-    const { deleted_by: _by, ...replyKept } = row.reply;
+    const { deleted_by: _by, first_line_tree: _tree, ...replyKept } = row.reply;
     marked = { ...marked, reply: { ...replyKept, ...marks, first_line: "" } };
   }
   return marked;

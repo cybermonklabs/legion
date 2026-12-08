@@ -2553,6 +2553,12 @@ test("the palette closed after a write removed the parent link leaves the focus 
     await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
+    // With its parent link gone, the dialog cannot restore focus. The header's keeper waits
+    // one task after the palette closes before handing focus to Issue actions.
+    await expect(
+      issueHeader(page).getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
+      "the palette, closed after its parent link went, gave Issue actions no focus"
+    ).toBeFocused();
     expect(
       await focusNow(page),
       "the palette, closed after its parent link went, left the focus off Issue actions"
@@ -2577,6 +2583,10 @@ test("a write that removed the parent link under the focus leaves the focus in t
     await expect(parent, "the header's parent link took no focus").toBeFocused();
     await patchIssue(seeded.key, { parent: null });
     await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
+    await expect(
+      issueHeader(page).getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
+      "the parent link, taken away under the focus, gave Issue actions no focus"
+    ).toBeFocused();
     expect(
       await focusNow(page),
       "the parent link, taken away under the focus, left the focus off Issue actions"

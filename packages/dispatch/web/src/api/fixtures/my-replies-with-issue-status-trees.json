@@ -1,0 +1,130 @@
+{
+  "rows": [
+    {
+      "thread_id": "aaa3c41e-b45e-48ce-86d4-86ff5856c668",
+      "kind": "comment",
+      "ref": "/projects/TEST/documents/runbook?comment=aaa3c41e-b45e-48ce-86d4-86ff5856c668",
+      "document": {
+        "project": "TEST",
+        "slug": "runbook",
+        "name": "Runbook"
+      },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "TEST",
+      "subject": "Is step one current?",
+      "subject_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Is step one current?"
+              }
+            ]
+          }
+        ]
+      },
+      "reply": {
+        "id": "69cfdb58-be71-4e2b-aec3-16f627ae836a",
+        "kind": "reply",
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "first_line": "Yes.",
+        "first_line_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Yes."
+                }
+              ]
+            }
+          ]
+        },
+        "created_at": "2026-12-06T18:28:22.705636Z"
+      },
+      "root_author": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "read_through": "2026-12-06T18:28:22.6953Z",
+      "unread": true,
+      "unread_count": 1,
+      "version": 1
+    },
+    {
+      "thread_id": "a86f60c0-91cb-4f6c-aadf-b8796b366ace",
+      "kind": "comment",
+      "ref": "/issues/TEST-1/comments/a86f60c0-91cb-4f6c-aadf-b8796b366ace",
+      "issue": {
+        "key": "TEST-1",
+        "title": "A status on its Reply row",
+        "status": "triage"
+      },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "TEST",
+      "subject": "Ship it on Friday?",
+      "subject_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Ship it on Friday?"
+              }
+            ]
+          }
+        ]
+      },
+      "reply": {
+        "id": "610051f2-e5ec-475e-ad08-67b7edacc782",
+        "kind": "reply",
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "first_line": "Friday works.",
+        "first_line_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Friday works."
+                }
+              ]
+            }
+          ]
+        },
+        "created_at": "2026-12-06T18:28:22.667668Z"
+      },
+      "root_author": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "read_through": "2026-12-06T18:28:22.645177Z",
+      "unread": true,
+      "unread_count": 1,
+      "version": 1
+    }
+  ],
+  "total": 2,
+  "limit": 0,
+  "offset": 0,
+  "as_of": "2026-12-06T18:28:22.72218Z"
+}
