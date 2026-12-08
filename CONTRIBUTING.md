@@ -111,7 +111,7 @@ Each review and approval in this part applies to one exact head: one commit, whi
    No approving review from anyone else, a maintainer or an agent, and no merge come before it.
 
 3. The controller then checks the current head.
-   The owner's approval, an accepting technical review and passing required checks (`ci-ok` and `pr-title`) must all apply to that head.
+   The owner's approval, a technical review of that head and passing required checks (`ci-ok` and `pr-title`) must all apply to that head.
    Where `.github/CODEOWNERS` names a path that the pull request changes, a code owner's approval of that head must apply too.
    When they do, the controller sends that head to the project's merge path, which squashes it into one commit on `main`, as [Pull requests and merging](#pull-requests-and-merging) says.
 
