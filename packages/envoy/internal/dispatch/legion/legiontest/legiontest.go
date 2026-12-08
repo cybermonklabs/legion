@@ -356,7 +356,7 @@ const (
 )
 
 // SeedOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (dispatch://INFRA-7766: legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
+// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
 // TestEachFactsReadAnswersMainsRows): Seed's nine trees with every shape a Spec turns on, joined
 // into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
 // every issue of it, and each read that pass sends answers all of them at once.
