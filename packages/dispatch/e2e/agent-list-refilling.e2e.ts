@@ -290,8 +290,9 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
 }
 
 // SLOW(>=2s): it seeds an issue, an ask and a document, signs in and makes a dozen loads across
-// four pages, reading each view before the list refills, while it refills and after it recovers;
-// it moves the page's clock through each poll and retry until the view shows the change.
+// four pages, reading the views before the list refills and after it recovers, and every view,
+// the project list and board too, while it refills; it moves the page's clock through each poll
+// and retry until the view shows the change.
 test("a list that starts refilling after a complete read claims no agent absent, and recovers", async ({
   browser,
 }) => {
