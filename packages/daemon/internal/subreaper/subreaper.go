@@ -16,8 +16,10 @@
 package subreaper
 
 import (
+	"os"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -39,8 +41,22 @@ type Guard struct {
 	// already asked for, adds no pass of its own.
 	again chan struct{}
 	// passed, when a test of this package sets it before Serve, is called after each pass with the
-	// pids that pass reaped.
-	passed func(reaped []int)
+	// pids that pass reaped and what started it: "start" for the pass Serve makes at once, then
+	// "sigchld", "done" (a Done's request on again) or "retry" (the retry's timer).
+	passed func(reaped []int, woke string)
+	// exits, when a test of this package sets it before Serve, is where the reaper takes its
+	// SIGCHLD events from, in place of the process's own signals, which it then does not take at
+	// all: the test hands it each one, so a child's signal that the kernel delivers late reaches
+	// the reaper only when the test says.
+	exits chan os.Signal
+	// clock, when a test of this package sets it before Serve, arms the retry of a failed pass in
+	// place of the real clock, so the retry fires when the test moves it (a clocktest.Fake).
+	clock retryClock
+}
+
+// retryClock is the part of internal/clock's Clock that the reaper's retry waits on.
+type retryClock interface {
+	After(d time.Duration) <-chan time.Time
 }
 
 // NewGuard is a guard that holds no child yet.
