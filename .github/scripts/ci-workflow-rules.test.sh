@@ -1439,6 +1439,72 @@ run_check "$root"
 check "an excluded job with no include is unserved" "$(is "$status" 1)"
 check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-disk.*but no save')"
 
+echo "case: unit and native cache matrices match concrete values in excludes and includes"
+matching_rows=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, sys.argv[1])
+from ci_workflow_rules import cache_matrix_rows
+
+selector = Path(sys.argv[1]).resolve().parents[1] / "bazel/bazel-select.sh"
+root = Path(sys.argv[2]) / "matrix-matching"
+workflows = root / ".github/workflows"
+workflows.mkdir(parents=True)
+matrices = {
+    "exclude-case": {"os": ["Ubuntu"], "exclude": [{"os": "ubuntu"}]},
+    "include-case": {"os": ["Ubuntu"], "include": [{"os": "ubuntu", "extra": "added"}]},
+    "exclude-missing": {"os": ["ubuntu"], "exclude": [{"missing": None}]},
+    "exclude-all": {"os": ["ubuntu"], "exclude": [{"os": "ubuntu"}]},
+    "include-only": {"include": [{"os": "ubuntu"}, {"os": "windows"}]},
+    "ordinary": {
+        "os": ["ubuntu", "windows"],
+        "version": [1, 2],
+        "exclude": [{"os": "windows", "version": 1}],
+        "include": [
+            {"os": "ubuntu", "extra": "first"},
+            {"os": "ubuntu", "extra": "last"},
+            {"os": "windows", "version": 1, "extra": "restored"},
+            {"os": "macos", "version": 3},
+        ],
+    },
+}
+results = {}
+for name, matrix in matrices.items():
+    job = {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": matrix},
+           "env": {"BAZEL_UNIT": "matching/test", "BAZEL_TARGETS": "//mod:app_test"}}
+    document = {"jobs": {"matching": job}}
+    (workflows / "ci.yaml").write_text(yaml.safe_dump(document))
+    done = subprocess.run(["bash", str(selector), "units"], cwd=root,
+                          capture_output=True, text=True, check=True)
+    results[name] = {"native": cache_matrix_rows(document, job, {}),
+                     "selector": [run["matrix"] for run in json.loads(done.stdout)["matching"]["test"]["runs"]]}
+print(json.dumps(results, separators=(",", ":")))
+PY
+)
+check "a differently cased exclusion leaves the original value in both readers" \
+  "$(jq -r '.["exclude-case"] | [.native, .selector] | all(. == [{"os":"Ubuntu"}])' <<<"$matching_rows")"
+check "a differently cased include adds a row instead of overwriting an original value" \
+  "$(jq -r '.["include-case"] | [.native, .selector] | all(. == [{"os":"Ubuntu"},{"os":"ubuntu","extra":"added"}])' <<<"$matching_rows")"
+check "a missing property does not match an exclusion's null" \
+  "$(jq -r '.["exclude-missing"] | [.native, .selector] | all(. == [{"os":"ubuntu"}])' <<<"$matching_rows")"
+check "an exact exclusion can remove every row" \
+  "$(jq -r '.["exclude-all"] | [.native, .selector] | all(. == [])' <<<"$matching_rows")"
+check "an include-only matrix keeps every included row" \
+  "$(jq -r '.["include-only"] | [.native, .selector] | all(. == [{"os":"ubuntu"},{"os":"windows"}])' <<<"$matching_rows")"
+check "products, partial matches, added-value updates and re-inclusion have the same concrete results" \
+  "$(jq -r '.ordinary | [.native, .selector] | all(. == [
+    {"os":"ubuntu","version":1,"extra":"last"},
+    {"os":"ubuntu","version":2,"extra":"last"},
+    {"os":"windows","version":2},
+    {"os":"windows","version":1,"extra":"restored"},
+    {"os":"macos","version":3}
+  ])' <<<"$matching_rows")"
+
 # suite_bazel_cache <root>: the called workflow's rows job restores its own disk cache, and
 # the fill saves that key beside app's. Each composite call must be served on its own.
 suite_bazel_cache() {

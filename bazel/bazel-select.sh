@@ -339,7 +339,7 @@ def caller_inputs(path, owner):
 
 def run_contexts(path, sub, owner):
     """Finite matrix shapes, keeping irrelevant runtime-selected leg axes symbolic."""
-    from ci_router_outputs import Evaluator, Refused, equal, interpolate
+    from ci_router_outputs import Evaluator, Refused, interpolate
 
     # Track only the inputs run_of reads. In particular, bazel-test's changes and leg choose
     # work on this run; they cannot change its runner, cache ownership or build configuration.
@@ -385,14 +385,15 @@ def run_contexts(path, sub, owner):
         if any(not isinstance(row, dict) for row in includes + excludes):
             raise Failed(f"{path}: matrix include/exclude entries must be objects")
         originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
+        # Match concrete matrix values, as cache_matrix_rows does, not expression ==.
         rows = [(row, dict(row)) for row in originals
-                if not any(all(key in row and equal(row[key], value) for key, value in excluded.items())
+                if not any(all(key in row and row[key] == value for key, value in excluded.items())
                            for excluded in excludes)]
         added = []
         for included in includes:
             matched = False
             for original, row in rows:
-                if all(key not in original or equal(original[key], value) for key, value in included.items()):
+                if all(key not in original or original[key] == value for key, value in included.items()):
                     row.update(included)
                     matched = True
             if not matched:

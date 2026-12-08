@@ -744,7 +744,8 @@ def cache_matrix_include(document: dict, expression: str) -> list:
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
     """The native matrix's products, exclusions and includes, using the existing producer for a
-    dynamic include. No job's event or changed targets are evaluated here."""
+    dynamic include. Match concrete values, not expression ==; an excluded key must be present.
+    No job's event or changed targets are evaluated here."""
     matrix = (job.get("strategy") or {}).get("matrix") or {}
     if not isinstance(matrix, dict):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
@@ -755,7 +756,7 @@ def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
     originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
     excluded = matrix.get("exclude") or []
-    originals = [row for row in originals if not any(all(row.get(k) == v for k, v in entry.items())
+    originals = [row for row in originals if not any(all(k in row and row[k] == v for k, v in entry.items())
                                                     for entry in excluded)]
     rows = [dict(row) for row in originals]
     included = matrix.get("include") or []
