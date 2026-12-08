@@ -13,12 +13,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // operatorRouteFixture is the Go live harnesses' operator pod (deploy/kubernetes/operator-route/

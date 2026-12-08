@@ -7,7 +7,7 @@ go_library(
         "fake.go",
         "podupdate.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/fake",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

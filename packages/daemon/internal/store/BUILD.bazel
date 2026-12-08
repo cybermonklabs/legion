@@ -39,7 +39,7 @@ go_library(
         "wake.go",
         "wake_take.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/store",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/store",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/capabilities",

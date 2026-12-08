@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/subjectforms"
+	"github.com/cybermonklabs/legion/packages/envoy/subjectforms"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // decodedMessage is the checked envelope identity and its workflow fact. A nil Fact is a valid

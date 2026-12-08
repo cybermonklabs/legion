@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // The jj and git plumbing the shim runs over an issue workspace (internal/shim), the idle release's

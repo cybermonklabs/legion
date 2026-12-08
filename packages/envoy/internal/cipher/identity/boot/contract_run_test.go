@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/boot"
 )
 
 // TestEachRegisteredProviderRunsTheContract: every identity provider this build registers has a

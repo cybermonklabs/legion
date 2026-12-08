@@ -1,8 +1,8 @@
 package natscallout
 
 import (
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // scopeGrant is grant, entry's kind's grant, held to the projects entry may reach. An all-projects

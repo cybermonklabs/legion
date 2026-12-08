@@ -9,7 +9,7 @@ go_library(
         "sign.go",
         "verify.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/record",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",

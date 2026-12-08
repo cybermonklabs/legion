@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/metrics"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 
 // serverLiveState holds live socket subscriptions and their test-hook fanout.
 type serverLiveState struct {
