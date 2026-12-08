@@ -326,8 +326,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			holderConn.Close(ctx)
 			t.Fatalf("begin holder tx for %s: %v", m.Name, err)
 		}
-		// release ends the holder's transaction and closes its connection, once: after the locks
-		// are read, and on every failure, so a wait that gave up leaves the migration free to end.
+		// release ends the holder's transaction and closes its connection, once. It runs after the
+		// locks are read and on every exit, so a wait that gave up leaves the migration free to end.
 		var rollbackErr error
 		release := sync.OnceFunc(func() {
 			rollbackErr = holderTx.Rollback(ctx)
@@ -342,10 +342,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 		}
 
-		done := make(chan error, 1)
+		// done closes after Exec returns and publishes execErr. Register the join only once the
+		// migration starts, after runnerConn's Close defer, so every exit releases and joins first.
+		var execErr error
+		done := make(chan struct{})
 		go func() {
-			_, execErr := runnerConn.Exec(ctx, m.SQL)
-			done <- execErr
+			defer close(done)
+			_, execErr = runnerConn.Exec(ctx, m.SQL)
+		}()
+		defer func() {
+			release()
+			<-done
 		}()
 
 		observed := testwait.Until(t, fmt.Sprintf("%s to wait on the holder and hold a relation lock", m.Name), func() (map[string][]string, bool) {
@@ -355,15 +362,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				locks, err = readRelationLocks(runnerPID)
 			}
 			if err != nil {
-				release()
-				testwait.Receive(t, "the migration to finish after its holder was released", done)
 				t.Fatalf("poll pg_locks during %s: %v", m.Name, err)
 			}
 			if blocked && len(locks) > 0 {
 				return locks, true
 			}
 			select {
-			case execErr := <-done:
+			case <-done:
 				t.Fatalf("%s finished before its locks were observed (err=%v)", m.Name, execErr)
 			default:
 			}
@@ -371,12 +376,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		})
 
 		release()
+		<-done
 		if rollbackErr != nil {
-			<-done
 			t.Fatalf("rollback holder tx for %s: %v", m.Name, rollbackErr)
 		}
-
-		if execErr := <-done; execErr != nil {
+		if execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		checkLocks(m.Name, observed, wantAbove, hasWant)

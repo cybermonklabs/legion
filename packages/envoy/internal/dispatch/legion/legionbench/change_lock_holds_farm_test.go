@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestFarmChangeLockHolds is R7's measurement of the change log's lock (k27; spec Design, "How
@@ -76,17 +75,9 @@ import (
 // the test; a drain held within the bound, or taken fewer than 40 times, is a FAIL line, since the
 // measurement then cannot see the hold it bounds. Every measurement prints a RESULT line and every
 // miss a FAIL line, which fails the test.
-//
-// The server's start and its whole read are waits of the shared kind (testwait), each asked every
-// 250 ms and bounded only by the test binary's deadline, which r7.sh sets per arm
-// (R7_ARM_TIMEOUT). A server that never serves fails the test at that wait's give-up, naming the
-// wait: that is testwait's fatal, not a FAIL line, and no hold is judged. The whole read's query
-// runs on the same bound (testwait.Context), so a read still unfinished then ends as a FAIL line
-// naming the context's error, and the test fails before it judges the holds.
 func TestFarmChangeLockHolds(t *testing.T) {
-	// Not parallel: this farm measurement owns its seeded database and fixed server port.
 	o := farmOptionsFromEnv(t)
-	ctx := testwait.Context(t)
+	ctx := t.Context()
 	setup, err := store.Open(ctx, o.database)
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
@@ -134,15 +125,11 @@ func TestFarmChangeLockHolds(t *testing.T) {
 		t.Fatalf("start the server: %v", err)
 	}
 	defer server.stop()
-	defer func() {
-		stopDrive()
-		drivers.Wait()
-	}()
-	build, err := server.waitHealthy(t, ctx)
+	build, err := server.waitHealthy(ctx, 15*time.Minute)
 	if err != nil {
 		r.fail("the server did not serve: %v (its log: %s)", err, server.log)
 	}
-	readEnded, wrote, err := waitWholeRead(t, ctx, setup.Pool, server, build)
+	readEnded, wrote, err := waitWholeRead(ctx, setup.Pool, server, build, o.readTimeout)
 	if err != nil {
 		r.fail("whole read: %v", err)
 	} else {
@@ -181,7 +168,7 @@ type farmOptions struct {
 	database, server, work, arm, gate string
 	port                              int
 	rate                              float64
-	after                             time.Duration
+	after, readTimeout                time.Duration
 }
 
 // farmOptionsFromEnv reads the run's environment, failing the test where a variable it needs is
@@ -191,7 +178,7 @@ func farmOptionsFromEnv(t *testing.T) farmOptions {
 	o := farmOptions{
 		database: os.Getenv("LEGIONBENCH_DATABASE_URL"), server: os.Getenv("LEGIONBENCH_SERVER"),
 		work: os.Getenv("LEGIONBENCH_WORK"), arm: os.Getenv("LEGIONBENCH_ARM"), gate: os.Getenv("LEGIONBENCH_GATE"),
-		port: 58111, rate: 1, after: 5 * time.Minute,
+		port: 58111, rate: 1, after: 5 * time.Minute, readTimeout: 30 * time.Minute,
 	}
 	if o.database == "" || o.server == "" || o.work == "" || o.arm == "" {
 		t.Fatal("set LEGIONBENCH_DATABASE_URL, LEGIONBENCH_SERVER, LEGIONBENCH_WORK and LEGIONBENCH_ARM (r7.sh does)")
@@ -206,12 +193,14 @@ func farmOptionsFromEnv(t *testing.T) farmOptions {
 		}
 		o.rate = rate
 	}
-	if value := os.Getenv("LEGIONBENCH_AFTER"); value != "" {
-		parsed, err := time.ParseDuration(value)
-		if err != nil {
-			t.Fatalf("LEGIONBENCH_AFTER: %v", err)
+	for name, into := range map[string]*time.Duration{"LEGIONBENCH_AFTER": &o.after, "LEGIONBENCH_READ_TIMEOUT": &o.readTimeout} {
+		if value := os.Getenv(name); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			*into = parsed
 		}
-		o.after = parsed
 	}
 	return o
 }
@@ -723,25 +712,29 @@ func startFarmServer(o farmOptions) (*farmServer, error) {
 	return server, nil
 }
 
-// waitHealthy asks /healthz every 250 ms until it names the build the consumer records against
-// its whole read, and returns that build. A server that exits first ends the wait at once with
-// an error; one that never serves fails the test at the shared wait's give-up.
-func (s *farmServer) waitHealthy(t *testing.T, ctx context.Context) (string, error) {
-	t.Helper()
-	type reading struct {
-		build string
-		err   error
-	}
-	got := testwait.UntilPolling(t, 250*time.Millisecond, fmt.Sprintf("the server to serve /healthz and name its build (its log: %s)", s.log), func() (reading, bool) {
+// waitHealthy waits until /healthz answers, and answers the commit it names, the build the
+// consumer records against the project it reads whole.
+func (s *farmServer) waitHealthy(ctx context.Context, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	for {
 		select {
 		case <-s.done:
-			return reading{err: errors.New("the server exited before it served")}, true
+			return "", errors.New("the server exited before it served")
 		default:
 		}
 		build, err := ServerBuild(ctx, s.url)
-		return reading{build: build, err: err}, err == nil
-	})
-	return got.build, got.err
+		if err == nil {
+			return build, nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("no answer within %s: %w", timeout, err)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 // stop stops the server with SIGTERM and waits for it to exit.
@@ -757,49 +750,46 @@ func (s *farmServer) stop() {
 	})
 }
 
-// waitWholeRead reads the database every 250 ms until server has read INFRA whole under build and
-// drained every change the read put in the outbox, and answers when it saw that and how many rows
-// the read wrote. It fails at once for an empty build, the build of a server that did not serve.
-// After the server exits it reads once more, so a whole read finished just before the exit counts,
-// and otherwise fails with the last state it read.
-func waitWholeRead(t *testing.T, ctx context.Context, pool *store.Pool, server *farmServer, build string) (time.Time, int64, error) {
-	t.Helper()
+// waitWholeRead waits until server has read INFRA whole under build and drained every change the
+// read put in the outbox, and answers when it saw that and how many rows the read wrote. It fails
+// at once for an empty build, the build of a server that did not serve, and once the server has
+// exited, so a server that cannot make the read fails the arm then rather than at timeout.
+func waitWholeRead(ctx context.Context, pool *store.Pool, server *farmServer, build string, timeout time.Duration) (time.Time, int64, error) {
 	if build == "" {
 		return time.Time{}, 0, errors.New("the server named no build, so no read is its whole read")
 	}
-	type reading struct {
-		computed      string
-		rows, pending int64
-		err           error
-	}
-	exited := false
-	got := testwait.UntilPolling(t, 250*time.Millisecond, fmt.Sprintf("%s's whole read at build %q and an empty outbox (computed build, computed rows and pending rows last read; its log: %s)", Project, build, server.log), func() (reading, bool) {
-		var last reading
-		last.err = pool.QueryRow(ctx, `
+	deadline := time.Now().Add(timeout)
+	for exited := false; ; {
+		var computed string
+		var rows, pending int64
+		err := pool.QueryRow(ctx, `
 			select coalesce((select computed_build from issue_facts_computed where project_key = $1), ''),
 			       coalesce((select computed_rows from issue_facts_computed where project_key = $1), 0),
-			       (select count(*) from delivery_changes_pending)`, Project).Scan(&last.computed, &last.rows, &last.pending)
-		if last.err != nil || (last.computed == build && last.pending == 0) || exited {
-			return last, true
+			       (select count(*) from delivery_changes_pending)`, Project).Scan(&computed, &rows, &pending)
+		if err != nil {
+			return time.Time{}, 0, err
+		}
+		if computed == build && pending == 0 {
+			return time.Now(), rows, nil
+		}
+		if exited {
+			return time.Time{}, 0, fmt.Errorf("the server exited with %s's record naming build %q, not %q, and %d rows in the outbox (its log: %s)",
+				Project, computed, build, pending, server.log)
+		}
+		if time.Now().After(deadline) {
+			return time.Time{}, 0, fmt.Errorf("after %s %s's record names build %q, not %q, and the outbox holds %d rows",
+				timeout, Project, computed, build, pending)
 		}
 		select {
 		case <-ctx.Done():
-			last.err = ctx.Err()
-			return last, true
+			return time.Time{}, 0, ctx.Err()
 		case <-server.done:
+			// One more read after the exit, so a read the server finished just before it is still its
+			// whole read.
 			exited = true
-		default:
+		case <-time.After(250 * time.Millisecond):
 		}
-		return last, false
-	})
-	if got.err != nil {
-		return time.Time{}, 0, got.err
 	}
-	if got.computed == build && got.pending == 0 {
-		return time.Now(), got.rows, nil
-	}
-	return time.Time{}, 0, fmt.Errorf("the server exited with %s's record naming build %q, not %q, and %d rows in the outbox (its log: %s)",
-		Project, got.computed, build, got.pending, server.log)
 }
 
 // R7's bounds: each gated writer's p99 hold and the intake's median wait; and the fewest holds the

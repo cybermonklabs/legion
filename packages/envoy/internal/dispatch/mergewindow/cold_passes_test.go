@@ -320,7 +320,11 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 					return "finished", true
 				case <-blockedAny:
 					h.Clock.Advance(5 * time.Minute)
-					testwait.Receive(t, fmt.Sprintf("pass %d to end after blocking unexpectedly", pass), done)
+					select {
+					case <-done:
+					case <-time.After(10 * time.Second):
+						t.Fatalf("pass %d did not end after blocking unexpectedly", pass)
+					}
 					t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
 				default:
 				}
