@@ -94,9 +94,15 @@ type DaemonRefusal = { readonly status: number; readonly code: string; readonly 
 function runtime(
   claim: ClaimCapability = implementer,
   state: Record<string, unknown> = daemonFixture("state.json"),
-  ratingRefusal?: DaemonRefusal,
-  report: HandoffReport = REPORT,
-  completionPhases: Readonly<Record<string, LegionPhase>> = {}
+  {
+    ratingRefusal,
+    report = REPORT,
+    completionPhases = {},
+  }: {
+    ratingRefusal?: DaemonRefusal;
+    report?: HandoffReport;
+    completionPhases?: Readonly<Record<string, LegionPhase>>;
+  } = {}
 ) {
   const routes: string[] = [];
   const bytes: { readonly route: string; readonly bytes: number }[] = [];
@@ -203,8 +209,8 @@ test.each(["done", "verifying"] as const)(
     // The tester works no phase of a done or verifying issue: the daemon names the phase of its
     // run, testing.
     const tester = { ...implementer, role: "tester" };
-    const { ops, lookups, posted } = runtime(tester, state, undefined, REPORT, {
-      [tester.claimToken]: "testing",
+    const { ops, lookups, posted } = runtime(tester, state, {
+      completionPhases: { [tester.claimToken]: "testing" },
     });
     await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
     expect(lookups).toEqual([`${phase} tester of testing`]);
@@ -593,12 +599,9 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
 // retro. Which completion that is, is the daemon's to say (PLAN_RATING_UNEXPECTED,
 // PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names.
 test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {
-  const { ops, routes, posted, lookups } = runtime(
-    implementer,
-    stateAtPhase("retro"),
-    undefined,
-    RETRO_REPORT
-  );
+  const { ops, routes, posted, lookups } = runtime(implementer, stateAtPhase("retro"), {
+    report: RETRO_REPORT,
+  });
   const reason = "The tester found the bug the plan had left out.";
   await expect(
     executePhaseOp(ops, {
@@ -649,7 +652,7 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
 test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
   // The pane would report the commit the workspace stands on for the implementer in merging; the
   // retro beside the merge's report sends none, so the tool asks the pane nothing.
-  const besideMerge = runtime(implementer, stateAtPhase("merging"), undefined, RETRO_REPORT);
+  const besideMerge = runtime(implementer, stateAtPhase("merging"), { report: RETRO_REPORT });
   const besideReason = "The reviewer's two rounds were the test step the plan had left out.";
   await expect(
     executePhaseOp(besideMerge.ops, {
@@ -669,10 +672,12 @@ test("a rating is sent on a completion at any phase: the retro beside the merge'
   });
 
   const early = runtime(implementer, stateAtPhase("implementing"), {
-    status: 400,
-    code: "PLAN_RATING_UNEXPECTED",
-    error:
-      "this completion of phase implementing of LEGION-208 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
+    ratingRefusal: {
+      status: 400,
+      code: "PLAN_RATING_UNEXPECTED",
+      error:
+        "this completion of phase implementing of LEGION-208 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
+    },
   });
   const earlyReason = "The plan named every file this round changed.";
   await expect(
@@ -715,12 +720,9 @@ test("the tool takes exactly the ratings the daemon takes, and sends a refused o
   const { cases } = PlanRatingCases.parse(daemonFixture("plan-rating-cases.json"));
   const parted: string[] = [];
   for (const c of cases) {
-    const { ops, routes, posted } = runtime(
-      implementer,
-      stateAtPhase("retro"),
-      undefined,
-      RETRO_REPORT
-    );
+    const { ops, routes, posted } = runtime(implementer, stateAtPhase("retro"), {
+      report: RETRO_REPORT,
+    });
     const rating = {
       ...(c.planRating === undefined ? {} : { plan_rating: c.planRating }),
       ...(c.planReason === undefined ? {} : { plan_reason: c.planReason }),
@@ -1328,12 +1330,9 @@ test("a retro report on a done issue with an open check posts the rating and no 
 test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue", async () => {
   const reason = "The plan named the tests the change needed.";
   for (const at of ["merging", "done"]) {
-    const { ops, lookups, posted } = runtime(
-      implementer,
-      stateAtPhase(at),
-      undefined,
-      RETRO_REPORT
-    );
+    const { ops, lookups, posted } = runtime(implementer, stateAtPhase(at), {
+      report: RETRO_REPORT,
+    });
     await expect(
       executePhaseOp(ops, {
         op: "handoff_complete",
@@ -1353,8 +1352,8 @@ test("the report of a retro beside the merge posts the rating with no commit and
     expect(lookups, at).toEqual([]);
   }
 
-  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("merging"), undefined, {
-    commit: "d".repeat(40),
+  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("merging"), {
+    report: { commit: "d".repeat(40) },
   });
   await executePhaseOp(merger.ops, {
     op: "handoff_complete",
@@ -1377,9 +1376,7 @@ test("the report of a retro beside the merge posts no handoff and no commit whil
   const reason = "The plan named the tests the change needed.";
   const { ops, lookups, posted } = runtime(
     implementer,
-    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" }),
-    undefined,
-    REPORT
+    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" })
   );
   await expect(
     executePhaseOp(ops, {
@@ -1412,9 +1409,7 @@ test("the report of a retro beside the merge is no route for a parent held for i
     const { ops, lookups, posted } = runtime(
       implementer,
       stateAtPhase("held", { heldFrom, holdReason: "children" }),
-      undefined,
-      REPORT,
-      { [implementer.claimToken]: "implementing" }
+      { completionPhases: { [implementer.claimToken]: "implementing" } }
     );
     await executePhaseOp(ops, {
       op: "handoff_complete",
@@ -1450,9 +1445,7 @@ test("a completion with neither a verdict nor a rating on a done issue follows t
     const { ops, lookups, posted } = runtime(
       implementer,
       stateAtPhase("done", checkRecord({ role })),
-      undefined,
-      REPORT,
-      { [implementer.claimToken]: "implementing" }
+      { completionPhases: { [implementer.claimToken]: "implementing" } }
     );
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Retro after the close done." })

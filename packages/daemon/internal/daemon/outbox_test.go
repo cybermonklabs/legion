@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -2522,11 +2523,15 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			const reviewerClaim = "legion-legion-legion-208-reviewer"
 			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: reviewerClaim})
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: reviewerClaim}); err != nil {
+					return err
+				}
+				_, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleReviewer,
+					record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
+				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			seedEntryRun(t, pool, issue.Key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
 			const reviewApp = "legion-reviewer[bot]"

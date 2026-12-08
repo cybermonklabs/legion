@@ -243,9 +243,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		_, err := recordtest.SeedAt(ctx, tx, records, root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
+		return err
 	})
-	recordtest.Seed(t, st.Pool(), root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
 	seed("Dispatch's decision", func(tx pgx.Tx) error {
 		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
 		d := &record.RankDecision{

@@ -517,10 +517,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
 	var armed, recorded int
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
 		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
@@ -533,9 +529,9 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	}
 	// Each of step_runs, task_held, claim_session_agent, reviewed_head and phase_entry deletes
 	// its own version, so the roll-forward must apply all five again.
-	if recorded != len(all)-5 {
+	if recorded != len(allMigrations)-5 {
 		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the five ways back each delete one version",
-			recorded, len(all)-5)
+			recorded, len(allMigrations)-5)
 	}
 }
 

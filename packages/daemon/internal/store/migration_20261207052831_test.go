@@ -302,7 +302,7 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	columns := `select string_agg(column_name, ',' order by column_name) from information_schema.columns
 		where table_schema = current_schema() and table_name = 'step_starts'`
 	if got, want := rowsAsText(t, store, columns), []string{"agent,issue,kind,owner_notice_ended_at,owner_told_launch,owner_told_session,place,record," +
-		"run,start_totals,started_at,starts,task"}; !reflect.DeepEqual(got, want) {
+		"run,sign_off_generation,sign_off_placeholder,sign_off_unproved,start_totals,started_at,starts,task"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the columns of step_starts after the way back = %v, want the release before's %v", got, want)
 	}
 	folded := []string{
@@ -680,5 +680,118 @@ func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) 
 		`update issues set phase = 'admitted', held_from = null where key = 'LEGION-222'`)
 	if got, want := rowsAsText(t, store, stepRunsCopies), []string{"LEGION-221 held - task-stopped", "LEGION-222 admitted - -"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the copies after the roll forward's writes = %q, want %q: a reason stays while its issue stands held and ends as it leaves", got, want)
+	}
+}
+
+// main's marker-only count-0 rows are indistinguishable from ended uncounted runs, so their
+// obligations move but their rows remain. Only placeholders this branch's way back marks can
+// be removed on the roll forward. Disabling that marked-row delete fails the no-runs assertion;
+// disabling the obligation copy fails the exact obligation roster.
+func TestTheStepRunMigrationMovesSignOffsAndRestoresMainOnTheWayBack(t *testing.T) {
+	t.Parallel()
+	for _, rollback := range []struct {
+		name         string
+		belowSignOff bool
+	}{
+		{"step-run way back alone", false},
+		{"step-run way back then main sign-off way back", true},
+	} {
+		t.Run(rollback.name, func(t *testing.T) {
+			t.Parallel()
+			st := emptyStore(t)
+			migrateThrough(t, st, stepRunsVersion-1)
+			s := signOffSeed{t: t, st: st}
+			for _, key := range []string{"LEGION-501", "LEGION-502", "LEGION-503", "LEGION-504"} {
+				s.issue(key, "retro", 1, nil, nil)
+			}
+			s.exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, sign_off_generation, sign_off_unproved)
+				values ('LEGION-501', 'default', 'step', 5, 0, '', 'ended', 1, null),
+					('LEGION-502', 'default', 'step', 5, 0, '', 'ended', 1, 'unproved'),
+					('LEGION-504', 'default', 'step', 5, 0, '', 'ended', 1, null)`)
+			s.start("LEGION-503", "default", "step", 5, "ended", "acceptance", 1, nil)
+			s.exec(`update step_starts set sign_off_generation = 1 where issue = 'LEGION-503'`)
+			want := []string{"LEGION-501 1 owed", "LEGION-502 1 unproved", "LEGION-503 1 owed", "LEGION-504 1 owed"}
+			obligations := func() []string {
+				t.Helper()
+				return rowsAsText(t, st, `select issue || ' ' || generation || ' ' || coalesce(unproved, 'owed')
+					from step_sign_offs order by issue`)
+			}
+			if applied, err := migrateStepRuns(t, st); err != nil || applied != 1 {
+				t.Fatalf("upgrade main's sign-offs = %d migrations, %v; want the step-run migration alone", applied, err)
+			}
+			if got := obligations(); !slices.Equal(got, want) {
+				t.Fatalf("the main-era obligation roster = %v; want %v", got, want)
+			}
+			if got := rowsAsText(t, st, `select issue || ' ' || starts || ' ' || run from step_starts order by issue`); !slices.Equal(got,
+				[]string{"LEGION-501 0 ended", "LEGION-502 0 ended", "LEGION-503 1 ended", "LEGION-504 0 ended"}) {
+				t.Fatalf("the upgrade lost an ambiguous count-0 row or the real acceptance: %v", got)
+			}
+
+			// These obligations have no acceptance run. A runtime sign-off needs no fabricated run.
+			for _, key := range []string{"LEGION-505", "LEGION-506"} {
+				s.issue(key, "retro", 1, nil, nil)
+				s.plan(key, 1, "running", "", "retro", 0, "implementer", "acceptance")
+			}
+			s.exec(`insert into step_sign_offs (issue, task, kind, place, generation, unproved)
+				values ('LEGION-505', 'a', 'step', 2, 1, null), ('LEGION-506', 'a', 'step', 2, 1, 'unproved')`)
+			want = append(want, "LEGION-505 1 owed", "LEGION-506 1 unproved")
+			wayBack, err := migrations.WayBack(stepRunsVersion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			execAll(t, st, wayBack)
+			if got := rowsAsText(t, st, `select issue || ' ' || merges from plan_tasks order by issue`); !slices.Equal(got,
+				[]string{"LEGION-501 true", "LEGION-502 true", "LEGION-503 true", "LEGION-504 true", "LEGION-505 true", "LEGION-506 true"}) {
+				t.Fatalf("the way back left the tasks that main's sign-off backfill reads as merging %v; want each plan's one task", got)
+			}
+			if got := rowsAsText(t, st, `select concat_ws(' ', starts, run, agent, record->>'role',
+				record->>'generation', (started_at is null)::text) from step_starts where issue = 'LEGION-503'`); !slices.Equal(got,
+				[]string{"1 ended legion-legion-legion-503-architect acceptance 1 true"}) {
+				t.Fatalf("the way back left the real acceptance as %v; want its count, ended mark, architect's claim, acceptance record and unknown moment", got)
+			}
+			if got := rowsAsText(t, st, `select issue || ' ' || sign_off_generation || ' ' || coalesce(sign_off_unproved, 'owed')
+				from step_starts where sign_off_generation is not null order by issue`); !slices.Equal(got, want) {
+				t.Fatalf("the way back did not restore main's exact obligation roster: %v; want %v", got, want)
+			}
+			if got := rowsAsText(t, st, `select issue || ' ' || starts || ' ' || run || ' ' || sign_off_placeholder
+				from step_starts where issue in ('LEGION-504', 'LEGION-505', 'LEGION-506') order by issue`); !slices.Equal(got,
+				[]string{"LEGION-504 0 ended false", "LEGION-505 0 ended true", "LEGION-506 0 ended true"}) {
+				t.Fatalf("the way back did not distinguish its placeholders from the ambiguous run: %v", got)
+			}
+			if rollback.belowSignOff {
+				older, err := migrations.WayBack(signOffWakeVersion)
+				if err != nil {
+					t.Fatal(err)
+				}
+				execAll(t, st, older)
+				if owed, unproved := signOffsOwed(t, st), signOffsUnproved(t, st); len(owed) != 0 || len(unproved) != 0 {
+					t.Fatalf("main's sign-off way back left %v owed and %v unproved", owed, unproved)
+				}
+				if applied, err := migrateStepRuns(t, st); err != nil || applied != 2 {
+					t.Fatalf("both roll forwards = %d migrations, %v; want main's sign-off and step runs", applied, err)
+				}
+				if got := signOffsOwed(t, st); !slices.Equal(got, []string{"LEGION-503 1"}) {
+					t.Fatalf("main's backfill after its way back owes %v; want the real acceptance alone", got)
+				}
+				if got := signOffsUnproved(t, st); !slices.Equal(got,
+					[]string{"LEGION-501 1", "LEGION-502 1", "LEGION-504 1", "LEGION-505 1", "LEGION-506 1"}) {
+					t.Fatalf("main's backfill after its way back left %v unproved; want each marker-only acceptance", got)
+				}
+			} else {
+				if applied, err := migrateStepRuns(t, st); err != nil || applied != 1 {
+					t.Fatalf("the step-run roll forward = %d migrations, %v; want one", applied, err)
+				}
+				if got := obligations(); !slices.Equal(got, want) {
+					t.Fatalf("the roll forward dropped an obligation: %v; want %v", got, want)
+				}
+			}
+			if got := rowsAsText(t, st, `select issue from step_starts where issue in ('LEGION-505', 'LEGION-506')`); len(got) != 0 {
+				t.Fatalf("the roll forward kept marked placeholders as runs: %v; want no runs for either acceptance", got)
+			}
+			if got := rowsAsText(t, st, `select issue || ' ' || starts from step_starts where issue = 'LEGION-504'`); !slices.Equal(got,
+				[]string{"LEGION-504 0"}) {
+				t.Fatalf("the roll forward discarded the ambiguous ended uncounted run: %v", got)
+			}
+		})
 	}
 }

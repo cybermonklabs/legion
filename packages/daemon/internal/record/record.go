@@ -4162,6 +4162,14 @@ type Store interface {
 	// entry (RunEntry.Given), for a retry of the entry (workflow's restart); a run the store does
 	// not hold is refused (Postgres.GiveRunTask).
 	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string) error
+	// MarkSignedOff records the obligation of task's acceptance place without creating a run.
+	// Its generation comes from the stored task. The next start of the place clears it.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) error
+	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
+	// It answers what the place held of task's generation, clearing an older obligation too.
+	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
+	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
+	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)

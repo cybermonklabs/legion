@@ -5,10 +5,8 @@
 // daemon-pane.ts runs it with `go run -overlay` as a main inside a checkout's packages/daemon, the
 // one place the daemon's internal packages can be imported from.
 //
-//	phase <role>             prints the phase the role's worker runs in, the first phase
-//	                         workerPhases gives to the role, then on a second line the word of
-//	                         the handoff record that phase ends with (handoffWords), empty for a
-//	                         phase that ends with none
+//	phase <role>             prints the phase rolePhases gives the role, then on a second line
+//	                         the handoff word (handoffWords), empty for merger and architect
 //	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
 //	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
 //	                         a tree's root architect is told the design gate steps of a deployment
@@ -82,20 +80,18 @@ func main() {
 // checkout of the daemon module, and that table has had more than one name (phase.HandoffFile,
 // then phase.Handoff). The program's other copies of the daemon, each carried for the same reason
 // and each saying so, are realGH, the join of rolePrompt, the write of systemPromptArgument,
-// workerPhases, ownsPlan, readPlanGuidance and planGuidanceCopy; every other answer here is the
+// rolePhases, ownsPlan, readPlanGuidance and planGuidanceCopy; every other answer here is the
 // daemon's own function (daemon-pane.ts).
 var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
-// workerPhases is the phase each phase-worker role's worker runs in: this program's second
-// restatement of the daemon, for the reason handoffWords is one. The daemon's function of it
-// (phase.RoleFor, forwarded as workflow.RoleFor) was deleted when the role that works a step
-// became the step-run row's, and the read that replaced it (record.TodaysRole) is in no older
-// checkout this program runs against.
-var workerPhases = map[claim.Role]phase.Phase{
+// rolePhases gives each supported role one phase: this program's second restatement of the daemon,
+// for the reason handoffWords is one. A merger works merging and an architect begins at admitted.
+// Neither phase writes a handoff record, so handoffWords gives each an empty word.
+var rolePhases = map[claim.Role]phase.Phase{
 	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
-	claim.RoleReviewer: phase.Reviewing,
+	claim.RoleReviewer: phase.Reviewing, claim.RoleMerger: phase.Merging, claim.RoleArchitect: phase.Admitted,
 }
 
 // ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the deployment's
@@ -159,7 +155,7 @@ func planGuidanceKeyed() bool {
 }
 
 func printPhase(role claim.Role) error {
-	p, ok := workerPhases[role]
+	p, ok := rolePhases[role]
 	if !ok {
 		return fmt.Errorf("%q works no phase", role)
 	}

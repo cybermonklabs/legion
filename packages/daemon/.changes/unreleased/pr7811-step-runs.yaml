@@ -39,6 +39,14 @@ body: |-
   Contract entry `20261207105549_completion-phase` adds the field and omits it for older clients.
   A parent released from its child hold regains its review-bound slot from the released task's
   standing, not the stale held copy.
+  Owner sign-offs are kept in `step_sign_offs`, separate from step runs. Their first move into
+  merging consumes them once, and a new acceptance start clears them. The step-run migration
+  moves main's existing markers and restores them on rollback before the older sign-off cleanup.
+  On rollback, it marks the same merging task that the workflow selects.
+  The older sign-off backfill then reads that task.
+  An unmarked legacy count-0 row with no agent or record remains a run because its origin is
+  ambiguous. Only placeholders explicitly marked by this release's way back are removed at the
+  next upgrade.
 time: 2026-12-07T09:00:00Z
 custom:
   Issue: pr7811

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -71,7 +72,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 }
 
 // seedPlan writes the default steps as LEGION-208's owner-given plan, task a waiting for the
-// canonical issue seed to place it at its acceptance, step 5.
+// issue's seed (seedIssueAt) to place it at its acceptance, step 5.
 func (r *acceptanceRig) seedPlan() {
 	r.t.Helper()
 	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -146,11 +147,11 @@ func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 	return b
 }
 
-// ownerBaseBeforeRuns holds the actual schema before the run-row migration. Its callers write
+// ownerBaseBeforeRuns holds the schema before the step runs' migration. Its callers write
 // historical issues and runs with that schema's columns, then migrate before any current reader.
 func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *store.Store) {
 	t.Helper()
-	st, _ := storeBefore(t, "_step_runs.up.sql")
+	st, _ := storeBefore(t, stepRunsMigrationSuffix)
 	b := ownerBase{t: t, ctx: context.Background(), pool: st.Pool(), records: record.NewStore(),
 		at: time.Now().UTC().Truncate(time.Second)}
 	for _, issue := range issues {
@@ -159,7 +160,7 @@ func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *stor
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			issue.Key, issue.Tree, issue.Parent, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation),
 			issue.Status, issue.Rank, issue.LastDispatchSeq, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
-			t.Fatalf("seed %s in the pre-run-row schema: %v", issue.Key, err)
+			t.Fatalf("seed %s before the step runs' migration: %v", issue.Key, err)
 		}
 	}
 	return b, st
@@ -177,7 +178,7 @@ func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue
 	}
 }
 
-// seedAcceptanceRun dates the canonical acceptance's first run, or starts the next run after its
+// seedAcceptanceRun dates the acceptance's first run from the issue's seed (seedIssueAt), or starts the next run after its
 // predecessor ended. It keeps the store-issued identity and the exact requested attempt and claim.
 func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, mark record.StepRun, started time.Time) {
 	t.Helper()
@@ -197,7 +198,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 				record.TaskPlace{Kind: record.PlaceStep, Position: 5}, record.RunStart{Claim: agent, StartedAt: started,
 					Record: func(ref record.StepRef) record.StepRecord {
 						return record.StepRecord{ID: workflow.StepID(key, 1, place, ref.Starts()), Task: task, Step: 5, Kind: record.PlaceStep,
-							Role: string(claim.RoleArchitect), Agent: string(agent), Generation: 1, StartedAt: &started}
+							Role: "acceptance", Agent: string(agent), Generation: 1, StartedAt: &started}
 					}})
 			if err != nil {
 				return err
@@ -352,8 +353,16 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 					record.NameAgents(nil, nil, nil, steps)); err != nil {
 					return err
 				}
+				stored, err = records.Plan(ctx, tx, key, 1)
+				if err != nil {
+					return err
+				}
 			}
-			run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{Kind: acceptance.Kind, Position: acceptance.Place}, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
+			task, found := stored.TaskOf(planwords.DefaultTask)
+			if !found {
+				t.Fatalf("read task %s of %s at generation 1: the plan holds no such task", planwords.DefaultTask, key)
+			}
+			run, err = records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: acceptance.Kind, Position: acceptance.Place}, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
 				StartedAt: start, Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: "default", Step: 5, Kind: "step", Generation: 1}
 				}})
@@ -561,14 +570,8 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	mark := func(r *acceptanceRig, told record.OwnerTold) {
 		t.Helper()
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			run, found, err := r.records.RunOfNotice(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1})
-			if err != nil {
-				return err
-			}
-			if !found {
-				return fmt.Errorf("the store holds no run of the owner-step")
-			}
-			return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, told)
+			return markOwnerStepTold(ctx, tx, r.records, r.issue.Key,
+				record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}, told)
 		}); err != nil {
 			t.Fatalf("mark the owner-step told: %v", err)
 		}
@@ -622,6 +625,18 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 			t.Fatalf("the ready after the retry queued %d owner-steps, want one", told)
 		}
 	})
+}
+
+// markOwnerStepTold records the recipient of notice, refusing a notice with no stored run.
+func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {
+	run, found, err := records.RunOfNotice(ctx, tx, issue, notice)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("the store holds no run of the owner-step")
+	}
+	return records.MarkOwnerStepTold(ctx, tx, run.Ref, told)
 }
 
 // ownerToldMarkOf is the mark the outbox writes for a publish the listener forwarded to session,
@@ -711,14 +726,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("the pass after the boot queued %d owner-steps (%v), want one", told, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, found, err := records.RunOfNotice(ctx, tx, "LEGION-208", record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1})
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("the store holds no run of the owner-step")
-		}
-		return records.MarkOwnerStepTold(ctx, tx, run.Ref, record.OwnerTold{Launch: 1, Session: "ses-owner"})
+		return markOwnerStepTold(ctx, tx, records, "LEGION-208",
+			record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}, record.OwnerTold{Launch: 1, Session: "ses-owner"})
 	}); err != nil {
 		t.Fatalf("mark the owner-step told on the migrated columns: %v", err)
 	}

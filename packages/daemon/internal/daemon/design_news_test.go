@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -192,11 +193,14 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
 			values ($1, 'legion', $2, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0, 0, 0, $6, $7)`,
 			string(token), reconcileRoot, issue, string(role), string(state), given, string(by))
+		if err != nil {
+			return err
+		}
+		if role != claim.RoleArchitect {
+			_, err = recordtest.SeedEntry(r.ctx, tx, r.records, issue, role, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
+		}
 		return err
 	})
-	if role != claim.RoleArchitect {
-		seedEntryRun(r.t, r.pool, issue, role, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
-	}
 	return token
 }
 

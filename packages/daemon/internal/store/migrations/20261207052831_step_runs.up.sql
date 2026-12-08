@@ -228,6 +228,18 @@
 -- drop, and every other statement names what it drops with if exists, or writes what stands
 -- already.
 --
+-- The sign-off backfill of 20261206053940 reads plan_tasks.merges, while the workflow derives
+-- the task that merges as the one task no other task needs (record.StoredPlan.MergingTask).
+-- The way back writes that derived task into merges for each generation with exactly one such
+-- task, and false for the others, before main's sign-off way back and roll forward can run.
+--
+-- Sign-offs are obligations of an acceptance place, not starts. step_sign_offs keeps them apart
+-- from runs. The upgrade moves main's markers before the run fill. A row explicitly marked
+-- sign_off_placeholder by this migration's way back is removed only while it still has count 0,
+-- ended, no agent and no record. Main's unmarked rows of that same shape cannot be distinguished
+-- from ended uncounted runs, so they remain runs. The way back restores the per-place markers
+-- and writes a marked count-0 ended placeholder only where no real run remains.
+--
 -- begin;
 -- do $$ begin
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'step_starts'
@@ -309,6 +321,15 @@
 --   end if;
 -- end $$;
 -- alter table plan_tasks drop constraint if exists plan_tasks_hold_origin_unknown_check, drop column if exists hold_origin_unknown;
+-- with sinks as (
+--   select t.issue, t.generation, t.task from plan_tasks t
+--   where not exists (select 1 from plan_tasks dependent
+--     where dependent.issue = t.issue and dependent.generation = t.generation and t.task = any(dependent.needs))
+-- ), merging as (
+--   select issue, generation, min(task) as task from sinks group by issue, generation having count(*) = 1
+-- )
+-- update plan_tasks t set merges = exists (
+--   select 1 from merging m where m.issue = t.issue and m.generation = t.generation and m.task = t.task);
 -- create or replace function issues_hold_reason_follows_hold() returns trigger language plpgsql as $$
 -- begin
 --   if new.held_from is null then
@@ -317,8 +338,47 @@
 --   return new;
 -- end $$;
 -- alter table issues drop column if exists issue_state;
+-- alter table step_starts add column if not exists sign_off_generation bigint,
+--   add column if not exists sign_off_unproved text check (sign_off_unproved is null or sign_off_generation is not null),
+--   add column if not exists sign_off_placeholder boolean not null default false;
+-- do $$ begin
+--   if to_regclass('step_sign_offs') is not null then
+--     update step_starts set sign_off_generation = null, sign_off_unproved = null;
+--     insert into step_starts (issue, task, kind, place, starts, agent, run, sign_off_generation, sign_off_unproved, sign_off_placeholder)
+--     select issue, task, kind, place, 0, '', 'ended', generation, unproved, true from step_sign_offs
+--     on conflict (issue, task, kind, place) do update
+--       set sign_off_generation = excluded.sign_off_generation, sign_off_unproved = excluded.sign_off_unproved;
+--   end if;
+-- end $$;
+-- drop table if exists step_sign_offs;
 -- delete from schema_version where version = 20261207052831;
 -- commit;
+create table if not exists step_sign_offs (
+  issue text not null,
+  task text not null,
+  kind text not null,
+  place integer not null,
+  generation bigint not null,
+  unproved text,
+  primary key (issue, task, kind, place)
+);
+do $$ begin
+  if exists (select 1 from information_schema.columns where table_schema = current_schema()
+      and table_name = 'step_starts' and column_name = 'sign_off_generation') then
+    insert into step_sign_offs (issue, task, kind, place, generation, unproved)
+    select issue, task, kind, place, sign_off_generation, sign_off_unproved
+      from step_starts where sign_off_generation is not null
+    on conflict (issue, task, kind, place) do update
+      set generation = excluded.generation, unproved = excluded.unproved;
+  end if;
+  if exists (select 1 from information_schema.columns where table_schema = current_schema()
+      and table_name = 'step_starts' and column_name = 'sign_off_placeholder') then
+    delete from step_starts where sign_off_placeholder and starts = 0 and run = 'ended' and agent = '' and record is null;
+  end if;
+end $$;
+alter table step_starts drop column if exists sign_off_generation, drop column if exists sign_off_unproved,
+  drop column if exists sign_off_placeholder;
+
 create temporary table step_runs_unplanned on commit drop as
 with unplanned as (
   select i.key as issue, i.generation, i.phase, i.status, coalesce(i.hold_reason, '') as hold_reason,

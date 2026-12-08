@@ -387,7 +387,7 @@ func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 				var start record.SuperviseRequest
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 					var err error
-					start, err = rig.engine.lookStart(ctx, tx, child, *check, nil, "")
+					start, err = rig.engine.lookStart(ctx, tx, child, *check, nil, "", "")
 					if err != nil {
 						return err
 					}

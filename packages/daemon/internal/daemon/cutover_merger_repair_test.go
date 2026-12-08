@@ -558,22 +558,31 @@ type cutoverMergerRow struct {
 	task                                 string
 }
 
-// mergerRow reads issue's merger phases row, and the entry and its task of the run whose start
-// raised the merger's entry, both zero where no run of the merger raised one.
+// mergerRow reads issue's merger phases row, and the entry and task of the run that raised its
+// entry. With no such run, it reads the entry and task the row keeps from before runs held entries.
 func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRow {
 	t.Helper()
 	var row cutoverMergerRow
-	var legacyEntry int64
-	var legacyTask string
+	var rowEntry int64
+	var rowTask string
 	if err := r.pool.QueryRow(context.Background(), `select handoff_commit, verdict, summary, completed_at::text, entry, entry_task
 		from phases where issue = $1 and role = $2`, issue.key, string(claim.RoleMerger)).Scan(
-		&row.handoff, &row.verdict, &row.summary, &row.completed, &legacyEntry, &legacyTask); err != nil {
+		&row.handoff, &row.verdict, &row.summary, &row.completed, &rowEntry, &rowTask); err != nil {
 		t.Fatalf("read %s's merger phases row: %v", issue.key, err)
 	}
-	if run := roleEntryRun(t, r.pool, issue.key, claim.RoleMerger); run.Ref.Kind() != "" {
+	var run record.Run
+	var found bool
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := record.NewStore().EntryRuns(ctx, tx, []string{issue.key})
+		run, found = record.RoleEntryRun(runs, issue.key, claim.RoleMerger)
+		return err
+	}); err != nil {
+		t.Fatalf("read the entry runs of %s: %v", issue.key, err)
+	}
+	if found {
 		row.entry, row.task = run.Entry.Entry, run.Entry.Task
 	} else {
-		row.entry, row.task = legacyEntry, legacyTask
+		row.entry, row.task = rowEntry, rowTask
 	}
 	return row
 }

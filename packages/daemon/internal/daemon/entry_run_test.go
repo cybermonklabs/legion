@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedEntryRun records entry, raised at raisedAt (now where it is zero), as the entry role of
@@ -45,4 +46,35 @@ func roleEntryRun(t *testing.T, pool store.TxPool, issue string, role claim.Role
 		t.Fatalf("read the entry runs of %s: %v", issue, err)
 	}
 	return run
+}
+
+// restartRun ends run and starts its place under token, preserving its record under the new run's
+// identity, with entry raised at at (now after the end where at is zero).
+func restartRun(ctx context.Context, tx pgx.Tx, records record.Store, run record.Run, token claim.Token, entry record.RunEntry, at time.Time) (record.Run, error) {
+	if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		return record.Run{}, err
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	return records.StartRun(ctx, tx, run.Ref.Task(), run.Ref.Place().TaskPlace(),
+		record.RunStart{Claim: token, StartedAt: at, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+			kept := run.Kept
+			kept.ID = workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts())
+			kept.Agent, kept.StartedAt = string(token), &at
+			return kept
+		}})
+}
+
+// roleRowNowTx reads issue's role row now and the entry runs that select it, in tx.
+func roleRowNowTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string, role claim.Role) (record.PhaseRow, []record.Run, error) {
+	rows, err := records.Phases(ctx, tx, issue)
+	if err != nil {
+		return record.PhaseRow{}, nil, err
+	}
+	runs, err := records.EntryRuns(ctx, tx, []string{issue})
+	if err != nil {
+		return record.PhaseRow{}, nil, err
+	}
+	return record.RoleRowNow(rows, runs, issue, role), runs, nil
 }

@@ -66,33 +66,13 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 		}
 		// Version 1 ran key a's implementer before the stop and the new version. Its run owns
 		// entry 1 and keeps that worker after version 2 names another.
-		previous, prior := v, tasks[0]
-		previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
 		priorSteps := []record.PlanStep{steps[0], steps[1], steps[2]}
 		priorSteps[0].AgentKey, priorSteps[0].Agent = "a", "implementer"
-		if err := r.records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
-			return err
-		}
-		task := storedTaskID(t, tx, r.records, numberedIssue, 1, "a")
-		run, err := r.records.StartRun(ctx, tx, task, prior.Place, record.RunStart{Claim: keyA, StartedAt: now,
-			Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(numberedIssue, 1, ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep,
-					Step: 1, Role: string(claim.RoleImplementer), Agent: string(keyA), Generation: 1, StartedAt: &now}
-			}})
-		if err != nil {
-			return err
-		}
-		if _, _, err := r.records.EndRun(ctx, tx, run.Ref); err != nil {
-			return err
-		}
-		if err := r.records.StopTask(ctx, tx, task, "the owner stopped it"); err != nil {
-			return err
-		}
-		return r.records.PutPlan(ctx, tx, v, tasks, steps)
+		return seedStoppedAfterEarlierRun(t, ctx, tx, r.records, v, tasks[0], steps, priorSteps, keyA)
 	}); err != nil {
 		t.Fatalf("seed the plan: %v", err)
 	}
-	// Seed on the custom plan, never beside a synthetic default task with an independent sink.
+	// Seed the issue over the owner's plan written above, so its seed writes no default plan beside it.
 	r.put(issue)
 	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: numberedIssue, Step: record.DesignStepSpec,
 		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
@@ -101,12 +81,12 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 		// The implementer's phases row as key a's handoff of the earlier version left it: it names
 		// key a's claim on the step, which enter must override with implementer-2's at the restart.
 		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: numberedIssue, Role: claim.RoleImplementer, Claim: keyA,
-			StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: now,
+			StepTask: "a", StepPlace: 1,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now}); err != nil {
 			return err
 		}
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: numberedIssue, Role: claim.RoleTester, Claim: keyA,
-			StepTask: "a", StepPlace: 2, Entry: 1, EntryRaisedAt: now})
+			StepTask: "a", StepPlace: 2})
 	}); err != nil {
 		t.Fatalf("seed the phases rows: %v", err)
 	}
@@ -218,7 +198,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	putOutboxTold(r.t, r.pool, r.records, crossRoleIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: crossRoleIssue, Role: claim.RoleImplementer, Claim: keyA,
-			StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: now,
+			StepTask: "a", StepPlace: 1,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now})
 	}); err != nil {
 		t.Fatalf("seed the phases row: %v", err)
@@ -285,29 +265,9 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
 		// Keep the earlier version's numbered worker and entry on the run it started.
-		previous, prior := v, tasks[0]
-		previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
 		priorSteps := []record.PlanStep{steps[0], steps[1]}
 		priorSteps[0].Agent = "implementer-2"
-		if err := r.records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
-			return err
-		}
-		task := storedTaskID(t, tx, r.records, carriedIssue, 1, "a")
-		run, err := r.records.StartRun(ctx, tx, task, prior.Place, record.RunStart{Claim: numbered, StartedAt: now,
-			Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(carriedIssue, 1, ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep,
-					Step: 1, Role: string(claim.RoleImplementer), Agent: string(numbered), Generation: 1, StartedAt: &now}
-			}})
-		if err != nil {
-			return err
-		}
-		if _, _, err := r.records.EndRun(ctx, tx, run.Ref); err != nil {
-			return err
-		}
-		if err := r.records.StopTask(ctx, tx, task, "the owner stopped it"); err != nil {
-			return err
-		}
-		return r.records.PutPlan(ctx, tx, v, tasks, steps)
+		return seedStoppedAfterEarlierRun(t, ctx, tx, r.records, v, tasks[0], steps, priorSteps, numbered)
 	}); err != nil {
 		t.Fatalf("seed the plan: %v", err)
 	}
@@ -318,7 +278,7 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's row carries a second agent's claim from the version before.
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: carriedIssue, Role: claim.RoleImplementer, Claim: numbered,
-			StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: now,
+			StepTask: "a", StepPlace: 1,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now})
 	}); err != nil {
 		t.Fatalf("seed the phases row: %v", err)
@@ -388,7 +348,7 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 		// The implementer's step runs on the role's own claim: the row names none, the "" enter
 		// writes for the role's own (TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft).
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: ownStepIssue, Role: claim.RoleImplementer,
-			StepTask: "a", StepPlace: 2, Entry: 1, EntryTask: "implement", EntryRaisedAt: now})
+			StepTask: "a", StepPlace: 2})
 	}); err != nil {
 		t.Fatalf("seed the phases row: %v", err)
 	}
@@ -408,6 +368,34 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 		To: phase.Planning, Reason: "the plan missed a case"}); refusal != nil {
 		t.Fatalf("the implementer's own move back = %+v, want it taken as the step's worker, not refused as another claim's", refusal)
 	}
+}
+
+// seedStoppedAfterEarlierRun records version 1's run, its end and stop, then the replacement plan.
+func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion, task record.PlanTask,
+	steps, priorSteps []record.PlanStep, token claim.Token) error {
+	t.Helper()
+	previous, prior := version, task
+	previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
+	if err := records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
+		return err
+	}
+	id := storedTaskID(t, tx, records, version.Issue, version.Generation, task.Task)
+	at := version.GivenAt
+	run, err := records.StartRun(ctx, tx, id, prior.Place, record.RunStart{Claim: token, StartedAt: at,
+		Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
+			return record.StepRecord{ID: workflow.StepID(version.Issue, version.Generation, ref.Place(), ref.Starts()), Task: task.Task, Kind: record.PlaceStep,
+				Step: 1, Role: string(claim.RoleImplementer), Agent: string(token), Generation: version.Generation, StartedAt: &at}
+		}})
+	if err != nil {
+		return err
+	}
+	if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		return err
+	}
+	if err := records.StopTask(ctx, tx, id, "the owner stopped it"); err != nil {
+		return err
+	}
+	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
 }
 
 // spawnsOfToken is how many fresh spawns the runtime made of token (no session resumed).

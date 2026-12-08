@@ -302,12 +302,11 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 	return position, err
 }
 
-// completingTask is the task of stored, the plan of issue's run, whose step the claim completing
-// completes, of run, the run that claim runs at the issue's generation, and ran, whether it runs or
-// ran one there (record.Store.RunOfClaim): its open run, and where it runs none open, its latest
-// run there, which a completion reports that arrives after its run ended or its task was stopped;
-// and for a claim that runs no run of the issue there, the task that merges
-// (record.StoredPlan.MergingTask). ok is false where none of these is a task of stored: the
+// completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
+// task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
+// claim's open run, else its latest run at the generation, which a completion reports that arrives
+// after its run ended or its task was stopped. Where ran is false, it is the task that merges
+// (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
 // completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()

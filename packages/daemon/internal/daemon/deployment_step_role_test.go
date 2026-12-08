@@ -32,7 +32,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 const stepChecker claim.Role = "checker"
 
 // seedCheckerStep writes key's plan `implementer checker` at generation, of the type
-// implementation and testing, with its task waiting. The caller's canonical issue seed then
+// implementation and testing, with its task waiting. The issue's seed (seedIssueAt) then
 // places it at checker's step 2 and opens that step's run.
 func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key string, generation uint64) {
 	t.Helper()
@@ -45,10 +45,7 @@ func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key s
 			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: key, Generation: generation, Task: "a", Position: 2, Role: string(stepChecker), Type: "testing"},
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			return err
-		}
-		return nil
+		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	}); err != nil {
 		t.Fatalf("seed the checker's step of %s: %v", key, err)
 	}

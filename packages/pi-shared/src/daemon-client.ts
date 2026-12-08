@@ -893,7 +893,7 @@ export function createLegionDaemonClient(
   return {
     state: () => read("GET", "/legion/v1/state", LegionStateResponse),
     record: async (issue, reading) => {
-      const claim =
+      const query =
         reading?.claim === undefined ? "" : `?claim=${encodeURIComponent(reading.claim)}`;
       try {
         return await read(
@@ -902,7 +902,7 @@ export function createLegionDaemonClient(
           LegionIssueRecordResponse,
           undefined,
           reading?.signal,
-          claim
+          query
         );
       } catch (error) {
         // The one refusal that is an answer: the daemon records nothing for this issue. Every

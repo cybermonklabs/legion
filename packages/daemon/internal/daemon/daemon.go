@@ -4216,10 +4216,11 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
-// add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and
-// status, and ReleaseSlot, ReleaseSlotForWait and ReleaseTreeSlots, which take slots away, the
-// tree's close and its root's re-admission among them — and each correction that moves a record
-// onto another repository (CorrectIssueRepository, where it wrote the row), which changes the
+// add a record to the live set or take one out of it — PutIssue, which writes an issue's status;
+// PutStanding, which writes its phase copy; and ReleaseSlot, ReleaseSlotForWait and
+// ReleaseTreeSlots, which take slots away, the tree's close and its root's re-admission among
+// them — and each correction that moves a record onto another repository
+// (CorrectIssueRepository, where it wrote the row), which changes the
 // repository a live record names, asks for one read of the live records once its transaction
 // commits (live, the workflow's wakeLive, which holds one request at most), so the repository
 // caches and legion state follow the records without a timer. live is nil where no refresher

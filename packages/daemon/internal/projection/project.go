@@ -213,12 +213,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	runsByIssue := byIssue(runs)
 	// The entry runs of every issue at once, the runs whose starts raised the entry each role
 	// stands on (record.Store.EntryRuns), which pick each role's row now (record.RoleRowNow).
 	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
+	entriesByIssue := byIssue(entryRuns)
 	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
@@ -284,7 +286,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, entryRuns, slots, in.Claims, projectToken)
+	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, in.Claims, projectToken)
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
@@ -392,7 +394,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// its highest entry, the step it works now or worked last: the round's decision is read
 		// from it, and so is what the round waits on from GitHub (mergeWaitView). The zero row is
 		// an issue whose reviewer has never had one.
-		reviewer := record.RoleRowNow(rows, entryRuns, issue.Key, claim.RoleReviewer)
+		reviewer := record.RoleRowNow(rows, entriesByIssue[issue.Key], issue.Key, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its run names from one the daemon has
 		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
@@ -407,11 +409,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The phase entry is the one the start of that role's open run raised (record.Run.Entry,
 		// record.RunOfRole, the run whose claim's given entry is read beside it), and 0 where the
 		// role works no open run. The architect runs no step and its entry stays on its own phases
-		// row (spec R17): it is read there, at admitted and at its acceptance alike, whose run's
+		// row: it is read there, at admitted and at its acceptance alike, whose run's
 		// start raises no entry.
-		role := issue.RunWorkerAt(runs, "", issue.Phase)
+		issueRuns := runsByIssue[issue.Key]
+		role := issue.RunWorkerAt(issueRuns, "", issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
-			if run, works := record.RunOfRole(runs, issue.Key, role); works {
+			if run, works := record.RunOfRole(issueRuns, issue.Key, role); works {
 				if token, ours := run.ClaimOf(projectToken); ours {
 					return entries[token]
 				}
@@ -427,7 +430,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if role == claim.RoleArchitect {
 			view.PhaseEntry, view.GivenEntry = record.ArchitectRow(rows).Entry, workerEntry(role).given
 		} else if role != "" {
-			run, _ := record.RunOfRole(runs, issue.Key, role)
+			run, _ := record.RunOfRole(issueRuns, issue.Key, role)
 			view.PhaseEntry, view.GivenEntry = run.Entry.Entry, workerEntry(role).given
 		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
@@ -730,8 +733,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 // out. The issues are every issue the full state lists, each with the members the definition of
 // the full state's views decides (listIssues), put on by the function that puts them on the full
 // state's issues (putListed), and each claim view as api.ClaimViewOf builds it. Every other member
-// of an issue is empty. It reads the issues, the project's phase rows in one statement, the slots
-// and what the admission judgement reads, and it makes no statement for any one issue.
+// of an issue is empty. It reads the issues, the project's phase rows and entry runs in one
+// statement each, the slots and what admission reads. It makes no statement for any one issue.
 func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
@@ -749,6 +752,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	entriesByIssue := byIssue(entryRuns)
 	slots, err := in.Store.Slots(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
@@ -758,7 +762,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		return api.State{}, err
 	}
 	observeProject, _ := claim.ProjectToken(in.Project)
-	listed, _ := listIssues(issues, phases, entryRuns, slots, in.Claims, observeProject)
+	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject)
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -798,10 +802,21 @@ type shownWorker struct {
 	row   *record.PhaseRow
 }
 
+// byIssue is runs grouped by their issue, each issue's runs in the order runs holds them, so a
+// reader of one issue's runs scans that issue's alone.
+func byIssue(runs []record.Run) map[string][]record.Run {
+	grouped := make(map[string][]record.Run)
+	for _, run := range runs {
+		key := run.Ref.Issue()
+		grouped[key] = append(grouped[key], run)
+	}
+	return grouped
+}
+
 // listIssues is the one definition of what both views of the state show of each issue Dispatch
 // observes (Project, Observe): every issue of issues, by key, and every issue a claim names that
 // issues does not hold, whose keys unrecorded lists in the order of their first claim. phases is
-// each issue's phases rows (record.Store.AllPhases), entryRuns their entry runs
+// each issue's phases rows (record.Store.AllPhases), entryRuns their entry runs by issue
 // (record.Store.EntryRuns), slots every slot the store holds and claims the project's claims, all
 // read in the caller's one snapshot.
 //
@@ -826,7 +841,7 @@ type shownWorker struct {
 //     whole document at every client;
 //   - a claim on an issue the record does not hold lists that issue at api.Unrecorded, with no
 //     tree, no slot and no wait.
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns []record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -835,10 +850,13 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 	for _, issue := range issues {
 		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
 		rows := phases[issue.Key]
+		runs := entryRuns[issue.Key]
 		for _, role := range record.IssueRoles(rows) {
-			now := record.RoleRowNow(rows, entryRuns, issue.Key, role)
+			var now record.PhaseRow
 			if role == claim.RoleArchitect {
 				now = record.ArchitectRow(rows)
+			} else {
+				now = record.RoleRowNow(rows, runs, issue.Key, role)
 			}
 			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
 				return row.Role == role && row.StepTask == now.StepTask && row.StepPlace == now.StepPlace
@@ -855,7 +873,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			// names its claim.
 			token := row.Claim
 			if role != claim.RoleArchitect {
-				run, _ := record.RoleEntryRun(entryRuns, issue.Key, role)
+				run, _ := record.RoleEntryRun(runs, issue.Key, role)
 				worker, ofProject := run.ClaimOf(projectToken)
 				if !ofProject {
 					own, err := claim.NewToken(projectToken, issue.Key, role)

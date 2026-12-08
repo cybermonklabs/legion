@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -70,12 +71,16 @@ func (r *podUpdateRig) assigns(role claim.Role, entry int64) {
 	r.t.Helper()
 	token := r.tokens[role]
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: podUpdateIssue, Role: role, Claim: token})
+		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: podUpdateIssue, Role: role, Claim: token}); err != nil {
+			return err
+		}
+		if entry > 0 {
+			_, err := recordtest.SeedEntry(r.ctx, tx, r.records, podUpdateIssue, role, record.RunEntry{Entry: entry, Task: silenceEntryTask}, podUpdateStart)
+			return err
+		}
+		return nil
 	}); err != nil {
 		r.t.Fatalf("record the phase row of the %s: %v", role, err)
-	}
-	if entry > 0 {
-		seedEntryRun(r.t, r.pool, podUpdateIssue, role, record.RunEntry{Entry: entry, Task: silenceEntryTask}, podUpdateStart)
 	}
 }
 

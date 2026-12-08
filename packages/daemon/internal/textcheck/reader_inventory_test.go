@@ -89,11 +89,10 @@ type inventoryReader struct {
 	tests []string
 }
 
-// checkReaderInventory walks the daemon's non-test packages once, counts matching AST nodes per
-// declaration (package-level declarations too when includePackageLevel is true), and checks the
-// counts and named tests against table.
-func checkReaderInventory(t *testing.T, table map[readerSite]inventoryReader, includePackageLevel bool,
-	inspect func(site readerSite, info *types.Info, node ast.Node) bool, wording inventoryWording) {
+// checkReaderInventory walks the daemon's non-test function bodies once, counts matching AST
+// nodes per function, and checks the counts and named tests against table.
+func checkReaderInventory(t *testing.T, table map[readerSite]inventoryReader,
+	inspect func(info *types.Info, node ast.Node) bool, wording inventoryWording) {
 	t.Helper()
 	loaded, absoluteRoot, declared := loadDaemonModule(t)
 	found := map[readerSite]int{}
@@ -104,18 +103,13 @@ func checkReaderInventory(t *testing.T, table map[readerSite]inventoryReader, in
 				t.Fatal(err)
 			}
 			for _, decl := range file.Decls {
-				site := readerSite{file: filepath.ToSlash(relative), fn: "(package level)"}
-				node := ast.Node(decl)
-				if fn, ok := decl.(*ast.FuncDecl); ok {
-					if fn.Body == nil {
-						continue
-					}
-					site.fn, node = functionName(fn), fn.Body
-				} else if !includePackageLevel {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
 					continue
 				}
-				ast.Inspect(node, func(node ast.Node) bool {
-					if inspect(site, pkg.TypesInfo, node) {
+				site := readerSite{file: filepath.ToSlash(relative), fn: functionName(fn)}
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					if inspect(pkg.TypesInfo, node) {
 						found[site]++
 					}
 					return true

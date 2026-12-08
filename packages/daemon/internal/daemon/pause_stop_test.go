@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1088,6 +1089,57 @@ func TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing(t *testing.T) {
 	}
 }
 
+// A pause that stops the merger during the launch its start after the owner's sign-off raised owes
+// the role that launch, and the start row the stop writes for it is that launch carried on, so it
+// carries the sign-off's mark (record.SuperviseRequest.AfterSignOff) only while the claim's mark
+// stands (supervise.Claim.SignOffMarked). A merger whose mark ended — its launch failed, or the
+// issue left its start — one a later start row ran against, one ready since its mark, and a tester
+// with a mark of its own each get the pause's start with no mark, so no later or obsolete start
+// takes the first queue by a pause.
+func TestAPauseStopCarriesOnlyAStandingSignOffMarkOnTheLaunchItOwes(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		name   string
+		role   claim.Role
+		mark   func(c *supervise.Claim)
+		marked bool
+	}{
+		{"a merger whose mark stands", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 41, 41, at
+		}, true},
+		{"a merger whose mark ended", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow = 41, 41
+		}, false},
+		{"a merger a later start row ran against", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 42, 41, at
+		}, false},
+		{"a merger ready since its mark", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt, c.LastReady = 41, 41, at, at.Add(time.Second)
+		}, false},
+		{"a tester", claim.RoleTester, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 41, 41, at
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseRig(t, tc.role)
+			held := r.pauseLegion()
+			c := r.claim(tc.role, supervise.StateSuspended)
+			tc.mark(&c)
+			r.mustStop(c, supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
+			starts := r.starts(tc.role)
+			if len(starts) != 1 || starts[0].wake != pods.WakePause || starts[0].pause != held.ID {
+				t.Fatalf("the %s's starts = %+v, want the one wake start of pause %d for the launch it is owed", tc.role, starts, held.ID)
+			}
+			marked := r.count(`select count(*) from outbox where id = $1 and coalesce((payload->>'afterSignOff')::boolean, false)`, starts[0].id) == 1
+			if marked != tc.marked {
+				t.Fatalf("the pause's start of the %s carries the sign-off's mark %t, want %t", tc.role, marked, tc.marked)
+			}
+		})
+	}
+}
+
 // A `suspend` row takes one role of a released pod over and drops that role's backstop alone
 // (decision 17): another role's backstop is all that brings that role back. An issue's close
 // still drops every backstop of the issue, since the issue's work is over.
@@ -1336,15 +1388,10 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.pauses.records.Phases(r.ctx, tx, pauseIssue)
+		row, _, err := roleRowNowTx(r.ctx, tx, r.pauses.records, pauseIssue, role)
 		if err != nil {
 			return err
 		}
-		runs, err := r.pauses.records.EntryRuns(r.ctx, tx, []string{pauseIssue})
-		if err != nil {
-			return err
-		}
-		row := record.RoleRowNow(rows, runs, pauseIssue, role)
 		row.Issue, row.Role, row.Claim = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role)
 		if role == claim.RoleArchitect {
 			row.Entry = entry
@@ -1352,12 +1399,15 @@ func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 		if completed {
 			row.HandoffRecord, row.HandoffVersion = "implementer-completion", 1
 		}
-		return r.pauses.records.PutPhase(r.ctx, tx, row)
+		if err := r.pauses.records.PutPhase(r.ctx, tx, row); err != nil {
+			return err
+		}
+		if role != claim.RoleArchitect && entry > 0 {
+			_, err = recordtest.SeedEntry(r.ctx, tx, r.pauses.records, pauseIssue, role, record.RunEntry{Entry: entry}, time.Time{})
+		}
+		return err
 	}); err != nil {
 		r.t.Fatalf("write the phases row of %s's %s: %v", pauseIssue, role, err)
-	}
-	if role != claim.RoleArchitect && entry > 0 {
-		seedEntryRun(r.t, r.pool, pauseIssue, role, record.RunEntry{Entry: entry}, time.Time{})
 	}
 }
 

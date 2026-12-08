@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -93,9 +94,13 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
 			r.inTx(func(tx pgx.Tx) error {
-				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token, ReviewedHead: tc.reviewed})
+				if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token, ReviewedHead: tc.reviewed}); err != nil {
+					return err
+				}
+				_, err := recordtest.SeedEntry(r.ctx, tx, r.records, reconcileRoot, claim.RoleReviewer,
+					record.RunEntry{Entry: 3, Task: "Review the change."}, time.Time{})
+				return err
 			})
-			seedEntryRun(t, r.pool, reconcileRoot, claim.RoleReviewer, record.RunEntry{Entry: 3, Task: "Review the change."}, time.Time{})
 			if err := r.reconcile(0); err != nil {
 				t.Fatalf("reconcile the tree's news: %v", err)
 			}

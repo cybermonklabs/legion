@@ -137,11 +137,7 @@ const captureReviewClaim claim.Token = "legion-capture-capture-1-reviewer"
 // the role's step and each later start of it name, so the claim each completion of that step carries.
 func captureClaim(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
-	token, err := claim.NewToken("capture", "CAPTURE-1", role)
-	if err != nil {
-		t.Fatalf("name CAPTURE-1's %s claim: %v", role, err)
-	}
-	return token
+	return projectTokens(t, "capture")("CAPTURE-1", role)
 }
 
 // seedReviewerSession records the reviewer claim of project's issue with session, under the

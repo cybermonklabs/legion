@@ -42,6 +42,10 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, "CAPTURE-1", 1)
+		if err != nil {
+			return err
+		}
 		implementing := ""
 		for _, id := range ids {
 			at := 1
@@ -53,7 +57,11 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			if _, err := records.AssignTaskBranch(ctx, tx, "CAPTURE-1", 1, id); err != nil {
 				return err
 			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
+			task, found := stored.TaskOf(id)
+			if !found {
+				t.Fatalf("read task %s of CAPTURE-1 at generation 1: the plan holds no such task", id)
+			}
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -327,14 +335,14 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 	}{
 		{"no plan rows: the issue's own work", nil, "", "", "", true},
 		{"one task, named", one, "a", "a", "a", true},
-		{"one task, the row raised before the plan", one, "", "", "a", true},
-		{"one task, the row of a task the plan no longer holds", one, "z", "", "a", true},
+		{"one task, an implementer that ran no step", one, "", "", "a", true},
+		{"one task, an implementer of a task the plan no longer holds", one, "z", "", "a", true},
 		{"one task, a task the plan does not hold named", one, "a", "z", "", false},
 		{"two tasks, named", chain, "a", "b", "b", true},
-		{"two tasks, the implementer's row", chain, "a", "", "a", true},
-		{"two tasks, the row raised before the plan: the task that merges", chain, "", "", "b", true},
-		{"two tasks, the row of a task the plan no longer holds: the task that merges", chain, "z", "", "b", true},
-		{"two tasks that no task needs, the row raised before the plan: none merges", apart, "", "", "", false},
+		{"two tasks, the implementer's task", chain, "a", "", "a", true},
+		{"two tasks, an implementer that ran no step: the task that merges", chain, "", "", "b", true},
+		{"two tasks, an implementer of a task the plan no longer holds: the task that merges", chain, "z", "", "b", true},
+		{"two tasks that no task needs, an implementer that ran no step: none merges", apart, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, judged := judgedTask(tc.stored, tc.implementer, tc.named)

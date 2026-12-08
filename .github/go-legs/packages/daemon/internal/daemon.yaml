@@ -407,7 +407,7 @@
   - TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst  # 0.1 s
   - TestPauseKeepsThePods  # 4.7 s
   - TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch  # 9.2 s
-  - TestPhaseHoldsAnswersFromTheIssuesCurrentPhase  # 1.0 s
+  - TestStepStandsAnswersFromTheClaimsOpenRun  # 1.0 s
   - TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot  # 2.0 s
   - TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound  # 0.2 s
   - TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCutover  # 0.3 s

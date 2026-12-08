@@ -281,18 +281,8 @@ func retireLookReachesSecondClaim(t *testing.T) {
 		if !found {
 			return errors.New("the child at testing has no open tester run")
 		}
-		if _, _, err := records.EndRun(ctx, tx, prior.Ref); err != nil {
-			return err
-		}
-		numbered, err = records.StartRun(ctx, tx, prior.Ref.Task(),
-			record.TaskPlace{Kind: prior.Ref.Kind(), Position: prior.Ref.Position()},
-			record.RunStart{Claim: second, StartedAt: opened, Entry: record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."},
-				Record: func(ref record.StepRef) record.StepRecord {
-					kept := prior.Kept
-					kept.ID = workflow.StepID(child, ref.Generation(), ref.Place(), ref.Starts())
-					kept.Agent, kept.StartedAt = string(second), &opened
-					return kept
-				}})
+		numbered, err = restartRun(ctx, tx, records, prior, second,
+			record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, opened)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the numbered tester run of %s: %v", child, err)

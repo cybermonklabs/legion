@@ -3,8 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,7 +15,7 @@ import (
 // seedIssueAt seeds issue standing at at in tx, through records (recordtest.SeedAt: a store scoped
 // to a project, or one that marks the live records on commit, such as projectRecords, as well as the
 // record's own), and holds the workflow's one writer to it (writesAsSeeded): the one seed of an issue
-// at a phase in this package's tests (putOutboxIssue among them).
+// at a phase in this package's tests (putOutboxIssue among them). It is also the proof control's seed seam.
 func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
 	seeded, err := recordtest.SeedAt(ctx, tx, records, issue, at)
 	if err != nil {
@@ -31,7 +29,7 @@ func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 // puts it (record.Store.PutStanding), and refuses a seed that function puts at another phase or
 // hold than the seed wrote: a state the workflow cannot write is no state a test seeds.
 func writesAsSeeded(ctx context.Context, tx pgx.Tx, records record.Store, seeded record.Issue) error {
-	engine := workflow.New(records, workflow.Config{Project: seeded.Project}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger())
 	if err := engine.WriteIssue(ctx, tx, seeded); err != nil {
 		return err
 	}

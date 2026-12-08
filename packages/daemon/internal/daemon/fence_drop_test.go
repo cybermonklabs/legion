@@ -70,7 +70,7 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 					return err
 				}
 				if !found || run.Mark != record.RunOpen || run.Ref.Starts() != 1 {
-					return fmt.Errorf("the canonical seed left the merge %+v (found %t), want its first run open", run, found)
+					return fmt.Errorf("the issue's seed (seedIssueAt) left the merge %+v (found %t), want its first run open", run, found)
 				}
 				return nil
 			}); err != nil {
