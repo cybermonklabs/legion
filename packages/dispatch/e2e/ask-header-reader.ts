@@ -1,18 +1,16 @@
 // The one reader of an ask header's geometry, which every row of `ask-header-sweep.e2e.ts` and
 // `ask-header-at-width.e2e.ts` reads its headers through.
-// `readHeader` reads, in the page, what a header draws at the width it has; a sweep is that
-// reading at every width from `NARROWEST` up - or from the width its host draws it, where a row
-// holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
-// it; a switch-width row is that reading at the widths a layout switches at alone; and a
-// host-width row is one reading at the width its host draws the header at. Each reading fails
+// `readHeader` reads, in the page and in one call for all of a row's widths, what a header
+// draws at each; a sweep is that reading at every width from `NARROWEST` up - or from the width
+// its host draws it, where a row holds that host's widths alone - `STEP` px at a time, the way a
+// host of that width would draw it; a switch-width row is that reading at the widths a layout
+// switches at alone; and a host-width row is one reading at its host's width. Each reading fails
 // on the seven checks `ask-header-sweep.e2e.ts`'s head names, and, where a place names a part
 // that stands on a line of its own (`Drawn.alone`), on that part's line. What each place draws
 // (`Drawn`) and what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
-
-import { nextFrames } from "./frames";
 
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
@@ -218,13 +216,18 @@ type ReadWidths =
   | { readonly at: readonly number[] };
 
 /**
- * The one reader of a header's geometry, run in the page: `measure` reads what the header draws
- * at its settled width. `readHeaders` sizes it and yields rendering frames before each reading.
+ * The one reader of a header's geometry, run in the page, in one call for all of a row's widths:
+ * it sizes the box a sweep sizes to each of `widths` in turn, and `measure` reads what the header
+ * draws there; with no widths it reads the header once, at the width its host draws it. A card
+ * (`card`), whose lines its `ResizeObserver` chooses (`useCardLineFit`), is read two rendering
+ * frames after it is sized, and given two frames more once its own style is back, so its layout
+ * follows before the row goes on. Every other place is laid out by CSS alone, which the
+ * reading's first layout read brings up to date, so it is read with no frame between.
  */
-function readHeader(
+async function readHeader(
   node: Element,
-  { drawn, width }: { drawn: Drawn; width: number | null }
-): Reading {
+  { card, drawn, widths }: { card: boolean; drawn: Drawn; widths: readonly number[] | null }
+): Promise<Reading[]> {
   const root = node as HTMLElement;
   /** The box a sweep sizes: the header, or the ancestor whose width its layout reads
    *  (`Drawn.sized`). */
@@ -743,11 +746,42 @@ function readHeader(
     };
   };
 
-  return measure(width);
+  // Two rendering frames, waited as `nextFrames` (`frames.ts`) waits them: the first runs a
+  // card's `ResizeObserver` and the render it asks for, and the second follows them. That helper
+  // runs in Node, and `evaluate` sends this function to the page as its source alone, so the
+  // page cannot call it: the same wait is written here.
+  const twoFrames = (): Promise<void> => {
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    return frames.promise;
+  };
+
+  if (widths === null) {
+    if (card) await twoFrames();
+    return [measure(null)];
+  }
+  // The sized box's own inline style, which the sweep puts back however it ends.
+  const style = sizedBox.getAttribute("style");
+  const readings: Reading[] = [];
+  try {
+    for (const width of widths) {
+      sizedBox.style.width = `${width}px`;
+      sizedBox.style.maxWidth = "none";
+      sizedBox.style.minWidth = "0px";
+      sizedBox.style.flex = "none";
+      if (card) await twoFrames();
+      readings.push(measure(width));
+    }
+    return readings;
+  } finally {
+    if (style === null) sizedBox.removeAttribute("style");
+    else sizedBox.setAttribute("style", style);
+    if (card) await twoFrames();
+  }
 }
 
-/** Sizes each sample separately so ResizeObserver can choose the layout for that width.
- *  The original style and its observer-driven layout are restored before the caller continues. */
+/** Reads `header` at each of a row's widths in one page call (`readHeader`), and holds a card's
+ *  readings to its ordered groups (`cardGroupFailures`). */
 async function readHeaders(
   header: Locator,
   drawn: Drawn,
@@ -755,66 +789,30 @@ async function readHeaders(
 ): Promise<Reading[]> {
   // The host's current width bounds this sweep; every requested width is measured separately.
   const own = await hostWidth(header, drawn);
-  const swept: (number | null)[] = [];
-  if (widths === null) {
-    swept.push(null);
-  } else if ("at" in widths) {
+  const swept: number[] = [];
+  if (widths !== null && "at" in widths) {
     swept.push(...widths.at);
-  } else {
+  } else if (widths !== null) {
     for (let width = widths.from; width < Math.max(widths.widest, own); width += widths.step) {
       swept.push(width);
     }
     swept.push(Math.max(widths.widest, Math.round(own)));
   }
-  const sized = drawn.sized ?? null;
-  // This is the original inline style to restore, not a pending UI state.
-  const style = await header.evaluate(
-    (node, selector) =>
-      ((selector === null ? null : node.closest(selector)) ?? node).getAttribute("style"),
-    sized
-  );
-  const readings: Reading[] = [];
-  try {
-    for (const width of swept) {
-      if (width !== null) {
-        await header.evaluate(
-          (node, { selector, width }) => {
-            const box = ((selector === null ? null : node.closest(selector)) ??
-              node) as HTMLElement;
-            box.style.width = `${width}px`;
-            box.style.maxWidth = "none";
-            box.style.minWidth = "0px";
-            box.style.flex = "none";
-          },
-          { selector: sized, width }
-        );
-      }
-      await nextFrames(header.page());
-      const reading = await header.evaluate(readHeader, { drawn, width });
-      if (drawn.row === "[data-ask-card-end]") {
-        const band = drawn.lines?.find(([from]) => reading.width >= from);
-        readings.push({
-          ...reading,
-          failures: [...reading.failures, ...cardGroupFailures(reading, band?.[1] === 2)],
-        });
-      } else {
-        readings.push(reading);
-      }
-    }
-    return readings;
-  } finally {
-    if (widths !== null) {
-      await header.evaluate(
-        (node, { selector, style }) => {
-          const box = (selector === null ? null : node.closest(selector)) ?? node;
-          if (style === null) box.removeAttribute("style");
-          else box.setAttribute("style", style);
-        },
-        { selector: sized, style }
-      );
-      await nextFrames(header.page());
-    }
-  }
+  const card = drawn.row === "[data-ask-card-end]";
+  // With no widths the header is read once, at its host's width, and its style is left alone.
+  const readings = await header.evaluate(readHeader, {
+    card,
+    drawn,
+    widths: widths === null ? null : swept,
+  });
+  if (!card) return readings;
+  return readings.map((reading) => {
+    const band = drawn.lines?.find(([from]) => reading.width >= from);
+    return {
+      ...reading,
+      failures: [...reading.failures, ...cardGroupFailures(reading, band?.[1] === 2)],
+    };
+  });
 }
 
 /** Reads `header` at the width its host draws it: the one reading of a host-width row. */
