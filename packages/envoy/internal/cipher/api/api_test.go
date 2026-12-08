@@ -82,9 +82,10 @@ type testServer struct {
 	// keys is podIssuer's key set, which the server's own verifiers read: the listed callers' and
 	// the edge listeners' tokens (Deps.Callers), a service's token (the token login and the
 	// serviceAuth class), a pod's token (the enrollment, its renewal, and the registration at either
-	// audience). The token exchange reads a set of its own (ciphertest.NewOAuthProvider). Nothing
-	// reads it before the server's first check, so a test sets its FailureSpacing before it sends
-	// anything.
+	// audience). The default provider's token exchange (exchangeProvider) reads a set of its own
+	// (ciphertest.NewOAuthProvider); sharedKeysProvider's reads this one; deviceProvider and
+	// noProvider build no exchange registry, so no exchange reads a set. Nothing reads it before
+	// the server's first check, so a test sets its FailureSpacing before it sends anything.
 	keys *oidc.Keys
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
 	machine *requests.Machine
