@@ -14,7 +14,7 @@
     },
     {
       "relation": "artifacts",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "ask_block_refs",
@@ -34,7 +34,7 @@
     },
     {
       "relation": "asks",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "block_refs",
@@ -106,7 +106,7 @@
     },
     {
       "relation": "issues",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "message_block_refs",
@@ -122,7 +122,7 @@
     },
     {
       "relation": "messages",
-      "source": "one of the three tables the rollout's lock check (c-roll-locks) names: #7080's Send-key migration and #6986's trigger migration waited on locks that serving pods held on it (repairs #7483 and #7500)"
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web/src/app.tsx): unreadDirectRepliesCTE reads messages, internal/dispatch/api/unread_replies.go"
     },
     {
       "relation": "people",
@@ -166,7 +166,7 @@
     },
     {
       "relation": "projects",
-      "source": "one of the three tables the rollout's lock check (c-roll-locks) names as a table that serving pods hold locks on"
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox (internal/dispatch/api/inbox.go) reads askReadFrom; ownerProjectJoin in internal/dispatch/api/ask_rows.go joins projects"
     },
     {
       "relation": "refs",
@@ -182,7 +182,7 @@
     },
     {
       "relation": "server_processes",
-      "source": "one of the three tables the rollout's lock check (c-roll-locks) names: #7254's registration migration waited on locks that serving pods held on it (repair #7532)"
+      "source": "the web shell's common GET /ws/live?web_build=<the page build> checks page-build retirement through processes.Live/selectLive (internal/dispatch/processes/processes.go), which reads each live process's row from server_processes"
     },
     {
       "relation": "session_titles",
@@ -198,15 +198,15 @@
     },
     {
       "relation": "user_agent_read",
-      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web/src/app.tsx): internal/dispatch/api/unread_replies.go"
     },
     {
       "relation": "user_agent_reply_read",
-      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web/src/app.tsx): internal/dispatch/api/unread_replies.go"
     },
     {
       "relation": "user_agent_state",
-      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web/src/app.tsx): internal/dispatch/api/unread_replies.go"
     },
     {
       "relation": "user_agent_thread_dismissed",
@@ -214,7 +214,7 @@
     },
     {
       "relation": "user_ask_snooze",
-      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web/src/app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
       "relation": "user_issue_state",

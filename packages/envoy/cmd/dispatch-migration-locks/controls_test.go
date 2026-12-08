@@ -31,7 +31,7 @@ type historical struct {
 	path, sha256 string
 }
 
-// The three original migrations the controls run. #6986's question-map migration is read where
+// The three original migrations the controls run. The question-map migration is read where
 // storetest keeps its capture, which this package does not copy.
 var (
 	questionMapOriginal = historical{
@@ -61,11 +61,12 @@ func (h historical) read(t *testing.T) string {
 	return string(data)
 }
 
-// controlBaseBefore is the version of #6986's question-map migration. The controls' base is every
-// embedded migration below it: the schema that migration first ran on, which storetest's
-// OpenAtQuestionMapRevisionsFirstText applies its first text to. Its ten tables, messages and
-// check_results stand there as they stood for the three original migrations, and none of their
-// three versions is recorded there, so each original keeps its own version.
+// controlBaseBefore is the version of the question-map migration,
+// 20261203165018_question_map_revisions. The controls' base is every embedded migration below it:
+// the schema that migration first ran on, which storetest's OpenAtQuestionMapRevisionsFirstText
+// applies its first text to. Its ten tables, messages and check_results stand there as they stood
+// for the three original migrations, and none of their three versions is recorded there, so each
+// original keeps its own version.
 const controlBaseBefore = 20261203165018
 
 // controlBaseSet is every embedded migration file below controlBaseBefore, laid out as the runner
@@ -284,10 +285,10 @@ func checkVerdicts(t *testing.T, got judged, verdicts string, fails map[string][
 	}
 }
 
-// summaryNames checks that the summary names what R2 asks of a migration that passes: the
-// migration in each verdict's line, and on each kept relation each request's lock mode and
-// effective bound, each wait the runs saw by its transaction and waitstart, and each lock held by
-// its transaction and both ends of its grant bracket. It answers the number of waits.
+// summaryNames checks that a passing migration's summary names the migration in each verdict's
+// line, and on each kept relation each request's lock mode and effective bound, each wait the runs
+// saw by its transaction and waitstart, and each lock held by its transaction and both ends of its
+// grant bracket. It answers the number of waits.
 func summaryNames(t *testing.T, got judged, kept ...string) int {
 	t.Helper()
 	lines := strings.Split(got.output, "\n")
@@ -387,8 +388,8 @@ func probesOf(probes []probeResult, transaction, kind, trigger string) []probeRe
 	return of
 }
 
-// controlRow is one row of the plan's control table: a migration, its catalog pre-state, the
-// release's use, the runs that bring out its rule, and the five verdicts it must get.
+// controlRow is one control: a migration, its catalog pre-state, the release's use, the runs that
+// bring out its rule, and the five verdicts it must get.
 type controlRow struct {
 	name string
 	// file is the migration's file name: an original's own version where the base records none,
@@ -412,8 +413,8 @@ type controlRow struct {
 	check func(t *testing.T, got judged)
 }
 
-// questionMapTables are the ten existing tables #6986's original question-map migration creates
-// its twenty-three triggers on, in the order the one-table rule names them.
+// questionMapTables are the ten existing tables the original question-map migration creates its
+// twenty-three triggers on, in the order the one-table rule names them.
 var questionMapTables = []string{"artifact_versions", "artifacts", "asks", "comments", "document_blocks", "graph_nodes", "graph_tuples", "messages", "project_access", "projects"}
 
 // Catalog pre-states the controls share: two tables of a hundred rows each, which the fills and
@@ -428,15 +429,14 @@ insert into control_fill_b (id) select generate_series(1, 100);
 	set500      = "set local lock_timeout = '500ms';\n"
 )
 
-// controlRows are the plan's control table, row by row, over the three original migrations'
-// texts.
+// controlRows are the controls, row by row, over the three original migrations' texts.
 func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 	roleGrammarRuns := []controlRun{releasedAfterWait("check_results", 200*time.Millisecond, holdRead, holdWrite), unheldRun("check_results")}
 	return []controlRow{
 		{
-			// #6986's original: twenty-three triggers on ten existing tables in one transaction,
-			// under its own 500 ms. The commit audit reads SHARE ROW EXCLUSIVE on all ten held at
-			// once at its commit, though it waited for none of them.
+			// The original question-map migration: twenty-three triggers on ten existing tables in
+			// one transaction, under its own 500 ms. The commit audit reads SHARE ROW EXCLUSIVE on
+			// all ten held at once at its commit, though it waited for none of them.
 			name:     "question_map_original",
 			file:     "20261203165018_question_map_revisions.up.sql",
 			sql:      questionMap,
@@ -527,8 +527,8 @@ insert into control_source (id) select generate_series(1, 100);
 			verdicts: "P P P P P",
 		},
 		{
-			// #7080's original Send key: ACCESS EXCLUSIVE on messages, a table every page reads,
-			// under the runner's 5 s.
+			// The original Send-key migration: ACCESS EXCLUSIVE on messages, a table every page
+			// reads, under the runner's 5 s.
 			name:     "send_key_original",
 			file:     "20261204090404_message_send_request_key.up.sql",
 			sql:      sendKey,
@@ -703,9 +703,9 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// #6875's original: one ACCESS EXCLUSIVE on check_results, outside the list, with no
-			// lock_timeout of its own, so under the runner's 5 s. It waits behind the release's
-			// reader and writer for 200 ms, as a holder run's would, and runs on.
+			// The original role-grammar migration: one ACCESS EXCLUSIVE on check_results, outside
+			// the list, with no lock_timeout of its own, so under the runner's 5 s. It waits behind
+			// the release's reader and writer for 200 ms, as a holder run's would, and runs on.
 			name:     "role_grammar_default",
 			file:     "20261202192055_check_results_role_grammar.up.sql",
 			sql:      roleGrammar,
@@ -801,13 +801,12 @@ insert into control_source (id) select generate_series(1, 100);
 // The controls: each row runs a migration that breaks one or more rules, or none, through the
 // check's own runs (checker.run: the real runner in a fresh apply child, the observer, the commit audit and
 // the probes) on its own copy of the base with its catalog pre-state, and asserts each of the five
-// verdicts, P or F, as the plan's control table gives them, each failure naming the migration,
-// the relation, the lock mode, the rule and its remedy. The base is every embedded migration
-// below #6986's question-map migration (controlBaseBefore), on which the three original
-// migrations run as their authors wrote them (testdata/controls/provenance.md). Each row's kept
-// relations, the release's use, are given, and each row makes the runs that bring out its rule,
-// where the check makes a holder and an unheld run of every kept relation
-// (TestEachKeptTableGetsAHolderRunAndAnUnheldRun).
+// verdicts, P or F, as its row gives them, each failure naming the migration, the relation, the
+// lock mode, the rule and its remedy. The base is every embedded migration below the question-map
+// migration (controlBaseBefore), on which the three original migrations run as their authors
+// wrote them (testdata/controls/provenance.md). Each row's kept relations, the release's use, are
+// given, and each row makes the runs that bring out its rule, where the check makes a holder and
+// an unheld run of every kept relation (TestEachKeptTableGetsAHolderRunAndAnUnheldRun).
 func TestTheControls(t *testing.T) {
 	// Not parallel: the rows hold locks and time waits in real time.
 	ctx := testwait.Context(t)

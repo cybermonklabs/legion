@@ -3700,7 +3700,8 @@ With a session holding its lock through every attempt, the job also proves the r
 three attempts, a failed exit and no row in `schema_migrations`, then, once the lock is released, a fresh process on the same database that runs the migration and completes.
 A transactional migration takes that proof from a holder run whose holders outlasted every attempt.
 Where the release's reads and writes block none of its statements, the proof's session blocks the statement where the migration's shape allows, and otherwise holds a relation that the migration touches `ACCESS EXCLUSIVE`, in a transaction that it rolls back, so each lock that the migration takes there waits.
-It holds a table or a view with `LOCK TABLE`, failing those a materialized view with `REFRESH MATERIALIZED VIEW … WITH NO DATA`, which runs none of the view's query, and failing those a sequence with `ALTER SEQUENCE … OWNER TO` its catalog owner.
+It picks the holder's statement by the relation's kind, since `LOCK TABLE` refuses a materialized view and a sequence:
+`LOCK TABLE` for a table, a foreign table or a view, `REFRESH MATERIALIZED VIEW … WITH NO DATA` for a materialized view, which runs none of the view's query, and `ALTER SEQUENCE … OWNER TO` its catalog owner for a sequence.
 Keeping the sequence's owner preserves its ownership link while PostgreSQL takes `ACCESS EXCLUSIVE`; plain reads, `nextval` and early-bound default references then wait.
 The four safety rules still map an owned sequence to its table, but a retry proof holds the actual sequence where the SQL requests no lock on that table.
 The log names the role (`current_user`) of each holder session.

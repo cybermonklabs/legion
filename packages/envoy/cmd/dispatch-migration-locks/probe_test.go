@@ -21,8 +21,8 @@ const probeTable = "create table control_probe (id bigint primary key, kind text
 // granted a lock that blocks a release's reads or writes, reader and writer probes run back to
 // back, each started as the one before returns, until it ends, by its commit or by the rollback
 // of a failed attempt; and a writer probe gives up at its 500 ms, while a reader probe keeps a
-// deadline of its own, its request's bound plus 1.5 s. The rows of the plan's state table that
-// time grants and holds are TestTheHoldBracket's.
+// deadline of its own, its request's bound plus 1.5 s. TestTheHoldBracket covers the lock-state
+// changes used to time grants and holds.
 func TestProbeLifecycle(t *testing.T) {
 	// Not parallel: the rows hold locks and time waits in real time.
 	ctx := testwait.Context(t)

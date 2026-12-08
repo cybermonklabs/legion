@@ -85,10 +85,11 @@ function readListedRelations(): ReadonlyMap<string, string> {
 
 const listedRelations = readListedRelations();
 
-/** The relations the list holds whatever the shell sends today: the three the rollout's lock
- *  check names, the seven the Inbox count and the unread replies read (the spec's R2 and the
- *  Verification document's c-page-tables), and the identity path's two, which the harness's
- *  development sign-in reads only in part; and three conditional reads a warm capture can miss. */
+/** The relations retained even when the shell's captured requests miss them: messages and projects,
+ *  read for unread replies and the Inbox, and server_processes, read during socket registration;
+ *  the seven other Inbox-count and unread-reply tables; the identity path's two, which the
+ *  harness's development sign-in reads only in part; and three conditional reads a warm capture
+ *  can miss. */
 const NAMED_RELATIONS = [
   "messages",
   "server_processes",

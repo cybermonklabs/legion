@@ -97,10 +97,11 @@ func grantedLock(relation, mode string, hold time.Duration) observedLock {
 	return observedLock{Relation: relation, Mode: mode, Granted: true, GrantAfter: after, GrantBy: after.Add(10 * time.Millisecond), Hold: hold, Source: "polls"}
 }
 
-// Every report holds the five verdicts of R2's four rules, the read bound's probe and hold timer
-// apart. Each verdict fails alone on a judgement that breaks its rule alone, naming the migration,
-// the relation, the lock mode, the rule and its remedy; and a migration whose run failed for
-// another reason still reports all five, none of them passing, beside the failure.
+// Every report holds five verdicts: one-table, every-page-list, read-probe, hold-timer and
+// write-bound, with the read bound's probe and hold timer apart. Each verdict fails alone on a
+// judgement that breaks its rule alone, naming the migration, the relation, the lock mode, the rule
+// and its remedy; a migration whose run failed for another reason still reports all five, none of
+// them passing, beside the failure.
 func TestEveryRuleHasAVerdictInEveryReport(t *testing.T) {
 	t.Parallel()
 	var fields []string

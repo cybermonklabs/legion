@@ -131,10 +131,10 @@ func readCaptured(t *testing.T, name string) observation {
 	return o
 }
 
-// The hold timer's bracket, read from observations every 10 ms and the commit audit, row by row of
-// the plan's state table: the lower end is the last observation that did not see the lock granted,
-// or the file's send, never the request's start or the first observation that saw it granted; the
-// upper end is the transaction's observed end, commit or rollback; a lock granted and released
+// The hold timer's bracket is read from observations every 10 ms and the commit audit. The lower
+// end is the last observation that did not see the lock granted, or the file's send, never the
+// request's start or the first observation that saw it granted; the upper end is the transaction's
+// observed end, commit or rollback; a lock granted and released
 // between two observations is read from the commit audit, and so is the grant of a request the
 // observations saw only waiting; a timed-out wait is reported as a wait, with no hold; a new
 // attempt on a reused connection is its own transaction. The captured rows decode real answers of

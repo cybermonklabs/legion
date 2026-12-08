@@ -652,8 +652,7 @@ func readReleaseUse(ctx context.Context, conn *pgx.Conn, cat catalog, source rel
 // keptRelation is one existing relation the migration touches and the release uses, which gets a
 // holder run and an unheld run.
 type keptRelation struct {
-	Info    relationInfo
-	Touched []string
+	Info relationInfo
 }
 
 // selection is the selector's answer for one migration: what it kept, what it left and why.
@@ -743,7 +742,7 @@ func selectRelations(statements []pgmigrate.StatementLock, census []pgmigrate.To
 			s.Unused = append(s.Unused, name)
 			s.Lines = append(s.Lines, fmt.Sprintf("not kept %s: a %s no session holds (touched: %s)", name, info.kindName(), sources))
 		case use.all() || use.Reached[name]:
-			s.Kept = append(s.Kept, keptRelation{Info: info, Touched: touched[name]})
+			s.Kept = append(s.Kept, keptRelation{Info: info})
 			s.Touched = append(s.Touched, info)
 			why := "the release's code reaches it"
 			if !use.Reached[name] {
