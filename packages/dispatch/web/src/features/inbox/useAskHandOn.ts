@@ -17,6 +17,7 @@ import {
 import {
   type AskPress,
   type AskRetryRefusals,
+  NO_INBOX,
   pressAsk,
   useAskWrites,
   useInboxSubject,
@@ -168,9 +169,9 @@ function handOnWrite(
  * margin and its ask block, the Answers page - as the card's own write (`handOnWrite`), which
  * lives as long as the card. Nothing on those surfaces takes the ask out from under the card, so
  * nothing has to outlive it. Inside an Inbox the card shows the Inbox's write instead
- * (`useAskHandOnWrites`, `useInboxAskHandOn`). `drawn` is whether the card shows this write: a
- * card's menu runs this hook inside an Inbox too (`useCardAskHandOn`), drawn for no subject
- * there, so it takes up no kept hand-on of the ask.
+ * (`useAskHandOnWrites`, `useInboxAskHandOn`). `drawn` is whether the card shows this write's
+ * outcome now: a card's menu runs this hook inside an Inbox too, and over a settled ask's record
+ * (`useCardAskHandOn`), drawn for no subject there, so it takes up no kept hand-on of the ask.
  */
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
   const mutation = useKeyedWrite({
@@ -275,24 +276,23 @@ function inboxHandOn(write: AskHandOnShown, subject: SubjectWrites): AskHandOnWr
   };
 }
 
-/** What a card outside an Inbox reads the ask's hand-ons under (`useCardAskHandOn`): it owns no
- *  press and is drawn for no subject, so it reads nothing. */
-const NO_INBOX_HAND_ONS = { owns: () => false } as const;
-
 /**
  * The hand-on a card's menu makes and its turn line shows (`ask-body/useAskCardMenu.tsx`), by the
  * rule `AskHandOn` draws by: inside an Inbox the Inbox's write of the ask, with the card's reads
  * of its subject beside it (`useInboxAskHandOn`), and outside one the card's own
- * (`useAskHandOn`). A hook runs on every render, so both run; only the one the card shows is
- * drawn for the ask's subject, so a kept hand-on is taken up there alone.
+ * (`useAskHandOn`). A hook runs on every render, so both run. `drawn` is whether the card draws
+ * the hand-on's outcome now, which a card that draws its ask's settled record does not: only
+ * while it is, and only in the one of the two the card shows, is the card drawn for the ask's
+ * subject. So a kept hand-on is taken up there alone, and a refusal of a card's own Retry of it
+ * is said by a surface that draws it (`AskRetryRefusals`).
  */
-export function useCardAskHandOn(ask: Ask): AskHandOnWrite {
+export function useCardAskHandOn(ask: Ask, drawn: boolean): AskHandOnWrite {
   const inbox = useContext(AskHandOnWritesContext);
-  const own = useAskHandOn(ask, inbox === undefined);
+  const own = useAskHandOn(ask, drawn && inbox === undefined);
   const subject = useInboxSubject(
-    inbox ?? NO_INBOX_HAND_ONS,
+    inbox ?? NO_INBOX,
     ask.id,
-    { drawnFor: inbox === undefined ? undefined : handOnSubject(ask.id) },
+    { drawnFor: drawn && inbox !== undefined ? handOnSubject(ask.id) : undefined },
     false
   );
   return inbox === undefined ? own : inboxHandOn(inbox.of(ask), subject);

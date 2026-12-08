@@ -22,6 +22,7 @@ import type { Write } from "../writes/write-store";
 import {
   type AskPress,
   type AskRetryRefusals,
+  NO_INBOX,
   pressAsk,
   useAskWrites,
   useInboxSubject,
@@ -370,9 +371,6 @@ export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
     onKeptSuccess: options.onKeptSuccess,
   });
 }
-
-/** No Inbox's writes: a surface drawn outside an Inbox owns no press of one. */
-const NO_INBOX = { owns: () => false } as const;
 
 /**
  * The Inbox's write of one kind of `askId` as a surface drawn for that ask shows it, from the

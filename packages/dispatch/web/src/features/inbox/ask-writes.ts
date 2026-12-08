@@ -497,6 +497,11 @@ export function useInboxSubject<TData>(
   });
 }
 
+/** The writes `useInboxSubject` takes for a surface drawn outside an Inbox, which owns no press
+ *  of one. Its caller passes no `drawnFor` with it: such a surface reads its subject through its
+ *  own write (`useKeyedWrite`), so it is drawn for no subject here. */
+export const NO_INBOX = { owns: () => false } as const;
+
 /** The writes of one kind of the Inbox around the caller, which provides every kind of its ask
  *  writes (`Inbox`). A list or a row that reads them outside an Inbox is a mistake in the code,
  *  so this throws for one. */

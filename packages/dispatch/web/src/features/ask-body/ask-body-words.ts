@@ -167,6 +167,8 @@ export const ASK_MENU_WORDS = Object.freeze({
   /** Why Define cannot run: no words of the question are selected. */
   define_refused: "Select words in the question first",
   hand_on: "Hand this question to…",
+  /** Why Hand this question to… cannot run: a hand-on of the question is out. */
+  hand_on_refused: "The question is being handed on",
   rewrite: "Rewrite",
   /** Why Rewrite cannot run: one is running. */
   rewrite_refused: "A rewrite is running",

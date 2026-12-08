@@ -263,19 +263,37 @@ function HandOnControl({
           {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
         </span>
       )}
+      <HandOnOutcome className="basis-full" marks={marks} write={write} />
+    </div>
+  );
+}
+
+/**
+ * What a hand-on's write ended in, under the control or the turn line that hosts it: a refusal
+ * says why, with its Retry, and a hand-on a reload ended without Dispatch's verdict says so, with
+ * Retry and Discard (`AskHandOnWrite.kept`). `className` places each line in its host.
+ */
+export function HandOnOutcome({
+  className,
+  marks,
+  write,
+}: {
+  className: string;
+  marks?: TextMarks;
+  write: AskHandOnWrite;
+}): ReactNode {
+  return (
+    <>
       {write.failed ? (
-        <span className="basis-full" {...marks?.authorText}>
+        <div className={className} {...marks?.authorText}>
           <QueryError
             message={write.error ?? ASK_HAND_ON_WORDS.failed}
             onRetry={write.retry}
             retrying={write.pending}
           />
-        </span>
+        </div>
       ) : null}
-      {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
-      {write.kept === undefined ? null : (
-        <KeptNoteNotice className="basis-full" kept={write.kept} />
-      )}
-    </div>
+      {write.kept === undefined ? null : <KeptNoteNotice className={className} kept={write.kept} />}
+    </>
   );
 }

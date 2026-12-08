@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 import type { Actor, Ask } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import {
   pageMutedText,
@@ -13,7 +12,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
 import { Timestamp } from "../refs/Timestamp";
-import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { HandOnOutcome } from "./AskHandOn";
 import { AskAgent } from "./ask-agent";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
@@ -106,17 +105,7 @@ export function AskTurnLine({
           ) : null}
         </p>
       )}
-      {handOn.failed ? (
-        <div className="mt-1.5" {...marks?.authorText}>
-          <QueryError
-            message={handOn.error ?? ASK_HAND_ON_WORDS.failed}
-            onRetry={handOn.retry}
-            retrying={handOn.pending}
-          />
-        </div>
-      ) : null}
-      {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
-      {handOn.kept === undefined ? null : <KeptNoteNotice className="mt-1.5" kept={handOn.kept} />}
+      <HandOnOutcome className="mt-1.5" marks={marks} write={handOn} />
     </>
   );
 }

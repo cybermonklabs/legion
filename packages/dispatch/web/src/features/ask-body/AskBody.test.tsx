@@ -1,36 +1,23 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import {
-  DISPATCH_TIMING_HEADER,
-  DISPATCH_TIMING_ID_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { answerAskHandOns } from "../../__tests__/send-answers";
+import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
-import * as rum from "../../lib/rum";
-import type { AgentNames } from "../conversation/CachedAuthor";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
-import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
-import { AskBody } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
+import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
@@ -44,17 +31,6 @@ import { type AskTextRenderer, markdownText } from "./ask-text";
 // "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
 // begin, and each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
-
-/** A read the body has no business making: it fails, so a case that makes one fails. */
-const refuse = (): Promise<never> => Promise.reject(new Error("the ask body sent a request"));
-
-/** The asker: a person, whose name every surface draws as it is, from no read. */
-const ASKER = { id: "carol", kind: "user" } as const;
-
-/** An open question asked by `ASKER`, which waits on the reader. */
-function openAsk(overrides: Partial<Ask> = {}): Ask {
-  return answeredAsk({ answer: null, author: ASKER, state: "open", ...overrides });
-}
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
 function approvalAsk(): Ask {
@@ -77,40 +53,6 @@ function approvalAsk(): Ask {
 /** A renderer that draws each text as it is, as a caller that hands its own renderer does. */
 const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
 
-function Body({
-  agentNames = "live",
-  ask,
-  frame = "card",
-  kindWords = false,
-  renderText = markdownText,
-  rewrite = refuse,
-}: {
-  agentNames?: AgentNames;
-  ask: Ask;
-  frame?: "block" | "card";
-  kindWords?: boolean;
-  renderText?: AskTextRenderer;
-  rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
-}): ReactNode {
-  const form = useAskAnswerForm({
-    ask,
-    getAskThread: refuse,
-    readThread: false,
-  });
-  return (
-    <AskBody
-      agentNames={agentNames}
-      ask={ask}
-      documentLink
-      form={form}
-      frame={frame}
-      kindWords={kindWords}
-      renderText={renderText}
-      rewrite={rewrite}
-    />
-  );
-}
-
 /** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
  *  nothing is read for it. */
 function draw(node: ReactNode) {
@@ -127,15 +69,6 @@ function draw(node: ReactNode) {
   });
   const { view } = renderCard(node, queryClient);
   return view;
-}
-
-/** The ask body's root, the one element its mark names. */
-function bodyOf(container: HTMLElement): HTMLElement {
-  const bodies = container.querySelectorAll<HTMLElement>("[data-ask-body]");
-  expect(bodies).toHaveLength(1);
-  const body = bodies[0];
-  if (body === undefined) throw new Error("no ask body was drawn");
-  return body;
 }
 
 /** Each table of the issue page's list, its words being their keys: a surface with no tooltips,
@@ -604,103 +537,6 @@ test("the ask body sends no request", async () => {
   }
 });
 
-/** A press the browser made: React hands the handlers this native event, and the named presses
- *  time only trusted ones. */
-function trustedClick(target: Element): void {
-  const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
-  Object.defineProperty(event, "isTrusted", { value: true });
-  target.dispatchEvent(event);
-}
-
-// The issue page draws the body in its Conversation, where a press of Answer is the named press
-// of the answer (`TIMING_MARK.askAnswer`): its write asks Dispatch to time it. The margin's press
-// asks nothing (`margin-answer-timing.test.tsx`).
-test("a trusted press of Answer in the issue page's Conversation sends the answer timed", async () => {
-  const ask = openAsk({ id: "00000000-0000-4000-8000-0000000000a2" });
-  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const originalURL = location.href;
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const conversation = document.createElement("section");
-  conversation.id = "issue-conversation-panel";
-  main.append(conversation);
-  document.body.append(main);
-  const answered: Ask = {
-    ...ask,
-    answer: { at: "2026-10-08T02:00:00Z", selected: ["Ship"], text: null, user: "alice" },
-    state: "answered",
-  };
-  // The real transport, answered with a valid timing ID as Dispatch answers a timed write.
-  const answerPath = `/api/v1/asks/${ask.id}/answer`;
-  async function answerFetch(input: RequestInfo | URL): Promise<Response> {
-    const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-    if (url.pathname !== answerPath) {
-      throw new Error(`unexpected request ${url.pathname}`);
-    }
-    return Response.json(answered, {
-      headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" },
-    });
-  }
-  answerFetch.preconnect = () => {};
-  const fetchAnswer = spyOn(globalThis, "fetch").mockImplementation(answerFetch);
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
-    },
-  });
-  queryClient.setQueryData(whoAmIQuery().queryKey, {
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  const issueKey = ask.issue_key;
-  if (issueKey === null) throw new Error("the row's ask names no issue");
-  const path = buildIssuePath({ key: issueKey, kind: "conversation" });
-  history.replaceState(null, "", path);
-  startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
-  const view = render(
-    <MemoryRouter initialEntries={[path]}>
-      <QueryClientProvider client={queryClient}>
-        <Body ask={ask} />
-      </QueryClientProvider>
-    </MemoryRouter>,
-    { container: conversation }
-  );
-  try {
-    const body = within(bodyOf(view.container));
-    const ship = await body.findByRole("radio", { name: "Ship" });
-    await act(async () => trustedClick(ship));
-    await act(async () => trustedClick(body.getByRole("button", { name: "Answer" })));
-    const write = await waitFor(() => {
-      const sent = fetchAnswer.mock.calls.find(([input]) => input === answerPath);
-      if (sent === undefined) throw new Error("the answer was not sent");
-      return sent[1];
-    });
-    expect(write?.method).toBe("POST");
-    expect(new Headers(write?.headers).get(DISPATCH_TIMING_HEADER)).toBe("1");
-    // The answer lands, and the body draws its record in place of the form.
-    await within(view.container).findByRole("button", { name: "Change answer" });
-  } finally {
-    view.unmount();
-    identifyBrowserUser(undefined);
-    main.remove();
-    history.replaceState(null, "", originalURL);
-    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-    else Object.defineProperty(document, "hidden", hidden);
-    fetchAnswer.mockRestore();
-    startView.mockRestore();
-    reset.mockRestore();
-    mark.mockRestore();
-    tracking.mockRestore();
-  }
-});
-
 test("the urgency word stands beside the kind where the caller sets it, and nowhere else", async () => {
   const set = draw(<Body ask={openAsk({ urgency: "high" })} kindWords />);
   try {
@@ -729,85 +565,6 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
     expect(within(body).queryByText("Medium", { exact: true })).toBe(null);
   } finally {
     med.unmount();
-  }
-});
-
-/** `client` with what its cache holds kept fresh, as `draw`'s is, so the body reads nothing. */
-function heldReads(client: QueryClient): QueryClient {
-  client.setDefaultOptions({
-    mutations: { retry: false },
-    queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
-  });
-  return client;
-}
-
-// A Retry pressed on the body's own kept question back is a press in the page: where Dispatch
-// refuses it, the body keeps its note of the question back, which says Dispatch's refusal as the
-// one alert, inside the body, while Pending changes still names the write with no alert of its own
-// (b-c-refused-retry).
-test("a kept question back's refused own Retry is the body's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
-  const ask = openAsk();
-  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  // Page 1: Ask back goes out, and Dispatch never answers it.
-  const before = heldReads(signedInClient());
-  const first = renderCard(<Body ask={ask} />, before);
-  let key = "";
-  let kept: Record<string, unknown> = {};
-  try {
-    const user = userEvent.setup();
-    const body = within(bodyOf(first.view.container));
-    // Ask back is the split button's menu item, which turns the action into Ask back.
-    await user.click(await body.findByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(body.getByRole("textbox", { name: "Your answer" }));
-    await user.paste("Ship what, exactly?");
-    await user.click(body.getByRole("button", { name: "Ask back" }));
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    key = posted.mock.calls[0]?.[2].key ?? "";
-    kept = keptWriteOf(key);
-    expect(kept.subject).toBe(`clarification:${ask.id}`);
-  } finally {
-    first.view.unmount();
-    writesOf(before).clear();
-  }
-
-  // Page 2, after the reload: the body beside Pending changes.
-  const { client, writes } = reloadWith(key, kept);
-  const second = renderCard(
-    <>
-      <PendingWritesIndicator />
-      <Body ask={ask} />
-    </>,
-    heldReads(client)
-  );
-  try {
-    const body = bodyOf(second.view.container);
-    const note = await within(body).findByText(/^Dispatch has not confirmed your clarification:/);
-    expect(screen.queryByRole("alert")).toBeNull();
-    const refused = Promise.withResolvers<never>();
-    posted.mockImplementation(() => refused.promise);
-    await userEvent
-      .setup()
-      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-    const words = "the comment cannot be posted";
-    await act(async () => {
-      refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
-    });
-    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
-    const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain(words);
-    expect(bodyOf(second.view.container)).toContainElement(alert);
-    const corner = screen.getByTestId("pending-writes");
-    expect(corner).not.toContainElement(alert);
-    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    expect(
-      within(corner).getByText(/^Not saved: Question back on .* — the comment cannot be posted$/)
-    ).toBeInTheDocument();
-    expect(within(corner).queryByRole("alert")).toBeNull();
-  } finally {
-    second.view.unmount();
-    writes.clear();
   }
 });
 

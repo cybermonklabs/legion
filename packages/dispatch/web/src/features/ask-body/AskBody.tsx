@@ -113,18 +113,16 @@ type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
 /** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
- *  question back is out. A decision block's, like every other text inside a document, takes
- *  none. The body's own question and options quote into it, and so do the texts its caller draws
- *  around it, its thread's replies (`AskBodyProps.quote`). */
+ *  question back is out (`answerOut`, `questionBackOut`). A decision block's, like every other
+ *  text inside a document, takes none. The body's own question and options quote into it, and so
+ *  do the texts its caller draws around it, its thread's replies (`AskBodyProps.quote`). */
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
     form.completed === null &&
     form.displayedAsk.state !== "resolved" &&
     frame !== "block" &&
-    !form.mutation.isPending &&
-    !form.mutation.keptPending &&
-    !form.clarification.isPending &&
-    !form.clarification.keptPending
+    !form.answerOut &&
+    !form.questionBackOut
   );
 }
 
@@ -250,11 +248,11 @@ export function AskBody({
   // left. The body holds nothing of its own but its handles on the elements it draws.
   const {
     answerFailure,
+    answerOut,
     answerPlaceholder,
     answerRefusal,
     answers,
     answerText,
-    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -271,6 +269,7 @@ export function AskBody({
     mutation,
     onFormAttached,
     otherSelected,
+    questionBackOut,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired,
@@ -414,16 +413,10 @@ export function AskBody({
   const filledLook = tooltips
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
-  /** Whether this body's answer is out: the write itself (`answerWriting`, not the Inbox's read
-   *  after it) or a kept answer of the ask (`keptPending`). */
-  const answering = answerWriting || mutation.keptPending;
-  /** Whether this body's question back is out, the same way. Not `menu.askingBack`, which says
-   *  whether the box asks a question back at all. */
-  const questionBackOut = clarification.isPending || clarification.keptPending;
   /** What Save answer says while it is busy: this body's own send, or an upload the draft is
    *  waiting on, which keeps the label while the picture lands. */
   const answerBusy =
-    refusing && answering
+    refusing && answerOut
       ? ASK_FORM_WORDS.saving
       : uploading
         ? ASK_FORM_WORDS.save_answer
@@ -460,7 +453,7 @@ export function AskBody({
         </button>
         <RefusableButton
           busy={
-            refusing && answering
+            refusing && answerOut
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -894,7 +887,7 @@ export function AskBody({
           <QueryError
             message={answerFailure.message}
             onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-            retrying={answering}
+            retrying={answerOut}
           />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice

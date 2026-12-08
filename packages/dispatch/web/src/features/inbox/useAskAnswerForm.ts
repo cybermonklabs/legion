@@ -164,8 +164,10 @@ export interface AskAnswerForm {
    *  Read from the form as a refusal found it while the form refuses
    *  (`refusedWhileOut`). */
   readonly answerRefusal: string | null;
-  /** Whether the server write itself is out, not the read after it. */
-  readonly answerWriting: boolean;
+  /** Whether an answer of this ask is out: the server write itself, not the Inbox's read after
+   *  it, or a kept answer of the ask made again. Answer says "Answering…" ("Saving…") while it
+   *  is, and the answer box takes no Quote reply. */
+  readonly answerOut: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
   readonly changing: boolean;
@@ -188,6 +190,9 @@ export interface AskAnswerForm {
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
+  /** Whether a question back of this ask is out: the form's own, or a kept one made again. Ask
+   *  back says "Sending…" while it is, and the answer box takes no Quote reply. */
+  readonly questionBackOut: boolean;
   /** The question's plain-text projection as a write's label names it (`useQuestionLabel`),
    *  read at the press: the ask body's Rewrite carries it, as the form's own writes do. */
   readonly questionLabel: () => string;
@@ -722,10 +727,13 @@ export function useAskAnswerForm({
   // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
   // hands the focus on as the press's doing (`causedByReader`).
   useHeldThroughAnswer(inInbox && mutation.variables?.ask.id === ask.id && answerPending);
-  // Holds the form while its own press or any kept answer/question back of this ask is out
-  // (`keptPending`), so a press then never sends the same words a second time under a new key.
-  const isSubmitting =
-    answerPending || mutation.keptPending || clarification.isPending || clarification.keptPending;
+  // An answer of this ask out: the write itself, not the Inbox's read after it, or a kept answer
+  // made again (`keptPending`). A question back of it out, the same way.
+  const answerOut = answerWriting || mutation.keptPending;
+  const questionBackOut = clarification.isPending || clarification.keptPending;
+  // Holds the form while its own press or any kept answer/question back of this ask is out, so a
+  // press then never sends the same words a second time under a new key.
+  const isSubmitting = answerPending || mutation.keptPending || questionBackOut;
   // What the reader wrote in the box, which every check of it reads: their own lines, without a
   // quote's (`> ` lines, Quote reply's), which are the asker's words. A box holding a quote alone
   // holds no answer, no reason and no question back; what is sent is the whole box, quote and all.
@@ -930,11 +938,11 @@ export function useAskAnswerForm({
         ? null
         : answerFailure({ error: formRefusal, method: undefined })) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
+    answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     answers,
     answerText,
-    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -951,6 +959,7 @@ export function useAskAnswerForm({
     mutation,
     onFormAttached,
     otherSelected,
+    questionBackOut,
     questionLabel: question.line,
     questionReads: question.reads,
     reasonFieldShownBefore,
