@@ -368,7 +368,7 @@ func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, adm
 	t.Helper()
 	instance := processes.Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: []string{"k0"}, Clock: clk,
-		HeartbeatTimeout: testwait.PastTheRun,
+		HeartbeatTimeout: pastTheRun,
 	}
 	if beatPIDs := rig.beatPIDs; beatPIDs != nil {
 		instance.AfterBeatBegin = func(pid uint32) { beatPIDs <- pid }

@@ -417,14 +417,11 @@ type Registration struct {
 	ID string
 	// instance is what the row holds, kept so a heartbeat that finds the row gone can write it
 	// again: what it was registered with, and the schema numbers RefreshSchema last wrote. mu
-	// guards it, since RefreshSchema runs on the schema installer's goroutine and the heartbeat
-	// on its own.
+	// guards those two numbers, which RefreshSchema rewrites on the schema installer's goroutine
+	// while the heartbeat reads them on its own. Every other field is fixed at Register, so beat
+	// and renew read the test hooks (HeartbeatTimeout, AfterBeatBegin) without mu.
 	mu       sync.Mutex
 	instance Instance
-	// These test-only values are fixed at registration, so a beat can read them before taking
-	// the pool's connection or mu without racing RefreshSchema's writes to instance.
-	heartbeatTimeout time.Duration
-	afterBeatBegin   func(uint32)
 	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
 	// (Register says why it is not the shared pool).
 	pool    *pgxpool.Pool
@@ -485,10 +482,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
-	registration := &Registration{
-		ID: id, instance: instance, heartbeatTimeout: instance.HeartbeatTimeout, afterBeatBegin: instance.AfterBeatBegin,
-		pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1),
-	}
+	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
 	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
@@ -715,7 +709,7 @@ func (r *Registration) Lost() <-chan error { return r.lost }
 // registry measured on the database's clock, and renew checks its keys again before it counts as
 // live once more.
 func (r *Registration) beat(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.heartbeatTimeout, heartbeatTimeout))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.instance.HeartbeatTimeout, heartbeatTimeout))
 	defer cancel()
 	refusal, err := r.renew(ctx)
 	if err != nil {
@@ -752,8 +746,8 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if r.afterBeatBegin != nil {
-		r.afterBeatBegin(tx.Conn().PgConn().PID())
+	if hook := r.instance.AfterBeatBegin; hook != nil {
+		hook(tx.Conn().PgConn().PID())
 	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
