@@ -4,18 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,15 +44,15 @@ func counterValue(t *testing.T, met *metrics.Registry, name string) int64 {
 	return 0
 }
 
-// reapPass runs one pass of the reaper (ReapSessions) under the test's context on a goroutine of
-// its own and returns how many records it deleted. A pass that reads the stream asks for its state
-// under that context (streamState), which nats.go bounds by nothing else, so the pass's answer is
-// taken with the test binary's deadline as its one bound (testwait.Receive): a server that never
-// answers fails the row by name rather than at the binary's alarm.
+// reapPass runs one pass under the test's context with a stationary stored-read budget clock;
+// the registry's own clock still defines record ages. A real reply may take longer than five
+// seconds without spending that fake budget. The pass's answer is taken with the test binary's
+// deadline as its one bound (testwait.Receive), so a server that never answers fails the row by
+// name rather than at the binary's alarm.
 func reapPass(t *testing.T, r *SessionRegistry, reaper SessionReaper) int {
 	t.Helper()
 	reaped := make(chan int, 1)
-	go func() { reaped <- r.ReapSessions(t.Context(), reaper) }()
+	go func() { reaped <- r.reapSessions(t.Context(), reaper, clocktest.New(time.Now())) }()
 	return testwait.Receive(t, "the reaper's pass to end", reaped)
 }
 
@@ -284,10 +289,9 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	// records its own: a pause here keeps the two phases on either side of the registration
 	// rather than inside one millisecond of it.
 	time.Sleep(10 * time.Millisecond)
-	// The registration is stamped on the registry's clock, which the row holds so the pass's read
-	// budget (reapStoredReadBudget, measured on that clock) runs out only if the row moves it. The
-	// clock is moved to the real time here because the count compares the registration with the
-	// times the stream stamps on its messages, which are the server's real time.
+	// The registration is stamped on the registry's held state clock, independently of reapPass's
+	// stationary budget clock. Move the state clock to real time here because the count compares
+	// the registration with the server's real message timestamps.
 	clock.moveTo(time.Now())
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -307,6 +311,188 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	}
 	if got := counterValue(t, met, "stored"); got != 3 {
 		t.Fatalf("messages stored after the last registration = %d, want the 3 published after it", got)
+	}
+}
+
+// Stored counts share one pass-wide absolute budget across reads and subject forms. A read begun
+// partway through that budget must stop at the original deadline without renewing five seconds,
+// preserving the count already completed and marking the result bounded.
+func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_absolute_budget"
+	projectSubject := contracts.AgentSubject("INFRA", sessionID)
+	legacySubject := contracts.LegacyAgentSubject(sessionID)
+
+	for _, tc := range []struct {
+		name        string
+		wantStored  int64
+		wantBounded bool
+	}{
+		{name: "before", wantStored: 2, wantBounded: false},
+		{name: "at", wantStored: 1, wantBounded: true},
+		{name: "after", wantStored: 1, wantBounded: true},
+		{name: "caller-cancel", wantStored: 1, wantBounded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := setupNATS(t)
+			// Publish the project-form message first (seq 1) and the legacy-form message second
+			// (seq 2). storedAfterLastSeen walks the legacy form first; reading seq 2 finishes
+			// that form in two STREAM.MSG.GET requests (seek and count) with count 1, so the
+			// third request is the first read of the project form.
+			for _, message := range []struct {
+				id      string
+				subject string
+			}{
+				{id: "project-form", subject: projectSubject},
+				{id: "legacy-form", subject: legacySubject},
+			} {
+				if err := client.Publish(contracts.Envelope{
+					EventID:        message.id,
+					Source:         "agent",
+					SourceSession:  "ses_sender",
+					Topic:          message.subject,
+					DedupeKey:      message.id,
+					IssuedAt:       time.Now().UnixMilli(),
+					PayloadSummary: "stored across the reaper budget boundary",
+				}); err != nil {
+					t.Fatalf("publish %s on %s: %v", message.id, message.subject, err)
+				}
+			}
+			// Stamp the registration just before the first message's server timestamp so both
+			// forms count without sleeping on wall time.
+			first, err := client.NextStoredMessage(testwait.Context(t), projectSubject, 1)
+			if err != nil {
+				t.Fatalf("read the first stored message's timestamp: %v", err)
+			}
+			stateClock := &heldClock{now: first.Time.Add(-time.Millisecond)}
+			var logs logtest.Buffer
+			r := reapingRegistry(t, client, stateClock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+				t.Fatalf("register %s: %v", sessionID, err)
+			}
+			lastSeen := stateClock.Now().UnixMilli()
+			stateClock.advance(3 * time.Minute)
+
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+			t.Cleanup(relay.Drop)
+			reader, err := bus.Connect([]string{relay.URL()})
+			if err != nil {
+				t.Fatalf("connect the stored-message reader through the relay: %v", err)
+			}
+			t.Cleanup(reader.Close)
+
+			met := metrics.New()
+			reaper := SessionReaper{
+				Client:              reader,
+				Reaped:              met.NewCounter("reaped", "test"),
+				StoredAfterLastSeen: met.NewCounter("stored", "test"),
+			}
+			stream := reaper.streamState(testwait.Context(t))
+			if stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
+			}
+			start := time.Now()
+			fake := clocktest.New(start)
+			deadline := start.Add(reapStoredReadBudget)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+
+			holdNext := func() func() {
+				ch := make(chan struct{})
+				release := sync.OnceFunc(func() { close(ch) })
+				t.Cleanup(release)
+				relay.HoldNext(ch)
+				return release
+			}
+			awaitHeld := func(what string) {
+				t.Helper()
+				testwait.Until(t, what, func() (int, bool) {
+					sent := relay.Sent()
+					return sent, sent >= 1
+				})
+			}
+
+			releaseFirst := holdNext()
+			reaped := make(chan int, 1)
+			go func() {
+				reaped <- r.reapSessions(ctx, reaper, fake)
+			}()
+
+			// Let the legacy form's seek (request 1) complete and hold its count read (request 2).
+			awaitHeld("the relay to hold the legacy subject's seek read")
+			releaseSecond := holdNext()
+			releaseFirst()
+
+			// While the legacy form's count read is held, spend half of the pass-wide budget
+			// without expiring it, then hold the project form's first read (request 3).
+			awaitHeld("the relay to hold the legacy subject's count read")
+			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
+			fake.Advance(reapStoredReadBudget / 2)
+			releaseThird := holdNext()
+			releaseSecond()
+
+			// Request 3 began after half the budget elapsed; wait until the relay holds it and
+			// the fake clock has armed its deadline. Wait for any arm rather than a specific
+			// timestamp so a renewed-deadline defect fails the count/bounded check below.
+			awaitHeld("the relay to hold the project subject's read after part of the budget elapsed")
+			fake.AwaitArmed(t, "the held stored read's budget deadline", 1)
+
+			switch tc.name {
+			case "before":
+				fake.Set(deadline.Add(-time.Nanosecond))
+				select {
+				case got := <-reaped:
+					t.Fatalf("the reaper pass ended before the original budget deadline (reaped %d)", got)
+				default:
+				}
+				releaseThird()
+			case "at":
+				fake.Set(deadline)
+				if len(fake.Armed()) > 0 {
+					// A renewed deadline stayed armed past the original budget; release the held
+					// request so the pass completes and fails the count/bounded assertions below
+					// instead of waiting for testwait's give-up.
+					releaseThird()
+				}
+			case "after":
+				fake.Set(deadline.Add(time.Nanosecond))
+				if len(fake.Armed()) > 0 {
+					releaseThird()
+				}
+			case "caller-cancel":
+				fake.Set(deadline.Add(-time.Nanosecond))
+				cancel()
+			}
+
+			if got := testwait.Receive(t, "the reaper pass to finish at the "+tc.name+" boundary", reaped); got != 1 {
+				t.Fatalf("reaped at the %s boundary = %d, want 1", tc.name, got)
+			}
+			if got := counterValue(t, met, "reaped"); got != 1 {
+				t.Fatalf("reaped metric at the %s boundary = %d, want 1", tc.name, got)
+			}
+			if got := counterValue(t, met, "stored"); got != tc.wantStored {
+				t.Fatalf("messages stored after the last registration at the %s boundary = %d, want %d without renewing the pass-wide budget", tc.name, got, tc.wantStored)
+			}
+			line := logs.Lines("session reaper deleted the record")
+			wantCountAttr := fmt.Sprintf("messages_stored_after_last_seen=%d", tc.wantStored)
+			wantBoundedAttr := fmt.Sprintf("messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
+			if !strings.Contains(line, wantCountAttr) || !strings.Contains(line, wantBoundedAttr) {
+				t.Fatalf("reaper log line %q at the %s boundary lacks %q or %q", line, tc.name, wantCountAttr, wantBoundedAttr)
+			}
+			if tc.name == "after" {
+				// Past the original deadline (negative budget left), a new walk stops immediately
+				// without sending another stored-message request.
+				relay.Arm(0)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, readBudget{clock: fake, deadline: deadline})
+				if count != 0 || !bounded {
+					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
+				}
+				if sent := relay.Sent(); sent != 0 {
+					t.Fatalf("stored reads sent after the budget expired = %d, want 0", sent)
+				}
+			}
+		})
 	}
 }
 
@@ -395,9 +581,8 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 	// records its own: a pause here keeps the two phases on either side of the registration
 	// rather than inside one millisecond of it.
 	time.Sleep(10 * time.Millisecond)
-	// The registration is stamped on the registry's clock, held as in
-	// TestAReapedSessionsStoredCountStartsAtItsLastRegistration and moved to the real time here
-	// for the same reason.
+	// The registration uses the held state clock, independently of reapPass's stationary budget
+	// clock. Move it to real time to compare it with the server's message timestamps.
 	clock.moveTo(time.Now())
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)

@@ -15,9 +15,8 @@ import (
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	// The registry's clock is held, so the pass's read budget (reapStoredReadBudget, measured on
-	// that clock) runs out only if the row moves it. The registration is stamped at the moment the
-	// clock was taken, before every message the stream stamps below in real time.
+	// The held registry clock defines ages and registration timestamps; reapPass supplies a
+	// separate stationary budget clock. This registration precedes every server stamp below.
 	clock := &heldClock{now: time.Now()}
 	r := reapingRegistry(t, client, clock.Now)
 	const sessionID = "ses_counted_forms"

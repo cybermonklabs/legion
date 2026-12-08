@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -137,6 +138,16 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 // threshold takes it, as every session consumer did before, and the records behind this one are
 // reaped whatever became of it.
 func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper) int {
+	return r.reapSessions(ctx, reaper, envoyclock.Real())
+}
+
+// reaperClock is the module clock used for both stored-read budget arithmetic and cancellation.
+type reaperClock interface {
+	Now() time.Time
+	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
+}
+
+func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper, clk reaperClock) int {
 	// The age is settled under one request's budget, as it was before bus.SetKeyValueMaxAge sent
 	// an unanswered read again: that resending is for the start, which fails if the age cannot be
 	// set, and a pass that waited out the start's hang guard instead would hold its deletes back
@@ -155,9 +166,9 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	stream := reaper.streamState(ctx)
 	// One budget for the whole pass, not one per record: a pass that reaped sixty records with a
 	// budget each could spend sixty times it on the one bus every delivery this listener makes
-	// crosses, and the next tick would already be due. It is measured on the registry's clock, as
-	// the records' ages are, which is the real one outside a test.
-	budget := readBudget{now: r.now, deadline: r.now().Add(reapStoredReadBudget)}
+	// crosses, and the next tick would already be due. The deadline and every read's cancellation
+	// use the same clock, independently of the registry's record-age clock.
+	budget := readBudget{clock: clk, deadline: clk.Now().Add(reapStoredReadBudget)}
 	reaped := 0
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate)
@@ -377,20 +388,15 @@ func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, l
 	return count, false
 }
 
-// readBudget is what is left of a pass's time for its stored-message counts
-// (reapStoredReadBudget): the deadline the budget ends at, and the clock it is measured on, which
-// is the registry's (SessionRegistry.now). A test that holds that clock decides when the budget
-// runs out, rather than how long a loaded machine takes over the reads. What is left on that clock
-// becomes each read's timeout in real time (storedWalk.next): in production the two clocks are
-// one, and under a held clock each read may wait the whole budget, the walk then bounded by its
-// read cap and ctx.
+// readBudget is the pass-wide absolute deadline for stored-message counts (reapStoredReadBudget)
+// and the module clock that both measures what remains and cancels each read at that deadline.
 type readBudget struct {
-	now      func() time.Time
+	clock    reaperClock
 	deadline time.Time
 }
 
 // left is how long the budget has left on its clock; below zero once it has run out.
-func (b readBudget) left() time.Duration { return b.deadline.Sub(b.now()) }
+func (b readBudget) left() time.Duration { return b.deadline.Sub(b.clock.Now()) }
 
 // storedWalk is one reaped session's walk of the notification stream: what it looks for, and what
 // it has left to look with. The seek and the count share one walk, so the cap and the budget
@@ -426,14 +432,15 @@ const (
 // A message past the last sequence the pass read for the stream is one stored since that read,
 // which this count does not reach for: it is the end of the walk, as no message at all is.
 func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
-	left := w.budget.left()
-	if w.reads >= reapStoredMessageCap || left < 0 || ctx.Err() != nil {
+	if w.reads >= reapStoredMessageCap || w.budget.left() < 0 || ctx.Err() != nil {
 		return bus.StoredMessage{}, storedStopped
 	}
 	w.reads++
-	readCtx, cancel := context.WithTimeout(ctx, left)
+	readCtx, cancel := w.budget.clock.WithDeadline(ctx, w.budget.deadline)
 	defer cancel()
-	stored, err := w.reaper.Client.NextStoredMessage(readCtx, w.subject, seq)
+	shown, release := envoyclock.WithShownDeadline(readCtx)
+	defer release()
+	stored, err := w.reaper.Client.NextStoredMessage(shown, w.subject, seq)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return bus.StoredMessage{}, storedNone
