@@ -196,8 +196,8 @@ test("frame arrays accept exactly the byte cap, including brackets and any repla
 
 test("equal timestamps cross the ring and page count cuts without missing or repeating an identity", async () => {
   // Assistant messages with a host's own ids, which the conversation order never moves, so each
-  // keeps the shared stamp whatever order the ring records them in. A host's id names its role,
-  // as every host's does (`u:omp:`, `u:claude:`, `a:claude:`, `a:native:`).
+  // keeps the shared stamp whatever order the ring records them in. Each id starts with its role,
+  // as Oh My Pi's (`u:omp:`) and Claude Code's (`u:`, `a:`, `a:native:`) do; Codex's name none.
   const transcript = Array.from({ length: historyMessages * 2 + 9 }, (_, index) => ({
     content: [{ text: `output ${index}`, type: "text" }],
     role: "assistant",

@@ -412,6 +412,49 @@ async function post(
   return fields(await answer.json());
 }
 
+/** A direct Envoy send to `runtime` from the driver's own agent, through the listener:
+ *  `Reply <marker>-ACK. Do not call tools.` The listener answers the delivery's event id. */
+function envoySend(rig: Rig, runtime: Runtime, marker: string, signal: AbortSignal) {
+  return post(
+    rig.listener,
+    "/v1/messages/send",
+    {
+      message: `Reply ${marker}-ACK. Do not call tools.`,
+      source: "agent",
+      source_session: "conversation-driver",
+      target_session: runtime.id,
+    },
+    signal
+  );
+}
+
+/** `envoySend` to an idle session, then the row the session wrote of it, which `seen` finds, and
+ *  the turn it started settled. Answers the delivery's event id, or "" where the listener named
+ *  none. */
+async function deliverEnvoy(
+  rig: Rig,
+  runtime: Runtime,
+  marker: string,
+  seen: (label: string, predicate: Selector) => Promise<TranscriptRow>,
+  signal: AbortSignal
+): Promise<string> {
+  const { event_id } = await envoySend(rig, runtime, marker, signal);
+  await seen(
+    "the native Envoy delivery",
+    (row) => roleOf(row) !== "assistant" && includes(row, marker)
+  );
+  await waitIdle(runtime, signal);
+  return text(event_id);
+}
+
+/** Whether a row holds the Envoy card of delivery `eventId`: a text block with the card's own
+ *  `  id: <eventId>` line, read a line at a time. */
+function holdsCard(row: TranscriptRow, eventId: string): boolean {
+  return blocks(fields(row.message).content).some((part) =>
+    text(part.text).split("\n").includes(`  id: ${eventId}`)
+  );
+}
+
 async function addAnswer(rig: Rig, signal: AbortSignal): Promise<void> {
   const config = fields(await Bun.file(join(rig.pi.home, "home/.config/legion/envoy.json")).json());
   const token = text(fields(config.dispatch).token);
@@ -670,6 +713,28 @@ function piCustomChecks(customOperation: string): Check[] {
   ];
 }
 
+/** What a failed operation reports: the first line of its error, or `failed` where that line is
+ *  empty or the operation threw something other than an error. */
+function failureStatus(error: unknown): string {
+  return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+}
+
+/** Record that `operation` of `phase` failed, and say so, unless the run itself was stopped,
+ *  which `signal` then throws. Answers the status it recorded. */
+function recordFailure(
+  failures: Map<string, string>,
+  phase: string,
+  operation: string,
+  error: unknown,
+  signal: AbortSignal
+): string {
+  signal.throwIfAborted();
+  const status = failureStatus(error);
+  failures.set(operation, status);
+  console.error(`${phase} / ${operation}: ${status}`);
+  return status;
+}
+
 export async function scenarios(
   view: ConversationPage,
   rig: Rig,
@@ -692,10 +757,7 @@ export async function scenarios(
     try {
       await action();
     } catch (error) {
-      signal.throwIfAborted();
-      const status = error instanceof Error ? error.message.split("\n", 1)[0] : "failed";
-      failures.set(operation, status ?? "failed");
-      console.error(`${phase} / ${operation}: ${status}`);
+      recordFailure(failures, phase, operation, error, signal);
     }
   };
   const check = async (cases: Check[], mode: "frame" | "replay" = "frame") => {
@@ -767,26 +829,6 @@ export async function scenarios(
       ),
       dispatch: stored,
     };
-  };
-  const envoy = (marker: string) =>
-    post(
-      rig.listener,
-      "/v1/messages/send",
-      {
-        message: `Reply ${marker}-ACK. Do not call tools.`,
-        source: "agent",
-        source_session: "conversation-driver",
-        target_session: runtime.id,
-      },
-      signal
-    );
-  const deliver = async (marker: string) => {
-    await envoy(marker);
-    await seen(
-      "the native Envoy delivery",
-      (row) => roleOf(row) !== "assistant" && includes(row, marker)
-    );
-    await idle(runtime);
   };
 
   await view.open(rig.pi.id);
@@ -939,7 +981,9 @@ export async function scenarios(
     await idle(rig.pi);
   });
   await attempt("Dispatch Send to Pi", () => send("CONVERSATION-PI-DISPATCH"));
-  await attempt("Envoy direct send to Pi", () => deliver("CONVERSATION-PI-ENVOY"));
+  await attempt("Envoy direct send to Pi", () =>
+    deliverEnvoy(rig, rig.pi, "CONVERSATION-PI-ENVOY", seen, signal)
+  );
   await check([
     words(
       "user input",
@@ -1709,7 +1753,9 @@ export async function scenarios(
     await idle(rig.cc);
   });
   await attempt("Dispatch Send to Claude Code", () => send("CONVERSATION-CLAUDE-DISPATCH"));
-  await attempt("Envoy direct send to Claude Code", () => deliver("CONVERSATION-CLAUDE-ENVOY"));
+  await attempt("Envoy direct send to Claude Code", () =>
+    deliverEnvoy(rig, rig.cc, "CONVERSATION-CLAUDE-ENVOY", seen, signal)
+  );
   const ccQueued = "Envoy delivery during Claude Code Bash";
   const queuedMarker = "CONVERSATION-CLAUDE-QUEUED";
   const busyCommand = "sleep 15; printf CONVERSATION-CLAUDE-BUSY";
@@ -1727,7 +1773,7 @@ export async function scenarios(
       const callId = bashCall(call, "cc", busyCommand);
       const callRow = text(call.uuid);
       if (!callRow) throw new Error("The active Claude Code Bash invocation has no journal ID");
-      const { event_id } = await envoy(queuedMarker);
+      const { event_id } = await envoySend(rig, rig.cc, queuedMarker, signal);
       const eventId = text(event_id);
       if (!eventId) throw new Error("The listener did not return a delivery event ID");
       const bridgeLogLine = await waitFor(
@@ -1769,13 +1815,7 @@ export async function scenarios(
   });
   function queuedInput(row: TranscriptRow): boolean {
     const eventId = queued?.eventId;
-    return (
-      eventId !== undefined &&
-      textFrom("user", queuedMarker)(row) &&
-      blocks(fields(row.message).content).some((part) =>
-        text(part.text).split("\n").includes(`  id: ${eventId}`)
-      )
-    );
+    return eventId !== undefined && textFrom("user", queuedMarker)(row) && holdsCard(row, eventId);
   }
   const ccImage = "CONVERSATION-CLAUDE-IMAGE: reply with OK only.";
   await attempt("Claude Code image input", async () => {
@@ -2177,7 +2217,7 @@ export async function claudeStopScenario(
   const floor = (await journal.read()).length;
   const scope = (rows: TranscriptRow[]) =>
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
-  let failure: string | undefined;
+  const failures = new Map<string, string>();
   try {
     // Both run under the view's signal, so a Stop that fails leaves no prompt rejection unhandled.
     const results = await Promise.allSettled([
@@ -2212,10 +2252,7 @@ export async function claudeStopScenario(
     await sendRpc(runtime, { message: after, type: "prompt" }, "prompt_result", signal);
     await waitIdle(runtime, signal);
   } catch (error) {
-    signal.throwIfAborted();
-    const status = error instanceof Error ? error.message.split("\n", 1)[0] : "failed";
-    failure = status ?? "failed";
-    console.error(`${phase} / ${operation}: ${failure}`);
+    recordFailure(failures, phase, operation, error, signal);
   }
   const reports = await checkPhase({
     baseline,
@@ -2245,12 +2282,11 @@ export async function claudeStopScenario(
       },
     ],
   });
-  if (failure !== undefined) {
-    for (const report of reports) {
-      if (report.operation !== operation) continue;
-      report.failures.push(`native operation: ${failure}`);
-      delete report.verdict;
-    }
+  for (const report of reports) {
+    const failed = failures.get(report.operation);
+    if (failed === undefined) continue;
+    report.failures.push(`native operation: ${failed}`);
+    delete report.verdict;
   }
   return reports;
 }
@@ -2281,12 +2317,6 @@ export async function claudeCommandScenario(
   const scope = (rows: TranscriptRow[]) =>
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
   const failures = new Map<string, string>();
-  const fail = (operation: string, error: unknown) => {
-    signal.throwIfAborted();
-    const status = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
-    failures.set(operation, status);
-    console.error(`${phase} / ${operation}: ${status}`);
-  };
   let shaped: StoredSend | undefined;
   try {
     shaped = await view.send(shapedBody);
@@ -2303,7 +2333,7 @@ export async function claudeCommandScenario(
     }
     await waitIdle(runtime, signal);
   } catch (error) {
-    fail(sendOperation, error);
+    recordFailure(failures, phase, sendOperation, error, signal);
   }
   const modelOutput = commandOutput(pickOperation, "/model");
   try {
@@ -2326,7 +2356,7 @@ export async function claudeCommandScenario(
     );
     await waitIdle(runtime, signal);
   } catch (error) {
-    fail(pickOperation, error);
+    recordFailure(failures, phase, pickOperation, error, signal);
   }
   const reports = await checkPhase({
     baseline,
@@ -2364,10 +2394,12 @@ const earlierPresses = 8;
 
 /**
  * Event rows older than the replay window, which the live view draws only once the person presses
- * its "Load earlier turns". An Oh My Pi session's Python execution and custom events sit behind
- * one visible Envoy card more than the replay keeps messages, and a Claude Code terminal's hook
- * context and `!` output behind `!` commands that print more than the replay keeps bytes; neither
- * padding asks a model anything. Each session is opened only after its rows, so each row must be
+ * its "Load earlier turns". After its targets each phase writes more rows the view draws than the
+ * replay keeps messages, none of them a model turn, so the session's ring keeps none of the
+ * targets and the page that draws each reads the session's transcript: an Oh My Pi session's
+ * Python execution and custom events sit behind visible Envoy cards, a Claude Code pane's hook
+ * context and Envoy card behind local `/effort` commands, and a Claude Code terminal's `!` output
+ * behind more `!` commands. Each session is opened only after its rows, so each row must be
  * absent from the opening replay, then drawn from a history page under its sender with its words,
  * once, above every row the replay drew and in journal order, and again after a reload.
  */
@@ -2384,10 +2416,7 @@ export async function historyPageScenario(
     try {
       await action();
     } catch (error) {
-      signal.throwIfAborted();
-      const status = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
-      failures.set(operation, status);
-      console.error(`${phase} / ${operation}: ${status}`);
+      recordFailure(failures, phase, operation, error, signal);
     }
   };
   // An operation that failed leaves its own rows unproved, and a failed padding every row.
@@ -2480,9 +2509,124 @@ export async function historyPageScenario(
     piPadding
   );
 
-  const ccPhase = "Claude Code earlier turns";
-  const ccReply = "CONVERSATION-CLAUDE-HISTORY-ACK";
-  const model = startStandInModel(ccReply);
+  const panePhase = "Claude Code pane earlier turns";
+  const pane = rig.cc;
+  const paneJournal = new Journal(pane.transcript);
+  await waitIdle(pane, signal);
+  const paneFloor = (await paneJournal.read()).length;
+  const paneScope = (rows: TranscriptRow[]) =>
+    only("cc", rows, pane.id).filter((row) => row.line > paneFloor);
+  const paneSeen = (label: string, predicate: Selector) =>
+    waitFor(label, async () => paneScope(await paneJournal.read()).find(predicate), 60000, signal);
+  const panePrompt = async (message: string) => {
+    await waitIdle(pane, signal);
+    await sendRpc(pane, { message, type: "prompt" }, "prompt_result", signal);
+  };
+  const promptOperation = "Claude Code pane prompt";
+  const paneReply = "CONVERSATION-CLAUDE-HISTORY-ACK";
+  const paneInput = `CONVERSATION-CLAUDE-HISTORY-PROMPT. Reply ${paneReply} only.`;
+  await attempt(panePhase, promptOperation, async () => {
+    await panePrompt(paneInput);
+    await waitIdle(pane, signal);
+  });
+  const paneCardOperation = "Envoy card to the Claude Code pane";
+  const paneCardMarker = "CONVERSATION-CLAUDE-HISTORY-CARD";
+  let paneCardEvent = "";
+  await attempt(panePhase, paneCardOperation, async () => {
+    paneCardEvent = await deliverEnvoy(rig, pane, paneCardMarker, paneSeen, signal);
+    if (!paneCardEvent) throw new Error("The listener did not return a delivery event ID");
+  });
+  // The head's pane inbox writes a card to an idle pane as a prompt of two text blocks, the card's
+  // text split at its last line (`paneCardText` in packages/claude-envoy/src/legion-inbox.ts);
+  // `main`'s writes it as one. Either way the row holds the card's own `id:` line.
+  const paneCard = (row: TranscriptRow) =>
+    paneCardEvent !== "" &&
+    textFrom("user", paneCardMarker)(row) &&
+    blocks(fields(row.message).content).every((part) => part.type === "text") &&
+    holdsCard(row, paneCardEvent);
+  // One command more than the replay keeps messages. Each writes the echo of its line, which
+  // `main`'s view draws too, and its output, which the head's view draws beside it; neither is a
+  // turn.
+  const paneCommands = AGENT_STREAM_LIMITS.historyMessages + 1;
+  const panePadOperation = `Claude Code pane ${paneCommands} /effort commands`;
+  let panePadding: Report["padding"];
+  await attempt(panePhase, panePadOperation, async () => {
+    await waitIdle(pane, signal);
+    const padFloor = (await paneJournal.read()).length;
+    // Each command moves the level, so none leaves it where it was.
+    for (let index = 1; index <= paneCommands; index++) {
+      await panePrompt(`/effort ${index % 2 === 0 ? "medium" : "high"}`);
+    }
+    const echo = (row: TranscriptRow) => includes(row, "<command-name>/effort</command-name>");
+    const rows = await waitFor(
+      "the padding commands' rows",
+      async () => {
+        const rows = paneScope(await paneJournal.read()).filter((row) => row.line > padFloor);
+        return rows.filter(echo).length >= paneCommands ? rows : undefined;
+      },
+      60000,
+      signal
+    );
+    // A command's output row names its echo as its parent (`commandOutput`).
+    const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
+    const written = rows.filter(
+      (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
+    );
+    panePadding = {
+      rows: written.length,
+      characters: written.reduce((sum, row) => sum + customBody(row).join("\n").length, 0),
+      modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
+    };
+    if (panePadding.modelCalls > 0) throw new Error("A padding command asked the model");
+  });
+  await view.open(pane.id);
+  reports.push(
+    ...judged(
+      await checkPhase({
+        baseline,
+        journal: paneJournal,
+        mode: "replay",
+        pages: earlierPresses,
+        phase: panePhase,
+        scope: paneScope,
+        view,
+        cases: [
+          {
+            ...claudeAttachment(
+              "plug-in hook context",
+              promptOperation,
+              "UserPromptSubmit hook context",
+              "hook_additional_context"
+            ),
+            select: (rows) =>
+              rows.find(
+                (row) =>
+                  attachment("hook_additional_context")(row) &&
+                  render(row.attachment).includes("CONVERSATION-CLAUDE-HOOK-PRIVATE")
+              ),
+          },
+          {
+            ...words("reply to the pane prompt", promptOperation, "assistant", paneReply),
+            select: (rows) => answerTo(rows, paneInput, paneReply),
+          },
+          {
+            // `main` has no pane card: it draws the row as the person's own message, live and in
+            // a page, and a baseline case with a sender expects the person's row with its words.
+            ...words("pane Envoy card", paneCardOperation, "user", paneCardMarker, paneCard),
+            source: envoySource,
+            id: claudeSource,
+            eventBody: claudeEnvoyBody,
+          },
+        ],
+      }),
+      panePadOperation,
+      panePadding
+    )
+  );
+
+  const terminalPhase = "Claude Code terminal earlier turns";
+  const startOperation = "start the Claude Code terminal";
+  const model = startStandInModel("CONVERSATION-CLAUDE-TERMINAL-ACK");
   try {
     const session = await startNativeTerminal({
       ...terminal,
@@ -2490,14 +2634,13 @@ export async function historyPageScenario(
       modelUrl: model.url,
       signal,
     }).catch((error: unknown) => {
-      signal.throwIfAborted();
-      const status = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+      const status = recordFailure(failures, terminalPhase, startOperation, error, signal);
       reports.push({
         baseline: "shown",
         failures: [`native operation: ${status}`],
         kind: "earlier turns",
-        operation: "start the Claude Code terminal",
-        phase: ccPhase,
+        operation: startOperation,
+        phase: terminalPhase,
       });
       return undefined;
     });
@@ -2514,38 +2657,45 @@ export async function historyPageScenario(
         );
       const printed = (row: TranscriptRow, words: string) =>
         row.type === "user" && messageBody(row).join("\n").startsWith(`<bash-stdout>${words}`);
-      const promptOperation = "Claude Code terminal prompt";
-      await attempt(ccPhase, promptOperation, async () => {
-        await session.submit(`CONVERSATION-CLAUDE-HISTORY-PROMPT. Reply ${ccReply} only.`);
-        await seen("the reply to the terminal prompt", textFrom("assistant", ccReply));
-      });
       const bashOperation = "Claude Code terminal ! command";
       const bashWords = "CONVERSATION-CLAUDE-HISTORY-BASH";
       // The command line spells the words another way, so only the output row holds them.
       const bashOutput = (row: TranscriptRow) => printed(row, `${bashWords}</bash-stdout>`);
-      await attempt(ccPhase, bashOperation, async () => {
+      await attempt(terminalPhase, bashOperation, async () => {
         await session.submit("!printf 'CONVERSATION-CLAUDE-HISTORY-%s' BASH");
         await seen("the ! command's output row", bashOutput);
       });
-      // The live view keeps a part's characters of each output: a quarter more outputs than
-      // those take to fill the replay's bytes.
-      const { historyBytes, partChars } = AGENT_STREAM_LIMITS;
-      const pads = Math.ceil((1.25 * historyBytes) / partChars);
-      const padOperation = `Claude Code ${pads} ! commands of ${partChars} characters`;
-      let ccPadding: Report["padding"];
-      await attempt(ccPhase, padOperation, async () => {
+      // Each `!` command writes two rows the view draws, the person's line and what it printed:
+      // half as many commands as one row more than the replay keeps messages.
+      const { historyMessages } = AGENT_STREAM_LIMITS;
+      const terminalCommands = Math.ceil((historyMessages + 1) / 2);
+      const terminalPadOperation = `Claude Code terminal ${terminalCommands} ! commands`;
+      let terminalPadding: Report["padding"];
+      await attempt(terminalPhase, terminalPadOperation, async () => {
         const asked = model.requests();
-        let characters = 0;
-        for (let index = 1; index <= pads; index++) {
+        const padFloor = (await session.journal.read()).length;
+        for (let index = 1; index <= terminalCommands; index++) {
           const marker = `CONVERSATION-CLAUDE-HISTORY-PAD-${index}`;
-          await session.submit(`!printf '${marker} %0${partChars}d' 0`);
-          const output = await seen(`! command output ${index}`, (row) =>
-            printed(row, `${marker} 0`)
-          );
-          characters += messageBody(output).join("\n").length;
+          await session.submit(`!printf '${marker}'`);
+          await seen(`! command output ${index}`, (row) => printed(row, `${marker}</bash-stdout>`));
         }
-        ccPadding = { rows: pads, characters, modelCalls: model.requests() - asked };
-        if (ccPadding.modelCalls > 0) throw new Error("A padding command asked the model");
+        const written = scope(await session.journal.read()).filter(
+          (row) =>
+            row.line > padFloor &&
+            row.type === "user" &&
+            messageBody(row).join("\n").startsWith("<bash-")
+        );
+        terminalPadding = {
+          rows: written.length,
+          characters: written.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
+          modelCalls: model.requests() - asked,
+        };
+        if (terminalPadding.modelCalls > 0) throw new Error("A padding command asked the model");
+        if (written.length <= historyMessages) {
+          throw new Error(
+            `The padding commands wrote ${written.length} rows, no more than the replay keeps`
+          );
+        }
       });
       await view.open(session.id);
       reports.push(
@@ -2555,25 +2705,10 @@ export async function historyPageScenario(
             journal: session.journal,
             mode: "replay",
             pages: earlierPresses,
-            phase: ccPhase,
+            phase: terminalPhase,
             scope,
             view,
             cases: [
-              {
-                ...claudeAttachment(
-                  "plug-in hook context",
-                  promptOperation,
-                  "UserPromptSubmit hook context",
-                  "hook_additional_context"
-                ),
-                select: (rows) =>
-                  rows.find(
-                    (row) =>
-                      attachment("hook_additional_context")(row) &&
-                      render(row.attachment).includes("CONVERSATION-CLAUDE-HOOK-PRIVATE")
-                  ),
-              },
-              words("reply to the terminal prompt", promptOperation, "assistant", ccReply),
               {
                 ...event(
                   "! command output",
@@ -2584,14 +2719,14 @@ export async function historyPageScenario(
                   claudeSource
                 ),
                 // `main` draws the output as the person's own message, in Claude Code's tags, and
-                // its history page names that message by the row's UUID alone.
+                // its history page names that message by the person's `u:` and the row's UUID.
                 baseline: "wrong source",
                 baselinePersonId: (row) => `u:${text(row.uuid)}`,
               },
             ],
           }),
-          padOperation,
-          ccPadding
+          terminalPadOperation,
+          terminalPadding
         )
       );
     } finally {

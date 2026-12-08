@@ -5365,22 +5365,34 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --history-page --bas
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --history-page             # expect exit 0
 ```
 
-Each session holds event rows older than the replay window, the step's targets, and the driver opens its live view only after them.
-The Oh My Pi session runs `/conversation-python` and `/conversation-custom-events`, with one turn after them, and then the test extension's `/conversation-history-cards` shows 201 visible Envoy cards with no turn: one more than the replay keeps messages (`AGENT_STREAM_LIMITS.historyMessages`).
-A real Claude Code terminal, with the fixture plugin's hooks and a loopback stand-in model, answers one prompt, whose `UserPromptSubmit` hook context it records, and runs one `!` command.
-It then runs 41 `!` commands that each print 16,000 characters, a quarter more than the replay keeps bytes (`historyBytes`).
+The step has three phases, each on a session whose targets are event rows older than the replay window, and the driver opens each session's live view only after them.
+After its targets each phase writes more rows that the view draws than the replay keeps messages (`AGENT_STREAM_LIMITS.historyMessages`, 200), so the session's ring keeps none of the targets and the page that draws each reads the session's transcript.
+No row of that padding is a model turn.
+
+The Oh My Pi session runs `/conversation-python` and `/conversation-custom-events`, with one turn after them, and then the test extension's `/conversation-history-cards` shows 201 visible Envoy cards with no turn.
+Its targets are the Python execution, each custom event and the reply after them.
+
+The stack's Claude Code pane, the session `legion claude-bridge` runs, answers one bridge prompt, whose `UserPromptSubmit` hook context the fixture plugin adds, and then one Envoy card that the listener delivers from `conversation-driver`, which the pane's inbox writes as a prompt of two text blocks.
+Its targets are the hook context, the reply to the prompt, and the card, found by its own `id:` line; the turn the card starts is the model's to answer, by words or by a tool, so no target reads it.
+The driver then sends 201 `/effort` commands through the bridge, each a local command that writes two rows: its echo, which `main`'s view draws too, and its output, which the head's view draws beside it.
+
+A real Claude Code terminal with a loopback stand-in model runs one `!` command, whose output is its target, and then 101 more, each of which writes two rows the view draws: the person's line and what it printed.
+The pane cannot run a `!` command, so this phase is the only one that checks `Claude Code bash output`.
 The terminal runs the stack's own Claude Code (`bin/claude`), with `BUN_INSTALL_CACHE_DIR` when it is set, and its settings turn off `respondToBashCommands`, so no `!` command asks the model anything.
-The step counts the stand-in's requests and the Pi journal's replies while the padding is written, and fails on any.
+
+While each phase writes its padding, the step counts the Pi journal's replies, the pane journal's replies and the stand-in's requests, and fails on any.
 Each target must be absent from the opening replay, with no row and no frame of it.
 The driver then presses the thread's own "Load earlier turns", at most eight times, until the thread draws each target or a page names no older one.
 It captures each history page the thread reads (`/stream/history?before=`, not the probe), so each target is checked against the page frame that drew it.
 Each target must be drawn once, under its sender with its exact words, above every row the opening replay drew, and in journal order with the other targets.
 The driver then reloads, presses again, and checks the same.
-The head must show every target.
-The baseline builds the plugins and the web app from [main `5f38fc74`](https://github.com/cybermonklabs/legion/commit/5f38fc74b966fd82f7a4f125c4661574a24e112e), the merge base, which has the history pages of #6992.
-It must page through to the conversation's start and draw each Pi event and the hook context nowhere, and the `!` output as the person's own message in Claude Code's tags.
+The head must show every target under its sender, the card under `Envoy message from conversation-driver` as it shows live.
+The baseline builds the plugins and the web app from [main `5f38fc74`](https://github.com/cybermonklabs/legion/commit/5f38fc74b966fd82f7a4f125c4661574a24e112e), the first `main` whose sessions answer "Load earlier turns" with history pages.
+It must page through to the conversation's start, draw each Pi event and the hook context nowhere (`omission witnessed`), and draw the `!` output as the person's own message in Claude Code's tags (`misattribution witnessed`).
+It must draw the card as the person's own message with its words, which a baseline case with a sender checks under the verdict `shown`, and each reply as itself; the control exits 1.
 Each phase's `earlier turns` case records the presses in each observation, whether they reached the start, and the padding's rows, characters and model calls.
 A baseline of `--history-page` with either Claude Code step names `--plugins-from`, since their baselines differ.
+On one stack with them the step runs after the Stop and before the commands, whose model pick comes last.
 
 ## envoy-session-delivery.sh
 

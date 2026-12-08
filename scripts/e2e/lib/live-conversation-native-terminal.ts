@@ -79,14 +79,13 @@ export function startStandInModel(reply: string): {
 
 /**
  * Start the rig's already installed Claude Code pin without the caller's HOME or credentials.
- * `hooks` names a plug-in directory the terminal loads too, for its hooks. The `history`
- * fixture runs a person's `!` command without a model turn after it (`respondToBashCommands`).
+ * The `history` fixture runs a person's `!` command without a model turn after it
+ * (`respondToBashCommands`).
  */
 export async function startNativeTerminal(options: {
   scratch: string;
   cli: string;
   plugin: string;
-  hooks?: string;
   envoyConfig: string;
   modelUrl: string;
   fixture: "resource" | "mentions" | "history";
@@ -98,7 +97,7 @@ export async function startNativeTerminal(options: {
   submit(prompt: string): Promise<void>;
   stop(): Promise<void>;
 }> {
-  const { scratch, cli, plugin, hooks, envoyConfig, modelUrl, fixture, signal } = options;
+  const { scratch, cli, plugin, envoyConfig, modelUrl, fixture, signal } = options;
   const url = new URL(modelUrl);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
@@ -251,7 +250,6 @@ export async function startNativeTerminal(options: {
         mcp,
         "--plugin-dir",
         pluginDir,
-        ...(hooks === undefined ? [] : ["--plugin-dir", resolve(hooks)]),
         "--model",
         "claude-sonnet-4-6",
         ...(fixture === "mentions" ? ["--add-dir", join(root, "outside")] : []),

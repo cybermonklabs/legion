@@ -23,7 +23,7 @@ const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
 // The first `main` with the live view's Stop of a Claude Code turn, which the pin above predates:
 // the control of the focused Claude Code runs.
 const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
-// The merge base `main`, whose sessions answer a view's "Load earlier turns" with history pages (#6992):
+// The first `main` whose sessions answer a view's "Load earlier turns" with history pages:
 // the control of the earlier-turns step.
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 
@@ -49,8 +49,9 @@ async function drive(): Promise<number> {
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
 --claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
---history-page: only the step that opens an Oh My Pi session and a Claude Code terminal after
-event rows older than the replay window, then presses the live view's "Load earlier turns".
+--history-page: only the step that opens an Oh My Pi session, a Claude Code pane and a Claude
+Code terminal after event rows older than the replay window, then presses the live view's "Load
+earlier turns".
 Each of the three runs without the regular cases, alone or with the others on one stack.
 The Claude Code steps' --baseline defaults to ${claudeMainRevision}, --history-page's to
 ${historyMainRevision}; a baseline of --history-page with either names --plugins-from.
@@ -245,14 +246,10 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
         view.olderDispatch = values["older-dispatch"] === true;
         if (focused.length > 0) {
           const reports: Report[] = [];
-          // The Stop first: the model pick ends the commands, and no turn runs after it.
+          // The Stop first and the commands last: their model pick ends them, and no turn may run
+          // on the model it picked, as the pane turns of the history page would.
           if (focused.includes("claude-stop")) {
             reports.push(...(await claudeStopScenario(view, checkedRig, values.baseline === true)));
-          }
-          if (focused.includes("claude-commands")) {
-            reports.push(
-              ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
-            );
           }
           if (focused.includes("history-page")) {
             reports.push(
@@ -260,9 +257,13 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
                 scratch: temp,
                 cli: join(work, "bin/claude"),
                 plugin: join(work, "claude-envoy"),
-                hooks: join(work, "live-conversation-claude"),
                 envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
               }))
+            );
+          }
+          if (focused.includes("claude-commands")) {
+            reports.push(
+              ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
             );
           }
           return reports;
