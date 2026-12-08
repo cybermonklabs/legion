@@ -360,8 +360,8 @@ const sourceRows = [
     "pi-handed-accepted",
     "second-frame-recovery-with-stop",
     pi,
-    "not withdrawn: only a frame's first accept of an attempt never handled is withdrawable, and its write receipt posts",
-    ["Pi acceptForHandoff (`openUserTurnAccepts` only when fresh)"],
+    "not withdrawn: the live host already holds this Send; restored recoverable Sends with no saved outcome, command receipt or live host hold remain withdrawable until a new handoff",
+    ["Pi acceptForHandoff (`canWithdrawSend`, `openUserTurnAccepts`)"],
     [
       "a Stop while a second frame recovers a Send Oh My Pi already has leaves it alone, and its write receipt posts",
     ],

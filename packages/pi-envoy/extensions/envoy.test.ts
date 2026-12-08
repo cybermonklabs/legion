@@ -2344,13 +2344,13 @@ describe("the live view's stop", () => {
     }
   );
 
-  // Only a frame's first accept of an attempt this session never handled is open for a Stop to
-  // withdraw as a Send the plugin holds. A second frame of a Send the plugin already handed to Oh
-  // My Pi recovers its attempt, and a Stop while that recovery is open leaves the Send alone on a
-  // host that cannot withdraw it from Oh My Pi's own queue (no `withdrawQueued`, and the Send handed
-  // as text, not as typed input): Oh My Pi has it and writes it before the stopped turn ends, so the
-  // Stop's answer does not name it, and its write receipt posts. The next row holds the same Send
-  // in the queue of a host that can withdraw it.
+  // A fresh accept or restored recoverable Send stays withdrawable until a new host handoff,
+  // unless a saved outcome, command receipt or live host hold prevents it. Here a second frame
+  // recovers a Send the live host already holds, so Stop leaves it alone on a host that cannot
+  // withdraw it from Oh My Pi's own queue (no `withdrawQueued`, and the Send handed as text, not
+  // as typed input): Oh My Pi has it and writes it before the stopped turn ends, so the Stop's
+  // answer does not name it, and its write receipt posts. The next row holds the same Send in
+  // the queue of a host that can withdraw it.
   test("a Stop while a second frame recovers a Send Oh My Pi already has leaves it alone, and its write receipt posts", async () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();
@@ -2405,10 +2405,10 @@ describe("the live view's stop", () => {
 
   // On a host that withdraws from its own queue, the Send a second frame recovers waits in Oh My
   // Pi's queue at the Stop, and the Stop withdraws it from there (`withdrawForStop`), not as a Send
-  // the plugin holds, since that frame's recovery is no first accept: the answer names the Send
-  // once, the session's private Stop entry records it, the Send's native receipt records the
-  // withdrawal on disk, and once Dispatch answers the recovery that the Stop settled the attempt,
-  // the second frame settles with nothing handed to Oh My Pi again and no write receipt.
+  // the plugin holds, because the live host already holds it: the answer names the Send once,
+  // the session's private Stop entry records it, the Send's native receipt records the withdrawal
+  // on disk, and once Dispatch answers the recovery that the Stop settled the attempt, the second
+  // frame settles with nothing handed to Oh My Pi again and no write receipt.
   test("a Stop while a second frame recovers a Send in Oh My Pi's queue withdraws it from that queue alone", async () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();

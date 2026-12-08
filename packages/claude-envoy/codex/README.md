@@ -22,7 +22,14 @@ A resumed slash command retries a missing refusal reply without running the comm
 Dispatch keeps a reply that already committed.
 An unresolved accept or recovery, including a committed acceptance whose answer was lost, becomes neither a fallback card nor a native turn.
 The shared acceptance boundary rejects that delivery so the listener can send it again, without holding later Sends in the session's ordered queue.
-Only recovery of the existing acceptance can authorize the original Send; it never makes a fresh accept.
+Recovery first asks Dispatch for this session's existing acceptance.
+An accept of that attempt still in flight in this process leaves recovery unresolved.
+Otherwise, `RECOVER_NO_ACCEPTANCE` causes the ordinary accept, also for an attempt a Stop withdrew.
+Dispatch serializes it with any earlier accept on the message's lock.
+The accepts are idempotent for this session.
+Its answer supplies the stored turn, or keeps the frame's fallback card on a final refusal, unless a Stop withdrew the attempt.
+A withdrawn attempt reaches neither host nor card.
+A final refusal retires the reservation, and a recovery pass creates no card.
 
 On Codex CLI 0.154.0, the plugin's synchronous `UserPromptSubmit` hook runs before native input persistence and model sampling.
 It atomically claims the Dispatch message id in `codex-admission/<session id>.sqlite`, recording the actual native host's PID and process start identity, not the hook process.

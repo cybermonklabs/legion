@@ -876,7 +876,8 @@ An accept with an unresolved commit, a lost committed answer or no stored body a
 Claude Code and Codex use the shared acceptance boundary to reject that handoff and leave the frame for listener redelivery.
 Recovery reads the existing acceptance first.
 Each step that acts on a Send's or an Aside's attempt in this process takes the attempt's one owner first: a frame's accept, a recovery pass's step, each refusal and reply posted on the attempt, and the handoff to the host.
-Two posts take no owner: a BTW's reply, which answers an attempt no accept, recovery or handoff acts on, and the queue-full refusal, which answers a Send before its accept.
+A BTW's reply, including its moved-session refusal, takes no owner because no accept, recovery or handoff acts on its attempt.
+Moved-session replies for Sends and commands still take the owner.
 A Stop records its withdrawal without taking the owner, and every path that would write the Send, settle a frame of it or show it as a card reads that record as its action on the attempt.
 A frame Dispatch accepted owns its attempt's handoff until the frame ends: another frame that would recover the attempt meanwhile returns to the listener, and its next copy recovers it once the first frame has ended.
 A recovery pass's step for an attempt another step holds waits its turn without holding up the pass, and stderr says so (`the recovery of attempt <message>#<attempt> waits behind another action on that attempt`) and says again when that step has ended.

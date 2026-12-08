@@ -39,6 +39,8 @@
         "scripts/e2e/owner-steps-client.ts",
         "scripts/e2e/plan-pointer-drive.ts",
         "scripts/e2e/verification-results.ts",
+        // scripts/e2e/docs/envoy-session-recovery.md gives its command and selectors.
+        "scripts/e2e/envoy-session-recovery.ts",
         // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
@@ -143,6 +145,11 @@
         "hooks/session-title-hook.ts",
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
+        "hooks/codex-admission-hook.ts",
+        // scripts/e2e/envoy-session-recovery.ts runs each as a process.
+        "tests/codex-native-admission.ts",
+        "tests/codex-served-recovery.ts",
+        "tests/codex-shared-admission.ts",
         // tests/envoy-client.test.ts runs it as a process.
         "bin/envoy-send.ts",
         // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs each, through

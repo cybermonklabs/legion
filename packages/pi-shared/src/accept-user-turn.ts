@@ -215,8 +215,8 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   /** Where the host reports why acceptance supplied no turn. */
   readonly warn: (refusal: UserTurnRefusal) => void;
-  /** Whether this session holds a reservation of the attempt `key` names that recovery may still
-   *  settle. A frame of such an attempt recovers it and never makes a fresh accept. */
+  /** Whether recovery may still settle this session's reservation of the attempt `key` names.
+   *  A frame runs `recoverAttempt`, including the ordinary accept after `RECOVER_NO_ACCEPTANCE`. */
   readonly canRecover: (key: string) => boolean;
   /** Whether Dispatch already holds the attempt's outcome. Read under its owner before any
    *  request: a frame of a confirmed attempt settles as taken, never as a card. */
@@ -919,8 +919,8 @@ async function freshUserTurn(
 }
 
 /**
- * A frame of an attempt this session holds a reservation of: it recovers the attempt
- * (`recoverAttempt`) and never makes a fresh accept. An attempt whose handled marker the bounded
+ * A frame of an attempt this session holds a reservation of: it runs `recoverAttempt`, including
+ * the ordinary accept after `RECOVER_NO_ACCEPTANCE`. An attempt whose handled marker the bounded
  * history dropped is recorded again first. Anything short of an answer or a final refusal leaves
  * the frame unresolved.
  */
