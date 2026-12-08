@@ -853,6 +853,12 @@ The note says the same for another session's `artifact://` and for a URL of a fi
 The handler of such a scheme may read more of the session than an extension gets.
 A `local://` or `artifact://` URL no file backs does not exist, and its note gives the same fallback for a link whose target is another URL.
 A URL the bash tool gives as written, because no handler declares its scheme's resources files (`https://`, a scheme the session does not serve), is refused too, and so is one whose lookup fails or gives no answer within 20 s (or the rest of the reads' half, if less).
+Every other argument of a gated call must agree with what the CLI receives too, before the review.
+The bash tool puts a host path in place of an internal URL of a file-backed scheme in an ordinary argument as well, as in `--question local://q.md` or `--body=local://q.md`.
+Where the gate resolves the URL (`local://`, the session's own `artifact://`), the dry run, the review and the marker hold that path as the value: the path as text, not the file's bytes.
+Where it cannot, for a reason above that makes such a file operand unreadable (no file backs the URL, the gate does not resolve its scheme or its form, or its lookup fails), the call is `unreadable` before any model is asked.
+Its note names the URL, says that the bash tool can put a host path in its place, and suggests a value that is not an Oh My Pi internal URL.
+A URL the bash tool gives as written (`https://`) stays as written in an ordinary argument, and is reviewed and posted as text.
 
 A relative file operand is read where the CLI reads it: in the physical directory the command runs in after its own leading `cd`, which that `cd` followed by `pwd -P` names.
 So after `cd / &&` the gate reads it from the filesystem root, whether or not the bash call names a `cwd` of its own.
@@ -869,8 +875,9 @@ When an upload has mapped words and `--path` as its only file, AskGate classifie
 The mappings of the `--name` word and of each file operand must resolve first.
 A missing, unavailable, or failed mapping of one of those words is unreadable.
 No other URL word takes this unreadable check before classification.
+An upload's other words take it once the dry run shows a Markdown document, before the review.
 For a non-Markdown upload, the CLI's dry run reads no source file.
-AskGate then skips its source checks and needs no model role.
+AskGate then skips its source checks and its check of the other words, and needs no model role.
 
 For Markdown, the CLI first checks its source with `documentFileRead`.
 This can read regular files or fail on directories.
@@ -980,9 +987,10 @@ In `warn` mode the CLI posts an unmatched write after it records it in the sessi
   A call with a failed URL lookup, or whose own tool ended first, gets none.
   The marker binds the argument vector, with the host path the bash tool gives in place of each internal URL the gate resolved.
   Behind a review or a deliberate pass (a rebuttal, a breaker trip), it also binds the digest of the arguments the dry run printed and the sha256 of each file the argv names, as the gate read it.
-  A URL word the gate did not resolve stays in that vector as written.
-  Where the bash tool gives the CLI a host path for such a word, the marker does not match, and the CLI refuses the write in `block` mode and posts it with a warning in `warn` mode.
-  A file operand or an upload's `--name` with such a URL is `unreadable` before that.
+  A gated call with an unresolved URL word gets no review, whichever argument holds the word.
+  So no marker behind a review or a deliberate pass holds such a word.
+  A marker of the argument vector alone can, and it keeps the word as written.
+  Where the bash tool gives the CLI a host path for such a word, that marker does not match, and the CLI refuses the write in `block` mode and posts it with a warning in `warn` mode.
   Calls with no review or deliberate pass behind them include a halt, another account, a review that failed, and `warn` mode's `unreadable`.
   Such a call gets a marker of the argument vector alone, and so does a `task` subagent's literal call.
   Nothing of it is in the command the agent sees. A
@@ -1062,10 +1070,11 @@ verdict blocks by default: the write does not post. `OMP_ASKGATE=warn`, or a ses
 `experiments` entry turns its `askgate_block` arm off, lets the write post with the reason. The
 CLI's checks warn by default: a gated write with no matching marker, a file changed after the
 review, a file the gate could not read when it ran (missing, not a regular file, or named by an
-internal URL the gate cannot resolve as the bash tool does), and an upload's `--name` URL whose
-mapping was unavailable each allow the call with a warning and an `unmarked` or `unreadable`
-entry that the report counts. They refuse only when the session chose block
-explicitly: `OMP_ASKGATE=block`, or, with no such variable, an `experiments` entry whose arm is on.
+internal URL the gate cannot resolve as the bash tool does), and an internal URL in an upload's
+`--name` or in any other argument whose mapping was unavailable each allow the call with a warning
+and an `unmarked` or `unreadable` entry that the report counts. They refuse only when the session
+chose block explicitly: `OMP_ASKGATE=block`, or, with no such variable, an `experiments` entry
+whose arm is on.
 AskGate ignores any other value of `OMP_ASKGATE`, `off` included, and the first review shows one
 notice that names `askgate.enabled` as the switch. The gate writes the checks' mode into the
 session's own record (not a process-wide file, so a process that binds two sessions keeps each
@@ -1191,7 +1200,7 @@ why. The note reaches a headless session too:
 | `skipped` | the session's main model is on a provider that does not bill the gate model's account |
 | `rebuttal` | the agent sent `--advisor-rebuttal <line>`, which is recorded and kept only as a shell comment, or `"advisor_rebuttal"`, which is recorded and removed |
 | `breaker` | the third attempt at one thing on one target, after the gate refused it twice there |
-| `unreadable` (warn mode) | the gate could not safely read a file the literal call names when it ran (missing, not a regular file, a descriptor path or a path into `/proc` or `/dev`, a read that failed), could not read what the CLI will read (an indirect `--path-file`, standard input that is no quoted here-document, a command directory it could not find, or an internal URL it cannot resolve as the bash tool does or that the bash tool gives as written), or could not map an upload's `--name` URL |
+| `unreadable` (warn mode) | the gate could not safely read a file the literal call names when it ran (missing, not a regular file, a descriptor path or a path into `/proc` or `/dev`, a read that failed), could not read what the CLI will read (an indirect `--path-file`, standard input that is no quoted here-document, a command directory it could not find, or an internal URL it cannot resolve as the bash tool does or that the bash tool gives as written), or could not map an internal URL in an upload's `--name` or in any other argument |
 | `abandoned` (warn mode) | the call or the run ended before the review answered |
 | `shutdown` (warn mode) | the session shut down before the review answered |
 | `unmarked` (warn mode) | the CLI found no marker it could consume for a gated write: none was minted for that argument vector (a write sent in another form, a failed URL lookup, a URL the gate could not resolve), the marker expired, or the write's arguments or file bytes differ from what the gate reviewed |

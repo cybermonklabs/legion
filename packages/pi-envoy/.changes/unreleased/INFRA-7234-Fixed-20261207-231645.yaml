@@ -15,6 +15,14 @@ body: |-
     URLs of a scheme no handler declares file-backed, which the bash tool leaves unchanged, receive a separate refusal.
     AskGate reads each scheme's file-backing declaration from Oh My Pi's URL router.
 
+    Every argument of a gated call must agree with what the CLI receives before the review, not only its file operands and an upload's `--name`.
+    An ordinary argument whose value is a `local://` URL or the session's own `artifact://` URL, such as `--question local://q.md`, is reviewed, dry-run and marked as the host path that the bash tool gives the command.
+    When AskGate cannot resolve an internal URL in an ordinary argument, the call follows the unreadable policy before any model review.
+    Block mode refuses such a call, and warn mode runs it with an unreviewed note.
+    The note names the URL and suggests a value that is not an Oh My Pi internal URL.
+    An upload's other arguments take this check once its dry run shows a Markdown document, so a non-Markdown upload takes none.
+    A URL of a scheme no handler declares file-backed, such as `https://`, stays as written in an ordinary argument.
+
     A name whose scheme no handler declares file-backed, such as `https://example.com/rows.jsonl`, reaches the CLI unchanged and decides the type as written.
     A `--path` upload with that name stays ungated, whatever its source file, without a model role.
     Inline `--content` and `--content-file` uploads remain gated.

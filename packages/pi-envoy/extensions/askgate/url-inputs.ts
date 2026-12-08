@@ -177,8 +177,8 @@ export function mappedUrl(
  * skills, `agent://` its agent registry, `memory://` the caller's settings, `vault://` the global
  * settings and Obsidian. So an answer got with `UrlContext` need not be the bash tool's.
  * `attachment://` finds nothing without the session object. The gate asks nothing for such a
- * scheme, so it never runs a provider such as Obsidian's, and a file operand of one is refused
- * with the path `realpath` prints for it.
+ * scheme, so it never runs a provider such as Obsidian's. Unresolved words remain available to
+ * the caller's unreadable policy, whose note names the path `realpath` prints.
  */
 const RESOLVED_SCHEMES = ["local", "artifact"];
 
@@ -275,9 +275,8 @@ export function createUrlResolver(deps: {
         const found = mappedUrl(word, deps.fileBacked);
         if (found === undefined) continue;
         const { scheme } = found;
-        // Another file-backed scheme, or a path the shell would normalise before it asks the
-        // handler, is not asked for (no lookup): its file operand takes the note that names the
-        // path `realpath` prints.
+        // Do not look up another file-backed scheme or a path the shell would normalise first.
+        // Keep the candidate for the caller's unreadable policy.
         if (!RESOLVED_SCHEMES.includes(scheme) || !plainUrlPath(found.url)) {
           unresolved.set(word, scheme);
           continue;

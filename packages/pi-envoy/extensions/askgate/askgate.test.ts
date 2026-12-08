@@ -8598,6 +8598,242 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       // What can hang is the gate's dry run, a real `dispatch` this describe stages.
     });
 
+    // An ordinary argument, a value the command posts as text, must agree with what the CLI
+    // receives as a file operand must. The bash tool gives the CLI a host path in place of a word
+    // that is an internal URL of a file-backed scheme, so a review of the URL as written would
+    // judge text the command never posts, and a marker keyed by it would name an argv the CLI
+    // never receives. A URL the gate cannot resolve is `unreadable` before any dry run or model
+    // call, as a separate value and attached with `=`: a file-backed scheme the gate does not
+    // resolve, a `local://` URL no file backs, and a lookup that failed.
+    for (const row of [
+      {
+        url: "skill://s/SKILL.md",
+        corrections: ["`skill://`", "`realpath skill://s/SKILL.md`"],
+      },
+      {
+        url: "local://inline-missing.md",
+        corrections: ["does not exist", "`realpath local://inline-missing.md`"],
+        lookups: ["local://inline-missing.md"],
+      },
+      {
+        url: "local://note.md",
+        corrections: ["argument lookup failed"],
+        backingPath: async () => {
+          throw new Error("argument lookup failed");
+        },
+      },
+    ])
+      for (const mode of ["warn", "block"] as const)
+        test(`an ask with a --question of ${row.url}, which the gate cannot resolve, follows unreadable policy in ${mode} mode before any dry run or review`, async () => {
+          enterRow();
+          for (const flag of ["--question ", "--question="]) {
+            const g = bind({
+              env: { ...env, OMP_ASKGATE: mode },
+              cwd: work,
+              complete: bySystem(ALLOW, RULES_NONE),
+              dryRun: dryRunToGuard,
+              now: clockHeldNow(),
+              backingPath: row.backingPath,
+            });
+            const command = `dispatch ask --issue DSP-1 ${flag}${row.url}`;
+            const result = await g.bash("argument", command);
+            expect(g.entries).toMatchObject([
+              {
+                tool: "dispatch_ask",
+                outcome: "unreadable",
+                decision: mode === "block" ? "revise" : "allow",
+                verdictMode: mode,
+              },
+            ]);
+            expect(g.calls).toEqual([]);
+            expect(g.dryRuns).toEqual([]);
+            expect(g.lookups.map((lookup) => lookup.url)).toEqual(row.lookups ?? []);
+            const note = mode === "block" ? result?.reason : result?.additionalContext;
+            expect(note).toContain(row.url);
+            for (const correction of row.corrections) expect(note).toContain(correction);
+            expect(note).not.toContain("`--question -`");
+            if (mode === "block") expect(result?.block).toBe(true);
+            else expect(result?.block).toBeUndefined();
+            // No review stands behind a call warn mode lets run, so its marker binds the argv
+            // alone. A failed lookup mints none: the gate cannot tell the word the CLI receives.
+            if (mode === "warn" && row.backingPath === undefined)
+              expect(markersIn(g.store)).toMatchObject([{ args: null, outcome: "unreadable" }]);
+            else expect(markersIn(g.store)).toEqual([]);
+          }
+        });
+
+    // A `local://` file the session holds and its own artifact resolve in an ordinary argument as
+    // they do in a file operand. The value the CLI receives is the host path as text: the dry run
+    // prints it, the model reviews it, the marker keys it and the CLI posts it. The file's bytes
+    // are no part of the call.
+    for (const row of [
+      { url: "local://note.md", file: "note.md", directory: "local" },
+      { url: "artifact://1", file: "1.log", directory: "." },
+    ])
+      test(`an ask with a --question of ${row.url}, separate and attached, is reviewed, dry-run, keyed and posted as the host path, not the file's text`, async () => {
+        enterRow();
+        for (const attached of [false, true]) {
+          const g = bind({
+            env: gateEnv,
+            cwd: work,
+            complete: bySystem(ALLOW, RULES_NONE),
+            dryRun: dryRunToGuard,
+            now: clockHeldNow(),
+          });
+          const host = stage(g, row.file, NOTE, row.directory);
+          const command = `dispatch ask --issue DSP-1 --question${attached ? "=" : " "}${row.url}`;
+          expect(await g.bash("mapped-argument", command)).toBeUndefined();
+          expect(g.entries).toMatchObject([
+            { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+          ]);
+          expect(g.lookups.map((lookup) => lookup.url)).toEqual([row.url]);
+          const mapped = attached ? `'--question=${host}'` : `--question '${host}'`;
+          expect(g.dryRuns.map((run) => run.script)).toEqual([
+            `dispatch ask --issue DSP-1 ${mapped} --dry-run`,
+          ]);
+          const review = g.calls.find(isCharter)?.user;
+          expect(review).toContain(`"question": ${JSON.stringify(host)}`);
+          expect(review).not.toContain(row.url);
+          expect(review).not.toContain(NOTE.trim());
+          const question = attached ? [`--question=${host}`] : ["--question", host];
+          const argv = ["ask", "--issue", "DSP-1", ...question];
+          expect(markersIn(g.store)).toMatchObject([
+            { argv: argvDigest(argv), files: [], outcome: "verdict" },
+          ]);
+          const posted = await post(command, g.store, argv);
+          expect(posted.code).toBe(0);
+          expect(posted.sent).toMatchObject([
+            { path: "/api/v1/issues/DSP-1/asks", body: { question: host } },
+          ]);
+        }
+        // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
+        // stages, and the model calls the harness answers between them.
+      });
+
+    // A word the bash tool gives as written stays as written in an ordinary argument: a URL of a
+    // scheme whose handler declares no file backing, though the fake host's `issue` handler would
+    // locate a file for it. The gate asks the host nothing.
+    for (const value of ["https://example.com/plan.md", "issue://DSP-1/plan.md"])
+      test(`an ask with --question ${value}, a word the bash tool gives as written, is reviewed, dry-run, keyed and posted as written, with no lookup`, async () => {
+        enterRow();
+        const g = bind({
+          env: gateEnv,
+          cwd: work,
+          complete: bySystem(ALLOW, RULES_NONE),
+          dryRun: dryRunToGuard,
+          now: clockHeldNow(),
+        });
+        const command = `dispatch ask --issue DSP-1 --question ${value}`;
+        expect(await g.bash("literal-argument", command)).toBeUndefined();
+        expect(g.entries).toMatchObject([
+          { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+        ]);
+        expect(g.lookups).toEqual([]);
+        expect(g.dryRuns.map((run) => run.script)).toEqual([`${command} --dry-run`]);
+        expect(g.calls.find(isCharter)?.user).toContain(`"question": ${JSON.stringify(value)}`);
+        const argv = ["ask", "--issue", "DSP-1", "--question", value];
+        expect(markersIn(g.store)).toMatchObject([
+          { argv: argvDigest(argv), files: [], outcome: "verdict" },
+        ]);
+        const posted = await post(command, g.store);
+        expect(posted.code).toBe(0);
+        expect(posted.sent).toMatchObject([
+          { path: "/api/v1/issues/DSP-1/asks", body: { question: value } },
+        ]);
+        // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
+        // stages, and the model calls the harness answers between them.
+      });
+
+    // An upload takes the check of its other words only once its dry run shows a markdown
+    // document. One its mapped name makes no document stays ungated, with a model role and
+    // without, whatever its other words hold: no source check, no review and no marker.
+    test("a mapped .txt name over /dev/null stays ungated beside a --summary the gate cannot resolve, with a model role and without", async () => {
+      enterRow();
+      const command =
+        "dispatch artifact --issue DSP-1 --name local://rows.txt --path /dev/null --summary skill://s/SKILL.md";
+      for (const missingRole of [false, true]) {
+        const g = bind({
+          env: gateEnv,
+          cwd: work,
+          ...(missingRole ? { roles: {} } : {}),
+          dryRun: dryRunToGuard,
+          now: clockHeldNow(),
+        });
+        const named = stage(g, "rows.txt", NOTE);
+        expect(await g.bash("ungated-upload-argument", command)).toBeUndefined();
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual(["local://rows.txt"]);
+        expect(g.dryRuns.map((run) => run.script)).toEqual([
+          `dispatch artifact --issue DSP-1 --name '${named}' --path /dev/null --summary skill://s/SKILL.md --dry-run`,
+        ]);
+        expect(g.calls).toEqual([]);
+        expect(g.entries).toEqual([]);
+        expect(markersIn(g.store)).toEqual([]);
+      }
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    // An upload its dry run shows a markdown document is a gated call, so its other words must
+    // agree before the review: inline text, which is a document under any name, and a `--path`
+    // source under a mapped Markdown name, which the dry run classifies before the gate reads it.
+    for (const row of [
+      { what: "an inline upload", words: `--name brief.md --content '${BRIEF}'` },
+      {
+        what: "an upload of a .txt source under a mapped Markdown name",
+        words: "--name local://brief.md --path argument-bytes.txt",
+      },
+    ])
+      test(`${row.what} with a --summary the gate cannot resolve is unreadable once its dry run shows a document, with no review or marker`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+        stage(g, "brief.md", NOTE);
+        fs.writeFileSync(path.join(work, "argument-bytes.txt"), BRIEF);
+        const result = await g.bash(
+          "gated-upload-argument",
+          `dispatch artifact --issue DSP-1 ${row.words} --summary skill://s/SKILL.md`
+        );
+        expect(g.entries).toMatchObject([
+          { tool: "dispatch_artifact", outcome: "unreadable", decision: "revise" },
+        ]);
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain("skill://s/SKILL.md");
+        expect(result?.reason).toContain("`realpath skill://s/SKILL.md`");
+        expect(g.dryRuns).toHaveLength(1);
+        expect(g.calls).toEqual([]);
+        expect(markersIn(g.store)).toEqual([]);
+        // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+      });
+
+    // The passes that stand before a review keep their place before this check too. No model role
+    // refuses the call. Another account lets it run unreviewed, and a subagent's call is neither
+    // reviewed nor recorded: no review stands behind either, so each marker binds the argv alone,
+    // the word as written.
+    test("a --question the gate cannot resolve keeps the no-model-role refusal, the other-account pass and a subagent's argv-only marker", async () => {
+      enterRow();
+      const command = "dispatch ask --issue DSP-1 --question skill://s/SKILL.md";
+      const argv = argvDigest(["ask", "--issue", "DSP-1", "--question", "skill://s/SKILL.md"]);
+      const noRole = bind({ env: gateEnv, cwd: work, roles: {} });
+      const refused = await noRole.bash("no-role", command);
+      expect(refused?.block).toBe(true);
+      expect(refused?.reason).toContain("modelRoles.askgate");
+      expect(noRole.entries).toMatchObject([{ outcome: "no-model-role", decision: "revise" }]);
+      expect(markersIn(noRole.store)).toEqual([]);
+      const skipped = bind({
+        env: gateEnv,
+        cwd: work,
+        primary: { provider: "openai-codex", id: "gpt-5.5" },
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      expect((await skipped.bash("skipped", command))?.block).toBeUndefined();
+      expect(skipped.entries).toMatchObject([{ outcome: "skipped", decision: "allow" }]);
+      expect(markersIn(skipped.store)).toMatchObject([{ argv, args: null, outcome: "skipped" }]);
+      const sub = bind({ env: gateEnv, cwd: work, kind: "sub" });
+      expect(await sub.bash("sub", command)).toBeUndefined();
+      expect(sub.entries).toEqual([]);
+      expect(markersIn(sub.store)).toMatchObject([{ argv, args: null, outcome: "subagent" }]);
+      expect([noRole, skipped, sub].map((g) => g.calls)).toEqual([[], [], []]);
+    });
+
     test("a local:// --body-file edited after the review is refused by the CLI at the host path, and nothing posts", async () => {
       enterRow();
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });

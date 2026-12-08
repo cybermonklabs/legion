@@ -952,6 +952,112 @@ test.skipIf(omp === undefined && !onActions)(
   }
 );
 
+// An internal URL as the value of an ordinary argument (`--question <URL>`), in a real session
+// with the real CLI and a fake Dispatch. The bash tool gives the command a host path in place of
+// such a word, so a review of the URL as written would judge text the command never posts. For a
+// `local://` file the session holds, AskGate resolves the word as the bash tool does: the model
+// reviews the path, and the CLI consumes the marker that keys it and posts it. For a `skill://`
+// file and for a `local://` URL no file backs, AskGate cannot tell the word the command
+// receives: it asks no model, block mode refuses the call, and warn mode lets it post,
+// unreviewed, the path the bash tool gives.
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: a dispatch ask by --question local://note.md, a file the file tool wrote, posts the path the bash tool gives the command, which the model reviewed, with one verdict and no unmarked entry",
+  async () => {
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      gateAnswer: '{"decision":"allow"}',
+      firstTurn: () => call("write", { path: "local://note.md", content: "A note." }),
+      laterTurns: [
+        () => call("bash", { command: "realpath local://note.md" }),
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} ask --issue DSP-1 --question local://note.md`,
+          });
+        },
+      ],
+    });
+    // One entry: the review's. The CLI consumed the marker, so it logged no unmarked write.
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+    ]);
+    expect(path.isAbsolute(located)).toBe(true);
+    const reviewed = reviewedText(requests);
+    const question = JSON.stringify(`"question": ${JSON.stringify(located)}`).slice(1, -1);
+    expect(reviewed).toContain(question);
+    expect(reviewed).not.toContain("local://note.md");
+    expect(
+      requests.filter((request) => request.path === ASKS).map((request) => request.body.question)
+    ).toEqual([located]);
+    expect(lastTurn(requests)).toContain(ASKED);
+    expect(lastTurn(requests)).not.toContain(REFUSED);
+  }
+);
+
+for (const row of [
+  {
+    what: "skill://<name>/question.md, a file the bash tool gives the command",
+    url: `skill://${SKILL}/question.md`,
+    locate: `realpath skill://${SKILL}/question.md`,
+    skills: SKILL_FILES,
+  },
+  {
+    what: "local://inline-missing.md, which no file backs",
+    url: "local://inline-missing.md",
+    // The bash tool gives the path of the URL's name under the session's local root.
+    locate: "realpath local://",
+    leaf: "inline-missing.md",
+  },
+])
+  for (const mode of ["block", "warn"] as const)
+    test.skipIf(omp === undefined && !onActions)(
+      `the real CLI in ${mode} mode: a dispatch ask by --question ${row.what}, asks no model and ${mode === "block" ? "is refused as unreadable, posting nothing" : "posts, unreviewed, the path the bash tool gives the command"}`,
+      async () => {
+        let located = "";
+        const { requests, sessions } = await runSession({
+          cli: "real",
+          mode,
+          gateAnswer: '{"decision":"allow"}',
+          ...(row.skills === undefined ? {} : { skills: row.skills }),
+          firstTurn: () => call("bash", { command: row.locate }),
+          laterTurns: [
+            (dispatch, request) => {
+              located = path.join(previousResult(request).trim(), row.leaf ?? "");
+              return call("bash", {
+                command: `${dispatch} ask --issue DSP-1 --question ${row.url}`,
+              });
+            },
+          ],
+        });
+        expect(path.isAbsolute(located)).toBe(true);
+        // Neither the charter check nor the rules check asked the model.
+        expect(requests.filter(isGateRequest)).toHaveLength(0);
+        expect(requests.filter(isRuleRequest)).toHaveLength(0);
+        const entries = await gateEntries(sessions);
+        const unreadable = { tool: "dispatch_ask", outcome: "unreadable", verdictMode: mode };
+        const questions = requests
+          .filter((request) => request.path === ASKS)
+          .map((request) => request.body.question);
+        const turn = lastTurn(requests);
+        expect(turn).toContain(row.url);
+        if (mode === "block") {
+          expect(entries).toMatchObject([{ ...unreadable, decision: "revise" }]);
+          expect(questions).toEqual([]);
+        } else {
+          // The marker of an unreviewed call keys the URL as written, so the CLI finds none for
+          // the path it receives: it posts with its warning, and pi-envoy records that write.
+          expect(entries).toMatchObject([
+            { ...unreadable, decision: "allow" },
+            { tool: "dispatch_ask", outcome: "unmarked", decision: "allow", verdictMode: "warn" },
+          ]);
+          expect(questions).toEqual([located]);
+          expect(turn).toContain(ASKED);
+        }
+      }
+    );
+
 for (const [form, firstTurn, config] of [
   [
     "python3 -c under bash",
