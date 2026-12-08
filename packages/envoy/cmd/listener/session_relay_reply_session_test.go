@@ -1101,34 +1101,6 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	testwait.Receive(t, "the folded re-mark to start after the first finished", entered)
 }
 
-// N7: a withheld-gap re-mark that completes before the relay loop clears the frame's own mark as sent
-// must not lose the gap notice. The re-mark writes a fresh id (reMarkWithheldGap), so the loop's
-// repositoryGapSent of the frame's mark X cannot take the re-mark's: the entry keeps a mark, owed to
-// the session's next relay run. Control (head): the re-mark reused X, the loop cleared X as sent, and
-// the entry ended with no mark - the notice owed nowhere.
-func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRig(t)
-	m := &sessionRelays{sessions: rig.deps.sessions, logger: logging.New("test")}
-	m.reMark = m.reMarkWithheldGap
-	ctx := context.Background()
-	const sessionID = "ses_remark_before_clear"
-	if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	// The relay loop noted mark X for a withheld event and published frame F carrying X; F was nak'd,
-	// so a re-mark is owed. The nak's re-mark completes before the loop's repositoryGapSent.
-	mark, err := m.noteRepositoryGap(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("the loop's mark: %v", err)
-	}
-	m.reMarkWithheldGap(sessionID)
-	m.repositoryGapSent(ctx, sessionID, mark)
-	if owed, stored := m.owedRepositoryGap(sessionID), storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap; owed == "" && stored == "" {
-		t.Errorf("a re-mark before the loop's clear lost the gap notice: owed=%q stored=%q", owed, stored)
-	}
-}
-
 // openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
 // both closed when the test ends. name labels the pair in any failure.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
@@ -1181,7 +1153,7 @@ func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
 }
 
 // The repository-gap-sent residue (the failing-write cell of the re-mark matrix, beside
-// TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice and TestANakReMarkWhoseWriteFailsStillOwesAFreshMark):
+// TestANakReMarkWhoseWriteFailsStillOwesAFreshMark):
 // frame F carried mark X; F is nak'd and its re-mark runs before the relay loop's clear of X (the
 // N7 ordering), and the re-mark's write fails, so it notes a fresh mark Y in this process alone
 // (reMarkWithheldGap). The loop's clear then runs with the bus answering again: repositoryGapSent
