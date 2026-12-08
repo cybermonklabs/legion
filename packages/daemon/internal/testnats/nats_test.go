@@ -61,8 +61,8 @@ func TestRetryStreamStoreFailureRetriesOnlyTheStoreFailure(t *testing.T) {
 	})
 }
 
-// The package's tests share one server, and each gets it as a fresh container was: a stream, its
-// consumer and its messages left by one test are gone when the next asks for the server.
+// The package's tests share one server, and each gets it as a server just started would be: a
+// stream, its consumer and its messages left by one test are gone when the next asks for it.
 func TestEachTestGetsTheServerEmpty(t *testing.T) {
 	t.Run("leaves a stream, a consumer and a message", func(t *testing.T) {
 		js := JetStream(t)
@@ -87,15 +87,14 @@ func TestEachTestGetsTheServerEmpty(t *testing.T) {
 }
 
 // A test leaves the server as URL handed it over: the stream, consumer and message one test makes
-// are gone once it ends, before any other test takes the server, so a program that runs on an
-// external server after the test binary — a pod's Bun tests after its Go tests — finds none of
-// them. The stream is the one the daemon's tests make, ENVOY_NOTIFICATIONS on all of
-// `notifications.>`, whose publish ack answered a relay frame of pi-legion's relay row when one was
-// left on such a server. The parent reads the server's own count from its monitoring endpoint
-// while it holds the server (take), so no other test of the binary is on it, and not through URL,
-// whose reset would empty the server first. The pool hands the parent the server freed last, the
-// subtest's, and the parent fails by name when it is handed another. The same read inside the
-// subtest, with the stream still there, is the reader's positive control: it sees what it counts.
+// are gone once it ends, before any other test takes the server, so what reads the server between
+// the two finds none of them. The stream is the one the daemon's tests make, ENVOY_NOTIFICATIONS
+// on all of `notifications.>`. The parent reads the server's own count from its monitoring
+// endpoint while it holds the server (take), so no other test of the binary is on it, and not
+// through URL, whose reset would empty the server first. The pool hands the parent the server freed
+// last, the subtest's, and the parent fails by name when it is handed another. The same read inside
+// the subtest, with the stream still there, is the reader's positive control: it sees what it
+// counts.
 func TestATestLeavesTheServerEmpty(t *testing.T) {
 	var made *server
 	t.Run("makes the notification stream, a consumer and a message", func(t *testing.T) {
@@ -119,17 +118,17 @@ func TestATestLeavesTheServerEmpty(t *testing.T) {
 		t.Fatal("the pool handed this test another NATS server than the one its subtest made the stream on, so its count would prove nothing")
 	}
 	if held := jetStreamHeld(t, made); held != (jetStreamCounts{}) {
-		t.Errorf("the server holds %+v after the test that made them ended, want none: the next program on an external server is handed them", held)
+		t.Errorf("the server holds %+v after the test that made them ended, want none: what reads the server before its next take is handed them", held)
 	}
 }
 
-// The reset at the start of each test empties a server that something other than a test of this
-// package left streams on: a Bun suite on the same external server, a binary killed before its
-// cleanups ran, or a leaveEmpty that failed. The second subtest stands in for any of them: it
-// holds a server as a test does (take) and makes a stream on a client of its own (dialReady), with
-// no URL, so no leaveEmpty runs at its end. The first subtest only starts the server, for a run of
-// this test alone. The count inside the second subtest is the reader's positive control, and the
-// third fails by name when the pool hands it another server than the second's.
+// The reset at the start of each test empties a server that something other than the fixture's
+// own clients left streams on: a client a test dialled itself, or a leaveEmpty that failed. The
+// second subtest stands in for either: it holds a server as a test does (take) and makes a stream
+// on a client of its own (dialReady), with no URL, so no leaveEmpty runs at its end. The first
+// subtest only starts the server, for a run of this test alone. The count inside the second
+// subtest is the reader's positive control, and the third fails by name when the pool hands it
+// another server than the second's.
 func TestAStreamLeftOutsideTheFixtureIsGoneAtTheNextTake(t *testing.T) {
 	var left *server
 	t.Run("starts the server", func(t *testing.T) { URL(t) })
@@ -258,9 +257,9 @@ func TestADurableOfAnEarlierTestDoesNotReachTheNextTest(t *testing.T) {
 			}
 		}
 		streams, held = streamsDirectory(t), heldBy(t)
-		onTheServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
+		onServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
 		plant = filepath.Join(streams, "."+config.Name)
-		onTheServersHost(t, "mkdir", "-p", filepath.Join(plant, "still-being-removed"))
+		onServersHost(t, "mkdir", "-p", filepath.Join(plant, "still-being-removed"))
 	}
 	if !t.Run("creates durables while an earlier delete of their stream is still being removed", leave) {
 		return
@@ -286,10 +285,10 @@ func TestADurableOfAnEarlierTestDoesNotReachTheNextTest(t *testing.T) {
 		// in the store for good (nats-server v2.15.1 filestore.go:12231-12237). It empties plant, so
 		// the parent's own removal, for a run that never reaches this subtest, has nothing to do.
 		t.Cleanup(func() {
-			onTheServersHost(t, "rm", "-rf", plant)
+			onServersHost(t, "rm", "-rf", plant)
 			plant = ""
 		})
-		onTheServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
+		onServersHost(t, "test", "-d", filepath.Join(streams, config.Name))
 		stream := CreateStream(t, js, config)
 		published, err := js.Publish(t.Context(), "left.one", []byte("x"))
 		if err != nil {
@@ -353,13 +352,6 @@ func heldServer(t *testing.T) *server {
 		t.Fatalf("testnats: %s holds no NATS server of the package: take one through URL or JetStream first", t.Name())
 	}
 	return s
-}
-
-// onTheServersHost runs a command on this host, where the server t holds keeps its store: it runs
-// in this process. It fails t when the command fails, with what the command printed.
-func onTheServersHost(t *testing.T, name string, args ...string) {
-	t.Helper()
-	onServersHost(t, name, args...)
 }
 
 // onServersHost runs a command on this host, where every server of the package keeps its store,

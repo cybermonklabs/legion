@@ -198,15 +198,14 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// by another door.
 		//
 		// Measured in an issue pod on 2026-11-10 (dispatch://INFRA-2583), against nats-server
-		// 2.10.22, of the 2.10 line this package's image is (the image reports v2.10.29 now), one
-		// round being create, publish 12, delete, create again, read. Under a load of four busy
-		// loops on its two CPUs, 9 of 10,000 rounds of delete-then-create came back holding all 12
-		// messages, and 0 of 10,000 rounds that purged first did. A run that also read the store
-		// directory immediately before each delete found the rename collision itself: of 6,000
-		// rounds, 28 met a .<name> the previous delete had not finished removing, and all 19 of the
-		// rounds that recovered anything were among those 28. The purge is a lookup of the stream
-		// and one purge request per stream, and the server answers the purge when the store is
-		// empty.
+		// 2.10.22, the release this package's server was then, one round being create, publish
+		// 12, delete, create again, read. Under a load of four busy loops on its two CPUs, 9 of
+		// 10,000 rounds of delete-then-create came back holding all 12 messages, and 0 of 10,000
+		// rounds that purged first did. A run that also read the store directory immediately
+		// before each delete found the rename collision itself: of 6,000 rounds, 28 met a .<name>
+		// the previous delete had not finished removing, and all 19 of the rounds that recovered
+		// anything were among those 28. The purge is a lookup of the stream and one purge request
+		// per stream, and the server answers the purge when the store is empty.
 		stream, err := js.Stream(ctx, name)
 		if err != nil {
 			return fmt.Errorf("take the NATS server's stream %s to empty it: %w", name, err)
@@ -273,12 +272,10 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 // leaveEmpty empties s, the server t holds, again once t's own cleanups and its leak check have
 // run, so t leaves the server as URL handed it over: with no stream, consumer or message on it.
 // URL empties a server before each test too, and Main shuts the servers down; the second emptying
-// is for a program that reads a server after the test that held it. When a pod ran its Bun tests
-// after its Go tests on one external server, a stream ENVOY_NOTIFICATIONS on `notifications.>`
-// that a daemon test made answered each relay frame of pi-legion's relay row with its publish ack,
-// and the row failed in 12 ms. t.Context is cancelled before cleanups run, so this one dials and
-// empties on a context of its own, bounded by readinessTimeout, and reports a failure with
-// t.Errorf, the other cleanups still to run.
+// is for what reads a server between the test that held it and the next take, such as a test's
+// own read of the server's counts (TestATestLeavesTheServerEmpty). t.Context is cancelled before
+// cleanups run, so this one dials and empties on a context of its own, bounded by
+// readinessTimeout, and reports a failure with t.Errorf, the other cleanups still to run.
 func leaveEmpty(t testing.TB, s *server) {
 	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
 	defer cancel()

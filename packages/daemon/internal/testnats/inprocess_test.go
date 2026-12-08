@@ -20,12 +20,14 @@ import (
 // exported starts: URL and JetStream, which take a server of the pool, StartNkeyAuthorized and
 // StartNkeyAuthorizedUsers, a test's own, StartInProcess, and StartAnnouncing, whose relay
 // announces another release's version. The server the start's URL names is one this process runs
-// (testnatsinprocess.ServerAt), on an address of 127.0.0.0/8 and a port that is neither NATS's
-// default, 4222, nor the port of a second start of the same kind, and it keeps its store under the
-// test's TEST_TMPDIR, the directory Bazel gives each test action. Each pool row runs on a pool of
-// its own (aPoolOfItsOwn), so its take starts a server under the row's TEST_TMPDIR rather than
-// handing over one an earlier test started, and its second start is the pool's own (newServer),
-// the start a take makes when every server is held.
+// (testnatsinprocess.ServerAt), on an address of 127.0.0.0/8 and a port other than NATS's default,
+// 4222, at an endpoint other than a second start's of the same kind, and it keeps its store under
+// the test's TEST_TMPDIR, the directory Bazel gives each test action. Each start takes a loopback
+// address and a port of its own, so two starts may share a port on two addresses, and what tells
+// them apart is the address and port together. Each pool row runs on a pool of its own
+// (aPoolOfItsOwn), so its take starts a server under the row's TEST_TMPDIR rather than handing over
+// one an earlier test started, and its second start is the pool's own (newServer), the start a take
+// makes when every server is held.
 func TestEveryStartRunsInTheProcess(t *testing.T) {
 	// Not parallel: it sets the environment and sets the package's pool aside.
 	_, public := testnkeys.User(t)
@@ -76,8 +78,8 @@ func TestEveryStartRunsInTheProcess(t *testing.T) {
 				t.Errorf("the server listens on %s, want an address in %s", address, loopback)
 			}
 			second := addressOf(t, row.second(t))
-			if address.Port() == 4222 || address.Port() == second.Port() {
-				t.Errorf("the server listens on port %d, want neither 4222 nor the port of a second start, %d", address.Port(), second.Port())
+			if address.Port() == 4222 || address == second {
+				t.Errorf("the server listens on %s, want a port other than 4222 and an endpoint other than a second start's, %s", address, second)
 			}
 			if rel, err := filepath.Rel(tmpdir, server.StoreDir()); err != nil || strings.HasPrefix(rel, "..") {
 				t.Errorf("the server's store is %s, want it under TEST_TMPDIR %s", server.StoreDir(), tmpdir)

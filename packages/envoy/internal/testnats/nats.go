@@ -750,13 +750,15 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 // startIn is start with the server's directory made in parent, or, when parent is "", under
 // TEST_TMPDIR when that is set and in the default directory for temporary files otherwise, and
 // with settings' listener host, short first PING and announced version (KeepMonitorHost,
-// KeepShortFirstPing, Announcing). Bazel gives each test action a TEST_TMPDIR of its own, inside
-// its sandbox and removed after it, where os.TempDir is a directory the machine's other test
-// actions share; a plain go test sets no TEST_TMPDIR. It is the one place a server of this package
-// is made: every helper here is a call on it, through start but for StartOnMemoryFilesystem,
-// StartConfig and StartAnnouncing. It writes the server's timing lines (writeTiming) once its
-// first launch has returned, and the version it reports where TESTNATS_PRINT_VERSION asks
-// (printVersion).
+// KeepShortFirstPing, Announcing). Bazel's default TEST_TMPDIR is inside the action's sandbox;
+// the bus and listener timing targets override it with their action's private tmpfs mount.
+// StartOnMemoryFilesystem validates nonempty TEST_TMPDIR, or /dev/shm when unset or empty, before
+// passing that root as parent. Both Bazel roots disappear with the action, where os.TempDir is
+// a directory the machine's other test actions share; a plain go test sets no TEST_TMPDIR.
+// It is the one place a server of this package is made: every helper here is a call on it,
+// through start but for StartOnMemoryFilesystem, StartConfig and StartAnnouncing. It writes the
+// server's timing lines (writeTiming) once its first launch has returned, and the version it
+// reports where TESTNATS_PRINT_VERSION asks (printVersion).
 func startIn(t testing.TB, parent, config string, serverArgs []string, settings startSettings) *Server {
 	t.Helper()
 	if config == "" {

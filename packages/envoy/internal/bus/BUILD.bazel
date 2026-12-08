@@ -1,5 +1,16 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# The four tests that reach the test's own NATS by an address of this machine off loopback
+# (remote_nats_test.go, remoteLookingURL), of which the network namespace that block-network
+# closes holds none: they run in bus_remote_test, which gives that namespace one, and bus_test
+# skips them.
+REMOTE_TESTS = [
+    "TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines",
+    "TestConnectReachesANonLocalNATSWhenTheRunSaysSo",
+    "TestConnectRefusesANATSServerThatIsNotThisMachines",
+    "TestDialRefusesANATSServerThatIsNotThisMachines",
+]
+
 go_library(
     name = "bus",
     srcs = [
@@ -227,8 +238,14 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(REMOTE_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":bus"],
+    # The lost-stream-read timing tests need the private tmpfs mount of --config=ci.
+    env = {"TEST_TMPDIR": "/run/legion-test"},  # keep
     tags = ["block-network"],  # keep
     # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -248,6 +265,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnetns",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testwait",
@@ -274,6 +292,29 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
+    ],
+    env = {},
+)
+
+# The tests of REMOTE_TESTS. Each reaches its NATS through a relay at this machine's own IPv4
+# address off loopback, and the network namespace block-network closes holds 127.0.0.1/8 and ::1
+# alone, so remoteLookingURL takes the address from testnetns.OffLoopbackIPv4, which first adds
+# 192.0.2.1/24 to it (packages/envoy/internal/testnetns). That takes CAP_NET_ADMIN over the
+# namespace: requires-fakeroot has linux-sandbox run the part as root of the sandbox's own user
+# namespace, which owns its network namespace, and no other test of bus_test runs so. The part
+# starts no service: its tests run their nats-server in the test process (testnats.URL).
+# keep
+go_test_part(
+    name = "bus_remote_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(REMOTE_TESTS),
+    ],
+    env = {},
+    tags = [
+        "block-network",
+        "requires-fakeroot",
     ],
 )
 
