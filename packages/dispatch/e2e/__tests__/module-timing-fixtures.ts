@@ -48,6 +48,15 @@ export interface ReportSuite {
   errors?: { message?: string }[];
 }
 type Env = Record<string, string | undefined>;
+/** The Playwright report variables no fixture child takes from its caller. A caller's value for
+ *  any of these would send a child's JSON report away from the stdout or file the helper reads,
+ *  or have the child write the caller's last-run file, so `probe` clears them after the `env` its
+ *  caller gives and `run` after `process.env`. */
+const reportIsolation = Object.freeze({
+  PLAYWRIGHT_JSON_OUTPUT_NAME: undefined,
+  PLAYWRIGHT_JSON_OUTPUT_FILE: undefined,
+  PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: undefined,
+});
 export interface FixtureRun {
   name: string;
   code: number;
@@ -70,6 +79,9 @@ interface RunOptions {
 }
 interface FixtureRuns {
   run(name: string, options?: RunOptions): Promise<FixtureRun>;
+  /** Starts `argv` in the package directory under the short bound with the caller's `env` as
+   *  given, but for the three Playwright report variables of `reportIsolation`, which it clears,
+   *  and retains the child's stdout, stderr and exit code. */
   probe(
     name: string,
     argv: readonly string[],
@@ -98,7 +110,13 @@ export function fixtureRuns(options: { group: string; root: string; from: string
     retain,
     async probe(name, argv, env) {
       claim(name);
-      const run = await runBounded({ argv, bound: "short", cwd: dispatchPackage, env, from });
+      const run = await runBounded({
+        argv,
+        bound: "short",
+        cwd: dispatchPackage,
+        env: { ...env, ...reportIsolation },
+        from,
+      });
       retain(`${name}.stdout.log`, run.stdout);
       retain(`${name}.stderr.log`, run.stderr);
       retain(`${name}.result.json`, JSON.stringify({ group, name, argv, code: run.code }, null, 2));
@@ -122,11 +140,7 @@ export function fixtureRuns(options: { group: string; root: string; from: string
       const childEnv: Env = {
         ...process.env,
         CI: undefined,
-        // A caller's value for any of these would send the child's JSON report away from the
-        // stdout or file that `run` reads, or have the child write the caller's last-run file.
-        PLAYWRIGHT_JSON_OUTPUT_NAME: undefined,
-        PLAYWRIGHT_JSON_OUTPUT_FILE: undefined,
-        PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: undefined,
+        ...reportIsolation,
         JEST_WORKER_ID: undefined,
         FORCE_COLOR: "0",
         NO_COLOR: undefined,

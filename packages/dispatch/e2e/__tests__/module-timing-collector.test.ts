@@ -2,7 +2,7 @@
  *  its own rows read, one after another. Independent witnesses establish entry-to-settlement
  *  coverage; hook membership is never a second billable timer. */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -676,8 +676,9 @@ describe("processes that are no Playwright run", () => {
 
 describe("the worker-exit fixture of the browser-free Playwright suite", () => {
   let workerExit: { code: number; stdout: string; stderr: string };
+  const workerExitRoot = join(root, "worker-exit");
+  const callerLastRun = join(workerExitRoot, "caller-last-run.json");
   beforeAll(async () => {
-    const workerExitRoot = join(root, "worker-exit");
     mkdirSync(workerExitRoot);
     workerExit = await runs.probe(
       "worker-exit",
@@ -689,6 +690,8 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
       ],
       {
         ...process.env,
+        // A last-run path the caller's own environment holds, which the probe must not pass on.
+        PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: callerLastRun,
         ...Object.fromEntries(ciKeys.map((key) => [key, undefined])),
         CI: undefined,
         JEST_WORKER_ID: undefined,
@@ -716,6 +719,14 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
           .map((item) => item.role)
           .sort()
       ).toEqual(["runner", "worker"]);
+    },
+    rowLimit()
+  );
+
+  test(
+    "the worker-exit probe writes no caller last-run report",
+    () => {
+      expect(existsSync(callerLastRun)).toBe(false);
     },
     rowLimit()
   );

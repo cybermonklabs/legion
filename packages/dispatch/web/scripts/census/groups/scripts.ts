@@ -733,9 +733,7 @@ const group: CensusGroup = {
       }
     }
 
-    // Kind 3: a test imports a file item, names its path, or loads it through runtime-imported
-    // support modules. Runtime imports and constructed URL/join/resolve paths place items from
-    // reached support; only runtime import edges lead to more support modules.
+    // Kind 3: a test imports a file item, names its path, or loads it through support modules.
     const tests = tracked.filter(
       (path) => TEST_FILE.test(path) && TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
     );
