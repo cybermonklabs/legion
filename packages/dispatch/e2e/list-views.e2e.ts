@@ -1463,8 +1463,7 @@ test("inbox: writes that move no row", async ({ browser }) => {
         `${setting.name} reads nothing and sends no frame`,
         NO_READ_WINDOW_MS,
         unmoved,
-        (seenNow) =>
-          seenNow.frames === settingFramesBefore && seenNow.reads === settingBefore
+        (seenNow) => seenNow.frames === settingFramesBefore && seenNow.reads === settingBefore
       );
     }
   } finally {

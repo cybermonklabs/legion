@@ -757,9 +757,8 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
   try {
     const page = await alice.newPage();
     // The question's own card is where the Inbox shows the question itself: the drawer's, since
-    // the Inbox page's reading column and its reading view show an approval as the document
-    // under review rather than a card and its short row gives the
-    // question one line on purpose.
+    // the Inbox page's reading column and its reading view show an approval as the document under
+    // review rather than a card, and its short row gives the question one line on purpose.
     const card = await approvalCard(page, requested.ask.id);
     await expect(card).toBeVisible();
     const question = card.locator("p", { hasText: ending });

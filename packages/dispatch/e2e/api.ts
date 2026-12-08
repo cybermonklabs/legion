@@ -410,11 +410,7 @@ export function putProjectDefaultRepository(
 }
 
 export function putProjectProvenSessions(project: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/projects/{key}/proven-sessions",
-    { params: { key: project } },
-    options
-  );
+  return put("/api/v1/projects/{key}/proven-sessions", { params: { key: project } }, options);
 }
 
 /** Mints a personal agent token for `login`; the returned bearer acts for that human. */

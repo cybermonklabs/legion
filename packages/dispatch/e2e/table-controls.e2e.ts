@@ -6057,7 +6057,6 @@ test("the Delivery page's session-groups editor draws no count from the previous
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
 // The List's Claimed by filter draws no count of lapsed claims until the state rows of the
 // sessions holding its claims have answered. An unknown state is judged held, so the unclaimed
 // issue and the issue held by a stopped session cannot be counted as the final lapsed set before
