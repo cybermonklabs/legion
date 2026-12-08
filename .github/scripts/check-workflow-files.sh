@@ -23,10 +23,9 @@
 #      TemplateReader.cs with StringComparer.OrdinalIgnoreCase), and actions/languageservices'
 #      parser, published as @actions/workflow-parser 0.3.61, refuses any mapping key written as an
 #      alias (`Unexpected value 'undefined'`), while the YAML layer passes them through on purpose
-#      (yaml-object-reader.ts parses with uniqueKeys: false). A load cannot find either —
-#      yaml.safe_load keeps the last of a repeated key and reads an alias as the key its anchor
-#      names — so this walks the composed nodes instead, and names the line each such key is
-#      written on;
+#      (yaml-object-reader.ts parses with uniqueKeys: false). A loaded mapping records neither
+#      the line a key is written on nor whether it was written as an alias, so this walks the
+#      composed nodes instead, and names the line each such key is written on;
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
@@ -145,8 +144,7 @@
 set -euo pipefail
 
 # The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, and a key's line and alias
-# are workflow_paths.KeyMarkLoader's record of them (key_mark), each imported from beside this
+# check reads the changes job's filters and the workflows with runs, imported from beside this
 # script's own file: a test fixture links only this script in, and the link leads back to the
 # module CI runs. Rule 7 is postgres_service_steps.py and rule 10 is bun_test_steps.py, both
 # imported from there the same way, and rule 7 reads its command line from the
@@ -235,8 +233,7 @@ def limits(path: Path) -> str:
 
 def composed(path: Path) -> tuple[object, object]:
     """The file's YAML node tree, or the error that stopped it. Cached, since a callee is read once
-    however many jobs call it. KeyMarkLoader composes it, so each mapping records the line each of
-    its keys is written on and the alias it is written as, which rule 4 reads."""
+    however many jobs call it."""
     if path not in nodes:
         try:
             nodes[path] = (yaml.compose(path.read_text(), Loader=KeyMarkLoader), None)
@@ -264,8 +261,7 @@ def check_folded_keys(path: Path, root: object) -> None:
     upper-casing are two keys GitHub's parser reads as one, and it refuses the file; and a key
     written as an alias, repeating a key or not, which it refuses too. Each node is visited once,
     so a mapping an alias repeats is reported once and a recursive alias ends. Each offending key
-    is reported once, at the line it is written on (KeyMarkLoader's record: a key written as an
-    alias is the node its anchor composed, which carries only the anchor's line)."""
+    is reported once, at the line it is written on."""
     stack = [root]
     seen: set[int] = set()
     while stack:
@@ -280,39 +276,26 @@ def check_folded_keys(path: Path, root: object) -> None:
                 first = first_of.get(position)
                 if alias is None and first is None:
                     continue
-                key = f"the mapping key '{name.value}'" if isinstance(name, yaml.ScalarNode) else "a mapping key"
+                said = f"the mapping key '{name.value}'" if isinstance(name, yaml.ScalarNode) else "a mapping key"
+                reason = "GitHub's workflow parser "
+                if alias is not None:
+                    said += (
+                        f", written as the alias *{alias}," if first is not None
+                        else f" is written as the alias *{alias}"
+                    )
+                    reason += "refuses a mapping key written as an alias"
+                    if first is not None:
+                        reason += " and compares keys without regard to case"
+                else:
+                    reason += "compares keys without regard to case and refuses the file"
                 if first is not None:
                     first_key = node.value[first][0].value
-                    again = f"'{first_key}' of line {key_mark(node, first)[0].line + 1} again"
-                if alias is not None and first is not None:
-                    said = f"{key}, written as the alias *{alias}, is the key {again}"
-                    if name.value == first_key:
-                        said += (
-                            ". GitHub's workflow parser refuses a mapping key written as an alias, while "
-                            "YAML keeps the last of the two and reports nothing."
-                        )
-                    else:
-                        # The alias names a key or a value of another spelling, anchored elsewhere.
-                        said += (
-                            " after upper-casing. GitHub's workflow parser refuses a mapping key written "
-                            "as an alias and compares keys without regard to case, while YAML reads the "
-                            "two as different keys and reports nothing."
-                        )
-                elif alias is not None:
-                    said = (
-                        f"{key} is written as the alias *{alias}. GitHub's workflow parser refuses a "
-                        f"mapping key written as an alias, while YAML reads it as the key its anchor "
-                        f"names."
-                    )
-                else:
-                    kept = "keeps the last of the two" if name.value == first_key else "keeps both as distinct keys"
-                    said = (
-                        f"{key} is the key {again} after upper-casing. GitHub's workflow parser "
-                        f"compares keys without regard to case and refuses the file, while YAML {kept} "
-                        f"and reports nothing."
+                    said += (
+                        f" is the key '{first_key}' of line {key_mark(node, first)[0].line + 1} again "
+                        "after upper-casing"
                     )
                 line = mark.line + 1
-                problem(path, f"{path}:{line}: {said}" + limits(path), line=line)
+                problem(path, f"{path}:{line}: {said}. {reason}." + limits(path), line=line)
             for name, value in node.value:
                 if not isinstance(name, yaml.ScalarNode):
                     stack.append(name)

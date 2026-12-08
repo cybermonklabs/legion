@@ -326,12 +326,10 @@ def repeated_keys(
     """Each key of one composed mapping that repeats an earlier key of that same mapping, as the
     positions in node.value of its first copy and of the repeat, in the order they are written. Two
     keys are one key when `normal` gives them the same text; a key it gives None is compared with
-    none, and so is a key that is not a scalar. A key written again as an alias of itself is a
-    repeat, though PyYAML composes the alias to the very node its anchor composed, so the two
-    copies are one node: positions tell them apart where nodes cannot, and key_mark says where
-    each is written. The mapping alone is read, not the nodes below it: whoever walks a tree calls
-    this on each mapping of it. check-workflow-files.sh folds keys to upper case, as GitHub's
-    workflow parser compares them; UniqueKeyLoader compares them exactly, as js-yaml does."""
+    none, and so is a key that is not a scalar. The mapping alone is read, not the nodes below it:
+    whoever walks a tree calls this on each mapping of it. check-workflow-files.sh folds keys to
+    upper case, as GitHub's workflow parser compares them; UniqueKeyLoader compares them exactly,
+    as js-yaml does."""
     first_seen: dict[str, int] = {}
     for position, (name, _) in enumerate(node.value):
         if not isinstance(name, yaml.ScalarNode):
@@ -347,9 +345,9 @@ def repeated_keys(
 
 class KeyMarkLoader(yaml.SafeLoader):
     """yaml.SafeLoader recording, on each mapping node it composes, where each of its keys is
-    written and the alias it is written as, if any (`key_marks`, in the order of node.value). The
-    node of a key written as an alias is the node its anchor composed, whose mark is the anchor's,
-    so the node alone cannot say on which line a repeat through an alias stands."""
+    written and the alias it is written as, if any (`key_marks`, in the order of node.value).
+    PyYAML composes an alias as the node its anchor composed, which carries only the anchor's line,
+    so the node alone cannot say on which line a key written as an alias stands."""
 
     def compose_node(self, parent, index):
         # A mapping's key is composed with no index; its value with the key as the index.
@@ -401,18 +399,19 @@ class UniqueKeyLoader(KeyMarkLoader):
     overridden by one written beside it, as js-yaml allows. So the test runs as each mapping node
     is composed, when it holds exactly what was written, and not in the constructor, whose
     flatten_mapping rewrites a mapping's node in place once another mapping merges it, which can
-    be before that mapping is itself constructed. Anchors and aliases read as yaml.safe_load reads
-    them: an alias is the node its anchor composed, tested once, and a key written again as an
-    alias of a key or of a value is a repeated key, which js-yaml refuses as well. A merge key
-    written as an alias is refused at that alias: js-yaml reads it as a key named `<<` (once, and
-    as a duplicated key twice), where PyYAML merges it, so the two would read different mappings.
+    be before that mapping is itself constructed. An aliased mapping is tested once, and a key
+    written again as an alias of a key or of a value is a repeated key, which js-yaml refuses as
+    well. A merge key written as an alias is refused at that alias: js-yaml reads it as a key named
+    `<<` (once, and as a duplicated key twice), where PyYAML reads it as a merge key, so the two
+    would read different mappings.
     The refusal names the line each copy is written on (KeyMarkLoader) and the alias a repeat is
     written as, and carries no mark, whose snippet would only repeat the line, and whose stream
     name is `<unicode string>` for the text every reader passes, where the reader names the file."""
 
     def compose_node(self, parent, index):
-        # An alias as a mapping's key of a merge key is no merge to js-yaml (lib/loader.js,
-        # readBlockMapping and storeMappingPair).
+        # js-yaml 4.1.0 merges a pair only when its key carries the merge tag, which composeNode
+        # gives a plain `<<` but not an alias, so readBlockMapping and readFlowCollection both
+        # store an alias of `<<` as a plain key `<<` (lib/loader.js, storeMappingPair).
         if isinstance(parent, yaml.MappingNode) and index is None and self.check_event(yaml.AliasEvent):
             event = self.peek_event()
             merge = self.anchors.get(event.anchor)
@@ -420,8 +419,8 @@ class UniqueKeyLoader(KeyMarkLoader):
                 raise yaml.composer.ComposerError(
                     problem=f"the mapping key '<<' of line {event.start_mark.line + 1} is the merge key of line "
                             f"{merge.start_mark.line + 1} written as an alias (*{event.anchor}): js-yaml "
-                            f"(dorny/paths-filter's reader) reads it as a key named '<<', where PyYAML merges it, "
-                            f"so the two would read different mappings")
+                            f"(dorny/paths-filter's reader) reads it as a key named '<<', where PyYAML reads it "
+                            f"as a merge key, so the two would read different mappings")
         return super().compose_node(parent, index)
 
     def compose_mapping_node(self, anchor):

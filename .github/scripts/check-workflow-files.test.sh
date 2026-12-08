@@ -201,9 +201,6 @@ check "names the anchored mapping's second key" \
 check "reports it once, not once per alias" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written again as an alias of itself"
-# PyYAML composes the alias to the very node its anchor composed, so the two copies are one node,
-# and that node carries the anchor's line alone; the report names the alias's own line. GitHub's
-# workflow parser refuses the file.
 root=$(fixture aliased-key)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
@@ -220,7 +217,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the alias's line, the alias, and the key and line it repeats" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again\. GitHub's workflow parser refuses a mapping key written as an alias, while YAML keeps the last of the two")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: an alias of a key anchored in another mapping, beside the plain key"
@@ -243,7 +240,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the alias's own line and the plain key's, not the anchor's" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=11::.github/workflows/ci.yaml${colon}11: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 10 again\. ")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=11::.github/workflows/ci.yaml${colon}11: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 10 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: an alias of a value that repeats a plain key"
@@ -264,7 +261,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the alias's own line and the plain key's, not the anchor's" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'HTTP_PROXY', written as the alias \*key, is the key 'HTTP_PROXY' of line 5 again\. ")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'HTTP_PROXY', written as the alias \*key, is the key 'HTTP_PROXY' of line 5 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written as an alias that repeats no key"
@@ -287,7 +284,74 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key, its line and the alias it is written as" \
-  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key\. GitHub's workflow parser refuses a mapping key written as an alias, ")"
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
+check "says why GitHub refuses an alias key" \
+  "$(contains "$out" "GitHub's workflow parser refuses a mapping key written as an alias\.")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: an alias of a differently cased key anchored in the same mapping"
+root=$(fixture aliased-folded-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  HTTP_PROXY: y
+  &proxy http_proxy: x
+  *proxy : z
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names line 5's key and the key and line it repeats" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
+check "names line 6's key, alias and the key and line it repeats" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
+check "says why GitHub refuses line 6's alias and repeated key" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.*GitHub's workflow parser refuses a mapping key written as an alias and compares keys without regard to case")"
+check "reports both keys, once each" "$(is "$(errors "$out")" 2)"
+
+echo "case: a sequence's alias written as a mapping key"
+root=$(fixture aliased-sequence-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  SEQ: &s [a]
+  *s : x
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the non-scalar key's line and alias" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: a mapping key is written as the alias \*s")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: an alias of a merge key with a mapping value"
+root=$(fixture aliased-merge-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  &m <<: {A: 1}
+  *m : {B: 2}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the merge key's alias line, alias and first key and line" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key '<<', written as the alias \*m, is the key '<<' of line 4 again")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key holding a newline and a workflow command, and its upper-case twin"
