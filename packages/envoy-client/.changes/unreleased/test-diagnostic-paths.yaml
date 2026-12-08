@@ -1,4 +1,0 @@
-kind: Fixed
-body: Configuration-diagnostic expectations match paths with spaces and retain their fixed diagnostic checks.
-custom:
-    Issue: test-diagnostic-paths
