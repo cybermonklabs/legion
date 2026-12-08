@@ -1,6 +1,6 @@
 /**
  * The reading column's own pick of a row against the row the reader picks, at 1440 px: one row
- * for each line of the state table "Inbox selection" (INFRA-8090's plan, task `inbox-press`).
+ * for each line of the state table "Inbox selection".
  * The thread read (`api.listMyReplies`) is held until a row lands it (`holdThreadsRead`), and the
  * column picks a row by itself only once every row the list will draw has arrived (`rowsReady`,
  * `pane-selection.ts`). It picks its first row only where the reader picked none, or on the
@@ -8,7 +8,7 @@
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the pointer hold arms on a bare pointermove, and a press with the pointer at rest is a bare pointerdown with no move before it; user-event has no form for either.
+// biome-ignore lint/style/noRestrictedImports: the pointer hold arms on a bare pointermove; user-event has no form for that event alone.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -186,11 +186,11 @@ test("a row the reader clicks while the pointer hold keeps the answered thread r
 test("a press made with the pointer at rest keeps the thread read that answers under it back until its click has run, and the column picks nothing", async () => {
   const inbox = inboxAt(["/?assignee=everyone"]);
   try {
+    const user = userEvent.setup();
     await asksDrawnThreadsOut();
     const age = ageOf("ask-b");
-    // Only the raw down, with no move before it: the pointer rests on the row as it presses.
-    // user-event's click sends a move first, and its release with it.
-    fireEvent.pointerDown(age);
+    // Press without moving first, and hold the button down while the thread read answers.
+    await user.pointer({ keys: "[MouseLeft>]", target: age });
     await inbox.land([replyRow("c1")]);
     // Under the press the column picks nothing and opens no pane where the reader's release will
     // land: in a browser that pane takes the release, and the click selects nothing. The list
@@ -199,10 +199,8 @@ test("a press made with the pointer at rest keeps the thread read that answers u
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
 
-    // Release the raw press; user-event would add another press.
-    fireEvent.pointerUp(age);
-    // Send this press's click in the release's task, before the hold's release timer can run.
-    fireEvent.click(age);
+    // Release sends this press's click before the hold's release timer can run.
+    await user.pointer({ keys: "[/MouseLeft]", target: age });
     await waitFor(() => expect(rowIds()).toContain("reply:c1"));
     expect(selectedIds()).toEqual(["ask-b"]);
     expect(address()).toBe("/?item=ask-b&assignee=everyone");

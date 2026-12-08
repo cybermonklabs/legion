@@ -14,7 +14,6 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
   const pressed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const attached = useRef<HTMLElement | null>(null);
-  /** Whether the list shows none of its data yet (`undefined`): its first answer is still to come. */
   const shownNothing = useRef(data === undefined);
 
   const stopMoving = useCallback(() => {
