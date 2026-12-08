@@ -34,11 +34,9 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract"
-import { LEGACY_ONLY_AGENTS, type RoleProfile } from "@legion/pi-shared/role-profile"
 import {
   COMMUNITY_PACKAGES,
   type CommunityPackage,
-  LEGACY_LEGION_SKILLS,
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
   roleSkills,
@@ -376,27 +374,17 @@ async function writePluginManifest(root: string, manifest: Record<string, string
   )
 }
 
-/** One profile's task agents by file name, each with the path it is read from and its text. */
+/** The task agents by file name, each with the path it is read from and its text. */
 type ProfileAgents = ReadonlyMap<string, { readonly path: string; readonly text: string }>
 
-/** The task agents of `profile`: pi-legion's `agents/`, and under rebuilt its
- *  `profiles/rebuilt/agents/` beside them, less `LEGACY_ONLY_AGENTS`. */
-async function profileAgents(profile: RoleProfile): Promise<ProfileAgents> {
-  const base = join(repoRoot, "packages", "pi-legion", "agents")
-  const directories =
-    profile === "rebuilt"
-      ? [base, join(repoRoot, "packages", "pi-legion", "profiles", "rebuilt", "agents")]
-      : [base]
-  const sources = new Map<string, string>()
-  for (const directory of directories) {
-    for (const name of (await readdir(directory)).filter((file) => file.endsWith(".md")).sort()) {
-      if (profile === "rebuilt" && LEGACY_ONLY_AGENTS.some((agent) => name === `${agent}.md`))
-        continue
-      sources.set(name, join(directory, name))
-    }
-  }
+/** Read the canonical task agents that pi-legion also ships. */
+async function shippedAgents(): Promise<ProfileAgents> {
+  const directory = join(repoRoot, "packages", "pi-legion", "agents")
   const agents = new Map<string, { readonly path: string; readonly text: string }>()
-  for (const [name, path] of sources) agents.set(name, { path, text: await readFile(path, "utf8") })
+  for (const name of (await readdir(directory)).filter((file) => file.endsWith(".md")).sort()) {
+    const path = join(directory, name)
+    agents.set(name, { path, text: await readFile(path, "utf8") })
+  }
   return agents
 }
 
@@ -449,11 +437,8 @@ async function writeLegionHooks(root: string): Promise<void> {
 }
 
 /** `legion/`, the generated plugins a Claude Code pane loads with `--plugin-dir` beside this one
- *  (packages/daemon/internal/claudelaunch). Under `role_profile: legacy`, the default, a pane loads
- *  `legion/` itself: the Legion plugin as releases before the role profiles built it, holding the
- *  legacy Legion catalog (`LEGACY_LEGION_SKILLS`), pi-legion's task agents in Claude Code's format
- *  and the phase reminder's hooks at `legion/hooks/hooks.json`. Under `role_profile: rebuilt`, it
- *  loads its row's plugins (RolePluginDirs): for each row of the role skill table
+ *  (packages/daemon/internal/claudelaunch). Every pane loads its row's plugins (RolePluginDirs):
+ *  for each row of the role skill table
  *  (`@legion/pi-shared/role-skills`), one plugin for each skill source, at `roles/<row>/<source>`,
  *  each named for its source, so Claude Code names a skill `<source>:<skill>`, the name a community
  *  skill calls its siblings by (`superpowers:writing-plans`). Each holds the skills of that row and
@@ -511,27 +496,10 @@ export async function buildLegionPlugins(outdir: string): Promise<string[]> {
     // them is namespaced to the package that does ship it (this one), which a phase worker
     // installs beside this plugin.
     const staged = new Set(skills.legion)
-    rebuiltAgents ??= await profileAgents("rebuilt")
+    rebuiltAgents ??= await shippedAgents()
     reads.push(...(await writeAgents(rebuiltAgents, join(root, "agents"), staged)))
     await writeLegionHooks(root)
   }
-  const legacy = outdir
-  await writePluginManifest(legacy, {
-    name: "legion",
-    description:
-      "Legion's skills and task agents for a phase worker running on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.",
-  })
-  reads.push(
-    ...(await copyRowSkills("controller", "legion", LEGACY_LEGION_SKILLS, join(legacy, "skills"))),
-  )
-  reads.push(
-    ...(await writeAgents(
-      await profileAgents("legacy"),
-      join(legacy, "agents"),
-      new Set(LEGACY_LEGION_SKILLS),
-    )),
-  )
-  await writeLegionHooks(legacy)
   return [...new Set(reads)]
 }
 

@@ -19,7 +19,6 @@ import {
   retryWhileDaemonRestarts,
 } from "./daemon-client";
 import type { HandoffReporter } from "./handoff-record";
-import { rebuiltRoles } from "./role-profile";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -473,12 +472,8 @@ export function legionToolDescription(host: {
     "4. CHECK_LOOK_NOT_OPEN: the `look_id` is not the id of the current look. " +
     "Then the daemon refuses a wake on a pass, a fail or the last look (CHECK_WAKE_UNEXPECTED). " +
     "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
-    (rebuiltRoles()
-      ? `The completion that ends the retro carries \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`. ` +
-        "The daemon refuses missing or invalid ratings (PLAN_RATING_REQUIRED, PLAN_RATING_INPUT), and ratings outside retro (PLAN_RATING_UNEXPECTED). "
-      : `The completion that ends the retro carries \`plan_rating\` (${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, as ` +
-        "skill://legion-retro says, and the daemon refuses a completion that breaks that skill's rating rule " +
-        "(PLAN_RATING_REQUIRED, PLAN_RATING_UNEXPECTED or PLAN_RATING_INPUT). ") +
+    `The completion that ends the retro carries \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`. ` +
+    "The daemon refuses missing or invalid ratings (PLAN_RATING_REQUIRED, PLAN_RATING_INPUT), and ratings outside retro (PLAN_RATING_UNEXPECTED). " +
     "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
@@ -498,9 +493,7 @@ export function legionToolDescription(host: {
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
-    (rebuiltRoles()
-      ? "The reviewer pushes only the commits its role text lets it push, and the merger pushes the merge of the base it made. "
-      : "The reviewer creates no commit and pushes nothing, so each commit and push this description names is not its own, and the merger pushes the merge of the base it made. ") +
+    "The merger pushes the merge of the base it made. " +
     "Push every commit you want kept to the issue branch " +
     "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
     "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +

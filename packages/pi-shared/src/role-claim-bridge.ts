@@ -99,24 +99,22 @@ export type LegionRoleClaimBridge = {
    */
   slackRoleOwned: boolean;
   /**
-   * Whether this process is a Legion controller, of either launch form, whose watched workflows'
-   * default-branch topics (`isGithubDefaultBranchWorkflowSubject` of `@legion/contracts`) belong
-   * to the controller role: the Legion entry's factory sets it from its environment, in that
-   * process alone, so it is the same in every instance; false in any other process. While it is
-   * true, the Envoy entry restores a resumed session's registered interests after unsubscribing
-   * every such topic among them from the listener and dropping it, in the same removal as the
-   * Slack topics `slackRoleOwned` drops: an edge listener judges the GitHub topics of the
-   * session's stored row at each registration, so a restored one would refuse the role claim and
-   * every other topic while the edge cannot read the project's repositories, and the controller
-   * hears its watched workflows only through the subscriptions its role owns, which it never
-   * registers. Under `role_profile: rebuilt`, `controllerProcess` drops every GitHub topic, these
-   * among them.
+   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
+   * sets it from its environment, in that process alone, so it is the same in every instance;
+   * false in any other process. While it is true, the Envoy entry removes legacy watched-workflow
+   * default-branch interests (`isGithubDefaultBranchWorkflowSubject` of `@legion/contracts`)
+   * before restoring a resumed session's other registered interests, in the same removal as the
+   * Slack topics `slackRoleOwned` drops. An edge listener judges the GitHub topics of the stored
+   * row at each registration, so a restored one could refuse the role claim and every other
+   * topic while the edge cannot read the project's repositories. The controller no longer follows
+   * watched workflows; the daemon's alert route handles those runs. `controllerProcess` removes
+   * every GitHub interest, these legacy topics included.
    */
   watchedWorkflowsRoleOwned: boolean;
   /**
-   * Whether this process is a Legion controller, of either launch form, under `role_profile:
-   * rebuilt`: the Legion entry's factory sets it from its environment, in that process alone, so it
-   * is the same in every instance; false in any other process, a legacy controller's included. A
+   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
+   * sets it from its environment, in that process alone, so it is the same in every instance;
+   * false in any other process. A
    * `task` subagent registers no Envoy session, so every delivery of such a process is the
    * controller session's. While it is true, the Envoy entry:
    *
@@ -170,9 +168,7 @@ export type ControllerNoticeRead = (key: string | undefined) => Promise<Controll
 
 /**
  * Why a notice subscription (`LegionNoticeSubscription`) is refused when the session does not hold
- * the role its `whileHolding` names: the Envoy entry throws it, and the Legion controller reads it
- * (`refusedForRoleNotHeld`) to stop subscribing its role's topics with one log line rather than
- * giving each of them up.
+ * the role its `whileHolding` names: the Envoy entry throws it before opening the subscription.
  */
 export class RoleNotHeldError extends Error {
   override readonly name = "RoleNotHeldError";
@@ -184,9 +180,8 @@ export class RoleNotHeldError extends Error {
 
 /**
  * Whether `error` is a subscription refused because the session does not hold the role it names
- * (`RoleNotHeldError`). It is read by its name, not by class, because it crosses plugin bundles:
- * the Envoy entry throws it from its own copy of this module, and the Legion entry reads it from
- * another (`listenerAskedToClaimAgain` in `./legion-claim-core`).
+ * (`RoleNotHeldError`). It is read by its name, not by class, because different plugin bundles
+ * can load separate copies of this module.
  */
 export function refusedForRoleNotHeld(error: unknown): boolean {
   return error instanceof Error && error.name === "RoleNotHeldError";

@@ -1549,9 +1549,12 @@ export async function runLegionPane(
         extensions: [
           ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
-          // entry refuses to run without it.
+          // entry refuses to run without it. The Legion plugin is its package root, as a pod
+          // passes it (bootgate.go, pluginRoot): Oh My Pi reads the root's manifest for its
+          // extension and the root's agents/ for the task catalog, which the bare extension file
+          // gives no session.
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion/extensions/legion.ts"),
+          path.resolve(import.meta.dir, "../../pi-legion"),
         ],
         home,
         workspace,

@@ -1,7 +1,0 @@
-{
-  "name": "@legion/rebuilt-agents",
-  "private": true,
-  "omp": {
-    "extensions": []
-  }
-}

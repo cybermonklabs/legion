@@ -4,11 +4,9 @@ import { basename, join } from "node:path";
 
 // The agents the plugin ships (package.json `files`), each dispatched by a Legion prompt or skill.
 const agentsDir = join(import.meta.dir, "..");
-const agents = ["agents", "profiles/rebuilt/agents"].flatMap((directory) =>
-  readdirSync(join(agentsDir, directory))
-    .filter((name) => name.endsWith(".md"))
-    .map((name) => join(directory, name))
-);
+const agents = readdirSync(join(agentsDir, "agents"))
+  .filter((name) => name.endsWith(".md"))
+  .map((name) => join("agents", name));
 
 function definition(file: string): { fields: Record<string, unknown>; body: string } {
   const text = readFileSync(join(agentsDir, file), "utf8");
@@ -86,8 +84,8 @@ test.each(agents)("%s declares no blocking field", (file) => {
 // deployment's model role for its job. They change no file: no edit or write tool. They carry
 // bash to check live state themselves.
 test.each([
-  ["profiles/rebuilt/agents/spec-reviewer.md", "@oracle"],
-  ["profiles/rebuilt/agents/plan-reviewer.md", "@review"],
+  ["agents/spec-reviewer.md", "@oracle"],
+  ["agents/plan-reviewer.md", "@review"],
   ["agents/goal-red-team.md", "@review"],
 ])("%s checks on %s and edits no file, with bash among its tools", (file, model) => {
   const { fields } = definition(file);

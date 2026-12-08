@@ -20102,12 +20102,10 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  // The controller's weekly audit counts the week's overrides with `dispatch read --issue <KEY>`
-  // and reads them off the `issue.created` line of its `Events:` block
-  // (`skills/legion-controller/references/weekly-audit.md`, "The week's forced creates"). The
-  // issues the refusal named ride on that event as `forced.past`, so the line has to name them:
-  // without them the count the audit reports cannot be made from the commands it gives, and no
-  // other command of the CLI prints the field.
+  // A count of forced creates can read the overrides from the `issue.created` line of
+  // `dispatch read --issue <KEY>`'s `Events:` block. The issues the refusal named ride on that
+  // event as `forced.past`, so the line has to name them: no other command of the CLI prints
+  // the field.
   test("names the issues a forced create went past on its issue.created line", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -20165,11 +20163,9 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A forced create whose near-copy check never answered carries `forced` with an empty `past`,
-  // and the weekly audit reports those apart from the overrides
-  // (`skills/legion-controller/references/weekly-audit.md`, "The week's forced creates"). It is
-  // the only record of such a create, so the line says so in words: printing the plain status
-  // line would make it read as a create nobody forced, and the audit's count cannot be made.
+  // A forced create whose near-copy check never answered carries `forced` with an empty `past`.
+  // It is the only record of such a create, so the line says so in words: printing the plain
+  // status line would make it read as a create nobody forced.
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {
     const createdLine = async (forced: { past: string[] } | undefined): Promise<string> => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {

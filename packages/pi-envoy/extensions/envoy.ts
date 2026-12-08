@@ -253,7 +253,7 @@ import {
   RoleNotHeldError,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
-import { shippedLegionSkills } from "@legion/pi-shared/role-skills";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import {
   type LiveAgentSession,
@@ -834,8 +834,8 @@ function envoySkillsDirectory(): string {
   if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
   if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
 
-  // A source checkout holds both partitions. Only pi-legion selects role skills.
-  const legion = new Set(shippedLegionSkills());
+  // Exclude Legion's partition: every skill a row of the role skill table names.
+  const legion = new Set(everyRowSkills().legion);
   const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
   try {
     for (const name of readdirSync(SKILLS_DIRECTORY)) {
@@ -6710,8 +6710,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // role is read once every move started before this call has landed.
     await registrationState.roleMoves.settled();
     refuseClaimWhileStopping(whileHolding);
-    // In words the Legion plugin reads by name (`refusedForRoleNotHeld`): its controller stops
-    // subscribing its role's watched workflows on it.
+    // A role-bound notice subscription can open only while this session still holds that role.
     if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
       throw new RoleNotHeldError(targetSessionID, whileHolding);
     }

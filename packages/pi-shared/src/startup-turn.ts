@@ -4,8 +4,7 @@ import { envoyPluginInterface, readEnvoyPluginInterface } from "./interface";
 // not started while its start is due or on the way: the start message the operator-launched
 // controller's `/legion-controller-start` sends after Oh My Pi's startup, or the daemon's prompt
 // after its controller reports ready. The operator's controller with a start message, and the
-// daemon's controller under `role_profile: rebuilt`, mark it at `session_start`; a legacy daemon
-// controller marks only the send.
+// daemon's controller, mark it at `session_start`.
 // Legion marks it sent just before the start (`markStartupTurnSent`) and clears it from that
 // session's `agent_start` and `session_shutdown`, an unsent one when a controller claim fails
 // before the send with no other claim queued behind it or hands over to a new session, and a sent

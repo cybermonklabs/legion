@@ -44,7 +44,6 @@ import {
   unknownFieldsRefusal,
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
-import { rebuiltRoles } from "@legion/pi-shared/role-profile";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import pkg from "../package.json";
 
@@ -1135,16 +1134,12 @@ export function createLegionTool(deps: {
         "again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
-        (rebuiltRoles()
-          ? "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
-            "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
-            "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
-            "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
-            "Start the comment with 'Moved to backlog by Legion while it waits on:' and name the reason the restart cannot finish. " +
-            "End the turn and check again on the next wake. "
-          : "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +
-            "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's " +
-            "restart, which follows skill://legion-controller/references/session.md#restarting-a-root. ") +
+        "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
+        "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
+        "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
+        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
+        "Start the comment with 'Moved to backlog by Legion while it waits on:' and name the reason the restart cannot finish. " +
+        "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
         "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +

@@ -6,8 +6,8 @@ import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT, stageSkills } from "./skills-guard";
 
 // scripts/pi-plugin-prepack.sh says which of the repository's skills each plugin ships: a pi-envoy
-// skill joins its list there, and a Legion skill joins a row of src/role-skills.json or
-// src/legacy-skills.json, which it reads for pi-legion. The two lists must partition skills/
+// skill joins its list there, and a Legion skill joins a row of src/role-skills.json.
+// The two lists must partition skills/
 // exactly: a directory in neither list ships with no plugin, so a prompt that loads it fails the
 // daemon's boot gate; one in both ships twice, and Oh My Pi would discover two skills of one name.
 // The lists are read the way the pack reads them, by staging each partition, rather than by

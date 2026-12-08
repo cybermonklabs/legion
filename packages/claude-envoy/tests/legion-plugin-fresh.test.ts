@@ -2,12 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { exists, lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
-import {
-  LEGACY_LEGION_SKILLS,
-  ROLE_SKILL_ROWS,
-  roleSkills,
-  SKILL_SOURCES,
-} from "@legion/pi-shared/role-skills"
+import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { buildLegionPlugins, claudeAgent } from "../scripts/build"
 
 // The daemon's boot requires legion/roles/<role>/<plugin>/.claude-plugin/plugin.json under
@@ -28,23 +23,20 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 120_000)
 
-test("legacy and rebuilt generated plugins expose only their selected catalogs", async () => {
-  expect((await readdir(join(scratch, "skills"))).sort()).toEqual([...LEGACY_LEGION_SKILLS])
-  const legacyAgents = await readdir(join(scratch, "agents"))
-  expect(legacyAgents).toContain("plan-gap-analyst.md")
-  expect(legacyAgents).not.toContain("spec-reviewer.md")
-  // legion-retro, which both catalogs ship, starts task(agent="fresh-reader").
-  expect(legacyAgents).toContain("fresh-reader.md")
+test("generated plugins expose the canonical task agents", async () => {
+  expect(await exists(join(scratch, "skills"))).toBe(false)
+  expect(await exists(join(scratch, "agents"))).toBe(false)
+  const canonicalAgents = (await readdir(resolve(import.meta.dir, "../../pi-legion/agents")))
+    .filter((file) => file.endsWith(".md"))
+    .sort()
+  expect(canonicalAgents.length).toBeGreaterThan(0)
   for (const row of ROLE_SKILL_ROWS) {
     const rebuiltAgents = await readdir(join(scratch, "roles", row, "legion", "agents"))
+    expect(rebuiltAgents.sort(), row).toEqual(canonicalAgents)
     expect(rebuiltAgents).toContain("spec-reviewer.md")
     expect(rebuiltAgents).toContain("fresh-reader.md")
     expect(rebuiltAgents).not.toContain("plan-gap-analyst.md")
     expect(rebuiltAgents).not.toContain("oracle.md")
-    // The one skill both catalogs ship is legion-retro, which the implementer's row offers for
-    // the retro; no other legacy skill reaches a rebuilt role.
-    const legacy = roleSkills(row).legion.filter((name) => LEGACY_LEGION_SKILLS.includes(name))
-    expect(legacy, row).toEqual(row === "implementer" ? ["legion-retro"] : [])
   }
 })
 
@@ -91,11 +83,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
   }
   const dogfood = join(scratch, "roles", "tester", "compound-engineering", "skills", "ce-dogfood")
   expect(await exists(join(dogfood, "references", "phases.md"))).toBe(true)
-  // The hooks are Legion's own.
-  const hooks = JSON.parse(
-    await readFile(join(scratch, "roles", "tester", "legion", "hooks", "hooks.json"), "utf8"),
-  ) as { readonly description: string }
-  expect(hooks.description).toContain("Legion")
   // The reviewer's pair ships in this package, not in the generated plugin, so its agents must
   // name the rubric as claude-envoy:<skill>: a legion:<skill> there resolves to nothing.
   for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
@@ -201,7 +188,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
     "# a comment about the model role",
     'model: ["@deep"]',
     "tools: read, glob, grep, bash, edit, write, todo",
-    "autoloadSkills: [legion-worker, simplify-settled-diff]",
+    "autoloadSkills: [legion-pr-state, legion-fast-feedback]",
     "color: cyan",
     "---",
     "",
@@ -209,7 +196,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
     "",
   ].join("\n")
   expect(
-    claudeAgent("worker.md", source, new Set(["legion-worker", "simplify-settled-diff"])),
+    claudeAgent("worker.md", source, new Set(["legion-pr-state", "legion-fast-feedback"])),
   ).toBe(
     [
       "---",
@@ -218,7 +205,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
       "  Two lines",
       "  of description.",
       "tools: Read, Bash, Edit, Write",
-      "skills: [legion:legion-worker, legion:simplify-settled-diff]",
+      "skills: [legion:legion-pr-state, legion:legion-fast-feedback]",
       "color: cyan",
       "---",
       "",

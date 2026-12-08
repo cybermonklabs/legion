@@ -690,10 +690,9 @@ function eventRef(event: DispatchEvent): string | undefined {
 }
 
 /** The writer an event log line names: `actorText`, and a session's own title beside its id when
- *  the actor carries one. The controller's weekly audit counts a week's creates by their filer,
- *  and the filer is that title (`Legion implementer · INFRA-1160` counts as `Legion
- *  implementer`): a session id names one process, so without the title the count is one row per
- *  session (`skill://legion-controller/references/weekly-audit.md`). */
+ *  the actor carries one. A count of creates by filer uses that title (`Legion implementer ·
+ *  INFRA-1160` counts as `Legion implementer`): a session id names one process, so without the
+ *  title the count is one row per session. */
 function eventActorText(actor: DispatchEvent["actor"]): string {
   const title = actor.kind === "session" ? actor.origin?.session_title : undefined;
   return title === undefined || title === "" ? actorText(actor) : `${actorText(actor)} (${title})`;

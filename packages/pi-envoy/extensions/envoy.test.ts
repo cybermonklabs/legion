@@ -8400,6 +8400,10 @@ describe("envoy OMP extension", () => {
 
       delete process.env.LEGION_ROLE_PROFILE;
       expect(await request("envoy-json-legacy-role")).toContain("<dispatch-first-skill>");
+      process.env.LEGION_ROLE_PROFILE = "legacy";
+      expect(await request("envoy-json-ignored-legacy-profile")).toContain(
+        "<dispatch-first-skill>"
+      );
 
       delete process.env.LEGION_BOOT_TOKEN;
       delete process.env.LEGION_ROLE;

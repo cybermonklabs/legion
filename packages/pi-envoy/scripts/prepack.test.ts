@@ -53,14 +53,11 @@ describe("omp.skills / prepack manifest contract", () => {
     test("are exactly this plugin's partition: the Dispatch and Envoy skills every session uses", () => {
       expect(readdirSync(staged).sort()).toEqual([
         "agent-secrets",
-        "approval-review",
         "asd-ste100",
         "asking-well",
-        "dispatch",
         "dispatch-first",
         "dispatch-writing-specs",
         "envoy",
-        "outside-message",
         "plain-words",
         "thermonuclear-code-quality",
         "thermonuclear-deep-review",

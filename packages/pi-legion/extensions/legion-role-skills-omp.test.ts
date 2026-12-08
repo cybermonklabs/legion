@@ -1,12 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import {
-  everyRowSkills,
-  LEGACY_LEGION_SKILLS,
-  roleSkills,
-  shippedLegionSkills,
-} from "@legion/pi-shared/role-skills";
+import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import {
   type Cleanup,
   type LegionPane,
@@ -22,7 +18,8 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 // request carries no community start text and no `ask` tool, and keeps the `dispatch-first` text.
 // A person's own session lists Legion's own skills and no community skill, and keeps the
 // `dispatch-first` text too. The skills of every other source (pi-envoy's, which its own extension
-// adds) stay the same in both.
+// adds) stay the same in both. Every session, a role's and a person's, offers the same task
+// agents: each agent this plugin ships in its agents/ directory.
 //
 // Each absence has a control that reads the same request the same way:
 // - The person's session loads superpowers' own Oh My Pi extension from the release pi-legion
@@ -101,13 +98,27 @@ function toolNames(request: Request): string[] {
   return tools.map((tool) => stringField(tool, "name"));
 }
 
-function taskCatalog(request: Request): string {
+/** The agents the `task` tool offers, by name: the `` - `<name>` `` lines of its description. */
+function taskAgents(request: Request): string[] {
   const tools = request.body.tools;
   if (!Array.isArray(tools)) throw new Error("the request offers no tools");
   const task = tools.find((tool) => stringField(tool, "name") === "task");
   if (task === undefined) throw new Error("the request offers no task tool");
-  return stringField(task, "description");
+  return [...stringField(task, "description").matchAll(/^- `([^`]+)`/gm)]
+    .flatMap((match) => match[1] ?? [])
+    .sort();
 }
+
+/** The agents this plugin ships: the frontmatter `name` of each file in its agents/ directory. */
+const AGENTS_DIR = path.resolve(import.meta.dir, "..", "agents");
+const SHIPPED_AGENTS = readdirSync(AGENTS_DIR)
+  .filter((file) => file.endsWith(".md"))
+  .map((file) => {
+    const name = /^name: (\S+)$/m.exec(readFileSync(path.join(AGENTS_DIR, file), "utf8"))?.[1];
+    if (name === undefined) throw new Error(`agents/${file} has no name`);
+    return name;
+  })
+  .sort();
 
 /** Runs one pane for a single turn and returns it: a role the daemon launched, with the daemon's
  *  environment and boot token (`runLegionPane`'s default), or a person's own session. */
@@ -129,10 +140,7 @@ async function pane(
       dispatch: true,
       skills: true,
       legion: !person,
-      env: { LEGION_ROLE_PROFILE: person ? "legacy" : "rebuilt" },
-      extensions: person
-        ? [SUPERPOWERS_EXTENSION]
-        : [path.resolve(import.meta.dir, "..", "profiles", "rebuilt")],
+      extensions: person ? [SUPERPOWERS_EXTENSION] : [],
       prompt: "Your task.",
     },
     cleanup
@@ -140,12 +148,12 @@ async function pane(
 }
 
 test.skipIf(guard.skip)(
-  "a role lists its row's skills alone, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had",
+  "a role lists its row's skills alone, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
-    const ours = new Set([...Object.values(every).flat(), ...shippedLegionSkills()]);
+    const ours = new Set(Object.values(every).flat());
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
     // The control first: the person's session shows the start text that the role's request must
@@ -154,15 +162,12 @@ test.skipIf(guard.skip)(
     const personBody = JSON.stringify(person.body);
     expect(personBody).toContain(SUPERPOWERS_START_MARKER);
     expect(personBody).toContain(DISPATCH_FIRST_MARKER);
-    expect(listedSkills(person).filter((name) => ours.has(name))).toEqual([
-      ...LEGACY_LEGION_SKILLS,
-    ]);
+    expect(listedSkills(person).filter((name) => ours.has(name))).toEqual([...every.legion]);
     // Not vacuous: the other source lists skills of its own.
     expect(theirs(person)).toContain("dispatch-first");
-    expect(taskCatalog(person)).toContain("plan-gap-analyst");
-    expect(taskCatalog(person)).not.toContain("spec-reviewer");
-    // legion-retro, which both catalogs ship, starts task(agent="fresh-reader").
-    expect(taskCatalog(person)).toContain("fresh-reader");
+    // The one agent catalog: the person's session offers each agent the plugin ships.
+    const catalog = taskAgents(person);
+    expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
 
     for (const role of ["architect", "tester"] as const) {
       const turn = firstTurn(await pane(binary, nats, role));
@@ -178,9 +183,7 @@ test.skipIf(guard.skip)(
       expect(body, role).not.toContain(SUPERPOWERS_START_MARKER);
       expect(body, role).toContain(DISPATCH_FIRST_MARKER);
       expect(toolNames(turn), role).not.toContain("ask");
-      expect(taskCatalog(turn), role).toContain("spec-reviewer");
-      expect(taskCatalog(turn), role).not.toContain("plan-gap-analyst");
-      expect(taskCatalog(turn), role).not.toContain("oracle");
+      expect(taskAgents(turn), role).toEqual(catalog);
     }
   },
   COLD_PANE_GUARD_MS

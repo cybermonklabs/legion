@@ -14,8 +14,7 @@ import { REPO_ROOT } from "./skills-guard";
  * Every tree of this repository a Legion artifact takes skill, agent or prompt text from: the
  * skills both Oh My Pi plugins stage and claude-envoy's build copies (`skills/`; the entries of
  * `packages/claude-envoy/skills/` are links into it, so it holds no text of its own), each
- * package's own `agents/` and each of its profiles' `agents/` (the task agents pi-legion ships and
- * claude-envoy converts, `packages/pi-legion/profiles/rebuilt/agents/` among them), and the role
+ * package's own `agents/` (the task agents pi-legion ships and claude-envoy converts), and the role
  * prompts the daemon embeds (the Markdown of its prompts tree). A copy of a community package's
  * text anywhere else ships in no artifact. The CI gate of this package's tests names the same
  * trees, so a change anywhere else selects no run of it.
@@ -160,7 +159,6 @@ test("no SKILL.md or agent definition of a community package is a file Legion pa
   for (const root of [
     "skills/",
     "packages/pi-legion/agents/",
-    "packages/pi-legion/profiles/rebuilt/agents/",
     "packages/daemon/internal/prompts/",
   ]) {
     expect(

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { LEGACY_LEGION_SKILLS, roleSkills } from "@legion/pi-shared/role-skills";
+import { roleSkills } from "@legion/pi-shared/role-skills";
 import { classifySession } from "./classify";
 import { sessionSkills } from "./role-skills";
 
-for (const profile of ["legacy", "rebuilt"] as const) {
-  test(`a deployment-defined role keeps its claim identity under ${profile}`, () => {
+for (const profile of [undefined, "legacy", "rebuilt"] as const) {
+  test(`a deployment-defined role keeps its identity and rebuilt skills with ${profile ?? "no profile"}`, () => {
     const session = classifySession({
       LEGION_ROLE: "code-checker",
       LEGION_TREE: "ACME-1",
@@ -17,10 +17,8 @@ for (const profile of ["legacy", "rebuilt"] as const) {
       tree: "ACME-1",
       issue: "ACME-2",
     });
-    const selected = sessionSkills(session, profile).skills;
-    expect(selected.legion).toEqual(
-      profile === "legacy" ? LEGACY_LEGION_SKILLS : roleSkills("implementer").legion
-    );
+    const selected = sessionSkills(session).skills;
+    expect(selected.legion).toEqual(roleSkills("implementer").legion);
     expect(selected.superpowers).toEqual([]);
     expect(selected["compound-engineering"]).toEqual([]);
   });

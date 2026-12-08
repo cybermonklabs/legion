@@ -134,9 +134,6 @@ test("the pack resolves every skills link into the skill's own files", async () 
   expect(skillNames).toContain("dispatch-first")
   expect(skillNames).toContain("using-dispatch")
   expect(skillNames).toContain("asking-well")
-  expect(skillNames).toContain("dispatch")
-  expect(skillNames).toContain("outside-message")
-  expect(skillNames).toContain("approval-review")
   const packed = await members(tarball)
   expect(skillNames.filter((name) => !packed.includes(`package/skills/${name}/SKILL.md`))).toEqual(
     [],
@@ -277,7 +274,6 @@ async function releaseCheck(
 
 const generated = [
   "package/dist/envoy-channel.js",
-  "package/legion/.claude-plugin/plugin.json",
   ...ROLE_SKILL_ROWS.flatMap((role) =>
     SKILL_SOURCES.map(
       (plugin) => `package/legion/roles/${role}/${plugin}/.claude-plugin/plugin.json`,

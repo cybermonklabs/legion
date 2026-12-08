@@ -10,7 +10,7 @@ outside a Legion pane or the operator's controller its entry gives the session o
 
 - `src/`: the entry's lifecycle modules, among them the claim (`claim-session.ts`), the controller's claim (`controller-session.ts`) and the turn outcomes it reports to the daemon (`turn-outcome.ts`).
 
-- `agents/`: the task agents Legion's prompts dispatch, which both role profiles load but for the legacy-only ones that a rebuilt launch hides (`LEGACY_ONLY_AGENTS` in `packages/pi-shared/src/role-profile.ts`); `profiles/rebuilt/agents/` holds the rebuilt role profile's own, whose definition of a name replaces the one in `agents/`.
+- `agents/`: the canonical task agents Legion's prompts dispatch, shared by ordinary installs and daemon launches.
 
 ## Dependencies
 
@@ -29,8 +29,11 @@ outside a Legion pane or the operator's controller its entry gives the session o
 
 - Both plugins release from one commit, with one version, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
 
-- The skills a Legion session gets follow `LEGION_ROLE_PROFILE`, which the daemon sends at launch: `rebuilt` gives the role's row of `packages/pi-shared/src/role-skills.json`, and omission or `legacy` gives the legacy catalog.
-  The controller the daemon launches also gets the skills of its project's default repository, which its registration carries because it works no checkout where Oh My Pi would find them: `src/repository-skills.ts` writes them into a private directory, and `resources_discover` returns its `.omp/skills` and `.claude/skills` beside the role's row.
+- Every Legion session gets its row from `packages/pi-shared/src/role-skills.json`, with no profile selection.
+  The controller also gets its default repository's skills through registration because it works no checkout.
+  `src/repository-skills.ts` writes those files, including references, into a private directory.
+  `resources_discover` returns that directory beside the role's row.
+  Both controller launch forms enable the inbound filter and notice read-back.
 
 - Legion's role prompts name the task agents of `agents/` and the Legion skills; `skills/AGENTS.md`, "Links and names", says how a prompt names them, which the daemon's boot gate checks.
 
