@@ -160,12 +160,14 @@ verdict reads the wall clock:
   (`bustest.HeldClient`, as kvwatch's tests' `bucket` is too): the deadlines the bus arms itself
   for a bucket call (`bus.RequestTimeout`) run on the clock of the client that owns the
   connection, and on the wall clock for one no client owns, which a raw `testnats.Connect`
-  connection is. The fixture holds that clock until the shared give-up (`bustest.MovedAtTheGiveUp`)
-  and has the client's requests and start wait until it (`bustest.Answered`). A client whose server
-  the test stops and starts, or a cluster's, keeps the wall clock, and its bucket reads wait until
-  the give-up too (`bustest.AnsweredOnTheWallClock`). A test that ends what runs on the connection
-  closes the client (`bustest.Close`): the client dials another connection in place of one closed
-  under it. A connection closed before its first use, or one that only nats.go's own calls use,
+  connection is.
+  The fixture holds that clock until the shared give-up (`bustest.MovedAtTheGiveUp`)
+  and has the client's requests and start wait until it (`bustest.Answered`).
+  A client whose server the test stops and starts, or a cluster's, keeps the wall clock,
+  and its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).
+  A test that ends what runs on the connection closes the client (`bustest.Close`):
+  the client dials another connection in place of one closed under it.
+  A connection closed before its first use, or one that only nats.go's own calls use,
   needs no owner.
 
 Production passes none of these seams, and keeps `clock.Real()` and every duration.
