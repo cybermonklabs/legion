@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -222,67 +223,38 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node)
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
-	current := Attrs(element.GetAttributeValues())
-	wantAttrs := liveAttrs(want)
-	// Attribute changes are written in name order, as createTypeFromElementNode writes them.
-	for _, key := range slices.Sorted(maps.Keys(wantAttrs)) {
-		value := wantAttrs[key]
-		if value == nil {
-			if _, ok := current[key]; ok {
-				element.DeleteAttribute(txn, key)
+	current := element.GetAttributeValues()
+	for _, attr := range want.Attrs.entries(want.Type, true) {
+		value, exists := current[attr.name]
+		delete(current, attr.name)
+		if attr.value == nil {
+			if exists {
+				element.DeleteAttribute(txn, attr.name)
 			}
-			continue
-		}
-		if !attrsEqual(Attrs{key: value}, Attrs{key: current[key]}) {
-			element.SetAttributeValue(txn, key, yjsAttributeValue(value))
+		} else if !sameYjsAttribute(attr.value, value) {
+			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(current)) {
-		if value, ok := wantAttrs[key]; !ok || value == nil {
-			element.DeleteAttribute(txn, key)
-		}
+		element.DeleteAttribute(txn, key)
 	}
 	return updateChildren(txn, &element.YXmlFragment, want.Children)
 }
 
-// liveNulls is, by node type, the value the live document holds for an attribute whose tree value
-// is null, where the browser editor's schema gives an absent attribute a default other than null.
-// That editor builds each node it loads with its schema, so an absent attribute takes the default,
-// and it writes the default back into the live document for any node it edits. A table cell with
-// no alignment holds "none": the default, left, would turn an unaligned column left-aligned at its
-// first edit, while "none" it keeps and writes unaligned, as the tree's null is written. A code
-// block with no language and an image with no title hold "", that editor's default and its value
-// for none.
-// readElement reads each back as null (treeAttrs).
-var liveNulls = map[string]map[string]any{
-	"table_cell":   {"alignment": "none"},
-	"table_header": {"alignment": "none"},
-	"code_block":   {"language": ""},
-	"image":        {"title": ""},
-}
-
-func liveAttrs(node *Node) Attrs {
-	var attrs Attrs
-	for name, value := range liveNulls[node.Type] {
-		if node.Attrs[name] != nil {
-			continue
+func sameYjsAttribute(value, current any) bool {
+	if widths, ok := value.([]float64); ok {
+		switch items := current.(type) {
+		case []any:
+			return slices.EqualFunc(widths, items, func(a float64, b any) bool {
+				n, ok := coreNumber(b)
+				return ok && sameAttrNumber(a, n)
+			})
+		case []float64:
+			return slices.EqualFunc(widths, items, sameAttrNumber)
 		}
-		if attrs == nil {
-			// The size of a map's make is a hint that nothing reads, so it names the
-			// attributes copied below rather than them and the live null set after: a sum
-			// of a length is what CodeQL's go/allocation-size-overflow refuses, and the map
-			// holds the same entries either way.
-			attrs = make(Attrs, len(node.Attrs))
-			for key, current := range node.Attrs {
-				attrs[key] = current
-			}
-		}
-		attrs[name] = value
+		return false
 	}
-	if attrs == nil {
-		return node.Attrs
-	}
-	return attrs
+	return sameCarriedValue(value, current)
 }
 
 // emptyChildren is an empty slice of ygo's unexported node type, which insertPChildren's batch must
@@ -349,12 +321,9 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node) (*crdt.YXmlEle
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	attrs := liveAttrs(node)
-	// Attributes are written in name order, so the update an element makes does not depend on map
-	// iteration order.
-	for _, key := range slices.Sorted(maps.Keys(attrs)) {
-		if value := attrs[key]; value != nil && key != "ychange" {
-			element.SetAttributeValue(txn, key, yjsAttributeValue(value))
+	for _, attr := range node.Attrs.entries(node.Type, true) {
+		if attr.value != nil && attr.name != "ychange" {
+			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	if err := insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(node.Children)); err != nil {
@@ -377,10 +346,10 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
 // a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree, and allocates
-// nothing of its own.
+// as it walks them, rather than building that slice at each level of the tree. It compares
+// raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !attrsEqual(treeAttrs(element.NodeName, element.GetAttributeValues()), node.Attrs) {
+	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
 	}
 	ychildren := element.Children()
@@ -411,6 +380,67 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	return child == len(ychildren)
 }
 
+func equalYElementAttrs(raw map[string]any, node *Node) bool {
+	a := node.Attrs
+	wantID, wantIDHeld := a.BlockID.Get()
+	rawIDValue := raw[BlockIDAttr]
+	rawID, idHeld := rawIDValue.(string)
+	if wantIDHeld != idHeld || wantID != rawID {
+		return false
+	}
+	skipID := idHeld || rawIDValue == nil
+	if typ, typed := typedBlock(node.Type); typed {
+		if skipID {
+			rawIDValue = nil
+		}
+		if !sameCarriedValue(rawIDValue, a.carried[BlockIDAttr]) {
+			return false
+		}
+		for name, value := range raw {
+			if name == BlockIDAttr {
+				continue
+			}
+			if !equalYBlockValue(typ.Attributes.Get(name), value, a.Block[name]) {
+				return false
+			}
+		}
+		for name, value := range a.Block {
+			if value != nil && raw[name] == nil {
+				return false
+			}
+		}
+		for name := range a.carried {
+			if name != BlockIDAttr {
+				return false
+			}
+		}
+		return true
+	}
+	if c, ok := nodeAttrCodecs[node.Type]; ok {
+		return c.matches(raw, a.Core, a.carried, true, skipID)
+	}
+	return matchCarried(raw, a.carried, nil, skipID, 0)
+}
+
+func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
+	if decl.Kind == BlockAttributeStringList || decl.Kind == BlockAttributeBlockList {
+		if list, ok := raw.([]any); ok {
+			strings, held := want.([]string)
+			equal := held && len(strings) == len(list)
+			for i, value := range list {
+				item, ok := value.(string)
+				if !ok {
+					// A malformed list stays in its original form.
+					return sameBlockValue(raw, want)
+				}
+				equal = equal && strings[i] == item
+			}
+			return equal
+		}
+	}
+	return sameBlockValue(raw, want)
+}
+
 // equalYTextPText reports whether the delta text would hand back is nodes: it is
 // yTextDeltaInTransaction's loop with the same merge rule, comparing each run against the node it
 // must equal as the run grows, so it builds no delta and joins no run's text. A run that ends
@@ -421,22 +451,31 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 	var runAttrs crdt.Attributes
 	run := -1
 	matched := 0
+	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
 		if item.Deleted {
 			continue
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if run < 0 || !attrsEqual(Attrs(runAttrs), Attrs(current)) {
-				if run >= 0 && matched != len(nodes[run].Text) {
+			if runOpen && attrsDirty && !sameYTextRunAttrs(runAttrs, current) {
+				if matched != len(nodes[run].Text) {
 					return false
 				}
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if !runOpen {
 				run++
 				if run >= len(nodes) || !equalYMarks(current, nodes[run].Marks) {
 					return false
 				}
 				runAttrs = cloneYAttributes(current)
 				matched = 0
+				runOpen = true
 			}
 			want := nodes[run].Text
 			if matched+len(content.Str) > len(want) || want[matched:matched+len(content.Str)] != content.Str {
@@ -449,6 +488,7 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 			} else {
 				current[content.Key] = content.Val
 			}
+			attrsDirty = true
 		default:
 			return false
 		}
@@ -465,13 +505,13 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 	}
 	for name, value := range attributes {
 		markName := yattrToMarkName(name)
-		attrs, err := attrsFromY(value)
-		if err != nil {
+		raw, ok := rawMarkAttrs(value)
+		if !ok {
 			return false
 		}
 		found := false
 		for _, mark := range marks {
-			if mark.Type == markName && attrsEqual(attrs, mark.Attrs) {
+			if mark.Type == markName && equalYMarkAttrs(raw, mark) {
 				found = true
 				break
 			}
@@ -481,6 +521,13 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 		}
 	}
 	return true
+}
+
+func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
+	if c, ok := markAttrCodecs[mark.Type]; ok {
+		return c.matches(raw, mark.Attrs.Core, mark.Attrs.carried, false, false)
+	}
+	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
 }
 
 func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
@@ -677,11 +724,7 @@ func marksToAttributes(marks []Mark) crdt.Attributes {
 	}
 	attributes := make(crdt.Attributes, len(marks))
 	for _, mark := range marks {
-		value := make(crdt.Attributes, len(mark.Attrs))
-		for key, attr := range mark.Attrs {
-			value[key] = attr
-		}
-		attributes[markAttributeKey(mark)] = value
+		attributes[markAttributeKey(mark)] = markAttributeValue(mark)
 	}
 	return attributes
 }
@@ -706,13 +749,21 @@ func TextInTransaction(text *crdt.YXmlText) string {
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 	current := make(crdt.Attributes)
 	var delta []crdt.Delta
+	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
 		if item.Deleted {
 			continue
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if len(delta) > 0 && attrsEqual(Attrs(delta[len(delta)-1].Attributes), Attrs(current)) {
+			if runOpen && attrsDirty && !sameYTextRunAttrs(delta[len(delta)-1].Attributes, current) {
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if runOpen {
 				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
 				continue
 			}
@@ -721,12 +772,14 @@ func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 				Insert:     content.Str,
 				Attributes: cloneYAttributes(current),
 			})
+			runOpen = true
 		case *crdt.ContentFormat:
 			if content.Val == nil {
 				delete(current, content.Key)
 			} else {
 				current[content.Key] = content.Val
 			}
+			attrsDirty = true
 		case *crdt.ContentEmbed:
 			return nil, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
 		default:
@@ -805,13 +858,33 @@ func simpleDiff(current, want string) (index, remove int, insert string) {
 // held, so the failure surfaced as a hang rather than an error). Every element attribute
 // write goes through here so the two paths (create and update) agree with the reader, which
 // already accepts either shape.
-func yjsAttributeValue(value any) any {
-	if items, ok := value.([]string); ok {
-		out := make([]any, len(items))
-		for index, item := range items {
-			out[index] = item
+func yjsAttributeValue(attr attrEntry) any {
+	// lib0 writes small integers as tag 125, but keeps the sign of negative zero.
+	lib0Number := func(n float64) any {
+		if math.Abs(n) <= math.MaxInt32 && n == math.Trunc(n) && !(n == 0 && math.Signbit(n)) {
+			return int(n)
+		}
+		return n
+	}
+	switch value := attr.value.(type) {
+	case []string:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = item
 		}
 		return out
+	case float64:
+		if attr.core {
+			return lib0Number(value)
+		}
+	case []float64:
+		if attr.core {
+			out := make([]any, len(value))
+			for i, n := range value {
+				out[i] = lib0Number(n)
+			}
+			return out
+		}
 	}
-	return value
+	return attr.value
 }
