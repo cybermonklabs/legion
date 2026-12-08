@@ -1212,6 +1212,73 @@ function storedAnswer(topic: string): Record<string, unknown> {
   };
 }
 
+test("an unread refusal body does not finish a stall notice", async () => {
+  for (const status of [404, 429, 409]) {
+    for (const unread of [true, false]) {
+      const requests: { readonly topic: string; readonly idempotency_key: string }[] = [];
+      const rig = tellerRig({
+        publisher: async (beforeSend) =>
+          createEnvoyClient({
+            baseUrl: "http://listener.test",
+            retry: false,
+            fetch: async (_input, init) => {
+              beforeSend();
+              const request = JSON.parse(String(init?.body)) as (typeof requests)[number];
+              requests.push(request);
+              if (requests.length > 1) return Response.json(storedAnswer(request.topic));
+              if (!unread) {
+                return Response.json(
+                  {
+                    error: "the notice was refused",
+                    ...(status === 409 ? { code: "stream_refused" } : {}),
+                  },
+                  { status }
+                );
+              }
+              return new Response(
+                new ReadableStream({
+                  pull(controller) {
+                    controller.error(new TypeError("body lost"));
+                  },
+                }),
+                { status }
+              );
+            },
+          }).publish,
+      });
+      expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
+        evidenceWritten: true,
+        ownerTold: false,
+      });
+      expect(requests).toHaveLength(1);
+      // Check the scheduled retry before awaiting it: a terminal classification fails here,
+      // rather than waiting for a request that the teller will never make.
+      expect({ status, waits: rig.waits.map((wait) => wait.ms) }).toEqual({
+        status,
+        waits: unread ? [1_000] : [],
+      });
+      if (!unread) {
+        expect(rig.warnings.map((line) => line.message)).toContain(
+          "legion: the owner was not told about this session's stuck tool call"
+        );
+        continue;
+      }
+      rig.waits[0]?.end();
+      await until(`the accepted notice after the unread ${status} body`, () =>
+        rig.infos.some((line) => line.message.includes("the owner was told late"))
+      );
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toEqual(requests[0]);
+      expect(rig.waits).toHaveLength(1);
+      expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
+        evidenceWritten: true,
+        ownerTold: true,
+      });
+      expect(requests).toHaveLength(2);
+    }
+  }
+});
+
 // A notice's request leaves only once its credential is ready, and a broker credential can keep
 // it waiting, for the pod's registration or for a broker slow to answer. So the teller hands its
 // publisher factory each notice's own check (`StallTellerDeps.publisher`), which the client's

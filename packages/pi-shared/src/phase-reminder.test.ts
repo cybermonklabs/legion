@@ -1287,6 +1287,78 @@ test("a notice the listener failed is published again by the run's next reminder
   }
 });
 
+test("an unread refusal body leaves an architect reminder pending", async () => {
+  for (const status of [404, 429, 409]) {
+    for (const unread of [true, false]) {
+      const requests: { readonly topic: string; readonly idempotency_key: string }[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener.test",
+        retry: false,
+        fetch: async (_input, init) => {
+          const request = JSON.parse(String(init?.body)) as (typeof requests)[number];
+          requests.push(request);
+          if (requests.length > 1) {
+            return Response.json({
+              event_id: "event-stored",
+              source: "agent",
+              source_event_id: "agent.ses_implementer.event-stored",
+              source_session: "ses_implementer",
+              topic: request.topic,
+              dedupe_key: "agent.architect.event-stored",
+              issued_at: 1,
+              payload_summary: "stalled",
+              trace_id: "trace-stored",
+              holder: "ses_architect",
+            });
+          }
+          if (!unread) {
+            return Response.json(
+              {
+                error: "the notice was refused",
+                ...(status === 409 ? { code: "stream_refused" } : {}),
+              },
+              { status }
+            );
+          }
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.error(new TypeError("body lost"));
+              },
+            }),
+            { status }
+          );
+        },
+      });
+      const { reminder, timers, entries, published, errors } = rig({ publish: client.publish });
+      expect(await reminder.settle(said("Pushed."))).toBeString();
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(1);
+      const first = entries.at(-1);
+      // The first turn decides this: a terminal mutation must fail before another request
+      // could be awaited, not at the test's guard.
+      expect({ status, errors: errors.length }).toEqual({ status, errors: unread ? 0 : 1 });
+      expect(first).toMatchObject({ count: 2, reported: !unread });
+      expect(first?.reportKey).toBe(published[0]?.idempotencyKey);
+
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(unread ? 2 : 1);
+      if (unread) {
+        expect(requests[1]).toMatchObject({
+          topic: requests[0]?.topic,
+          idempotency_key: requests[0]?.idempotency_key,
+        });
+        expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: first?.reportKey });
+      }
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(unread ? 2 : 1);
+    }
+  }
+});
+
 // The notice sends no `keep` field, so a listener keeps it for an architect role that no live
 // session holds, and answers 202 kept. That is not the architect being told: the copy waits for
 // the next session that holds the role, and is dropped if none takes it in its hour. So the run's

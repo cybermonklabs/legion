@@ -5,7 +5,9 @@ body: |-
   but a 408, a 429 `sender_rate_limited` and the 404 of a role no live session holds, the 409
   `stream_refused` among them: the run's notice is settled with one ERROR line,
   `legion: the listener refused the architect notice; it is not published again`, naming the
-  answer's status and code.
+  answer's status and code. A 4xx whose body could not be read is not a final refusal or a
+  no-holder answer: the notice stays pending and the run's next reminder publishes it under the
+  same key, until an acceptance settles it or a complete refusal decides it.
 time: 2026-12-07T22:35:18Z
 custom:
   Issue: phase-reminder-final-refusal

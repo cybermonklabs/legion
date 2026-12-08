@@ -3,6 +3,12 @@ body: |-
   The `envoy_publish` tool's description tells the model that a role message the stream refuses for
   the message itself (it is too large, or the stream is sealed) fails again if it is sent unchanged,
   and that one the message bus did not answer, or whose stream is full, is to be sent again.
+
+  `EnvoyApiError.bodyReadFailed` marks a 4xx whose response body could not be read, with false as
+  the default for complete bodies, including non-JSON bodies. The status, safe error text,
+  redaction and transport request count do not change: a 4xx other than a 408 is still sent once.
+  Autonomous stall notices and architect reminders use the local flag to leave that outcome
+  undecided and retry under their own rules.
 time: 2026-12-07T22:35:18Z
 custom:
   Issue: publish-tool-stream-refusal

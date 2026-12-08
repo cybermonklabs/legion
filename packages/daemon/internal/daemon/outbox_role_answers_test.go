@@ -276,7 +276,7 @@ var roleAnswers = []roleAnswer{
 			return noHolderBody(keep, role, noHolderLapsed, notify.StateUnresponsive)
 		}},
 
-	{name: "409_stream_refused", status: http.StatusConflict, end: endsWithOneError, body: jsonBody(streamRefusedBody)},
+	{name: "409_stream_refused", status: http.StatusConflict, end: endsWithOneError, namesStatus: true, names: []string{listenerwire.CodeStreamRefused}, body: jsonBody(streamRefusedBody)},
 
 	{name: "400", status: http.StatusBadRequest, end: endsWithOneError, namesStatus: true,
 		body: jsonBody(`{"error":"message is required","expected":["message"]}`)},

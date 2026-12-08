@@ -9,6 +9,11 @@ body: |-
     until an operator changes the bucket and the claim lands. A session stopped on the refusal would
     only be launched again into it, each launch counted against its claim's launch limit. Any other
     `409` still stops the session.
+
+    A watched workflow subscription that waits after a coded 409 `stream_refused` now reports
+    that actual status instead of 503. The waiting notice follows the claim helper's answer,
+    and the success notice says the subscription was accepted. It still tells each wait once,
+    uses the growing retry backoff and ends with the claim.
 time: 2026-11-21T00:27:02Z
 custom:
     Issue: claim-boot-retries-stream-refusal

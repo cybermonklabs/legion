@@ -4043,9 +4043,13 @@ Your sending is rate limited. This message was not sent. This listener lets one 
 ```
 
 Where a value in the sentence is 1, its noun is singular: `1 message a minute`, `after 1 second`.
-The request's log line has the outcome `sender_rate_limited` and the field `sender`. The clients
-show the sentence and do not send the message again by themselves. The one exception is the
-Legion stall notice, whose sender waits the seconds and sends it again, at most 3 times.
+The request's log line has the outcome `sender_rate_limited` and the field `sender`.
+The clients show the refusal's sentence.
+The general Envoy client sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429.
+The Legion stall teller uses its own `retry: false` client, waits every `sender_rate_limited` delay and reuses one key.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
+The phase reminder leaves this rate refusal pending and publishes under the same key at the run's next reminder.
+The daemon names no sender, so it does not receive this listener's sender-rate refusal.
 
 A counted message costs one when the listener stores it, may have stored it (any answer after an
 earlier forward of the same role send, or a `503` after the listener sent the message to the

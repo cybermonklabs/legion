@@ -979,9 +979,12 @@ Where a value in the sentence is 1, its noun is singular: `1 message a minute`, 
 
 Each client shows the agent that sentence: the Oh My Pi tools `envoy_send` and `envoy_publish`
 and the Claude Code tools return it as the tool's error, and `envoy-send` prints it and exits 1.
-No client sends the refused message again by itself. The one exception is the stall notice that
-Legion's Oh My Pi plugin sends for a stuck tool call: it waits the seconds the refusal names and
-sends the same notice again, at most 3 times. The request's log line has the outcome
+The general Envoy client sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429.
+Legion's stall teller uses its own `retry: false` client, waits every `sender_rate_limited` delay and sends the same notice under one key.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
+The phase reminder leaves this rate refusal pending and publishes under the same key at the run's next reminder.
+The daemon names no sender, so it does not receive this listener's sender-rate refusal.
+The request's log line has the outcome
 `sender_rate_limited` and the field `sender`, which names the session the limit counted. The line
 of each message that cost its sender one has that field too, and no other line has it.
 

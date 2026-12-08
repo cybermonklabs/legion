@@ -213,11 +213,14 @@ export const OWED_READ_BOUND_MS = 3_000;
  * with `Retry-After`, a failed publish like any other, and the next delivered reminder publishes
  * again too.
  *
- * It stays a debug line rather than a warning because an architect that is away is not this
- * worker's doing, and the retry is already in hand.
+ * A 404 whose body could not be read is not a no-holder answer. A complete no-holder answer stays
+ * a debug line rather than a warning because an architect that is away is not this worker's
+ * doing, and the retry is already in hand.
  */
 function roleUnheld(error: unknown): boolean {
-  if (!(error instanceof EnvoyApiError) || error.details.status !== 404) return false;
+  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed || error.details.status !== 404) {
+    return false;
+  }
   let body: unknown;
   try {
     body = JSON.parse(error.details.responseBody);
@@ -236,13 +239,14 @@ function roleUnheld(error: unknown): boolean {
  * keeps this reminder's own answer and which its one caller, `tellArchitect`, reads first. A 409
  * `stream_refused` is one: the stream refuses the notice itself however often it is sent. So is a
  * 400, a 401, a 403, any other 404 or 409, a 413, a 421, a 422, a 429 for anything but this
- * session's send rate, and a 4xx whose body is not the listener's JSON. The status is read from
- * the Envoy client's `EnvoyApiError`, never from an error's words.
+ * session's send rate, and a complete 4xx whose body is not the listener's JSON. A body-read
+ * failure decides no refusal. The status is read from the Envoy client's `EnvoyApiError`, never
+ * from an error's words.
  */
 function finalRefusal(
   error: unknown
 ): { readonly status: number; readonly code: string | undefined } | undefined {
-  if (!(error instanceof EnvoyApiError)) return undefined;
+  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   const { status } = error.details;
   if (status < 400 || status >= 500 || status === 408) return undefined;
   if (status === 429 && error.reason === "sender_rate_limited") return undefined;

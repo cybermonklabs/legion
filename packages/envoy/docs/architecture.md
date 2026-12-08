@@ -271,8 +271,8 @@ when the server refuses it, reads the violation the server reported under its ow
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
-`packages/envoy-client/src/transport.ts` does not retry (it retries every status at or past 500 and
-none below it).
+`packages/envoy-client/src/transport.ts` does not retry (unless retries are disabled, it sends a
+request once more after no answer, a 5xx or a 408, but not a 403 or a 429).
 
 Both routes also hold each agent session to the operator's sender limit
 (`cmd/listener/sender_limit.go`). `ENVOY_SENDER_MESSAGES_PER_MINUTE` is how many messages one
@@ -303,12 +303,13 @@ holds `reason: "sender_rate_limited"`, `retry_after_seconds` (the same seconds),
 `messages_per_minute`, `burst`, and an `error` that is the sentence `Your sending is rate limited.
 This message was not sent. This listener lets one session send <rate> messages a minute and
 <burst> at once. You can send it again after <seconds> seconds.` with the values filled in. Where
-a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`. No
-client sends such a message again by itself (`packages/envoy-client/src/transport.ts` retries
-nothing below 500). The one exception is the Legion stall notice: its sender waits the seconds
-and sends it again, at most 3 times (`packages/pi-legion/src/stall-evidence.ts`). This is not the
-429 of the broker token check, `too many access tokens checked from this address`, whose log
-line's reason is `rate_limited`.
+a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`.
+The general Envoy client (`packages/envoy-client/src/transport.ts`) sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429.
+The Legion stall teller (`packages/pi-legion/src/stall-teller.ts`) uses its own `retry: false` client, waits every `sender_rate_limited` delay and reuses one key.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
+The phase reminder leaves this rate refusal pending and publishes under the same key at the run's next reminder.
+The daemon names no sender, so it does not receive this listener's sender-rate refusal.
+This is not the 429 of the broker token check, `too many access tokens checked from this address`, whose log line's reason is `rate_limited`.
 
 A counted message costs its sender one where the route stores it, may have stored it or reports
 a wake for it, whatever it answers (`senderCharge`). So a send to a target with no entry costs

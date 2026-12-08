@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchblocks"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -494,8 +495,8 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // refusedForGood is the end of a role message's row on an answer the listener gives that message
 // however often it is sent (notify.FinalRefusal): it logs one line at ERROR with fields and says
 // true, and the executor ends the row with no error, since a retry could only repeat the refusal.
-// The line is streamRefused, with the stream's reason, where the
-// message bus stream refused the message itself (notify.ErrStreamRefused: a sealed stream, a
+// The line is streamRefused, with status 409, code stream_refused and the stream's reason, where
+// the message bus stream refused the message itself (notify.ErrStreamRefused: a sealed stream, a
 // message past its maxima), which stands until an operator changes the stream; and refused, with
 // the answer's status and code and the error, for every other final refusal. For every other
 // answer it logs nothing and says false, and the executor gives that answer its own end: a 404
@@ -507,7 +508,7 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 func (r *outbox) refusedForGood(err error, streamRefused, refused string, fields ...any) bool {
 	var stream notify.ErrStreamRefused
 	if errors.As(err, &stream) {
-		r.log.Error(streamRefused, append(fields, "refusal", stream.Message)...)
+		r.log.Error(streamRefused, append(fields, "status", http.StatusConflict, "code", listenerwire.CodeStreamRefused, "refusal", stream.Message)...)
 		return true
 	}
 	refusal, final := notify.FinalRefusal(err)

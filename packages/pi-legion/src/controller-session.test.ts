@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { githubDefaultBranchWorkflowSubject, slackMentionTopic } from "@legion/contracts";
 import type { LegionControllerRegistration } from "@legion/contracts/legion-api";
+import { EnvoyApiError } from "@legion/envoy-client/transport";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -439,8 +440,9 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
 // daemon, whose registration deadline would retire a controller that never reported ready. A 503
 // (an edge listener that cannot read the project's repositories answers `repositories_unknown`)
 // is waited out as a role claim's is, the wait doubling from 1 s to 30 s, and the session is told
-// once that the topic waits and once that it landed; any other refusal gives that topic up and
-// tells the session so. The session is told as Envoy tells it its own notices, as a message that
+// once that the topic waits and once that it landed; a coded 409 `stream_refused` uses the same
+// wait. Any other refusal gives that topic up and tells the session so. The session is told as
+// Envoy tells it its own notices, as a message that
 // starts no turn; a notice the session refuses is logged, and reaches the claim no more than an
 // answer of Envoy's does. A process keeps one list for its whole life, as it keeps its Slack
 // channels: the list its first registration names. Each later claim subscribes that list for its
@@ -820,6 +822,65 @@ test("watched workflows: a watched topic Envoy answers 503 is asked again after 
     jest.useRealTimers();
     run.controller.stop();
     run.stopSink();
+  }
+});
+
+test("watched workflows: a stream-refused subscription reports 409 until it is accepted", async () => {
+  jest.useFakeTimers();
+  let refusals = 2;
+  const run = watchingController({
+    subscribe: async (topic) => {
+      if (topic === NIGHTLY_SCHEDULE && refusals-- > 0) {
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/interests/subscribe",
+          status: 409,
+          responseBody: JSON.stringify({
+            code: "stream_refused",
+            error: "the stream refused the subscription",
+          }),
+        });
+      }
+    },
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+    for (const [index, wait] of [1_000, 2_000].entries()) {
+      await turnsUntil(
+        () => run.lines.length > index,
+        `the stream refusal's wait ${index + 1}`,
+        ROW_TURNS
+      );
+      const waiting = toldWatched(run);
+      expect(waiting).toHaveLength(1);
+      expect(waiting[0]).toContain("409");
+      expect(waiting[0]).not.toContain("503");
+      expect(waiting[0]).toContain(NIGHTLY_SCHEDULE);
+      expect(run.lines[index]?.message).toContain(
+        `was answered 409 at attempt ${index + 1}; subscribing it again in ${wait} ms`
+      );
+      jest.advanceTimersByTime(wait - 1);
+      await settled();
+      expect(asked(run, NIGHTLY_SCHEDULE)).toBe(index + 1);
+      jest.advanceTimersByTime(1);
+    }
+    await turnsUntil(
+      () => asked(run, NIGHTLY_DISPATCH) === 1,
+      "the next topic after the subscription was accepted",
+      ROW_TURNS
+    );
+    const told = toldWatched(run);
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("accepted");
+    expect(told[1]).not.toContain("503");
+    expect(told[1]).toContain(NIGHTLY_SCHEDULE);
+    expect(asked(run, NIGHTLY_SCHEDULE)).toBe(3);
+    expect(run.told.map(({ options }) => options)).toEqual([NO_TURN, NO_TURN]);
+    expectTheClaimAsBefore(run);
+  } finally {
+    run.controller.stop();
+    run.stopSink();
+    jest.useRealTimers();
   }
 });
 

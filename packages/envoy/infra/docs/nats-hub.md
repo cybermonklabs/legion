@@ -588,8 +588,13 @@ A `duplicate` that answers the listener's own second send, made after its connec
 closed under the first, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
-message is. The clients show the sentence and do not send the message again by themselves, except
-the Legion stall notice, whose sender waits the seconds and sends it again at most 3 times
+message is.
+The clients show the refusal's sentence.
+The general Envoy client sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429.
+The Legion stall teller uses its own `retry: false` client, waits every `sender_rate_limited` delay and reuses one key.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
+The phase reminder leaves this rate refusal pending and publishes under the same key at the run's next reminder.
+The daemon names no sender, so it does not receive this listener's sender-rate refusal
 ([The listener's sender limit](../README.md#the-listeners-sender-limit)).
 
 ## What the hub's VM runs

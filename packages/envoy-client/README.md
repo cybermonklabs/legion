@@ -521,9 +521,11 @@ get the 404. A keep that failed on NATS is a 503 with `Retry-After: 1`, and the 
 A send, publish or store write the stream refuses for the message itself (past the stream's
 maxima, or a sealed stream) is a 409 with no `Retry-After`, thrown at once as an `EnvoyApiError`:
 it fails again however often it is sent. Network failures, timeouts (5 s an attempt, the answer's
-body included), a 408 and 5xx responses retry once after 250 ms, under the same idempotency key; a
-4xx whose body does not arrive is still a refusal. A send any attempt of which got no answer, an
-unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even when a later attempt was
+body included), a 408 and 5xx responses retry once after 250 ms, under the same idempotency key.
+A 4xx whose body does not arrive stays an `EnvoyApiError` with its original status and safe error text; except for a 408, the client still sends only one request.
+Its local `bodyReadFailed` flag is true only when reading the 4xx body failed, and defaults to false for complete bodies, including non-JSON ones.
+The stall teller and phase reminder treat a marked error as undecided and retry under their existing rules, not as a final refusal or a no-holder answer.
+A send any attempt of which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even when a later attempt was
 refused: the message may or may not have arrived. The listener writes no 408, so one is a hop's
 timeout, and a hop can send one after it forwarded the whole request (an Envoy proxy's
 `stream_idle_timeout`, Google's load balancer's `client_timed_out`). The error names its

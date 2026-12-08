@@ -8,7 +8,8 @@ body: |-
     the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the
     update ask, the controller notice, and the merge-queue removal and merge-forward messages) ends
     undelivered at such an answer, with one ERROR line that names the row, its issue, the topic or
-    role, and the stream's reason or the answer's status and code. A 5xx, a 504, a 408, a 429
+    role, and the answer's status and code, including 409 `stream_refused`, with the stream's reason
+    when the stream refused it. A 5xx, a 504, a 408, a 429
     `sender_rate_limited` and a failed connection are still sent again under the row's own key on
     its backoff, and the no-holder 404 keeps each row's own answer to it. Before, the daemon sent
     the stream's refusal, which an older listener answered 503 or 504, again without end, and every

@@ -97,9 +97,10 @@ const STOP_SUPERSEDES =
  * listener stored nothing, and its body's `retry_after_seconds` names when it takes the next
  * message. The listener's other 429, for too many access tokens checked from one address
  * (`refuseBrokerToken` in `packages/envoy/cmd/listener/apiauth.go`), carries no such reason.
+ * A body-read failure decides neither the refusal's reason nor its wait.
  */
 function rateLimitedSeconds(error: unknown): number | undefined {
-  if (!(error instanceof EnvoyApiError)) return undefined;
+  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   if (error.details.status !== 429 || error.reason !== "sender_rate_limited") return undefined;
   return error.retryAfterSeconds;
 }
@@ -116,7 +117,8 @@ function rateLimitedSeconds(error: unknown): number | undefined {
  * reason, or with none, as the broker token check's is, is not sent again. 408 is the one 4xx
  * answer that says "later" rather than "no", so it is not decided, and nor is the refusal for the
  * send rate. Nor is anything else: a 5xx, 504 `delivery_failed` and 503 among them, a timeout, a
- * connection that failed, a 2xx whose body did not parse, a credential that could not be minted.
+ * connection that failed, a 4xx whose body could not be read, a 2xx whose body did not parse,
+ * a credential that could not be minted.
  * The status is read from the Envoy client's `EnvoyApiError`, which is what its `publish` throws
  * for every answer that is not a 2xx, never from an error's text: anything else thrown is no
  * answer of the listener's at all. It is read only once `rateLimitedSeconds` has answered
@@ -124,7 +126,7 @@ function rateLimitedSeconds(error: unknown): number | undefined {
  * the 429 as the two 4xx answers that say "later".
  */
 function refusedForGood(error: unknown): boolean {
-  if (!(error instanceof EnvoyApiError)) return false;
+  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return false;
   const { status } = error.details;
   return status === 429 || (status >= 400 && !outage(status));
 }

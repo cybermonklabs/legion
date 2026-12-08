@@ -916,6 +916,9 @@ export class EnvoyApiError extends Error {
    * sends it once more under the same key, as it does every 5xx.
    */
   readonly notSent: boolean;
+  /** Whether reading a 4xx response body failed. Its status remains available, but autonomous
+   * publishers cannot decide the message's outcome from a body they did not receive. */
+  readonly bodyReadFailed: boolean;
 
   /**
    * `details.responseBody` is the answer's body as it came, which the readers of a refusal's
@@ -941,6 +944,7 @@ export class EnvoyApiError extends Error {
       readonly tokens?: Tokens;
       readonly redirectTo?: string | undefined;
       readonly afterUnanswered?: boolean;
+      readonly bodyReadFailed?: boolean;
     } = {}
   ) {
     let parsed: z.infer<typeof ErrorWireSchema> | undefined;
@@ -977,6 +981,7 @@ export class EnvoyApiError extends Error {
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
+    this.bodyReadFailed = shown.bodyReadFailed ?? false;
   }
 }
 
@@ -1217,7 +1222,7 @@ type RequestOptions = {
  *  reached a route of the listener, and why (`RequestOptions.onNotSent`); or nothing sent,
  *  because the stop gate refused the attempt (`STOP_GATE`). */
 type AttemptOutcome =
-  | { readonly response: Response; readonly body: string }
+  | { readonly response: Response; readonly body: string; readonly bodyReadFailed?: true }
   | { readonly unanswered: unknown }
   | { readonly notSent: unknown }
   | { readonly stopping: true };
@@ -1350,13 +1355,18 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ),
       };
     }
-    // The body is read under the same deadline. A refusal whose body does not arrive is still the
-    // listener's refusal; any other answer whose body does not arrive is no answer.
+    // The body is read under the same deadline. A 4xx whose body does not arrive keeps its status
+    // and request count, with a local marker for publishers that must decide whether to retry.
+    // Any other answer whose body does not arrive is no answer.
     try {
       return { response, body: await response.text() };
     } catch (error) {
       if (response.status >= 400 && response.status < 500) {
-        return { response, body: `(its body did not arrive: ${errorClass(error)})` };
+        return {
+          response,
+          body: `(its body did not arrive: ${errorClass(error)})`,
+          bodyReadFailed: true,
+        };
       }
       return { unanswered: noAnswer(init.method, url, error) };
     }
@@ -1433,6 +1443,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             tokens: redacted,
             redirectTo: redirectOrigin(response, url, redacted),
             afterUnanswered: unanswered,
+            bodyReadFailed: outcome.bodyReadFailed === true,
           }
         );
         // An attempt answered with a 5xx or a 408 is sent again (`mayHaveReachedServer`). The

@@ -2666,6 +2666,70 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe(`${RATE_LIMITED_SENTENCE} (reason: sender_rate_limited)`);
   });
 
+  test("a publish refusal with an unread body stays distinguishable without changing its status", async () => {
+    for (const status of [404, 429, 409]) {
+      for (const unread of [true, false]) {
+        let calls = 0;
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: async () => {
+            calls += 1;
+            if (!unread) return Response.json({ error: "the publish was refused" }, { status });
+            return new Response(
+              new ReadableStream({
+                pull(controller) {
+                  controller.error(new TypeError("body lost"));
+                },
+              }),
+              { status }
+            );
+          },
+        });
+        const error: unknown = await client
+          .publish({
+            sourceSessionID: "ses_sender",
+            topic: "notifications.role.architect",
+            message: "hello",
+          })
+          .catch((thrown: unknown) => thrown);
+
+        expect(calls).toBe(1);
+        expect(error).toBeInstanceOf(EnvoyApiError);
+        expect(error).toMatchObject({ details: { status }, bodyReadFailed: unread });
+        if (unread) {
+          expect(error).toMatchObject({
+            details: { responseBody: "(its body did not arrive: TypeError (message withheld))" },
+          });
+          expect((error as Error).message).not.toContain("body lost");
+        }
+      }
+
+      // A complete non-JSON body can even use the cut body's safe text: only the flag tells
+      // these failures apart, never a parse failure or the error's words.
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async () =>
+          new Response("(its body did not arrive: TypeError (message withheld))", { status }),
+      });
+      const error: unknown = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.architect",
+          message: "hello",
+        })
+        .catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({ details: { status }, bodyReadFailed: false });
+    }
+    expect(
+      new EnvoyApiError({
+        method: "POST",
+        url: "http://listener/v1/messages/publish",
+        status: 409,
+        responseBody: "complete refusal",
+      })
+    ).toMatchObject({ bodyReadFailed: false });
+  });
+
   test("a refusal whose body does not arrive is still the listener's refusal, sent once", async () => {
     let calls = 0;
     const client = createEnvoyClient({
