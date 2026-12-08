@@ -10,4 +10,4 @@ body: |-
   deleted. Before, it printed the store's error alone and asked for no reread, so a delete that
   landed took effect only at the broker's next read of the namespace.
 custom:
-  Issue: INFRA-8333
+  Issue: pr7888
