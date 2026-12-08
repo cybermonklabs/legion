@@ -352,11 +352,12 @@ func typedFenceReach(typed, prefix string) bool {
 }
 
 // lineReadsAsText reports whether a written line reads the same with its text's first character
-// escaped as without it, so that the character needs no escape. before is the line before when
-// the line continues the same textblock, where a setext underline or a table delimiter row reads
-// differently, and empty otherwise: a line of another block, read without the lines above it, can
-// make a block of its own - a previous list item's `---` or `<br>` - that is no reason to escape
-// anything here. The lines are read as the content of the blockquotes their prefix opens, without
+// escaped as without it, so that the character needs no escape. When the line continues the same
+// textblock, before is the line above it, and otherwise it is empty; a line right after inline
+// HTML that needs the paragraph above it is read apart (endLine). A setext underline or a table delimiter
+// row reads differently after a paragraph line. A line of another block, read without the lines
+// above it, can make a block of its own - a previous list item's `---` or `<br>` - that is no reason
+// to escape anything here. The lines are read as the content of the blockquotes their prefix opens, without
 // the list indentation they share up to the indentation of that prefix, so a deeply nested item
 // is not read as indented code while text that is itself indented still is. footnote is the
 // label, as written, of the footnote definition the read begins with, or empty: its opener stands
