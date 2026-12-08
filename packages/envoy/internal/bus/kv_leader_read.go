@@ -18,9 +18,10 @@
 // session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders);
 // KeyValue.NewestFromLeader and KeyValue.ReadFromLeader, whose callers decide a delete or the
 // revision a write is fenced on, and who holds a role, for the session relay's judgement of a role
-// message and the kept lane's handover (store.Registry.RoleClaimFromLeader), and whether a checked
-// write of an interest row whose answer did not come is the head the key holds, by the Nats-Msg-Id
-// it was written under (store's landedRow); and
+// message and the kept lane's handover (store.Registry.RoleClaimFromLeader), and whether a write
+// whose answer did not come landed and is its writer's own (store's landedOwnWrite): a checked
+// write of an interest row, by the Nats-Msg-Id it was written under, and a role claim, by the
+// session and the grant id it names; and
 // KeyValue.GetLatestFromLeader, whose one caller, internal/session's readLatest, reads it for the
 // revision a conditional write that lost to another writes at next (session.SessionRegistry's
 // registration writes), for the record each pass of a rewrite of a session's entry decides from

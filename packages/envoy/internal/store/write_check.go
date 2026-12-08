@@ -14,13 +14,13 @@ import (
 // WriteCheck is a caller's check of a write this registry makes for it whose standing rests on a
 // record in another bucket, which another writer can change between the caller's read of that
 // record and the write: no revision of this registry's buckets fences such a change. It runs once
-// the write has landed, a write whose answer did not come among them where a read after it finds
-// that very write standing (SetRoleWithPrevious, putInterestLanded), on a context that keeps the
-// caller's deadline and not its cancel (claimCleanupContext), and answers nil for a write that
-// stands. Any error it answers makes the registry undo exactly that write and return the error as
-// it is: the value the write replaced is written back, or the key deleted where it replaced none,
-// with a compare-and-swap at the revision the write landed at, so a write another writer made since
-// keeps its own and the undo writes nothing.
+// the write has landed, a write whose answer did not come among them where a read of the bucket
+// stream's leader after it finds that very write standing as its writer's own (landedOwnWrite), on
+// a context that keeps the caller's deadline and not its cancel (claimCleanupContext), and answers
+// nil for a write that stands. Any error it answers makes the registry undo exactly that write and
+// return the error as it is: the value the write replaced is written back, or the key deleted where
+// it replaced none, with a compare-and-swap at the revision the write landed at, so a write another
+// writer made since keeps its own and the undo writes nothing.
 // A check that cannot tell, such as a read that did not answer, answers an error too, so a write
 // it cannot vouch for does not stand.
 //
@@ -83,9 +83,7 @@ func (check WriteCheck) run(ctx context.Context, undo func(context.Context)) err
 // putInterestAt does. Another writer's row is that writer's however its bytes read: a removal of a
 // topic already gone stores the very row this write stored, stamped in the same millisecond
 // (Interest.UpdatedAt), whether it landed over this write or beat it, and this write taken back over
-// it would undo a later writer. A failure that stored nothing is answered at once: a refusal the
-// server answered (*nats.APIError) or one this client made before sending (bus.ErrRefused), as
-// kvchunk.Write reads them.
+// it would undo a later writer. A failure that stored nothing (storedNothing) is answered at once.
 func (r *Registry) putInterestLanded(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout) (kvchunk.Written, uint64, error) {
 	msgID := rand.Text()
 	tries, cancelTries := r.claimTriesContext(ctx)
@@ -94,8 +92,7 @@ func (r *Registry) putInterestLanded(ctx context.Context, sessionID string, row 
 	if err == nil {
 		return written, epoch, nil
 	}
-	var refused *nats.APIError
-	if errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) {
+	if storedNothing(err) {
 		return written, epoch, err
 	}
 	cleanup, cancel := claimCleanupContext(ctx)
@@ -106,26 +103,62 @@ func (r *Registry) putInterestLanded(ctx context.Context, sessionID string, row 
 	return written, epoch, err
 }
 
-// landedRow reads sessionID's row from the bucket stream's leader within ctx (bus.KeyValue.
-// ReadFromLeader), its chunks joined (kvchunk.Read), and answers what the write of record under
-// msgID stored there where the head the leader holds is that write's: a writer's put stored under
-// msgID as its Nats-Msg-Id (bus.LeaderEntry.MsgID), whose chunks join into record, byte for byte,
-// at the revision that head was read at. It answers that revision and the layout, with the epoch of
-// the handle it was read through. The id is read off the head the revision is read off, and a join
-// that met a chunk a rewrite deleted reads the newer head in its place (kvchunk.Read), which is
-// another write's, so a join answering another revision than the head's answers false. The match
-// of record checks the join and says nothing of whose write it is. It answers false for anything
-// else: no row, a delete or purge marker, a record the server wrote, a head stored under no id or
-// another, and a read that did not answer.
+// storedNothing reports whether err, the failure of a write to a bucket, says the write stored
+// nothing: a refusal the server answered (*nats.APIError), a conflict at the revision the write
+// named among them, or one this client made before sending (bus.ErrRefused), as kvchunk.Write reads
+// them. Any other failure, a wait whose answer did not come among them, may have stored the write.
+func storedNothing(err error) bool {
+	var refused *nats.APIError
+	return errors.As(err, &refused) || errors.Is(err, bus.ErrRefused)
+}
+
+// landedOwnWrite answers whether a write of key whose answer did not come, or came as a failure
+// that may still have stored it, landed and is its caller's own. It reads key from the bucket
+// stream's leader within ctx (bus.KeyValue.ReadFromLeader), bounded by kv's connection
+// (bus.BoundedOn), and hands a writer's put the leader holds to own, the caller's test of whether
+// that put is its write, which answers what the caller makes of the put where it is. It answers
+// false for anything else: no entry, a delete or purge marker, a record the server wrote, a put own
+// refuses, and a read that did not answer, so no write the leader did not show is taken as landed.
+//
+// The leader answers the read, not a direct get. On a replicated bucket any copy near enough to
+// current answers a direct get (bus.KeyValue.Get), and a copy behind the leader can still hold the
+// record the write replaced: the write would read as not landed, and stand unchecked. Its callers
+// are a checked write of an interest row (landedRow) and a role claim's write (landedClaim).
+func landedOwnWrite[T any](ctx context.Context, kv bus.KeyValue, key string, own func(bus.LeaderEntry) (T, bool)) (T, bool) {
+	leader, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, key) })
+	if answered && err == nil && leader.Kind == bus.LeaderPut {
+		if mine, ok := own(leader); ok {
+			return mine, true
+		}
+	}
+	var none T
+	return none, false
+}
+
+// landedRow is landedOwnWrite for sessionID's row, its chunks joined (kvchunk.Read): it answers
+// what the write of record under msgID stored there where the head the leader holds is that write's:
+// a writer's put stored under msgID as its Nats-Msg-Id (bus.LeaderEntry.MsgID), whose chunks join
+// into record, byte for byte, at the revision that head was read at. It answers that revision and
+// the layout, with the epoch of the handle it was read through. The id is read off the head the
+// revision is read off, and a join that met a chunk a rewrite deleted reads the newer head in its
+// place (kvchunk.Read), which is another write's, so a join answering another revision than the
+// head's answers false. The match of record checks the join and says nothing of whose write it is.
+// It answers false for anything else: no row, a delete or purge marker, a record the server wrote, a
+// head stored under no id or another, and a read that did not answer.
 func (r *Registry) landedRow(ctx context.Context, sessionID string, record []byte, msgID string) (kvchunk.Written, uint64, bool) {
 	kv, epoch := r.watcher.Handle()
-	leader, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
-	if !answered || err != nil || leader.Kind != bus.LeaderPut || leader.MsgID != msgID {
+	written, landed := landedOwnWrite(ctx, kv, sessionID, func(leader bus.LeaderEntry) (kvchunk.Written, bool) {
+		if leader.MsgID != msgID {
+			return kvchunk.Written{}, false
+		}
+		stored, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, leader.Value, leader.Revision)
+		if err != nil || revision != leader.Revision || !bytes.Equal(stored, record) {
+			return kvchunk.Written{}, false
+		}
+		return kvchunk.Written{Revision: revision, Layout: layout, Stored: true}, true
+	})
+	if !landed {
 		return kvchunk.Written{}, 0, false
 	}
-	stored, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, leader.Value, leader.Revision)
-	if err != nil || revision != leader.Revision || !bytes.Equal(stored, record) {
-		return kvchunk.Written{}, 0, false
-	}
-	return kvchunk.Written{Revision: revision, Layout: layout, Stored: true}, epoch, true
+	return written, epoch, true
 }

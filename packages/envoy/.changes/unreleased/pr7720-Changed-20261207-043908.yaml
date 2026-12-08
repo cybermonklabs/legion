@@ -70,9 +70,10 @@ body: |-
   filters and frames are held to its record's projects. A role claim, an unsubscribe or a
   registration's interest row written for an agent token is written back at the revision it landed
   at once another credential took the session first, a write whose answer was lost and which a
-  read after it finds landed among them.
-  A write whose answer was lost is identified by the unique `Nats-Msg-Id` it was stored under,
-  so a later writer's identical row keeps its revision and value.
+  read from the bucket stream's leader finds landed among them.
+  A role claim whose answer was lost is identified by its session and unique grant id, and an
+  interest row by the unique `Nats-Msg-Id` it was stored under, so a lagging copy cannot hide the
+  claim and a later writer's identical row keeps its revision and value.
   A later edge-forwarded request on a session another token or another credential registered,
   its interests read included, is refused `403 session_not_bound`. A second first registration
   of an id while the first is in flight is refused `503 first_registration_in_flight` with

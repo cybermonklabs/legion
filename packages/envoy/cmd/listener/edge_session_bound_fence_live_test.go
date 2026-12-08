@@ -7,18 +7,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -403,8 +408,8 @@ func TestEdgeSessionBoundHeartbeatRowWrittenBeforeAnotherCredentialTookTheSessio
 // holds role X of boundSeen, a project T sees. T's claim of X for S goes through replica A, which
 // reaches the hub through a proxy that lets the claim's write of X's record cross and holds back the
 // hub's answer to it. While it is held an in-house registration of S lands on B. The claim's tries
-// end with no answer, and the read that decides its rollback finds X's record naming S under the
-// claim's own grant: it is checked as a write that landed, its check finds S no longer bound to T
+// end with no answer, and the leader read identifies this call's landed claim by S and its own
+// grant id: it is checked as a write that landed, its check finds S no longer bound to T
 // and writes the record it replaced back, and the claim is refused 403 session_not_bound: X's claim
 // record is the one the in-house holder's claim wrote, byte for byte. The negative control is a
 // claim whose lost answer skips the check: it is answered the write's own failure, X's record then
@@ -461,6 +466,128 @@ func TestEdgeSessionBoundRoleClaimWhoseAnswerWasLostAfterAnotherCredentialTookTh
 		t.Errorf("after token %s's refused claim the claim of %s names holder %q and reads %s, want the in-house holder %s's claim as it stood: %s",
 			token.id, role, holder.Session, after.Value(), holderID, before.Value())
 	}
+}
+
+// laggingClaimBucket answers direct gets of role with the earlier holder's entry, while leader
+// reads reach the real bucket. Its first update naming claimant lands but waits on lostAnswer
+// before answering a timeout. The test takes the session with another credential during that wait.
+// Every other write, including the claim's undo, reaches the bucket unchanged.
+type laggingClaimBucket struct {
+	natsgo.KeyValue
+	role       string
+	claimant   string
+	earlier    natsgo.KeyValueEntry
+	lost       atomic.Bool
+	written    chan landedClaimAnswer
+	lostAnswer <-chan struct{}
+}
+
+type landedClaimAnswer struct {
+	revision uint64
+	err      error
+}
+
+func (kv *laggingClaimBucket) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.role {
+		return kv.earlier, nil
+	}
+	return kv.KeyValue.Get(key)
+}
+
+func (kv *laggingClaimBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	claim, decodeErr := store.DecodeRoleClaim(value)
+	if key != kv.role || decodeErr != nil || claim.HolderSessionID != kv.claimant || !kv.lost.CompareAndSwap(false, true) {
+		return kv.KeyValue.Update(key, value, last)
+	}
+	revision, err := kv.KeyValue.Update(key, value, last)
+	kv.written <- landedClaimAnswer{revision: revision, err: err}
+	<-kv.lostAnswer
+	return 0, natsgo.ErrTimeout
+}
+
+// A lost-answer role claim is checked against the leader's record even when a direct get answers
+// the claim it replaced. The live in-process relay rig lets the role bucket's handle model a
+// lagging replica without changing the production read path: T's claim of X for S lands, its answer
+// is lost, and an in-house registration takes S before recovery. Direct gets still name X's earlier
+// holder H; the leader holds T's grant. Recovery checks that grant, takes it back at the leader's
+// revision, and answers 403 session_not_bound. H keeps X, and X's next message reaches H, not S.
+// Control: replace landedOwnWrite's leader read with a direct get; the check is skipped and T's
+// claim stands, so the refusal and the stored-claim assertions fail.
+func TestEdgeSessionBoundRoleClaimWhoseAnswerWasLostIsTakenBackThoughADirectGetAnswersTheEarlierHolder(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_bound_claim_lagging_copy"
+		holderID  = "ses_bound_claim_lagging_holder"
+		role      = "legion-priv-priv-93-reviewer"
+	)
+	rig := newScopeRig(t)
+	token := rig.credential(t, relaySocketPerson)
+	rig.register(t, token, sessionID, "epoch-edge")
+	rig.owner.post(t, "/v1/interests/subscribe", consumerRegistration(holderID, "epoch-holder"))
+	claimBody := func(sessionID string) string { return fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role) }
+	rig.owner.post(t, "/v1/roles/set", claimBody(holderID))
+
+	lostAnswer := make(chan struct{})
+	release := sync.OnceFunc(func() { close(lostAnswer) })
+	t.Cleanup(release)
+	var lagging *laggingClaimBucket
+	var base bus.KeyValue
+	swapRegistryRoleHandle(t, rig.owner.deps.registry, func(original bus.KeyValue) bus.KeyValue {
+		base = original
+		earlier, err := base.Get(role)
+		if err != nil {
+			t.Fatalf("read the earlier holder's claim: %v", err)
+		}
+		lagging = &laggingClaimBucket{
+			KeyValue: base.Legacy(), role: role, claimant: sessionID, earlier: earlier,
+			written: make(chan landedClaimAnswer, 1), lostAnswer: lostAnswer,
+		}
+		return bus.NewKeyValue(lagging, base.WatchHandle(), base.Streams())
+	})
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.call(t, token, http.MethodPost, "/v1/roles/set", claimBody(sessionID)) }()
+	written := testwait.Receive(t, "T's claim to land before its answer is lost", lagging.written)
+	if written.err != nil || written.revision == 0 {
+		t.Fatalf("T's claim write answered revision %d, %v, want a write that landed", written.revision, written.err)
+	}
+	leader, err := base.ReadFromLeader(testwait.Context(t), role)
+	if err != nil || leader.Revision != written.revision {
+		t.Fatalf("read T's landed claim from the leader: %+v, %v; want revision %d", leader, err, written.revision)
+	}
+	claim, err := store.DecodeRoleClaim(leader.Value)
+	if err != nil || claim.HolderSessionID != sessionID || claim.GrantID == "" {
+		t.Fatalf("the leader holds %s (%v), want T's claim naming S under its grant id", leader.Value, err)
+	}
+	copied, err := lagging.Get(role)
+	if err != nil || copied.Revision() != lagging.earlier.Revision() || !bytes.Equal(copied.Value(), lagging.earlier.Value()) {
+		t.Fatalf("the lagging direct get answered %v, %v, want H's earlier claim", copied, err)
+	}
+	rig.owner.post(t, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-in-house"))
+	entry, err := rig.owner.deps.sessions.RefreshFromLeader(testwait.Context(t), sessionID)
+	if err != nil || entry.Edge != nil {
+		t.Fatalf("S's record after the in-house registration is %+v, %v; want no agent-token binding", entry, err)
+	}
+	release()
+	answer := testwait.Receive(t, "T's claim's lost-answer recovery", answered)
+	after, err := base.ReadFromLeader(testwait.Context(t), role)
+	if err != nil {
+		t.Fatalf("read X's claim after recovery: %v", err)
+	}
+	if !bytes.Equal(after.Value, lagging.earlier.Value()) {
+		t.Errorf("after recovery X's claim is %s, want H's claim as it stood: %s", after.Value, lagging.earlier.Value())
+	}
+	requireNotBound(t, answer.Code, answer.Body.String(), "T's claim recovered from a leader whose copy still names H")
+	// Stop modelling the stale copy so the publish resolves the record recovery really left.
+	swapRegistryRoleHandle(t, rig.owner.deps.registry, func(bus.KeyValue) bus.KeyValue { return base })
+	holder := startSessionStandIn(t, rig.owner.url, holderID, answerDone)
+	session := startSessionStandIn(t, rig.owner.url, sessionID, answerDone)
+	publishInHouseRole(t, rig, role)
+	subject := contracts.RoleSubject(relaySocketProject, role)
+	testwait.Until(t, "H to receive X's next message", func() (string, bool) {
+		frame := testwait.Receive(t, "the earlier holder's next frame", holder.frames)
+		return frame.item.Topic, frame.item.Topic == subject
+	})
+	rig.owner.noneThroughMarker(t, session, sessionID)
 }
 
 // TestEdgeSessionBoundDeregistrationWhoseAnswerWasLostAfterAnotherCredentialTookTheSessionIsTakenBack

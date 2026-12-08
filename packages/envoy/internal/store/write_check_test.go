@@ -1,9 +1,11 @@
 // A write whose standing rests on another bucket's record is checked once it landed (WriteCheck),
 // and one its check refuses is written back at the revision it landed at: an unsubscribe's
 // interest row (RemoveChecked) and a role claim's record (RoleClaimRequest.AfterWrite). These cases
-// hold the undo, a write another writer landed over the refused one, and a check that passes, and
-// for a checked removal whose answer was lost, another writer's row of the very same bytes, which
-// is no write of the checked removal's to take back.
+// hold the undo, a write another writer landed over the refused one, and a check that passes; for a
+// role claim whose answer was lost, a copy of the bucket behind its leader that still answers the
+// claim it replaced, and a failed leader read followed by a direct get of its own unchecked grant;
+// and for a checked removal whose answer was lost, another writer's row of the very same bytes,
+// which is no write of the checked removal's to take back.
 
 package store
 
@@ -196,6 +198,189 @@ func TestARefusedRoleClaimKeepsAClaimWrittenOverIt(t *testing.T) {
 		t.Fatalf("a claim of %s its check refused answered %v, want the check's refusal", role, err)
 	}
 	assertRoleHolder(t, reg, role, winner)
+}
+
+// copyBehindRoleBucket is a role bucket a copy behind the bucket's leader answers direct gets of
+// once a claim's write has landed, which loses that write's answer: its first update is made
+// through the bucket it wraps, after a read of the record that update replaces, which the copy holds
+// from then on, and is answered natsgo.ErrTimeout, a wait whose answer did not come, whatever the
+// bucket answered. Each direct get of that key after it answers that record (Get), and each read
+// from the leader reaches the real stream, so the leader holds the claim. Every later update, the
+// undo of a claim its check refused among them, is the bucket's own. It keeps what the first
+// update's write answered.
+type copyBehindRoleBucket struct {
+	natsgo.KeyValue
+	behind   natsgo.KeyValueEntry
+	updates  int
+	revision uint64
+	err      error
+}
+
+func (kv *copyBehindRoleBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.updates++
+	if kv.updates > 1 {
+		return kv.KeyValue.Update(key, value, last)
+	}
+	behind, err := kv.KeyValue.Get(key)
+	if err != nil {
+		return 0, err
+	}
+	kv.behind = behind
+	kv.revision, kv.err = kv.KeyValue.Update(key, value, last)
+	return 0, natsgo.ErrTimeout
+}
+
+func (kv *copyBehindRoleBucket) Get(key string) (natsgo.KeyValueEntry, error) {
+	if kv.behind != nil && key == kv.behind.Key() {
+		return kv.behind, nil
+	}
+	return kv.KeyValue.Get(key)
+}
+
+// A role claim whose write landed and whose answer was lost is checked though a copy of the role
+// bucket behind its leader still answers the claim it replaced: the read that tells whether the
+// write landed is the leader's (landedClaim), which holds the claim under this call's grant id, so
+// its check runs once and refuses it, the claim it replaced is written back byte for byte, and the
+// claimant's row loses the role's topic. Control: read by a direct get, the copy answers the earlier
+// holder's claim, so the claim answers its write's lost answer, runs no check, and stands.
+func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheClaimItReplaced(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	reg := openRegistry(t, conn)
+	const (
+		role      = "check-copy-behind-role"
+		holder    = "ses_copy_behind_holder"
+		claimant  = "ses_copy_behind_claimant"
+		machineID = "example-host"
+	)
+	if _, err := reg.SetRole(holder, machineID, role, false); err != nil {
+		t.Fatalf("seed %s's claim of %s: %v", holder, role, err)
+	}
+	base := reg.roles()
+	before, err := base.ReadFromLeader(context.Background(), role)
+	if err != nil {
+		t.Fatalf("read %s's claim from the leader: %v", role, err)
+	}
+	behind := &copyBehindRoleBucket{KeyValue: base.Legacy()}
+	reg.roleKV = bus.NewKeyValue(behind, base.WatchHandle(), base.Streams())
+	checked := 0
+	_, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
+		AfterWrite: func(context.Context) error { checked++; return errCheckRefused },
+	})
+
+	if behind.updates == 0 || behind.err != nil || behind.revision == 0 {
+		t.Fatalf("the claim made %d updates, the first answered revision %d, %v; want one that landed", behind.updates, behind.revision, behind.err)
+	}
+	if copied, decodeErr := DecodeRoleClaim(behind.behind.Value()); decodeErr != nil || copied.HolderSessionID != holder {
+		t.Fatalf("the copy behind the leader holds %s (%v), want %s's claim: the race shows nothing", behind.behind.Value(), decodeErr, holder)
+	}
+	if !errors.Is(err, errCheckRefused) || checked != 1 {
+		t.Errorf("the claim whose answer was lost answered %v, having run its check %d times; want the check's refusal from one run: the leader holds the claim it wrote", err, checked)
+	}
+	after, err := base.ReadFromLeader(context.Background(), role)
+	if err != nil {
+		t.Fatalf("read %s's claim from the leader after the claim: %v", role, err)
+	}
+	if !bytes.Equal(after.Value, before.Value) {
+		t.Errorf("after the claim the leader holds %s for %s, want %s's claim as it stood: %s", after.Value, role, holder, before.Value)
+	}
+	if holdsTopic(t, reg, claimant, role) {
+		t.Errorf("the refused claimant %s kept role %s's topic", claimant, role)
+	}
+}
+
+// unconfirmedClaimBucket loses each update's answer after writing it to the real bucket, fails
+// leader lookups, and records the direct get made after a failed leader lookup. It keeps the
+// update's real answer so the test can show that the unchecked grant really landed.
+type unconfirmedClaimBucket struct {
+	natsgo.KeyValue
+	updates     int
+	revision    uint64
+	err         error
+	leaderReads int
+	direct      natsgo.KeyValueEntry
+}
+
+func (kv *unconfirmedClaimBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.updates++
+	kv.revision, kv.err = kv.KeyValue.Update(key, value, last)
+	return 0, natsgo.ErrTimeout
+}
+
+func (kv *unconfirmedClaimBucket) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	kv.leaderReads++
+	return nil, natsgo.ErrNoResponders
+}
+
+func (kv *unconfirmedClaimBucket) Get(key string) (natsgo.KeyValueEntry, error) {
+	entry, err := kv.KeyValue.Get(key)
+	if kv.leaderReads > 0 {
+		kv.direct = entry
+	}
+	return entry, err
+}
+
+// A lost-answer claim whose leader lookup fails cannot report its own grant as a concurrent
+// success just because a direct get finds that grant under the same session and process: its
+// required check never ran. Hard and soft claims answer the write's timeout and leave the
+// unconfirmed grant standing. Control: remove SetRoleWithPrevious's !landed own-grant refusal;
+// both claims then answer success without running their required check.
+func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectGetFindsItsOwnGrant(t *testing.T) {
+	for name, soft := range map[string]bool{"hard": false, "soft": true} {
+		t.Run(name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			reg := openRegistry(t, conn)
+			const (
+				role      = "check-unconfirmed-own-grant"
+				holder    = "ses_unconfirmed_prior_holder"
+				claimant  = "ses_unconfirmed_claimant"
+				machineID = "example-host"
+			)
+			if _, err := reg.SetRole(holder, machineID, role, false); err != nil {
+				t.Fatalf("seed %s's claim of %s: %v", holder, role, err)
+			}
+			base := reg.roles()
+			lost := &unconfirmedClaimBucket{KeyValue: base.Legacy()}
+			reg.roleKV = bus.NewKeyValue(lost, base.WatchHandle(), base.Streams())
+			checked := 0
+			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+				SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
+				Soft: soft, Supersedable: []string{holder},
+				AfterWrite: func(context.Context) error { checked++; return errCheckRefused },
+			})
+
+			if lost.updates != 1 || lost.err != nil || lost.revision == 0 {
+				t.Fatalf("the claim made %d updates, answered revision %d, %v; want one that landed", lost.updates, lost.revision, lost.err)
+			}
+			if lost.leaderReads != 1 || lost.direct == nil {
+				t.Fatalf("the claim made %d failed leader lookups and its later direct get saw %v; want one failed lookup followed by its own grant", lost.leaderReads, lost.direct)
+			}
+			claim, decodeErr := DecodeRoleClaim(lost.direct.Value())
+			if decodeErr != nil || lost.direct.Revision() != lost.revision || claim.HolderSessionID != claimant || claim.ClientInstanceID != roleClaimInstance || claim.GrantID == "" {
+				t.Fatalf("the direct get after the failed leader lookup saw %s at revision %d (%v), want this call's grant at revision %d naming %s and process %s",
+					lost.direct.Value(), lost.direct.Revision(), decodeErr, lost.revision, claimant, roleClaimInstance)
+			}
+			if !errors.Is(err, natsgo.ErrTimeout) {
+				t.Errorf("the unconfirmed claim answered %v after running its required check %d times, want its write's timeout, not unchecked success", err, checked)
+			}
+			if checked != 0 {
+				t.Errorf("the unconfirmed claim ran its check %d times, want none without the leader's confirmation", checked)
+			}
+			after, readErr := base.ReadFromLeader(context.Background(), role)
+			if readErr != nil {
+				t.Fatalf("read %s's claim from the real leader: %v", role, readErr)
+			}
+			if after.Revision != lost.revision || !bytes.Equal(after.Value, lost.direct.Value()) {
+				t.Errorf("the leader holds %s at revision %d, want the unconfirmed grant %s at revision %d left standing",
+					after.Value, after.Revision, lost.direct.Value(), lost.revision)
+			}
+			if !holdsTopic(t, reg, claimant, role) {
+				t.Errorf("the unconfirmed claimant %s lost the topic of the role its stored grant still holds", claimant)
+			}
+		})
+	}
 }
 
 // lostCheckedWrite is an interest bucket that loses the answer of every update made under a
