@@ -76,11 +76,14 @@ export function ownWords(text: string): string {
  *
  * It waits for the render that holds the quote rather than for the next commit: a box the press
  * itself opened runs its effects before that render, and would measure and focus an empty box.
+ * A deferred box can pass `takeFocus`: false keeps the quote's text without placing its focus
+ * or scrolling. See the module doc of `components/focus-place.ts`.
  */
 export function useQuotePlacement(
   field: RefObject<HTMLTextAreaElement | null>,
   text: string,
-  placed?: () => void
+  placed?: () => void,
+  takeFocus?: () => boolean
 ): (quoted: Quoted) => void {
   const pending = useRef<Quoted | null>(null);
   const grew = useRef(false);
@@ -94,6 +97,7 @@ export function useQuotePlacement(
     const quoted = pending.current;
     if (quoted === null || quoted.text !== text) return;
     pending.current = null;
+    if (takeFocus?.() === false) return;
     grew.current = true;
     const frame = element.offsetHeight - element.clientHeight;
     element.style.height = "auto";

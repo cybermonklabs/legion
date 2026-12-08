@@ -24,13 +24,18 @@ import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 export const READER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
 
 /** A controller the reader's first act (`READER_ACTS`, read on the window in the capture phase)
- *  aborts, calling `then` after it. Aborted any other way, it calls nothing. */
-export function abortOnReaderAct(then?: () => void): AbortController {
+ *  aborts, calling `then` after it. Aborted any other way, it calls nothing. `belongs` accepts
+ *  only an act that continues this still-pending landing; it never renews an aborted one. */
+export function abortOnReaderAct(
+  then?: () => void,
+  belongs?: (event: Event) => boolean
+): AbortController {
   const acts = new AbortController();
   for (const type of READER_ACTS) {
     window.addEventListener(
       type,
-      () => {
+      (event) => {
+        if (belongs?.(event) === true) return;
         acts.abort();
         then?.();
       },
@@ -43,8 +48,12 @@ export function abortOnReaderAct(then?: () => void): AbortController {
 /** One focus landing a reader's own act grants (`useFocusGrant`): opened at the act, and taken at
  *  most once. */
 export interface FocusGrant {
-  /** Opens the landing at the act, ending the one before; destination accepts its own opening stops. */
-  readonly grant: (destination?: (into: Node) => boolean) => void;
+  /** Opens the landing, ending the one before; its signal ends at expiry or consumption so an
+   *  opening gesture can share that lifetime. `destination` accepts its own opening stops. */
+  readonly grant: (
+    destination?: (into: Node) => boolean,
+    belongs?: (event: Event) => boolean
+  ) => AbortSignal;
   /** True once while the landing is open, which spends it; false after that. */
   readonly take: () => boolean;
 }
@@ -59,8 +68,10 @@ export function useFocusGrant(): FocusGrant {
   const watch = useDelayedFocus();
   return useMemo<FocusGrant>(
     () => ({
-      grant: (destination) => {
-        granted.current = watch((into) => destination?.(into) === true);
+      grant: (destination, belongs) => {
+        const landing = watch((into) => destination?.(into) === true, undefined, belongs);
+        granted.current = landing;
+        return landing.signal;
       },
       take: () => {
         const open = granted.current;
@@ -80,14 +91,15 @@ export function useFocusGrant(): FocusGrant {
  */
 export function useDelayedFocus(): (
   destination: (into: Node) => boolean,
-  following?: AbortSignal
+  following?: AbortSignal,
+  belongs?: (event: Event) => boolean
 ) => AbortController {
   const pending = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => pending.current?.abort(), []);
-  return useCallback((destination, following) => {
+  return useCallback((destination, following, belongs) => {
     pending.current?.abort();
     const source = document.activeElement;
-    const landing = abortOnReaderAct();
+    const landing = abortOnReaderAct(undefined, belongs);
     pending.current = landing;
     const stop = watchFocusLeaving(
       (into) =>
