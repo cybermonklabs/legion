@@ -882,7 +882,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// credit that read held (Ledger.WroteVersion), so no edit may land between that read and its
 	// commit. A document no room holds is read from the store under that lock (coldFork), which
 	// loads no room for the write.
-	var canonical string
 	var read pmdoc.WrittenReadBack
 	var unchanged bool
 	// The rendering of the replacement, which this write makes to tell whether the upload changes
@@ -971,8 +970,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if written, err = renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
-		canonical = written.markdown
-		if !repairing && currentMarkdown == canonical {
+		if !repairing && currentMarkdown == written.markdown {
 			unchanged = true
 			return nil
 		}
@@ -1103,7 +1101,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
-	return canonical, nil
+	return written.markdown, nil
 }
 
 // anchorKinds names, for a person, each mark type an open anchor carries (openAnchoredMarks).
@@ -3205,7 +3203,8 @@ type renderedTree struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
-	// sources is set only by a render of tree itself, never an upload's target tree.
+	// sources records ranges from this render's tree. writtenRendering shares an upload's
+	// sources with its fork only when their trees are equal, anchor marks included.
 	sources *TextSources
 	// head is the head of the document's stored history the capture read the tree at under the
 	// document's advisory lock (captureLiveTextAndAuthors without a write of its own), which the

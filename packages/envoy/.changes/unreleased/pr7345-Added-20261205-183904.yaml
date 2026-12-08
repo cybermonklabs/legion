@@ -11,7 +11,9 @@ body: |-
   ids, and with `Dispatch-Marks: 1` beside it readable comment, suggestion and ask marks over their
   own words, without putting either in the text-keyed cache. Two additive migrations store editor
   presence, display sources and one live source record per document's stored version; the hourly
-  display-tree retention prunes old parser versions' sources with their trees.
+  display-tree retention prunes old parser versions' sources with their trees. The server builds
+  with `github.com/cybermonklabs/ygo` `v1.55.1-legion.17` in place of `v1.55.1-legion.8`: it holds
+  every change of `legion.8` and adds the per-peer join and leave hooks the editor count reads.
 time: 2026-12-05T18:39:04Z
 custom:
   Issue: pr7345

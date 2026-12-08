@@ -395,17 +395,8 @@ func renderTreeWithLayout(tree *pmdoc.Node) (renderedTree, error) {
 		countDocumentRender("")
 		return renderedTree{}, renderTreeError(err)
 	}
-	wants, segments := liveAnchorSegments(tree)
-	markdown, offsets, layout, top, ranges, err := valid.RenderWithSources(wants, true)
-	countDocumentRender(markdown)
-	if err != nil {
-		return renderedTree{}, renderTreeError(err)
-	}
-	for i := range segments {
-		segments[i].Range = ranges[i]
-	}
-	sources := TextSources{TopLevel: top, Anchors: segments}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, sources: &sources}, nil
+	rendered, err := renderValidSources(valid, true)
+	return rendered, renderTreeError(err)
 }
 
 // renderTreeError is what a render of a tree a write parsed answers for err: a tree the renderer
@@ -446,6 +437,7 @@ func documentMarkdownWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
 	valid, err := pmdoc.ValidateDocument(tree, "Render")
 	if err != nil {
+		countDocumentRender("")
 		return nil, documentSchemaError(err)
 	}
 	rendered, err := renderValidTextSources(valid, true)
@@ -494,8 +486,8 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 }
 
 // renderDocumentForUpdate reads and renders the replica's fragment without copying its values.
-// The result carries the markdown, block offsets and layout of one render. The caller holds the
-// replica lock until it is done with the tree, including any walk to find the update's asks.
+// The result carries the markdown, block offsets, layout and source ranges of one render. The
+// caller holds the replica lock until it is done with the tree, including any walk for asks.
 func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replicaRendering, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
@@ -508,11 +500,10 @@ func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replica
 	return tree, rendered, nil
 }
 
-// renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and
-// without its tree: what fragment renders now, for the measures that compare one rendering with
-// another and keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and the
-// fold of a document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would
-// hand a pmdoc.Layout each has nothing to do with.
+// renderFragmentMarkdown reads and renders a fragment without keeping its tree, layout or source
+// ranges, unlike renderDocumentForUpdate through replicaRenderingOf. It serves measures that
+// compare renderings but keep no block ranges: a live write's shadow (roomShadow.renderLocked)
+// and the fold of stored updates (renderStoredFold).
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {

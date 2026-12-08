@@ -448,6 +448,14 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	return read.weight, nil
 }
 
+// BeforeResidentReadBuildForTest sets the hook each resident entry leader runs after releasing
+// its live view and before building the entry, with no document, cache or replica lock held.
+// Tests can hold a leader there without holding back margin commits or the replica's work.
+// Set it before starting any resident reads, since they read it without a lock; nil in production.
+func (s *Service) BeforeResidentReadBuildForTest(hook func()) {
+	s.renderPaths.beforeResidentReadBuild = hook
+}
+
 // ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
 // including builds that reuse a rendering or refuse the tree.
 func (s *Service) ResidentReadBuildsForTest() int64 {

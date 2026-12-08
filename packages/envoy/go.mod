@@ -168,10 +168,10 @@ require (
 // versioned replacement. Its releases are cut on cybermonklabs/ygo with knives.
 // v1.55.1-legion.17 is release/v1.55.1/2026-12-08.5, holding every member of legion.9 and legion.16.
 // The tagged RELEASE_NOTES.md lists each frozen member and integration resolution.
-// Doc.View, WithCommitNote and SetCommitNote keep resident reads on one fragment generation.
-// Doc.Speculate and the transaction readers inspect a write without retaining its changes.
-// YXmlFragment.EachChild and its search markers keep scattered block replacements linear.
-// YText.EachTextItem exposes ordered identities while excluding keyed attributes from positions.
+// Doc.View and SetCommitNote keep a resident read on one fragment generation
+// (internal/dispatch/docs/resident_read.go). An XML type's index calls start from its child
+// search markers, so pmdoc's Update replaces blocks that stand apart in work in proportion to
+// the blocks.
 // Server.OnPeerJoin runs after insertion, on its own goroutine, with a request-derived context
 // cancelled at disconnect. It may close its own room. OnPeerLeave runs after removal and after
 // the join hook returns, with the request context. Dispatch uses these hooks to count editors.

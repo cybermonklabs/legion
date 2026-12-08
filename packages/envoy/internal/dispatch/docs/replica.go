@@ -219,7 +219,8 @@ var replicaEpochs atomic.Uint64
 
 // renderPathCounts counts how readers, the update observer and writes obtained their
 // renderings. All replicas use the service's counters (keepReplica); tests and measurement
-// builds read them to tell reuse from rendering.
+// builds read them to tell reuse from rendering. It also holds one test hook a resident read
+// runs (beforeResidentReadBuild), since the replica reaches the service only through it.
 type renderPathCounts struct {
 	observerReused atomic.Uint64
 	// observerRendered counts the logged updates the update observer applied and then rendered the
@@ -259,6 +260,9 @@ type renderPathCounts struct {
 	// residentReadJoins counts resident reads that found a build of their generation in
 	// flight and waited for it instead of starting one.
 	residentReadJoins atomic.Uint64
+	// beforeResidentReadBuild runs after a resident leader releases its live view, before
+	// building the entry. Nil outside tests; set before reads start and read without a lock.
+	beforeResidentReadBuild func()
 }
 
 // maxTouchedBlocks is the most top-level blocks one update may change a type in and still be

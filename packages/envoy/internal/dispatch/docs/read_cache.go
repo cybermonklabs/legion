@@ -360,8 +360,8 @@ func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.Vali
 }
 
 // assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
-// the blocks and their tokens. rendered may supply the markdown and offsets of that exact
-// tree; otherwise this renders it. A refusal preserves each read's own error from the tree.
+// the blocks and their tokens. rendered may supply the markdown, offsets and source ranges of
+// that exact tree; otherwise this renders it. A refusal preserves each read's own tree error.
 func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {

@@ -12,7 +12,8 @@ import (
 )
 
 // residentRendering belongs to one live room. entry, rendering and flight can describe only
-// generation, which the commit note moves under the live document's write lock. mu protects
+// generation, which the commit note moves under the live document's write lock; a margin commit
+// also drops the flight (noteFragmentCommit). mu protects
 // every field except fragment and margin, the live roots set during load. No holder of mu
 // takes the live document's or replica's lock.
 type residentRendering struct {
@@ -52,23 +53,22 @@ func (cache *residentRendering) takeBase() (base *replicaRendering, fromLoad, in
 	return base, false, initial
 }
 
-// residentReadFlight shares one snapshot and build between the readers of one generation.
-// Result fields are published by closing done. A new generation can start its own flight
-// without waiting for the old one, whose readers still get the version they asked for.
+// residentReadFlight shares one snapshot and build between readers of the same fragment and
+// margin generations. Result fields are published by closing done. A commit can start a new
+// flight without waiting for the old one, whose readers still get the version they asked for.
 type residentReadFlight struct {
-	done             chan struct{}
-	read             *documentRead
-	tree             *pmdoc.Node
-	times            anchorTimes
-	marginGeneration uint64
-	err              error
-	panicValue       any
+	done       chan struct{}
+	read       *documentRead
+	tree       *pmdoc.Node
+	times      anchorTimes
+	err        error
+	panicValue any
 }
 
 // noteFragmentCommit runs before the live document releases its write lock. A changed
 // fragment, including a delete that leaves the state vector alone, drops the previous entry.
-// A changed margin map only marks the entry's anchor times stale (residentRead). The returned
-// generation travels with exactly this commit in the ordered update log.
+// A changed margin map marks the entry's anchor times stale and drops its flight, so new readers
+// take the new times. The returned fragment generation travels with this commit in the update log.
 func (cache *residentRendering) noteFragmentCommit(_ *crdt.Transaction, view *crdt.ApplyView) any {
 	root, margin := crdt.SharedType(cache.fragment), crdt.SharedType(cache.margin)
 	var changed, marginChanged bool
@@ -86,6 +86,7 @@ func (cache *residentRendering) noteFragmentCommit(_ *crdt.Transaction, view *cr
 	defer cache.mu.Unlock()
 	if marginChanged {
 		cache.marginGeneration++
+		cache.flight = nil
 	}
 	if changed {
 		cache.generation++
@@ -121,13 +122,13 @@ func (cache *residentRendering) dropReplicaRendering() {
 	cache.mu.Unlock()
 }
 
-// publishRead stores the result if the flight still belongs to the current generation and
-// releases its waiters either way. The base is independent of the current generation.
+// publishRead stores the result if no fragment or margin commit overtook the flight and releases
+// its waiters either way. The base is independent of the current generation.
 func (cache *residentRendering) publishRead(flight *residentReadFlight, base *replicaRendering) {
 	cache.mu.Lock()
 	if cache.flight == flight {
 		cache.entry, cache.flight = flight.read, nil
-		cache.entryMarginGeneration = flight.marginGeneration
+		cache.entryMarginGeneration = cache.marginGeneration
 	}
 	if base != nil && !cache.baseTaken {
 		cache.base = base
@@ -139,8 +140,9 @@ func (cache *residentRendering) publishRead(flight *residentReadFlight, base *re
 // residentRead returns the current room entry or shares one build of a miss. It joins or
 // starts the flight under the live view, the same view the leader reads the tree and the
 // anchor times of its marks from. Validation and rendering run after releasing that view. If
-// the generation changed, the old result answers its readers but cannot replace the room's
-// current entry. An entry whose margin map changed since it read its anchor times takes them
+// a fragment or margin commit overtook the flight, the old result answers its readers but
+// cannot replace the room's current entry. An entry whose margin map changed since it read its
+// anchor times takes them
 // again under the view, without rendering. Where the read answers a tree, times receives that
 // tree's anchor times.
 func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
@@ -175,10 +177,9 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, time
 			if len(read.sources.Anchors) != 0 {
 				refreshed := *read
 				refreshed.sources.Anchors = slices.Clone(read.sources.Anchors)
-				for i := range refreshed.sources.Anchors {
-					anchor := &refreshed.sources.Anchors[i]
-					anchor.CreatedAt = marginTimeInView(view, cache.margin, anchor.Mark.Attrs.ID().Value())
-				}
+				refreshed.sources.setAnchorTimes(func(id string) *string {
+					return marginTimeInView(view, cache.margin, id)
+				})
 				cache.entry, read = &refreshed, &refreshed
 			}
 			cache.entryMarginGeneration = cache.marginGeneration
@@ -187,7 +188,7 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, time
 			cache.mu.Unlock()
 			return
 		}
-		flight = &residentReadFlight{done: make(chan struct{}), marginGeneration: cache.marginGeneration}
+		flight = &residentReadFlight{done: make(chan struct{})}
 		cache.flight, lead = flight, true
 		build.rendered = cache.rendering
 		if build.rendered == nil && cache.generation == 0 {
@@ -218,6 +219,9 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc, time
 			}
 			return flight.read, flight.tree, flight.err
 		}
+	}
+	if hook := r.paths.beforeResidentReadBuild; hook != nil {
+		hook()
 	}
 	read, tree, base, err := buildResidentEntry(build)
 	flight.read, flight.tree, flight.times, flight.err = read, tree, build.times, err
@@ -276,36 +280,14 @@ func buildResidentEntry(build residentEntryBuild) (*documentRead, *pmdoc.Node, *
 // anchorTimesInView is readAnchorTimes of tree, read through view, which holds the live
 // document's read lock: the margin record's creation time of each anchor mark tree holds.
 func anchorTimesInView(view *crdt.ApplyView, margin *crdt.YMap, tree *pmdoc.Node) anchorTimes {
-	var times anchorTimes
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		for _, mark := range node.Marks {
-			if !pmdoc.IsAnchorMark(mark.Type) {
-				continue
-			}
-			id := mark.Attrs.ID().Value()
-			if _, seen := times[id]; !seen {
-				if times == nil {
-					times = make(anchorTimes)
-				}
-				times[id] = marginTimeInView(view, margin, id)
-			}
-		}
-		return true
+	return anchorTimesOf(tree, func(id string) *string {
+		return marginTimeInView(view, margin, id)
 	})
-	return times
 }
 
 // marginTimeInView is markCreationTime read through view, which takes no lock the view's
 // holder already holds.
 func marginTimeInView(view *crdt.ApplyView, margin *crdt.YMap, id string) *string {
 	entry, _ := view.MapGet(margin, id)
-	fields, _ := entry.(map[string]any)
-	raw := fields["createdAt"]
-	if raw == nil {
-		raw = fields["at"]
-	}
-	if value, ok := raw.(string); ok {
-		return &value
-	}
-	return nil
+	return marginEntryCreationTime(entry)
 }
