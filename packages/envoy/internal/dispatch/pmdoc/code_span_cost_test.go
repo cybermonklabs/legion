@@ -30,6 +30,12 @@ func codeSpanCostTemplate(place string) string {
 		return "1. x `probe`\n"
 	case "footnote":
 		return "x[^1]\n\n[^1]: x `probe`\n"
+	case "typed-quote":
+		// A typed block in a quote: each later line Go writes with no prefix stands behind less
+		// than the typed block's prefix, so it changes the paragraph with no read back.
+		return "> :::callout{#block-1 kind=\"note\" title=\"T\"}\n> x `probe`\n> :::\n"
+	case "typed-list-quote":
+		return "> 1. :::callout{#block-1 kind=\"note\" title=\"T\"}\n>    x `probe`\n>    :::\n"
 	default:
 		panic("unknown code span cost place: " + place)
 	}
@@ -119,6 +125,21 @@ func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 		}
 		return b.String(), count
 	}
+	if shape == "tags-then-joins" {
+		// The first fiftieth of the budget is lines of one HTML tag, which Go writes behind the
+		// containers' prefix and reads back, so the reads reach B; the rest is lines that change
+		// the paragraph with no read back in a typed block. A pass decides from the last line
+		// back, so it walks every one of those lines before the reads reach B. Each tag line is
+		// counted with 5 bytes more, the most prefix the typed places write before it.
+		for b.Len()+len(ending)+len("<b>") <= budget/50 {
+			add("<b>")
+		}
+		reserve := 5 * count
+		for n := 0; b.Len()+len(ending)+1+reserve <= budget; n++ {
+			add([]string{"=", "x"}[n%2])
+		}
+		return b.String(), count
+	}
 	if shape == "mixed" {
 		for n := 0; ; n++ {
 			s := "# a" + strconv.Itoa(n)
@@ -195,6 +216,24 @@ func codeSpanCostInput(t *testing.T, shape, place string, crlf bool, budget int)
 		ending = "\r\n"
 	}
 	value, lines := codeSpanCostValue(shape, ending, budget-(len(template)-len("probe")))
+	if strings.HasPrefix(place, "typed-") {
+		doc, err := Parse(template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spans := 0
+		Walk(doc, func(n *Node) bool {
+			if HasMark(n, "inlineCode") && n.Text == "probe" {
+				n.Text = value
+				spans++
+			}
+			return true
+		})
+		if spans != 1 {
+			t.Fatalf("%s holds %d code spans", place, spans)
+		}
+		return codeSpanCostDocument{doc, lines, len(value), budget, fmt.Sprintf("%s/%s/crlf=%v", shape, place, crlf)}
+	}
 	p := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x "}, {Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}}}}
 	doc := &Node{Type: "doc"}
 	switch place {
