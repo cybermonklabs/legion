@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The TypeScript copy scan of `bun run contracts:check` still builds one type-checker program for
+  each file and its import closure. A program now takes the source files that the preceding program
+  of the same configuration parsed and bound, and parses only the rest. Each program caches its
+  module resolutions. The scan's results do not change.
+time: 2026-12-08T12:50:28Z
+custom:
+  Issue: pr7716

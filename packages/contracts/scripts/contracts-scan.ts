@@ -1709,8 +1709,16 @@ function optionsFor(
 }
 
 /** Each checker starts from one file and its import closure, never all candidates of a package.
- * A replacement drops the preceding program before building, and reuses imports only under
- * the same compiler options. No checker, type, symbol or bound node escapes a visit. */
+ * A reader serves one root and holds one program at a time. A replacement drops the preceding
+ * program and checker before it is built. Where both read the same configuration, the host hands
+ * the replacement each source file the preceding build parsed, when the compiler asks for that
+ * name with the same language version and module format and does not ask for a new file. It
+ * parses only the other files. A file the new closure does not take is released with the
+ * preceding program, and a program of another configuration takes no file of it. Each program
+ * caches its own module resolutions, as the compiler does where no resolver is supplied. The
+ * reader keeps no earlier program or checker, and no type or symbol a query read from one.
+ * The parsed and bound files it hands on, with the symbols their binding made, are the one
+ * exception. */
 function typeReader(root: string): TypeReader {
   const parsedConfigurations = new Map<string, ts.CompilerOptions>();
   const configurations = new Map<string, { config: string; options: ts.CompilerOptions }>();
@@ -1722,16 +1730,41 @@ function typeReader(root: string): TypeReader {
     }
     return found;
   };
-  let current: { key: string; program: ts.Program } | undefined;
+  let current:
+    | { key: string; program: ts.Program; sources: Map<string, ts.SourceFile> }
+    | undefined;
   const programFor = (file: string): ts.Program => {
     const { config, options } = configFor(file);
     if (current?.key === config && current.program.getSourceFile(join(root, file)) !== undefined)
       return current.program;
+    let lent = current?.key === config ? current.sources : undefined;
     current = undefined;
+    const sources = new Map<string, ts.SourceFile>();
     const host = ts.createCompilerHost(options);
+    const parse = host.getSourceFile.bind(host);
+    host.getSourceFile = (fileName, request, onError, fresh) => {
+      const key = host.getCanonicalFileName(fileName);
+      const version = typeof request === "object" ? request.languageVersion : request;
+      const format = typeof request === "object" ? request.impliedNodeFormat : undefined;
+      let source = fresh ? undefined : lent?.get(key);
+      if (
+        source === undefined ||
+        source.languageVersion !== version ||
+        source.impliedNodeFormat !== format
+      )
+        source = parse(fileName, request, onError, fresh);
+      if (source !== undefined) sources.set(key, source);
+      return source;
+    };
+    const resolutions = ts.createModuleResolutionCache(
+      host.getCurrentDirectory(),
+      host.getCanonicalFileName,
+      options
+    );
+    host.getModuleResolutionCache = () => resolutions;
     host.resolveModuleNames = (names, from) =>
       names.map((name) => {
-        const local = ts.resolveModuleName(name, from, options, host).resolvedModule;
+        const local = ts.resolveModuleName(name, from, options, host, resolutions).resolvedModule;
         if (local !== undefined || name.startsWith(".")) return local;
         // Immutable snapshots keep repository imports in the snapshot, but use the command's
         // pinned installed libraries. Never substitute a live workspace source for old source.
@@ -1743,11 +1776,10 @@ function typeReader(root: string): TypeReader {
         ).resolvedModule;
         return installed?.resolvedFileName.includes("/node_modules/") ? installed : undefined;
       });
-    current = {
-      key: config,
-      program: ts.createProgram({ rootNames: [join(root, file)], options, host }),
-    };
-    return current.program;
+    const program = ts.createProgram({ rootNames: [join(root, file)], options, host });
+    lent = undefined;
+    current = { key: config, program, sources };
+    return program;
   };
   const read = (file: string, at: Range, want: "names" | "shape" | "key") => {
     const program = programFor(file);

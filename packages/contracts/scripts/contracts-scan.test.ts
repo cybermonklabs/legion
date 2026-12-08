@@ -809,6 +809,54 @@ describe("runtime builders and schema literals", () => {
     ]);
   });
 
+  test("reads each file's imports under its own configuration", () => {
+    const node =
+      "export interface Node { optional(): Node; nullable(): Node; describe(text: string): Node }";
+    const options = { noLib: true, types: [] };
+    const reference = '/// <reference path="../ambient.ts" />\n';
+    const literals = lines(
+      'import { schema } from "../shared";',
+      "export const mapped = { wa: schema.string(), wb: schema.string() };",
+      "export const scripted = { wa: ambient.string(), wb: ambient.string() };"
+    );
+    const found = scan(
+      {
+        // A script, so its constant is global, under a's module detection; a module under b's.
+        "ambient.ts": lines(
+          "interface Ambient { optional(): Ambient; nullable(): Ambient; describe(text: string): Ambient }",
+          "declare const ambient: { string(): Ambient };"
+        ),
+        "a/tsconfig.json": JSON.stringify({
+          compilerOptions: { ...options, paths: { "@fixture/api": ["../schema-api"] } },
+        }),
+        // a/x.ts's program also holds b/y.ts, which b's configuration reads in a program of its own.
+        "a/x.ts": `${reference}import "../b/y";\n${literals}`,
+        "b/tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            ...options,
+            moduleDetection: "force",
+            paths: { "@fixture/api": ["../plain-api"] },
+          },
+        }),
+        "b/y.ts": `${reference}${literals}`,
+        "plain-api.ts": lines(node, "export interface SchemaApi { string(): string }"),
+        "schema-api.ts": lines(node, "export interface SchemaApi { string(): Node }"),
+        "shared.ts": lines(
+          'import type { SchemaApi } from "@fixture/api";',
+          "export declare const schema: SchemaApi;"
+        ),
+      },
+      { requirements: [["wa", "wb"]] }
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations.map(({ path, symbol, members }) => ({ path, symbol, members }))
+    ).toEqual([
+      { path: "a/x.ts", symbol: "mapped/literal", members: ["wa", "wb"] },
+      { path: "a/x.ts", symbol: "scripted/literal", members: ["wa", "wb"] },
+    ]);
+  });
+
   test("counts a direct z.object shape once and keeps literal locators stable across line moves", () => {
     const source =
       header +
