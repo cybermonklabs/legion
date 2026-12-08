@@ -2675,7 +2675,7 @@ A process that finds it held tries again
   So is a re-run, which keeps its run's id.
   `jobs_final_attempt` needs no clearing when `delivery.UpsertRun` stores another attempt, since the skip compares it with the listed attempt.
   A run listed of another attempt than its stored row is read in that pass.
-  After them the pass logs one INFO `msg="dispatch delivery: reconcile workflow run jobs"` line with `jobs_read` (the completed runs whose jobs it read from GitHub) and `jobs_skipped` (the completed runs it read none of).
+  After the workflow steps the pass logs one INFO `msg="dispatch delivery: reconcile workflow run jobs"` line with `jobs_read` (the completed runs whose jobs it read from GitHub) and `jobs_skipped` (the completed runs it read none of).
   After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
 
 - The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no row of `pull_request_deploys`, of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.

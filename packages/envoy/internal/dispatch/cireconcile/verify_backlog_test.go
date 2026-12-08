@@ -279,7 +279,7 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	var firstReads, firstListed, firstBacklog, answeredIn, mostAnswering int
 	for number := 1; ; number++ {
 		// Only the writer the pass binds first is wrapped: the harness's own listings during
-		// the pass (waitForRequestOf) go through a writer of their own.
+		// the pass (waitForBacklogRequest) go through a writer of their own.
 		pass := newBacklogPass(paced)
 		var once sync.Once
 		h.reconciler.Open = func() (Writer, error) {
