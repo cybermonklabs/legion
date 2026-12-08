@@ -521,6 +521,7 @@ Under `main` an issue keeps its slot in accepting, retro and merging only while 
 The run writes that binding at the end of a review the record shows ending in the approval, and gives the issue a slot then, outside the cap, where it holds none.
 The merge of the issue's pull request, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
 A merging that ends while its pull request still waits in the queue, as one does where the retro runs beside the merge, keeps the binding until that pull request merges.
+A pull request that merges before its issue reaches merging keeps the binding too, until the issue starts its merging, where the daemon takes that merge.
 A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
 Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
 Each recorded release keeps no slot past the review and runs its retro on the path to the merge.

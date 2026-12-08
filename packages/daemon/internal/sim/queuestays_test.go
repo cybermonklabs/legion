@@ -415,3 +415,57 @@ func TestTheOnlyStayOfAPullRequestInADroppedLoopStands(t *testing.T) {
 	requireStays(t, w, opts, "11:45:00-11:55:00 merged")
 	requireDone(t, runFixture(t, w, opts), "ACME-1", "11:55:00")
 }
+
+// A dropped conflict loop tells the pull requests its own work opened by the opening of each,
+// which moves with the work as the loop's stays and its bounds do, so a rule that lays the work
+// out again tells them on the moments the work runs at, in both directions.
+//
+// ACME-1's record, under legion-v20.42.5, runs its retro from 10:00 to 11:00 and merges from
+// 11:00, where its read at 11:20 names the base c2, which the branch does not stand at then. A
+// conflict sends it back to implementing at 11:30; it implements again to 12:00 and merges again
+// to 12:30. Its pull request 10, opened at 11:05 in the first merging, stays in the queue only
+// from 12:15 to 12:25, inside the merging it returned in, and merges; the rework opened pull
+// request 20 at 11:35, which stays in the queue from 11:50 to 11:55 and is dequeued. The run's
+// model decides the read clean, so the loop is no work of the run.
+//
+// Under `main`, which runs the retro beside the merge, the run lays the work out from 10:00: the
+// first merging to 10:30, the loop's rework to 11:00 and its return to 11:30, then the retro,
+// each fact with its piece. The read falls at 10:20, and the loop runs from 10:30 to 11:30: 20,
+// opened at 10:35 inside it, goes with its stay, while 10, opened at 10:05 before it, keeps its
+// one stay, placed after the first merging at its offset from that merging's end, 11:15, and
+// merging at its recorded 12:25. Under the rule the record was written under, the work stays
+// where it ran: the loop runs from 11:30 to 12:30, and 10's stay enters at 12:15.
+func TestADroppedLoopTellsThePullRequestsItsWorkOpenedOnTheMomentsTheWorkRuns(t *testing.T) {
+	t.Parallel()
+	fixture := func(t *testing.T) window.Window {
+		t.Helper()
+		iss := fixtureIssue(t, "ACME-1", "10:00",
+			work(t, phase.Retro, "10:00", "11:00"),
+			work(t, phase.Merging, "11:00", "11:30"),
+			work(t, phase.Implementing, "11:30", "12:00"),
+			work(t, phase.Merging, "12:00", "12:30"))
+		iss.Repo = conflictRepo
+		iss.Timeline.Moves = []window.PhaseMove{sentBack(t, "11:30", phase.Merging, "conflict", "conflict")}
+		reads(iss, stateRead(t, "11:20", firstPull, "h1", "c2", true))
+		before := pull(firstPull, "ACME-1", nil, queueStay(t, "12:15", "12:25", "merged"))
+		before.Created = at(t, "11:05")
+		rework := pull(secondPull, "ACME-1", nil, queueStay(t, "11:50", "11:55", "dequeued"))
+		rework.Created = at(t, "11:35")
+		return withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), before, rework)
+	}
+	for _, row := range []struct {
+		admission string
+		want      string
+	}{
+		{admission: "main", want: "11:15:00-12:25:00 merged"},
+		{admission: recordedRule, want: "12:15:00-12:25:00 merged"},
+	} {
+		t.Run(row.admission, func(t *testing.T) {
+			t.Parallel()
+			model := neverConflicts
+			requireStays(t, fixture(t), Options{
+				Admission: row.admission, Merge: "recorded", Priority: "priority-first", Seed: 1, Conflicts: &model,
+			}, row.want)
+		})
+	}
+}

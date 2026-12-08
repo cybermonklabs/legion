@@ -70,7 +70,10 @@ func (r *run) recordedAt(at time.Time) (slotRule, bool) {
 // opens the retro after it, and a last step that starts the merge with the retro beside it
 // (#6689), each move each retro of a stage off the path to the merge, past the work that follows
 // it, and a rule that does not make a choice the record was written under moves the retro back
-// before the merge. The pieces from the first one moved run back to back from its own moment,
+// before the merge. Where both differ, as they do between the daemon's own rule and each recorded
+// release, which each make the two choices alike, the stage moves once, as the first says: moved
+// again, the retros moved back past the same work would turn back to their recorded order
+// (moveRetro). The pieces from the first one moved run back to back from its own moment,
 // since the record's own gaps between them are of the order the record ran. A stage whose work
 // began before the window's start keeps the order the record ran it in: the run enters it at
 // the place the record shows it at there (run.enter).
@@ -88,10 +91,10 @@ func (r *run) shapeWork() {
 			if !known {
 				continue
 			}
-			if recorded.retroAfterClose != r.rule.retroAfterClose {
+			switch {
+			case recorded.retroAfterClose != r.rule.retroAfterClose:
 				moveRetro(stage, r.rule.retroAfterClose)
-			}
-			if recorded.retroBesideMerge != r.rule.retroBesideMerge {
+			case recorded.retroBesideMerge != r.rule.retroBesideMerge:
 				moveRetro(stage, r.rule.retroBesideMerge)
 			}
 		}
@@ -457,7 +460,11 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 // loop a decision took out, after the send-back at from up to the end of the return at until: its
 // reads, the read at the return's end among them, its filings, its merger's ready marks, the
 // openings of its pull requests, which would end a binding of the issue's slot, and the queue
-// stays of the pull requests its own work opened, each an obligation of the stage no more.
+// stays of the pull requests its own work opened, each an obligation of the stage no more. The
+// loop's own work opened each pull request whose opening falls in that stretch (readOpenings):
+// the opening moves with the work as the stays and the bounds of the loop do, so that a stage a
+// rule laid out again (moveRetro) tells them on the moments its work runs at, and not on the
+// moments the record gave it.
 //
 // A stay of the loop of a pull request the loop's own work did not open stands, the pull request
 // whose read the decision answered among them, whether it enters the queue there for the first
@@ -466,12 +473,18 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 // end, as every fact of the stretch after a piece is (run.finishPiece).
 func (r *run) dropLoopFacts(iss *issueRun, stage *stage, from, until time.Time) {
 	inside := func(at time.Time) bool { return at.After(from) && at.Before(until) }
+	var opened []*window.PullRequest
+	for _, fact := range stage.marks {
+		if fact.pull != nil && inside(fact.rec) {
+			opened = append(opened, fact.pull)
+		}
+	}
 	var gone []*queueEntry
 	for _, fact := range stage.marks {
 		if fact.entry == nil || !inside(fact.rec) {
 			continue
 		}
-		if pull := r.pullOf(fact.entry.repo, fact.entry.pullRequest); pull != nil && inside(pull.Created) {
+		if slices.Contains(opened, r.pullOf(fact.entry.repo, fact.entry.pullRequest)) {
 			gone = append(gone, fact.entry)
 		}
 	}

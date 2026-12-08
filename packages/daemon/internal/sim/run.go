@@ -1760,6 +1760,7 @@ func (r *run) startPiece(iss *issueRun) {
 		iss.left = slowed(current.length, r.slowdown, r.flying, r.recordedInFlight(current.recStart))
 	}
 	r.closeRounds(iss, current.phase)
+	r.endBindingAtMerging(iss, current.phase)
 	// The merger's ready mark stands inside one visit to merging: work of any other phase
 	// leaves it behind, and the mark of the next visit is placed by that visit's own work.
 	if current.phase != phase.Merging {
@@ -2022,7 +2023,8 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 			r.schedule(event{at: when, kind: PassMergeState, issue: iss.key, read: each.read, source: iss.key, gen: gen})
 		case each.ready:
 			r.schedule(event{at: when, kind: PassReady, issue: iss.key, source: iss.key, gen: gen})
-		case each.pull:
+		case each.pull != nil && r.binds():
+			// An opening acts on nothing but a binding of the issue's slot.
 			r.schedule(event{at: when, kind: PassPull, issue: iss.key, source: iss.key, gen: gen})
 		}
 	}
@@ -2223,11 +2225,11 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 // it is left. After a removal the next stay of its pull request that waited for it comes before
 // the rule (queueRun.offerNext); after a merge the pull request has merged, and no other stay of
 // it that has not entered the queue plays (run.settleMerged), and the merge ends the binding of
-// its issue's slot to the approval of its head, as the daemon's move out of merging at the merge
-// ends it (closeMerged), wherever the issue's work stands. Under the models of R5 the cause of
-// a removal is the models' own, since the causes the record or the rule's own work name are
-// outcomes of the held-out window, and a pull request of the project's issues that they remove
-// comes back (run.reEnter).
+// its issue's slot to the approval of its head where the issue stands in merging, and where it
+// does not, at its move into merging, as the daemon takes the merge (run.endBindingAtMerge).
+// Under the models of R5 the cause of a removal is the models' own, since the causes the record
+// or the rule's own work name are outcomes of the held-out window, and a pull request of the
+// project's issues that they remove comes back (run.reEnter).
 func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 	moved := false
 	for _, outcome := range leaves {
@@ -2252,9 +2254,8 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 			if settled := r.settleMerged(queue, entry); owner == nil {
 				owner = settled
 			}
-			if merger := r.issues[entry.issue]; merger != nil && merger.bound {
-				r.unbind(merger)
-				r.touch(merger)
+			if merger := r.issues[entry.issue]; merger != nil {
+				r.endBindingAtMerge(merger)
 			}
 		} else {
 			queue.offerNext(entry.pullRequest)

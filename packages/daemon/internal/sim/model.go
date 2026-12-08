@@ -96,17 +96,20 @@ func (p piece) spans() bool { return p.recStart.Before(p.recEnd) }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
 // by the issue, a pull request of it entering a merge queue, a read of a pull request's merge
-// state, or the merger's ready mark on its work in merging. Its moment moves with the work, so
-// a rule that moves the issue's start moves its children's filing and its conflicts with it (R2).
+// state, the merger's ready mark on its work in merging, or the opening of a pull request of it.
+// Its moment moves with the work, so a rule that moves the issue's start moves its children's
+// filing and its conflicts with it (R2).
 type mark struct {
 	rec   time.Time
 	child string
 	entry *queueEntry
 	read  *window.MergeStateRead
 	ready bool
-	// pull says the fact is the opening of a pull request of the issue, which ends a binding
-	// written before it (run.readOpenings).
-	pull bool
+	// pull is the pull request whose opening the fact is (run.readOpenings): under a rule that
+	// binds a slot past the review it ends a binding written before it, and under every rule it
+	// tells the pull requests a stretch of the work opened on the moments the work runs at
+	// (run.dropLoopFacts).
+	pull *window.PullRequest
 	// ends says the fact is a read at the recorded end of a piece of the stage's work, inside the
 	// window: the read the move that ended that piece answered, as the daemon reads a head and
 	// moves its issue in one instant and the window's reader builds a read at the move that ended
@@ -234,10 +237,13 @@ type issueRun struct {
 	// bound says the issue holds a live binding of the approving review of its head under a
 	// rule that binds a slot past the review (run.bindAt), owed that the binding owes it a slot
 	// at the next pass, and retroHeld that the last pass read it held before its retro, which
-	// owes the slot again at its release (run.accountBindings).
-	bound     bool
-	owed      bool
-	retroHeld bool
+	// owes the slot again at its release (run.accountBindings). mergedEarly says a pull request
+	// of the bound issue merged before the issue reached merging, which ends the binding where
+	// it reaches merging (run.endBindingAtMerge).
+	bound       bool
+	owed        bool
+	retroHeld   bool
+	mergedEarly bool
 	// slot says the issue holds one of the cap's slots and slotSince when it took it; forWait
 	// says the run took its slot back while a wait on another issue stood over it, as the
 	// daemon marks such a release (record.Issue.ReleasedForWaitAt), so that an issue whose
@@ -604,6 +610,29 @@ func (iss *issueRun) standsAtAdmitted() bool {
 		}
 	}
 	return true
+}
+
+// standsInMerging says whether the daemon's record of the issue stands in merging at the run's
+// moment (workflow's awaitsMerge): in the stage it stands at, the last piece the run has started
+// that is not a retro is of merging. The start of that piece is the move into merging, and the
+// issue stands there until its merge, through a retro that runs beside the merge after it
+// (#6689), while a retro before the merging stands on the path to it and work of another phase
+// after it has left it. It reads the work the run has started, as standsAtAdmitted does.
+func (iss *issueRun) standsInMerging() bool {
+	stage := iss.current()
+	if stage == nil {
+		return false
+	}
+	started := iss.piece
+	if iss.running || iss.ran > 0 {
+		started++
+	}
+	for at := min(started, len(stage.pieces)) - 1; at >= 0; at-- {
+		if in := stage.pieces[at].phase; in != phase.Retro {
+			return in == phase.Merging
+		}
+	}
+	return false
 }
 
 // tree is the tree root the daemon's record names the issue in at at, "" where the record holds

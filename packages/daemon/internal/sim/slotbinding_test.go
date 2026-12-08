@@ -136,6 +136,48 @@ func TestUnderMainTheBindingEndsAtTheMergeOfThePullRequest(t *testing.T) {
 	})
 }
 
+// A merge of the issue's pull request before the issue reaches merging ends no binding: the
+// daemon takes a merge only where the issue stands in merging (workflow's merged and
+// awaitsMerge), tells the architect of an earlier one and keeps the binding, and its move into
+// merging takes that merge (startMove, closeMerged). ACME-1's approval at 11:00 binds its slot,
+// it accepts from 11:00 to 14:00 and merges from 14:00 to 14:30, and its pull request 10 stays in
+// the queue from 12:00 to 13:00, where it merges while ACME-1 accepts. Under `main` ACME-1 keeps
+// its slot past that merge until it reaches merging at 14:00, and ACME-2 takes the slot there.
+// Release 22.14.1 keeps no slot past the review, so ACME-2 takes it at the approval.
+func TestUnderMainAMergeBeforeMergingEndsTheBindingWhereTheIssueReachesMerging(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		admission string
+		want      map[string]IssueResult
+	}{
+		{
+			admission: "main+cap=1",
+			want: map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:30"),
+				"ACME-2": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
+			},
+		},
+		{
+			admission: "legion-v22.14.1+cap=1",
+			want: map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "14:30"),
+				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			},
+		},
+	} {
+		t.Run(row.admission, func(t *testing.T) {
+			t.Parallel()
+			approved := fixtureIssue(t, "ACME-1", "10:00", approvedReview(t, "10:00", "11:00"),
+				work(t, phase.Accepting, "11:00", "14:00"), mergedWork(t, "14:00", "14:30"))
+			approved.Repo = conflictRepo
+			w := withPulls(conflictWindow(t, 1, approved, waitingBehind(t, "10:30", "11:30")),
+				pull(firstPull, "ACME-1", nil, queueStay(t, "12:00", "13:00", "merged")))
+			got := runFixture(t, w, Options{Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, row.want)
+		})
+	}
+}
+
 // Under the daemon's own rule no wait on another issue gives a slot back in accepting, retro or
 // merging (blockers.waitsOf): an approved issue in accepting that takes a blocked_by link on an
 // unfinished issue at 12:00 keeps its slot and its work, and ACME-2 waits for the slot until the
