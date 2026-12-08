@@ -731,3 +731,84 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 		}
 	})
 }
+
+// liveChildStatusEvent builds one issue.updated event of writeChild's Dispatch event log that also
+// decodes as a live event (intake.DecodeDispatchEvent), carrying parent, rank and resolved_repo.
+func liveChildStatusEvent(seq int64, by, status, changed string) json.RawMessage {
+	actor := map[string]string{"kind": "user", "id": "a-person"}
+	if by == "daemon" {
+		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeChild)}
+	}
+	payload := map[string]any{
+		"key": writeChild, "status": status, "title": writeChild, "parent": writeRoot,
+		"rank": "B", "resolved_repo": "acme/widgets",
+	}
+	if changed != "" {
+		payload["changed"] = []string{changed}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"id": seq, "issue_key": writeChild, "project": "CAPTURE", "seq": seq,
+		"type": "issue.updated", "actor": actor, "notify": true, "payload": payload,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// A retry listing prepared from an older record snapshot must not replay a person's status change
+// that already applied while the retry read Dispatch's event log: a title edit at sequence 5
+// carries no new status change and must keep a close committed at sequence 4.
+func TestARetryListingEditDoesNotReplayAPersonsAppliedMove(t *testing.T) {
+	t.Parallel()
+	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}
+	away := liveChildStatusEvent(3, "person", "in_progress", "status")
+	back := liveChildStatusEvent(4, "person", "testing", "status")
+	edit := liveChildStatusEvent(5, "person", "testing", "title")
+	w, client, _ := writeBoard(t, noIdentity, "", "testing", 5, []json.RawMessage{away, back, edit}, nil)
+	closed := closedWriteChild()
+	closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
+	putOutboxIssue(t, w.pool, w.records, closed)
+	reads := &retryDispatch{eventLogDispatch: client, fail: internal}
+	w.dispatch = reads
+	if err := w.reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile with a 5xx on the child's log = %v, want the boot to end", err)
+	}
+	awayEvent, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, away)
+	if err != nil {
+		t.Fatalf("decode away event: %v", err)
+	}
+	backEvent, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, back)
+	if err != nil {
+		t.Fatalf("decode back event: %v", err)
+	}
+	reads.fail = nil
+	reads.onRead = func(key string) {
+		if key != writeChild {
+			return
+		}
+		reads.onRead = nil
+		if _, err := intake.ApplyFact(context.Background(), w.pool, "dispatch", "child-person-away-3", awayEvent, w.handlers...); err != nil {
+			t.Errorf("apply away event: %v", err)
+			return
+		}
+		if _, err := intake.ApplyFact(context.Background(), w.pool, "dispatch", "child-person-back-4", backEvent, w.handlers...); err != nil {
+			t.Errorf("apply back event: %v", err)
+			return
+		}
+		mid := readIssue(t, w.pool, writeChild)
+		if mid == nil || mid.Status != "testing" || mid.DispatchStatus != "testing" || mid.LastDispatchSeq != 4 {
+			t.Errorf("precondition after live round trip = %+v, want status testing at 4", mid)
+			return
+		}
+		mid.Phase, mid.Status = phase.Done, record.DoneStatus
+		putOutboxIssue(t, w.pool, w.records, *mid)
+	}
+
+	retried(t, w)
+
+	got := readIssue(t, w.pool, writeChild)
+	if got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" || got.LastDispatchSeq != 5 {
+		t.Fatalf("the retry's title edit at 5 replayed the already-applied person round trip at 4 over a newer close: got %+v; want committed done with Dispatch's testing at 5", got)
+	}
+}
