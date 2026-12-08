@@ -610,13 +610,19 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "ask.rewrite_failed",
     "subject",
     ofAsk("ask.rewrite_failed"),
-    `${internal("api/ask_rewrite.go:679")}: it ends a person's Rewrite, whose route (POST /api/v2/asks/{id}/rewrites) writes ask.rewriting first, so the route writes two events`
+    manyEvents(
+      "a person's Rewrite ending at api/ask_rewrite.go:679",
+      "ask.rewriting first (api/ask_rewrite.go:183)"
+    )
   ),
   "ask.rewriting": hook(
     "ask.rewriting",
     "subject",
     ofAsk("ask.rewriting"),
-    `${internal("api/ask_rewrite.go:183")}: the route that writes it (POST /api/v2/asks/{id}/rewrites) then ends the Rewrite with ask.edited or ask.rewrite_failed, so the route writes two events`
+    manyEvents(
+      "a person's Rewrite starting at api/ask_rewrite.go:183",
+      "ask.edited or ask.rewrite_failed at its end"
+    )
   ),
   "block.invalid": hook(
     "block.invalid",

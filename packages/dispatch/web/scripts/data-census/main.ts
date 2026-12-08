@@ -141,7 +141,6 @@ export function formatReport(result: CensusResult, options: FormatReportOptions)
     `breach: ${BREACH}`,
   ];
 
-  // Hits for breach kinds.
   for (const kind of kinds) {
     if (kind.role !== "breach") continue;
     for (const hit of result.hits[kind.id] ?? []) {
