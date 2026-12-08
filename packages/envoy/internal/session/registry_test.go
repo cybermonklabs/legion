@@ -279,26 +279,51 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	}
 }
 
+// A second write moves the entry's deadline past the first one's. The bucket has no maximum age of
+// its own and the registry reads a clock the test holds, so the entry is read at a moment computed
+// from the two writes, past the first one's deadline and before the second one's, rather than after
+// two real sleeps whose sum a loaded machine overruns.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
+	const (
+		ttl = 2 * time.Second
+		id  = "ses_refresh"
+	)
+	clock := &heldClock{now: time.Now()}
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second))
+	agelessSessionBucket(t, client)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
+	kv := reg.watcher.KV().Legacy()
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
-	if err := reg.Put("ses_refresh", entry); err != nil {
+	if err := reg.Put(id, entry); err != nil {
 		t.Fatalf("put failed: %v", err)
 	}
-
-	time.Sleep(1500 * time.Millisecond)
-	if err := reg.Put("ses_refresh", entry); err != nil {
+	first := recordCreated(t, kv, id)
+	// The refresh is stamped past the first record's Created: Put writes the held clock's whole
+	// milliseconds as UpdatedAt.
+	clock.moveTo(first.Add(2 * time.Millisecond))
+	written := time.UnixMilli(clock.Now().UnixMilli())
+	if err := reg.Put(id, entry); err != nil {
 		t.Fatalf("refresh put failed: %v", err)
 	}
-
-	time.Sleep(1500 * time.Millisecond)
-
-	if _, err := reg.Get("ses_refresh"); err != nil {
+	second := recordCreated(t, kv, id)
+	// The row holds the refresh at its revision in one of two forms, whichever reached the copy
+	// last, since the copy refuses only lower revisions: Put's own write, due one TTL past its
+	// UpdatedAt, or the watcher's delivery, due one TTL past its Created. The first record's
+	// deadline is one TTL past its Created at the latest. So a moment past that and short of the
+	// earlier of the refresh's two deadlines answers the same whichever form the row holds.
+	refreshed := second
+	if written.Before(refreshed) {
+		refreshed = written
+	}
+	if !refreshed.After(first) {
+		t.Fatalf("the refresh was written at %v and stored at %v, not both after the first record's %v, so no moment lies between their deadlines", written, second, first)
+	}
+	clock.moveTo(first.Add(ttl).Add(refreshed.Sub(first) / 2))
+	if _, err := reg.Get(id); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
 	}
 }

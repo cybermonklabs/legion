@@ -606,12 +606,15 @@ func (c *clock) advance(d time.Duration) {
 // read that judges a row by its deadline. The sweep that completes the read keeps the row, since
 // the bucket still holds its key, and leaves every one of those answers as it found them: only
 // the row's own deadline, the bucket's backstop, takes the row away (expireDue).
+//
+// The bucket has no maximum age of its own, so the server keeps ses_old for the read however long
+// the machine takes, and the registry reads a clock the test holds, which the test moves past the
+// live window and the row's deadline once the read has delivered every record, to a moment
+// computed from the record's own Created.
 func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testing.T) {
 	client := setupNATS(t)
-	now := &clock{}
-	// holdingRegistry opens with no TTL unless told otherwise, and this row's Get answers ses_old
-	// absent once it is past a one-minute TTL.
-	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute))
+	clock := &heldClock{now: time.Now()}
+	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionLiveWindow(time.Minute))
 	if err := r.Put("ses_old", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -625,7 +628,27 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 		t.Fatalf("Rewatch: %v", err)
 	}
 	waitClosed(t, completion.reached, "the read to deliver every record")
-	now.advance(2 * time.Minute)
+	// The expiry timer waits in real time for the wait it was armed with at the Put, one TTL, and
+	// moving the clock below does not re-arm it: once it fired while the copy follows the bucket,
+	// it would remove the row past its deadline, and Lookup would answer gone after a real minute
+	// of a loaded machine rather than because of anything the row does. So the test stops it
+	// here, under the lock its callback takes. Stop answers false only when the timer has fired
+	// and its callback has not yet re-armed it; that callback runs once the lock is free, finds
+	// nothing due on the clock the test has not moved yet, and re-arms, so the next Stop finds it
+	// armed and stops it with no callback left to run. Nothing else re-arms it in this row: every
+	// deadline the read schedules is the one already armed or a later one (armExpiryLocked).
+	//
+	// With the timer stopped, the row runs the timer's callback itself once the copy follows its
+	// bucket again (expireDue): only then does the row leave, on its deadline, and its last
+	// heartbeat is still answered (LastSeen). What the row no longer exercises is the timer firing
+	// on its own and running that callback; TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline
+	// and expiry_test.go's rows show the timer doing that, on a registry with no bucket.
+	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.expiryTimer.Stop()
+	})
+	clock.moveTo(recordCreated(t, r.watcher.KV().Legacy(), "ses_old").Add(2 * time.Minute))
 	unresponsive := func(when string) {
 		t.Helper()
 		if got := listed(t, r); len(got) != 0 {
@@ -654,6 +677,17 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	waitClosed(t, completion.done, "the read's sweep")
 	waitFollowing(t, r)
 	unresponsive("after the read")
+
+	r.expireDue()
+	if size := r.CacheSize(); size != 0 {
+		t.Fatalf("cache size after the expiry = %d, want ses_old gone at its deadline", size)
+	}
+	if _, state := r.Lookup("ses_old"); state != Gone {
+		t.Fatalf("Lookup(ses_old) after the expiry = %s, want %s", state, Gone)
+	}
+	if got := r.LastSeen("ses_old"); got != heartbeat.UpdatedAt {
+		t.Fatalf("LastSeen(ses_old) after the expiry = %d, want its last heartbeat %d", got, heartbeat.UpdatedAt)
+	}
 }
 
 // A session bucket recreated with another TTL expires its rows by its own: the read of the new
