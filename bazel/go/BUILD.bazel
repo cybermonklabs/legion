@@ -5,8 +5,11 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The status command of daemon-go's merge-order unit (--workspace_status_command), which a step of
-# ci-job-daemon-go.yaml names in its flags, for the step target //.github/ci/jobs:daemon-go_steps.
+# The status command of a manual stamped run of the shape gate in main's merge order (bazel test
+# --stamp --workspace_status_command=bazel/go/contract-order-status.sh
+# //packages/daemon/internal/api:api_merge_order_test), in a clone that holds HEAD's history back
+# to main's first-parent line and main's own (refs/remotes/origin/main). No workflow runs it; the
+# step target //.github/ci/jobs:daemon-go_steps holds it in its data.
 # keep
 exports_files(
     ["contract-order-status.sh"],

@@ -154,8 +154,9 @@ bun_script_test(
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
 # bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
 # caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
-# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
-# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
+# runs outside the sandbox. A caller that links natsd and the listener first passes their
+# directory with --test_env=LEGION_ENVOY_STACK_BIN; the stack then starts those two and builds
+# neither.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],

@@ -6,6 +6,8 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 # the scripts the steps run, each file a step's with: names, and the files those actions and
 # scripts read in turn. bazel/sh/job-steps.sh checks that each declared action parses and names
 # files that exist, each shell script passes bash -n, and each Python script compiles.
+# Most targets also hold :action_setup_bazel, which no step of their jobs uses: a target's data is
+# no record that its job calls an action (:action_setup_bazel's comment says what holding it does).
 # A harness or Bun test file belongs to its test target, not the step target.
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -203,6 +205,11 @@ filegroup(
     ],
 )
 
+# setup-bazel, with the tool list it reads and //:bazel_pins. Only ci-job-lint.yaml's step "Set up
+# Bazel for the Gazelle check" and ci-caches.yaml use it, and no target here is for those steps; yet
+# most step targets below hold it beside the actions their jobs' steps use. In each, job-steps.sh
+# checks it as it checks those, and a change to it or to a file it reads changes that target's
+# inputs.
 filegroup(
     name = "action_setup_bazel",
     srcs = [
@@ -475,9 +482,11 @@ job_steps_test(
     ],
 )
 
-# daemon-go: .github/workflows/ci-job-daemon-go.yaml. Its merge-order unit runs bazel test with
-# --workspace_status_command=bazel/go/contract-order-status.sh, which runs
-# scripts/daemon-contract-order.sh.
+# daemon-go: .github/workflows/ci-job-daemon-go.yaml. Its step "Stamp HEAD's contract entries in
+# main's merge order" runs scripts/daemon-contract-order.sh. No step of the job runs
+# bazel/go/contract-order-status.sh, the status command of a manual stamped run of
+# //packages/daemon/internal/api:api_merge_order_test, which runs that script too; this target
+# holds it, so job-steps.sh checks that it passes bash -n.
 job_steps_test(
     name = "daemon-go_steps",
     data = [
@@ -1080,7 +1089,7 @@ job_steps_test(
 # directory whole (//.github/actions:tree): a change to any action starts the job, one its steps do
 # not use among them (install-model-tools, the only reader of the quint, quint-evaluator,
 # temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
-# each other action that names a file outside its own directory (architecture-check, bazel-test,
+# each other action that names a file outside its own directory (architecture-check,
 # go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of the target to
 # the files it names.
 job_steps_test(

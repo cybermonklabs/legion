@@ -74,7 +74,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
     tags = list(tags or [])
     if not install:
-        # Mark targets that deliberately run without the workspace install.
         tags.append("bun-no-install")
     sh_test(
         name = name,

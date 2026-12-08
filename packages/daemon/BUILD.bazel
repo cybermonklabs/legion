@@ -75,7 +75,8 @@ step_test(
     ],
 )
 
-# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon for linux (e2e) and darwin"):
+# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon, its e2e-tagged live proofs
+# included"):
 # `go vet -tags e2e ./...` (.github/workflows/ci-job-typecheck.yaml), the host go's vet with its
 # analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
 # in every Go compile of every job. The host go reads this module, the envoy module it imports

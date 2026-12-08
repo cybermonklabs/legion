@@ -1047,11 +1047,11 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
-# step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
-# package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# Job ci-images: its step "Check the package holds every row of .github/ci-images.yaml"
+# (`.github/scripts/check-ci-images.sh package`). It asks the package (ghcr.io) for each row with
+# crane, which the job's install-crane puts on PATH, and holds the built row to the recipe
+# ci_images.recipe_sha256 hashes: every file of .github/docker and the browser image's workflow.
+# The job's other two steps copy into the package.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
@@ -1085,9 +1085,10 @@ harness_test(
 
 # Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
 # actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
-# over the checkout. The unit passes that copy's reference with
-# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>, so the pin is written in the job's
-# workflow, where .github/scripts/check-ci-images.sh reads it.
+# over the checkout. The job's step "Check every workflow file with actionlint" writes that copy's
+# digest reference in its run: line, where .github/scripts/check-ci-images.sh reads it. This target
+# names no image: its bash reads ACTIONLINT_IMAGE, so a caller passes the same reference with
+# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>.
 step_test(
     name = "actionlint",
     command = [
@@ -1153,8 +1154,11 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
-    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
+    # Two readers of this script. dispatch's web/src/__tests__/reference-lane.ts reads each lane's
+    # arm of it (laneArm), for the web lane's surface-lists.test.ts and the harness lane's
+    # e2e/__tests__/pull-request-lane.test.ts and e2e/__tests__/reading-walk.test.ts; the harness
+    # lane's e2e/__tests__/shard-split.test.ts reads the script itself and holds it to naming no bus
+    # project.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )

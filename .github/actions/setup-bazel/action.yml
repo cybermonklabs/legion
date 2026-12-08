@@ -48,8 +48,7 @@ runs:
         esac
         # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
         # the checkout's root. Refuse a mismatch before installing either binary
-        # (.github/scripts/check-ci-tools.sh refuses that tree too). After setup,
-        # BAZELISK_VERIFY_SHA256 also prevents an unchecked download of another version.
+        # (.github/scripts/check-ci-tools.sh refuses that tree too).
         version=$(ci_tools_field "$bazel_row" version)
         pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
         if [ "$pinned" != "$version" ]; then

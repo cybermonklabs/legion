@@ -73,15 +73,15 @@ bun_script_test(
 # packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
 # packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
 # //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
-# smoke below, start the natsd and listener the job links before Bazel runs
-# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). A caller that links natsd and the listener
+# first passes their directory with --test_env=LEGION_ENVOY_STACK_BIN; they, and the role takeover
+# smoke below, then start those two and build neither.
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
-# the script's own is the suite's guard: bun takes the
-# last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
-# comment on its Bazel step says how it was sized).
+# the script's own is the suite's guard: bun takes the last `--timeout` of its command line (the
+# comment on .github/workflows/ci-job-envoy-session-stall.yaml's step "Stall test of pi-envoy"
+# says how it was sized).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],

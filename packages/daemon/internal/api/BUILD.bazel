@@ -385,8 +385,11 @@ go_test(
     ],
 )
 
-# The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked
-# with the contract entries' order, which that unit stamps (--stamp, bazel/go/contract-order-status.sh).
+# The shape gate in main's merge order: the two shape tests, linked with the contract entries'
+# order in a manual stamped run (bazel test --stamp
+# --workspace_status_command=bazel/go/contract-order-status.sh, in a clone that holds main's
+# history; that script's header says what it needs). No workflow runs this target: daemon-go's step
+# "Test the shape gate in main's merge order" runs the two tests with go test.
 # Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
 # keep
 go_test_part(
@@ -403,7 +406,8 @@ go_test_part(
 )
 
 # The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
+# data, as a part apart from api_test. No workflow runs this target: daemon-go's step "Test the Go
+# daemon" runs the census with go test, with the rest of internal/api, in the leg that runs it.
 # keep
 go_test_part(
     name = "api_census_test",

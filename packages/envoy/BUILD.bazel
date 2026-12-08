@@ -826,12 +826,12 @@ step_test(
 )
 
 # Job envoy-smoke: its step "Build the listener image the smoke test runs against"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
-# the smoke test and the held-port image read. The job publishes nothing, so this target is the
-# job's build; its unit runs it before the tests that read the image, which hold it in their data
-# (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
+# (.github/workflows/ci-job-envoy-smoke.yaml) as a target: the same build, loaded into the Docker of
+# the machine it runs on under the tag the caller passes with --test_env=ENVOY_SMOKE_IMAGE, which
+# the smoke test and the held-port image read. Like the job, it publishes nothing. A caller runs it
+# before the test that reads the image, //packages/envoy/internal/smoke:smoke_test, with the same
+# ENVOY_SMOKE_IMAGE; that test holds this target in its data, so a change to an input of the image
+# reaches it too.
 # Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
 # keep
 step_test(
