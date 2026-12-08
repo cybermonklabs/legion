@@ -1,0 +1,74 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "ompsessions",
+    srcs = [
+        "leftsettings.go",
+        "ompsessions.go",
+        "open.go",
+        "scan.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/fileerr",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_google_cloud_go_cloudsqlconn//instance",
+    ],
+)
+
+go_test(
+    name = "ompsessions_test",
+    srcs = [
+        "bound_test.go",
+        "left_test.go",
+        "leftlog_test.go",
+        "leftsettings_test.go",
+        "ompsessions_test.go",
+        "order_test.go",
+        "planted_test.go",
+        "readdsn_test.go",
+        "repair_test.go",
+        "scan_test.go",
+        "searchpath_test.go",
+        "statements_test.go",
+        "store_test.go",
+        "titles_parts_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
+    ],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":ompsessions"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testtypes",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# The session client under PostgreSQL 16's and PgBouncer's left settings (a step of daemon-go's
+# daemon-go-legs job), with -test.v for its summary line.
+# keep
+go_test_part(
+    name = "ompsessions_left_settings_test",
+    of = "ompsessions_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
+        "-test.v",
+    ],
+)
