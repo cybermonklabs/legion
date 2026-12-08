@@ -8,4 +8,4 @@ body: |-
   and comparison reads without changing the existing broker-token path.
 time: 2026-12-08T15:28:57Z
 custom:
-  Issue: actions-result-proof
+  Issue: pr8127
