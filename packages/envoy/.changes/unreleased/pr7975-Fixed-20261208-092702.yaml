@@ -1,0 +1,5 @@
+kind: Fixed
+body: The first known-session bucket lookup is bounded by its 2 s budget even while a socket write or reconnect holds the NATS connection lock. An unanswered lookup during a reconnect keeps that name and its original error; naming can take the existing 100 ms connection-state read floor. Bucket creation and later bucket calls retain their separate waits. The WARN logged when the first attempt does not open the bucket carries its 2 s budget as `wait`.
+time: 2026-12-08T09:27:02Z
+custom:
+    Issue: pr7975

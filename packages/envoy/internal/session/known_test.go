@@ -360,16 +360,22 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		return status, status == nats.RECONNECTING
 	})
 
-	if _, err := openKnownBucket(testwait.Context(t), client.Conn, nil, 1, KnownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
-		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
+	fake := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var openErr error
+	testwait.Returns(t, "the between-attempts lookup to fail without advancing its budget clock", func() {
+		_, openErr = openKnownBucket(ctx, client.Conn, fake, 1, KnownBucketOpenWait, knownBucketServeWait)
+	})
+	if !errors.Is(openErr, bus.ErrReconnecting) {
+		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", openErr)
 	}
 
 	logs := &lockedWriter{}
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		// The retry waits an hour, so the start's own attempt is the one the WARN reports.
-		withKnownSessionRetry(time.Hour, time.Hour))
+		withKnownSessionOpenClock(fake), withKnownSessionTimers(clocktest.New(time.Now())))
 	if err != nil {
 		t.Fatalf("open the store while NATS reconnects: %v", err)
 	}
@@ -382,10 +388,8 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // A store whose NATS user may not open the bucket is still returned: its cache gate answers nil,
 // it answers no record and writes nothing, and it says so once. When the grant arrives an attempt
 // of its own opens the bucket, with no restart, and the store writes and reads from then on.
-// TestAKnownBucketLookupEndsOnItsOpenBudget checks the effective attempt budget, and
-// TestAnUnopenedKnownSessionStoreWaitsForNoCache checks cache-gate immediacy. The denial is the
-// server's own: the user's publish grant names none of the bucket's subjects, so the server drops
-// the request rather than sending a refusal.
+// The denial is the server's own: the user's publish grant names none of the bucket's subjects,
+// so the server drops the request rather than sending a refusal.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -397,15 +401,10 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
 	logged := logs.String
-	openLog := &heldKnownOpenLog{
-		Handler: slog.NewTextHandler(logs, nil),
-		reached: make(chan struct{}), release: make(chan struct{}),
-	}
-	defer openLog.open()
 
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(openLog)),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		// The production schedule's first wait is a second and its cap five minutes, which a
 		// test would spend waiting; every attempt it makes is the same.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
@@ -442,8 +441,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
 		return logs, known.Opened()
 	})
-	testwait.Receive(t, "the successful-open log to reach its handler while the store is open", openLog.reached)
-	openLog.open()
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")

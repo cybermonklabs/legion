@@ -1,5 +1,0 @@
-kind: Fixed
-body: The first known-session bucket lookup is bounded by its configured request budget even while a socket write or reconnect holds the NATS connection lock. Bucket creation and later bucket calls retain their separate waits. The WARN logged when the first attempt does not open the bucket now carries the configured request budget as `wait`.
-time: 2026-12-08T09:27:02Z
-custom:
-    Issue: known-session-first-lookup-budget

@@ -383,7 +383,7 @@ func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessa
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
-// WARN below, naming the bucket, the error and the configured request budget (wait), answers no
+// WARN below, naming the bucket, the error and its 2 s lookup budget (wait), answers no
 // record and writes nothing, and goes on attempting the bucket in the background until one
 // succeeds (repairUntilStopped), at once after each connection event (Rewatch). The error is the
 // JetStream context's alone, which leaves no store to open anything with; the caller then runs
@@ -441,10 +441,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // own context (RecordWithin, bus.BoundedOn), and the open's short wait is for the attempt a start
 // waits on, not for the work that follows it.
 //
-// openClock bounds only the first, read-only lookup, including a wait for nats.go's connection
-// lock; nil uses clock.Real(). A lookup that outlives that context can finish later, but its
-// answer is dropped (bus.Bounded). Its native MaxWait still bounds the request once it can start.
-// Bucket creation keeps ctx and the serving handle keeps serveWait.
+// The first lookup is read-only, so its late answer can be dropped without leaving a mutation.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, openClock envoyclock.Clock, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
@@ -454,9 +451,13 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, openClock envoyclock.
 		openClock = envoyclock.Real()
 	}
 	openCtx, cancelOpen := openClock.WithTimeout(ctx, openWait)
-	_, _, lookupErr := bus.Bounded(openCtx, nil, func() (nats.KeyValue, error) {
+	// Waiting for conn here would hide a between-attempts refusal behind the lookup budget.
+	_, answered, lookupErr := bus.Bounded(openCtx, nil, func() (nats.KeyValue, error) {
 		return opening.KeyValue(bus.KnownSessionBucket)
 	})
+	if !answered {
+		lookupErr = bus.NameRequestError(openCtx, conn, lookupErr)
+	}
 	cancelOpen()
 	if errors.Is(lookupErr, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{

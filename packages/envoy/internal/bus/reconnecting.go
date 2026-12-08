@@ -28,7 +28,7 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 // reconnectingSend is a send nats.go refused while it connects or reconnects the connection:
 // nats.ErrReconnectBufExceeded, which it answers to every publish then, since the client keeps no
 // reconnect buffer, nats.ErrConnectionReconnecting, or any error a JetStream request returns while
-// it does (namedOn). Its text is `bus: NATS is reconnecting`,
+// it does (NameRequestError). Its text is `bus: NATS is reconnecting`,
 // ErrReconnecting's under this package's prefix, so a caller that wraps it adds no `bus:` of its
 // own. The text of nats.ErrReconnectBufExceeded is `nats: outbound buffer limit exceeded`, and a
 // reader of an answer or a log line reads that as a client that sent too much, where the bus is
@@ -53,7 +53,7 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     (internal/session), and the contexts EnsureKeyValue, OpenKeyValue and SetKeyValueMaxAge are
 //     handed;
 //   - a JetStream API request this package builds itself (Client.requestConfirmed), which also
-//     names any error a request returns while the connection reconnects (namedOn): every request
+//     names any error a request returns while the connection reconnects (NameRequestError): every request
 //     SessionConsumers sends - a consumer's info, create, update and delete, the consumer list
 //     and the stream read - and each stored-message read (Client.NextStoredMessage,
 //     Client.LastStoredMessage); and a SessionConsumers call that waits for a stream read another
@@ -127,14 +127,14 @@ func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCon
 }
 
 // namedWith is err, the answer of a request j made with opts, named by the state of j's connection
-// (namedOn). The state is read within the request's own context (requestContext): the caller's
+// (NameRequestError). The state is read within the request's own context (requestContext): the caller's
 // bound on the request bounds the read too. A request made with no nats.Context, which only its
 // context's MaxWait bounds, reads the state at once on the caller's goroutine.
 func namedWith[O any](j namedRequests, err error, opts []O) error {
 	if err == nil {
 		return nil
 	}
-	return namedOn(requestContext(opts), j.conn, err)
+	return NameRequestError(requestContext(opts), j.conn, err)
 }
 
 // requestContext is the context nats.go makes a request with opts under: the one the last
@@ -155,41 +155,21 @@ func requestContext[O any](opts []O) context.Context {
 	return context.Background()
 }
 
-// namedOn is err, the answer of a request made on conn, as the ErrReconnecting it is when the
-// request was made while nats.go connects or reconnects conn: nats.go's refusal of its send
-// (Reconnecting), or any error the request returns while conn reports that state. The state is
-// read because nats.go answers some requests then with words of its own that say nothing true. It
-// refuses a KV bucket's lookup and create before it sends anything: both first check the server's
-// version, which a connection that is reconnecting does not report, and answer "nats: key-value
-// requires at least server version 2.6.2". The create EnsureKeyValue makes in nats.go's place
-// checks the version first too (createBucketStream), and its step names that refusal here
-// (createBucket). And a request sent just before the connection dropped waits for a reply that
-// never comes, and answers its caller's deadline. The error nats.go gave stays in the chain
-// (reconnectingSend), so a caller that reads it still finds it. An error that is ErrReconnecting
-// already is returned as it is, such as a wait for the connection that ended first
-// (reconnectWaitEnded).
+// NameRequestError names a request's error as ErrReconnecting when conn is connecting or
+// reconnecting, or its state cannot be read within ctx and the existing ConnLockWait floor
+// (100 ms). A stalled write can hold the same lock as a handshake, so the name does not prove a
+// reconnect or that a started request was never sent. The original error stays in the chain.
 //
-// A nil conn names nats.go's refusal alone and reads no state: connecting would panic on it. The
-// one caller that can pass one is streamRead.wait, which passes its client's connection
-// (Client.Connection). A client the constructors return holds a connection from the constructor
-// on (install), and a replacement of a closed one installs another in its place
-// (ensureConnWithContext), so only a Client built as a struct literal, as a test builds one,
-// holds none. Every legacy context's conn is the connection it was built on or handed with.
+// nats.go's bucket version check can refuse a reconnecting connection as an old server, and a
+// request lost at a drop can answer only its deadline. Both need the connection's state to say
+// why. A bounded caller must also name an abandoned request here: its inner wrapper cannot name
+// an answer the caller dropped. Bounded callers name only unanswered errors here, so a completed
+// lookup's refusal is not replaced by the caller's expired context.
 //
-// The read of conn's state waits for nats.go's connection lock, so it is made within ctx
-// (readWithin). A read that has not answered by then was made while nats.go holds the lock through
-// a reconnect's handshake, and err is named the ErrReconnecting it is, as for a read that answers
-// that nats.go reconnects conn. Each caller passes the context its request was made under:
-// requestConfirmed its own, streamRead.wait the one whose end it names, a legacy JetStream
-// context's request the one its nats.Context option gives (namedWith), and createBucket its step's.
-// A request made with none passes context.Background(), and the read is then made at once on the
-// caller's goroutine.
-//
-// It is the one rule every place that names a request's error follows: a legacy JetStream context
-// (namedRequests), a request this package builds itself (Client.requestConfirmed), a call that
-// waits for such a request another call made (streamRead.wait), and the create of a bucket's
-// stream, whose check of the server's version is no request of a context (createBucket).
-func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
+// Callers pass the request's context, not a longer-lived parent, so naming cannot wait out a
+// handshake past that request's budget and the state-read floor. With no cancellable context the
+// state is read inline. A nil connection names only nats.go's explicit reconnect refusals.
+func NameRequestError(ctx context.Context, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || conn == nil {
 		return Reconnecting(err)
 	}
@@ -224,7 +204,7 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 		}
 	}
 	value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
-	return value, namedOn(ctx, j.conn, err)
+	return value, NameRequestError(ctx, j.conn, err)
 }
 
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -396,7 +376,7 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss
 // (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), and the read that
-// names a request's error (namedOn).
+// names a request's error (NameRequestError).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
@@ -422,7 +402,7 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //     it on a connection nothing follows yet (lifeOf), and the unsubscribe of one a reply answered
 //     (endReplies);
 //   - a legacy JetStream read or stored publish with no context that can end (namedRead,
-//     sendStored), including its read of the connection's state (namedOn);
+//     sendStored), including its read of the connection's state (NameRequestError);
 //   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's
 //     across the read (connOpen). Connected reads no state of nats.go's at all
 //     (Client.ConnectedConn).

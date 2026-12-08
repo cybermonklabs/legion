@@ -3,117 +3,137 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
-	"net"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// knownTestWait gives a native NATS request the time left to the shared give-up. Under
-// -timeout 0 it uses a day, as the bus tests' untilGiveUp does.
-func knownTestWait(t *testing.T) time.Duration {
+// bucketLookupTraces includes the abandoned lookup and state reads, not just their outer caller.
+// Matching the creator's whole id keeps another parallel test's lookup out of this row.
+func bucketLookupTraces(caller uint64) []string {
+	header := fmt.Sprintf("goroutine %d ", caller)
+	created := fmt.Sprintf(" in goroutine %d\n", caller)
+	var found []string
+	for _, trace := range goroutinetest.Traces() {
+		if strings.HasPrefix(trace, header) || strings.Contains(trace, created) {
+			found = append(found, trace)
+		}
+	}
+	return found
+}
+
+func startBucketLookup(t *testing.T, conn *nats.Conn, hold *testnats.HandshakeHold, cancel, release func(), call func() error) (<-chan error, uint64, func()) {
 	t.Helper()
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return time.Until(end)
+	answer, started, done := make(chan error, 1), make(chan uint64, 1), make(chan struct{})
+	var caller uint64
+	join := func() {
+		t.Helper()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if !testwait.Holds(wait, testwait.Poll, func() bool {
+			select {
+			case <-done:
+				return len(bucketLookupTraces(caller)) == 0
+			default:
+				return false
+			}
+		}) {
+			t.Errorf("the bucket open or its abandoned lookup/state reads did not end after release:\n%s", strings.Join(bucketLookupTraces(caller), "\n\n"))
+		}
 	}
-	return 24 * time.Hour
+	t.Cleanup(func() {
+		cancel()
+		release()
+		hold.Cut()
+		hold.Release()
+		conn.Close()
+		join()
+	})
+	go func() {
+		defer close(done)
+		started <- goroutinetest.ID()
+		answer <- call()
+	}()
+	caller = testwait.Receive(t, "the bucket open's goroutine id", started)
+	return answer, caller, join
 }
 
-// knownLookupWrite holds one real socket write before it reaches the server. Once the handshake
-// is complete, a core publish reaches it through nats.go's flusher while holding the connection
-// lock. A subsequent KeyValue cannot finish its version preflight or start its request timer.
-type knownLookupWrite struct {
-	net.Conn
-	ctx     context.Context
-	armed   atomic.Bool
-	reached chan struct{}
-	release chan struct{}
-	once    sync.Once
+func awaitBucketLookupLock(t *testing.T, caller uint64, frame string) {
+	t.Helper()
+	testwait.Until(t, "the raw bucket lookup or its connection wait to reach nats.go's lock", func() (string, bool) {
+		traces := bucketLookupTraces(caller)
+		for _, trace := range traces {
+			if strings.Contains(trace, frame) && strings.Contains(trace, "sync.(*RWMutex).RLock") {
+				return trace, true
+			}
+		}
+		return strings.Join(traces, "\n\n"), false
+	})
 }
-
-func (g *knownLookupWrite) Dial(network, address string) (net.Conn, error) {
-	conn, err := (&net.Dialer{}).DialContext(g.ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	g.Conn = conn
-	return g, nil
-}
-
-func (g *knownLookupWrite) Write(p []byte) (int, error) {
-	if g.armed.CompareAndSwap(true, false) {
-		close(g.reached)
-		<-g.release
-	}
-	return g.Conn.Write(p)
-}
-
-func (g *knownLookupWrite) open() { g.once.Do(func() { close(g.release) }) }
 
 func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 	t.Parallel()
 	t.Run("a lookup held before its native timer", func(t *testing.T) {
 		const budget = 3 * time.Second
-		seed, public := testnats.User(t)
-		grant := testnats.StartNkeyGranted(t, public, "known.open.probe")
-		gate := &knownLookupWrite{
-			ctx: testwait.Context(t), reached: make(chan struct{}), release: make(chan struct{}),
-		}
-		conn, err := testnats.ConnectSeed(t, grant.URL, seed,
-			nats.Name(t.Name()), nats.SetCustomDialer(gate), nats.PingInterval(0))
-		if err != nil {
-			t.Fatalf("connect through the write gate: %v", err)
-		}
-		t.Cleanup(func() {
-			gate.open()
-			conn.Close()
-		})
-		gate.armed.Store(true)
-		if err := conn.Publish("known.open.probe", []byte("hold the connection lock")); err != nil {
-			t.Fatalf("publish the probe: %v", err)
-		}
-		testwait.Receive(t, "the probe write to hold the NATS connection lock", gate.reached)
-
+		uri := testnats.URL(t)
+		hold := testnats.StartHandshakeHold(t, uri)
+		conn := testnats.Connect(t, hold.URL())
+		release := hold.HoldWriteLockUnfrozen(t, conn)
 		start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		fake := clocktest.New(start)
 		ctx, cancel := context.WithCancel(testwait.Context(t))
-		answer := make(chan error, 1)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
+		answer, caller, join := startBucketLookup(t, conn, hold, cancel, release, func() error {
 			_, err := openKnownBucket(ctx, conn, fake, 1, budget, knownBucketServeWait)
-			answer <- err
-		}()
-		t.Cleanup(func() {
-			cancel()
-			gate.open()
-			conn.Close()
-			testwait.Receive(t, "the held bucket open to end after release", done)
+			return err
 		})
-
+		awaitBucketLookupLock(t, caller, "(*js).KeyValue(")
 		armed := fake.AwaitArmed(t, "the first bucket lookup's budget", 1)
 		if len(armed) != 1 || !armed[0].Equal(start.Add(budget)) {
 			t.Fatalf("the first bucket lookup armed deadlines %v, want only %s", armed, start.Add(budget))
 		}
 		fake.Advance(budget)
-		if err := testwait.Receive(t, "the bucket lookup to end on its budget while the write remains held", answer); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the lookup ended with %v, want context.DeadlineExceeded before releasing the write", err)
+		err := testwait.Receive(t, "the bucket lookup to end on its budget while the write remains held", answer)
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, bus.ErrReconnecting) {
+			t.Fatalf("the lookup ended with %v, want context.DeadlineExceeded and bus.ErrReconnecting before releasing the write", err)
+		}
+		testnats.RequireLockHeld(t, conn)
+		if armed := fake.Armed(); len(armed) != 0 {
+			t.Fatalf("the abandoned first lookup kept budget timers %v", armed)
+		}
+
+		// Let the real missing-bucket answer arrive on a live connection. Closing it first would
+		// hide a late create behind a connection error.
+		release()
+		join()
+		if !conn.IsConnected() {
+			t.Fatal("the late lookup ended only after its connection was lost")
+		}
+		independent := testnats.Connect(t, uri)
+		js, err := independent.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.KeyValue(bus.KnownSessionBucket); !errors.Is(err, nats.ErrBucketNotFound) {
+			t.Fatalf("the late missing-bucket answer created a bucket: lookup returned %v, want nats.ErrBucketNotFound", err)
 		}
 	})
 
 	t.Run("a permitted lookup opens and creates its bucket", func(t *testing.T) {
 		client := setupNATS(t)
 		fake := clocktest.New(time.Now())
-		wait := knownTestWait(t)
+		wait := testwait.UntilGiveUp(t)
 		known, err := OpenKnownSessions(testwait.Context(t), client.Conn,
 			withKnownSessionOpenClock(fake), WithKnownSessionOpenWait(wait), WithKnownSessionServeWait(wait))
 		if err != nil {
@@ -132,6 +152,130 @@ func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 	})
 }
 
+func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{true, false} {
+		entrypoint := "bus.OpenKeyValue"
+		if first {
+			entrypoint = "first known-session lookup"
+		}
+		t.Run(entrypoint, func(t *testing.T) {
+			for _, startedConnected := range []bool{false, true} {
+				schedule := "held before completion"
+				if startedConnected {
+					schedule = "started connected then dropped and cancelled"
+				}
+				t.Run(schedule, func(t *testing.T) {
+					// No JetStream service answers the real lookup, so its send can be observed
+					// before the row drops the connection and ends the caller's context.
+					_, uri := testnats.StartConfig(t, "", nil, true)
+					silent, err := testnats.ConnectSeed(t, uri, "", nats.Name(t.Name()+" silent subscriber"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(silent.Close)
+					requests := make(chan struct{}, 1)
+					if _, err := silent.Subscribe("$JS.API.STREAM.INFO.KV_"+bus.KnownSessionBucket, func(*nats.Msg) { requests <- struct{}{} }); err != nil {
+						t.Fatal(err)
+					}
+					if err := silent.FlushWithContext(testwait.Context(t)); err != nil {
+						t.Fatal(err)
+					}
+					hold := testnats.StartHandshakeHold(t, uri)
+					conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(conn.Close)
+					js, err := conn.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					ctx, cancel := context.WithCancel(testwait.Context(t))
+					fake := clocktest.New(time.Now())
+					budget := testwait.UntilGiveUp(t)
+					if !startedConnected {
+						t.Cleanup(hold.Release)
+						hold.HoldReconnectUntilEnded(t, conn)
+					}
+					answer, caller, join := startBucketLookup(t, conn, hold, cancel, func() {}, func() error {
+						if first {
+							_, err := openKnownBucket(ctx, conn, fake, 1, budget, knownBucketServeWait)
+							return err
+						}
+						_, err := bus.OpenKeyValue(ctx, conn, js, bus.KnownSessionBucket)
+						return err
+					})
+					if startedConnected {
+						testwait.Receive(t, "the connected bucket lookup to reach the silent server", requests)
+						hold.HoldReconnectUntilEnded(t, conn)
+					} else if first {
+						awaitBucketLookupLock(t, caller, "(*js).KeyValue(")
+					} else {
+						awaitBucketLookupLock(t, caller, ".waitWhileConnecting(")
+					}
+					cause := context.Canceled
+					if first && !startedConnected {
+						fake.AwaitArmedAt(t, "the held first lookup's budget", fake.Now().Add(budget))
+						fake.Advance(budget)
+						cause = context.DeadlineExceeded
+					} else {
+						cancel()
+					}
+					if err := testwait.Receive(t, "the dropped bucket lookup to answer before releasing the handshake", answer); !errors.Is(err, cause) || !errors.Is(err, bus.ErrReconnecting) {
+						t.Fatalf("dropped lookup did not keep the reconnect name: %v, want %v and bus.ErrReconnecting", err, cause)
+					}
+					testnats.RequireLockHeld(t, conn)
+					hold.Cut()
+					hold.Release()
+					conn.Close()
+					join()
+				})
+			}
+		})
+	}
+
+	t.Run("the start WARN during a held handshake", func(t *testing.T) {
+		hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+		conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		t.Cleanup(hold.Release)
+		hold.HoldReconnectUntilEnded(t, conn)
+		const budget = 3 * time.Second
+		fake := clocktest.New(time.Now())
+		retry := clocktest.New(time.Now())
+		logs := &lockedWriter{}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		answer, caller, _ := startBucketLookup(t, conn, hold, cancel, func() {}, func() error {
+			known, err := OpenKnownSessions(ctx, conn, withKnownSessionOpenClock(fake),
+				WithKnownSessionOpenWait(budget), withKnownSessionTimers(retry),
+				WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+			if known != nil {
+				known.StopWatch()
+			}
+			return err
+		})
+		awaitBucketLookupLock(t, caller, "(*js).KeyValue(")
+		fake.AwaitArmedAt(t, "the start's first lookup budget", fake.Now().Add(budget))
+		attempt := hold.Attempts()
+		fake.Advance(budget)
+		if err := testwait.Receive(t, "the degraded store to return during the handshake", answer); err != nil {
+			t.Fatal(err)
+		}
+		warned := logs.Lines("the known-session bucket is not open")
+		if !strings.Contains(warned, "level=WARN") || !strings.Contains(warned, "bus: NATS is reconnecting") || !strings.Contains(warned, "bucket="+bus.KnownSessionBucket) || !strings.Contains(warned, "wait=3s") {
+			t.Fatalf("the held-handshake start WARN did not name its reconnect, bucket and budget: %s", warned)
+		}
+		if hold.Attempts() != attempt {
+			t.Fatal("the start WARN waited out the held handshake attempt")
+		}
+		testnats.RequireLockHeld(t, conn)
+	})
+}
+
 func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -141,10 +285,10 @@ func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
 		t.Fatalf("connect as the user whose grant denies the bucket: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// No retry may acquire repairMu before the test does, even when setup is delayed.
-	retry := max(knownTestWait(t), 0) + time.Hour
+	// Leave the retry clock unmoved so repair cannot acquire repairMu before this test does.
+	retry := clocktest.New(time.Now())
 	known, err := OpenKnownSessions(testwait.Context(t), conn,
-		WithKnownSessionOpenWait(50*time.Millisecond), withKnownSessionRetry(retry, retry))
+		WithKnownSessionOpenWait(50*time.Millisecond), withKnownSessionTimers(retry))
 	if err != nil {
 		t.Fatalf("open the store over its denied bucket: %v", err)
 	}
@@ -169,23 +313,3 @@ func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
 		t.Fatalf("the unopened store's cache gate returned %v, want nil", readyErr)
 	}
 }
-
-// heldKnownOpenLog keeps the successful-open record out of the captured output until the test
-// observes readiness. This keeps the later log-presence wait independent of the readiness wait.
-type heldKnownOpenLog struct {
-	slog.Handler
-	reached     chan struct{}
-	release     chan struct{}
-	once        sync.Once
-	releaseOnce sync.Once
-}
-
-func (h *heldKnownOpenLog) Handle(ctx context.Context, record slog.Record) error {
-	if strings.HasPrefix(record.Message, "the known-session bucket is open") {
-		h.once.Do(func() { close(h.reached) })
-		<-h.release
-	}
-	return h.Handler.Handle(ctx, record)
-}
-
-func (h *heldKnownOpenLog) open() { h.releaseOnce.Do(func() { close(h.release) }) }

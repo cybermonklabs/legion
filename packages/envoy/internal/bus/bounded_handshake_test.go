@@ -167,7 +167,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 //   - publishConfirmed, a core publish, whose read of the connection's state before its send waits
 //     for the lock, with a publish that counts its calls;
 //   - SessionConsumers.streamState, whose wait for a stream read names ctx's end by the connection's
-//     state (namedOn): the read it waits for is itself waiting for the connection.
+//     state (NameRequestError): the read it waits for is itself waiting for the connection.
 //
 // The first three answer `bus: NATS is reconnecting: context deadline exceeded` once their bound
 // has passed, and not before; the stream read's wait answers `bus: NATS is reconnecting`, which
@@ -322,8 +322,8 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 
 // A legacy JetStream request whose nats.Context had ended names its error within that context
 // during a reconnect's handshake. nats.go answers such a request with ctx's error at once, before
-// it takes its connection lock, and the name of that error reads the connection's status (namedOn),
-// which waits for that lock. namedOn makes that read within the request's context (readWithin). A
+// it takes its connection lock, and the name of that error reads the connection's status (NameRequestError),
+// which waits for that lock. NameRequestError makes that read within the request's context (readWithin). A
 // read made at once on the caller's goroutine would answer the request only when the handshake
 // attempt ends, at the client's connect timeout (connectTimeout, 5 s). A caller whose budget
 // earlier steps spent makes such a request: the listener's /healthz read of its durable, a
