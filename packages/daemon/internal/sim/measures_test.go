@@ -354,6 +354,57 @@ func TestTheRecordsScorecardNeedsNoSimulation(t *testing.T) {
 	}
 }
 
+// Reading (a) counts work past its review apart. ACME-1 stands in each past-review phase
+// without a slot or a turn throughout 08:00 to 10:00, above the holder ACME-2 in every order.
+// The record gives it a pod throughout; the run keeps its pod until 08:05, ten minutes after
+// its last turn. Both timelines count its two hours in PastReviewNotHolding, not WaitOnlyForSlot.
+func TestReadingACountsPastReviewWorkApart(t *testing.T) {
+	t.Parallel()
+	for _, in := range []phase.Phase{phase.Accepting, phase.Retro, phase.Merging} {
+		t.Run(string(in), func(t *testing.T) {
+			t.Parallel()
+			reviewed := scoredIssue(t, "ACME-1", "P2", "a", "06:00")
+			reviewed.Timeline = window.IssueTimeline{
+				Segments: segments(t, in, "07:00", "11:00"),
+				Turns:    turns(t, "worker", "07:50", "07:55"),
+				Pods:     []window.PodSpan{{Start: at(t, "07:50"), End: at(t, "11:00"), Released: true}},
+				Leaves:   []window.Leave{{At: at(t, "11:00"), Status: "done"}},
+			}
+			holder := scoredIssue(t, "ACME-2", "P2", "b", "06:00")
+			holder.Timeline = window.IssueTimeline{
+				Segments: segments(t, phase.Implementing, "07:00", "11:00"),
+				Slots:    []window.SlotSpan{{Start: at(t, "07:00"), End: at(t, "11:00")}},
+				Leaves:   []window.Leave{{At: at(t, "11:00"), Status: "done"}},
+			}
+			w := fixtureWindow(t, 1, reviewed, holder)
+			w.To = at(t, "10:00")
+			run := runTimeline(t, w, Options{
+				Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1,
+			})
+			for _, tl := range []Timeline{recordTimeline(w), run} {
+				var stand Stand
+				for _, stint := range tl.Issues[reviewed.Key].States {
+					if stint.At.After(tl.From) {
+						break
+					}
+					stand = stint.Stand
+				}
+				if !stand.InFlight || !stand.Waiting || !stand.PastReview || stand.Holds || !stand.Pod {
+					t.Fatalf("the %s has no pod-bearing slotless past-review stand at its start: %+v", tl.Source, stand)
+				}
+				card := Measure(tl)
+				if card.WaitOnlyForSlot != (Occupancy{}) || card.StartedWithoutSlot != (Occupancy{}) {
+					t.Errorf("the %s counts past-review work in the slot-wait readings: %+v, %+v",
+						tl.Source, card.WaitOnlyForSlot, card.StartedWithoutSlot)
+				}
+				if got := card.PastReviewNotHolding; got.Max != 1 || math.Abs(got.Average-1) > 1e-9 || math.Abs(got.Hours-2) > 1e-9 {
+					t.Errorf("the %s gives past review without a slot %+v; want average 1, max 1 and hours 2", tl.Source, got)
+				}
+			}
+		})
+	}
+}
+
 // An issue that reopens is out of the workflow between its leave and its reopen, and in flight
 // again from the reopen: the record's scorecard holds both of its stretches, and it is done
 // when it finishes the second, as a run of the same work is (run.leaveIfOver). The issue here
@@ -413,6 +464,304 @@ func TestTheRecordOfAReopenedIssueHoldsBothOfItsStretches(t *testing.T) {
 		} else if math.Abs(got-row.want) > 1e-9 {
 			t.Errorf("the record's scorecard gives %s as %g; want %g", row.name, got, row.want)
 		}
+	}
+}
+
+// Main gives the slot back for the link without stopping the implementing or its turn.
+// Taking it again ends an hour in the line, not a new worker start.
+func TestARecordedSlotReturnDuringContinuousWorkMatchesTheRun(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"returning", "waiting_on_issue", ""} {
+		t.Run("slot kind "+kind, func(t *testing.T) {
+			t.Parallel()
+			issue := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Implementing, "10:00", "12:00"))
+			issue.Timeline.Slots = []window.SlotSpan{
+				{Start: at(t, "10:00"), End: at(t, "10:30"), ForWait: true},
+				{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: kind},
+			}
+			issue.Timeline.Turns = turns(t, "implementer", "10:00", "12:00")
+			issue.BlockedBy = []window.BlockLink{{Blocker: "ACME-9", From: at(t, "10:30"), To: at(t, "11:30")}}
+			issue.Timeline.Waits = []window.Wait{{
+				Kind: WaitLink, Start: at(t, "10:30"), End: at(t, "11:30"),
+				EndedBy: EndedByLinkRemoved, On: []string{"ACME-9"},
+			}}
+			w := recordedBy(fixtureWindow(t, 1, issue, fixtureIssue(t, "ACME-9", "09:00")), "main")
+			want := []LineWaited{
+				{At: at(t, "10:00"), First: true},
+				{At: at(t, "11:30"), Waited: time.Hour},
+			}
+			for _, tl := range []Timeline{recordTimeline(w), runTimeline(t, w, startedRun)} {
+				if got := tl.Issues[issue.Key].LineWaits; !slices.Equal(got, want) {
+					t.Errorf("the %s gives line samples %+v; want %+v", tl.Source, got, want)
+				}
+				if got := Measure(tl).LineWait.Return; got.MedianMinutes != 60 || got.P90Minutes != 60 {
+					t.Errorf("the %s gives return waits %+v; want median and p90 of 60 minutes", tl.Source, got)
+				}
+			}
+		})
+	}
+}
+
+// The 11:30 slot is also the testing start, so the return waits are 60 and 120 minutes.
+// Its slot was released 75 minutes earlier; adding that sample would change the median to 75.
+func TestARecordedReturningSlotAtAWorkerStartCountsOnce(t *testing.T) {
+	t.Parallel()
+	issue := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "10:30"),
+		work(t, phase.Testing, "11:30", "12:00"),
+		work(t, phase.Reviewing, "14:00", "15:00"))
+	issue.Timeline.Slots = []window.SlotSpan{
+		{Start: at(t, "10:00"), End: at(t, "10:15"), ForWait: true},
+		{Start: at(t, "11:30"), End: at(t, "15:00"), Kind: "returning"},
+	}
+	issue.Timeline.Turns = turns(t, "implementer", "10:00", "10:30",
+		"tester", "11:30", "12:00", "reviewer", "14:00", "15:00")
+	issue.BlockedBy = []window.BlockLink{{Blocker: "ACME-9", From: at(t, "10:15"), To: at(t, "11:30")}}
+	w := recordedBy(fixtureWindow(t, 1, issue, fixtureIssue(t, "ACME-9", "09:00")), "main")
+	want := []LineWaited{
+		{At: at(t, "10:00"), First: true},
+		{At: at(t, "11:30"), Waited: time.Hour},
+		{At: at(t, "14:00"), Waited: 2 * time.Hour},
+	}
+	for _, tl := range []Timeline{recordTimeline(w), runTimeline(t, w, startedRun)} {
+		if got := tl.Issues[issue.Key].LineWaits; !slices.Equal(got, want) {
+			t.Errorf("the %s gives line samples %+v; want %+v", tl.Source, got, want)
+		}
+		if got := Measure(tl).LineWait.Return; got.MedianMinutes != 90 || got.P90Minutes != 120 {
+			t.Errorf("the %s gives return waits %+v; want median 90 and p90 120 minutes", tl.Source, got)
+		}
+	}
+}
+
+// Samples belong to their reacquisition instant, not their release or the window's start.
+// The pre-window return and the return at To count nowhere; the return exactly one day
+// after From counts in the whole window but not its first day.
+func TestRecordedSlotReturnsKeepTheirMeasurementCohorts(t *testing.T) {
+	t.Parallel()
+	issue := fixtureIssue(t, "ACME-1", "06:00")
+	end := onDay(t, 7, "12:00")
+	issue.Timeline.Segments = []window.WorkSegment{{
+		Phase: string(phase.Implementing), Start: at(t, "06:00"), End: end, EndedBy: "move",
+	}}
+	issue.Timeline.Turns = []window.Turn{{Role: "implementer", Start: at(t, "06:00"), End: end, EndedBy: "ended"}}
+	issue.Timeline.Leaves = []window.Leave{{At: end, Status: "done"}}
+	issue.Timeline.Slots = []window.SlotSpan{
+		{Start: at(t, "06:00"), End: at(t, "06:15"), ForWait: true},
+		{Start: at(t, "06:45"), End: at(t, "07:00"), Kind: "returning", ForWait: true},
+		{Start: at(t, "08:00"), End: dayTwo(t, "06:00"), Kind: "returning", ForWait: true},
+		{Start: dayTwo(t, "08:00"), End: onDay(t, 7, "05:00"), Kind: "returning", ForWait: true},
+		{Start: onDay(t, 7, "08:00"), End: end, Kind: "returning"},
+	}
+	for _, span := range []window.Span{
+		{From: at(t, "06:15"), To: at(t, "06:45")},
+		{From: at(t, "07:00"), To: at(t, "08:00")},
+		{From: dayTwo(t, "06:00"), To: dayTwo(t, "08:00")},
+		{From: onDay(t, 7, "05:00"), To: onDay(t, 7, "08:00")},
+	} {
+		issue.BlockedBy = append(issue.BlockedBy, window.BlockLink{Blocker: "ACME-9", From: span.From, To: span.To})
+	}
+	w := fixtureWindow(t, 1, issue, fixtureIssue(t, "ACME-9", "05:00"))
+	w.To, w.Before, w.After = onDay(t, 7, "08:00"), window.Duration(2*time.Hour), window.Duration(4*time.Hour)
+	w = recordedBy(w, "main")
+	want := []LineWaited{
+		{At: at(t, "08:00"), Waited: time.Hour},
+		{At: dayTwo(t, "08:00"), Waited: 2 * time.Hour},
+	}
+	for _, tl := range []Timeline{recordTimeline(w), runTimeline(t, w, startedRun)} {
+		var samples []LineWaited
+		for _, sample := range tl.Issues[issue.Key].LineWaits {
+			if !sample.At.Before(w.From) && sample.At.Before(w.To) {
+				samples = append(samples, sample)
+			}
+		}
+		if !slices.Equal(samples, want) {
+			t.Errorf("the %s gives window samples %+v; want %+v", tl.Source, samples, want)
+		}
+		card := Measure(tl)
+		if got := card.LineWait.Return; got.MedianMinutes != 90 || got.P90Minutes != 120 {
+			t.Errorf("the %s gives whole-window returns %+v; want median 90 and p90 120 minutes", tl.Source, got)
+		}
+		if card.FirstDay == nil {
+			t.Fatalf("the %s gives no first day for a two-day window", tl.Source)
+		}
+		if got := card.FirstDay.LineWait.Return; got.MedianMinutes != 60 || got.P90Minutes != 60 {
+			t.Errorf("the %s gives first-day returns %+v; want median and p90 of 60 minutes", tl.Source, got)
+		}
+	}
+}
+
+// An instantaneous first start still supplies its 60-minute wait to the cohort with a
+// 120-minute first start. An instantaneous final phase at the flight's exit supplies a
+// 30-minute return. Neither start needs a positive-duration flight of its own.
+func TestRecordedLineWaitsKeepInstantaneousStarts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		segments    []window.WorkSegment
+		want        []LineWaited
+		returns     WaitMinutes
+		flightHours float64
+	}{
+		{
+			name:     "an instantaneous first phase",
+			segments: []window.WorkSegment{work(t, phase.Implementing, "10:00", "10:00")},
+			want: []LineWaited{
+				{At: at(t, "10:00"), Waited: time.Hour, First: true},
+			},
+			flightHours: 1,
+		},
+		{
+			name: "an instantaneous final phase at the flight exit",
+			segments: []window.WorkSegment{
+				work(t, phase.Implementing, "10:00", "10:30"),
+				work(t, phase.Testing, "11:00", "11:00"),
+			},
+			want: []LineWaited{
+				{At: at(t, "10:00"), Waited: time.Hour, First: true},
+				{At: at(t, "11:00"), Waited: 30 * time.Minute},
+			},
+			returns:     WaitMinutes{MedianMinutes: 30, P90Minutes: 30},
+			flightHours: 2,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			instant := fixtureIssue(t, "ACME-1", "09:00", row.segments...)
+			later := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Implementing, "12:00", "13:00"))
+			tl := recordTimeline(fixtureWindow(t, 2, instant, later))
+			if got := tl.Issues[instant.Key].LineWaits; !slices.Equal(got, row.want) {
+				t.Errorf("the record gives instantaneous-start samples %+v; want %+v", got, row.want)
+			}
+			card := Measure(tl)
+			if got, want := card.LineWait.FirstStart, (WaitMinutes{MedianMinutes: 90, P90Minutes: 120}); got != want {
+				t.Errorf("the record gives first-start waits %+v; want %+v", got, want)
+			}
+			if got := card.LineWait.Return; got != row.returns {
+				t.Errorf("the record gives return waits %+v; want %+v", got, row.returns)
+			}
+			if got := card.InFlight.Hours; got != row.flightHours {
+				t.Errorf("the record gives flight hours %g; want %g", got, row.flightHours)
+			}
+		})
+	}
+}
+
+// A late admitted segment cannot supply a worker start or slot return after an unreversed
+// exit. A real entry starts a new generation; it cannot reuse the old generation's release.
+func TestRecordedLineWaitsRespectGenerationExits(t *testing.T) {
+	t.Parallel()
+	first := LineWaited{At: at(t, "09:00"), Waited: time.Hour, First: true}
+	for _, row := range []struct {
+		name                  string
+		active, leave, reopen bool
+		want                  []LineWaited
+	}{
+		{name: "todo does not readmit", want: []LineWaited{first}},
+		{
+			name: "active work reverses a Dispatch-only park", active: true,
+			want: []LineWaited{first,
+				{At: at(t, "11:00"), Waited: 100 * time.Minute},
+				{At: at(t, "11:30"), Waited: 140 * time.Minute},
+				{At: at(t, "12:30"), Waited: 30 * time.Minute}},
+		},
+		{name: "a daemon leave remains authoritative", active: true, leave: true, want: []LineWaited{first}},
+		{
+			name: "a real reopen fences the release", reopen: true,
+			want: []LineWaited{first,
+				{At: at(t, "11:00"), Waited: 30 * time.Minute},
+				{At: at(t, "12:30"), Waited: 30 * time.Minute}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issue := fixtureIssue(t, "ACME-1", "08:00",
+				work(t, phase.Admitted, "09:00", "09:20"),
+				work(t, phase.Admitted, "11:00", "14:00"))
+			issue.Timeline.Leaves = nil
+			issue.Timeline.Entries = []window.Entry{{At: at(t, "08:00"), Tree: issue.Key, Generation: 1}}
+			status := "todo"
+			if row.active {
+				status = "in_progress"
+			}
+			issue.Status = append(issue.Status,
+				window.StatusAt{At: at(t, "10:00"), Status: "backlog"},
+				window.StatusAt{At: at(t, "10:00:04"), Status: status})
+			if row.leave {
+				issue.Timeline.Leaves = []window.Leave{{At: at(t, "10:00"), Status: "backlog"}}
+			}
+			if row.reopen {
+				issue.Timeline.Entries = append(issue.Timeline.Entries,
+					window.Entry{At: at(t, "10:30"), Tree: issue.Key, Generation: 2, Reopen: true})
+				issue.Status = append(issue.Status, window.StatusAt{At: at(t, "10:30"), Status: "todo"})
+			}
+			issue.Status = append(issue.Status, window.StatusAt{At: at(t, "14:00"), Status: "done"})
+			issue.Timeline.Slots = []window.SlotSpan{
+				{Start: at(t, "09:00"), End: at(t, "09:10"), ForWait: true},
+				{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: "returning", ForWait: true},
+				{Start: at(t, "12:30"), End: at(t, "14:00"), Kind: "returning"},
+			}
+			tl := recordTimeline(fixtureWindow(t, 1, issue))
+			if got := tl.Issues[issue.Key].LineWaits; !slices.Equal(got, row.want) {
+				t.Errorf("the record gives line samples %+v; want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+// A returning label cannot supply missing release history. Only the immediately preceding
+// slot's observed wait release supplies the duration; an earlier consumed release does not.
+func TestARecordedSlotReturnNeedsAKnownWaitRelease(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		slots []window.SlotSpan
+		want  []LineWaited
+	}{
+		{
+			name:  "no recorded release",
+			slots: []window.SlotSpan{{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: "returning"}},
+		},
+		{
+			name: "an inferred release",
+			slots: []window.SlotSpan{
+				{Start: at(t, "10:00"), End: at(t, "10:30"), ForWait: true, Inferred: true},
+				{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: "returning"},
+			},
+		},
+		{
+			name: "a release not for a wait",
+			slots: []window.SlotSpan{
+				{Start: at(t, "10:00"), End: at(t, "10:30")},
+				{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: "returning"},
+			},
+		},
+		{
+			name: "an inferred reacquisition",
+			slots: []window.SlotSpan{
+				{Start: at(t, "10:00"), End: at(t, "10:30"), ForWait: true},
+				{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: "returning", Inferred: true},
+			},
+		},
+		{
+			name: "the later slot consumed the wait release",
+			slots: []window.SlotSpan{
+				{Start: at(t, "10:00"), End: at(t, "10:30"), ForWait: true},
+				{Start: at(t, "10:45"), End: at(t, "11:00"), Kind: "returning"},
+				{Start: at(t, "11:30"), End: at(t, "12:00"), Kind: "returning"},
+			},
+			want: []LineWaited{{At: at(t, "10:45"), Waited: 15 * time.Minute}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issue := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Implementing, "10:00", "12:00"))
+			issue.Timeline.Slots = row.slots
+			tl := recordTimeline(fixtureWindow(t, 1, issue))
+			want := append([]LineWaited{{At: at(t, "10:00"), First: true}}, row.want...)
+			if got := tl.Issues[issue.Key].LineWaits; !slices.Equal(got, want) {
+				t.Errorf("the record gives line samples %+v; want %+v", got, want)
+			}
+		})
 	}
 }
 
@@ -563,13 +912,7 @@ func TestTheRecordCountsAnIssueInFlightFromItsFirstPhaseAndDoneOnlyAtDone(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := window.Window{
-				Format: window.Format, Project: "ACME",
-				From: at(t, "08:00"), To: at(t, "20:00"),
-				Caps:         []window.CapAt{{At: at(t, "00:00"), Cap: 2}},
-				TickInterval: window.Duration(2 * time.Hour),
-				Issues:       map[string]*window.Issue{"ACME-1": row.issue(t)},
-			}
+			w := fixtureWindow(t, 2, row.issue(t))
 			measured := map[string]float64{}
 			for _, each := range MeasuresOf(Score(w)) {
 				measured[each.Name] = each.Value
@@ -688,10 +1031,7 @@ func TestARebuiltGroupCountsInTheSpanItsBuildStartedIn(t *testing.T) {
 			},
 		},
 	}
-	run, err := Run(w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
+	run := runFixture(t, w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
 	for _, card := range []Scorecard{Score(w), run.Scorecard} {
 		measured := map[string]float64{}
 		for _, each := range MeasuresOf(card) {

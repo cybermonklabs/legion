@@ -22,12 +22,13 @@ func at(t *testing.T, s string) time.Time {
 	return parsed.UTC()
 }
 
-// Every section of a format-2 window file — span, reach, parts, caps, P0 bounds, boots, down
-// spans, pauses, issues with all fact courses and recorded timelines, repositories with base
-// commits, queue settings, merge groups, pull requests, reviews, checks, queue stays and verdicts,
-// interned path sets, signals, unreadable inputs, raw file hashes, and the validation section —
-// writes to gzip-compressed JSON and reads back equal to what was written, with a matching sha256,
-// and the text Write writes is one the fast reading reads whole, with no fall back to json/v2.
+// Every section of a window file of the format this package writes (Format) — span, reach, parts,
+// caps, P0 bounds, boots, down spans, pauses, issues with all fact courses and recorded timelines,
+// repositories with base commits, queue settings, merge groups, pull requests, reviews, checks,
+// queue stays and verdicts, interned path sets, signals, unreadable inputs, raw file hashes, and
+// the validation section — writes to gzip-compressed JSON and reads back equal to what was
+// written, with a matching sha256, and the text Write writes is one the fast reading reads whole,
+// with no fall back to json/v2.
 func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 	t.Parallel()
 	intern := NewPathInterner()
@@ -118,6 +119,7 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 								Verdicts: []HeadVerdict{{Base: 0, Conflict: true, PathCount: 1}}},
 						},
 						Reviews: []Review{
+							{ID: 699, At: at(t, "2001-03-05T12:00:00Z"), Actor: "person-2", Head: "1111111111111111111111111111111111111111", State: "approved", Dismissed: at(t, "2001-03-05T12:10:00Z")},
 							{ID: 700, At: at(t, "2001-03-05T12:30:00Z"), Actor: "person-1", Head: "1111111111111111111111111111111111111111", State: "approved"},
 						},
 						Checks: []CheckRun{
@@ -252,20 +254,10 @@ func TestAWindowFileHoldsItsPathSetsAsDifferences(t *testing.T) {
 		t.Errorf("Read gives the path sets %v; want the plain indices %v", got.PathSets, sets)
 	}
 
-	file, err := os.Open(out)
-	if err != nil {
-		t.Fatalf("open the written file: %v", err)
-	}
-	defer file.Close()
-	gz, err := gzip.NewReader(file)
-	if err != nil {
-		t.Fatalf("gunzip the written file: %v", err)
-	}
-	defer gz.Close()
 	var held struct {
 		PathSets [][]int `json:"pathSets"`
 	}
-	if err := json.NewDecoder(gz).Decode(&held); err != nil {
+	if err := json.Unmarshal(gunzipped(t, out), &held); err != nil {
 		t.Fatalf("decode the written file: %v", err)
 	}
 	if !reflect.DeepEqual(held.PathSets, differences) {

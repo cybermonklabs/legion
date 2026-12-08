@@ -54,7 +54,7 @@ func ReadWork(dir string, manifest RawManifest) (RecordedWork, error) {
 	if err != nil {
 		return RecordedWork{}, fmt.Errorf("raw.ReadWork: %w", err)
 	}
-	trace := buildTrace(manifest, parts, data.logLines, data.events)
+	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.events)
 	renames := renamedRepositories(manifest.Renamed, folds)
 	trace.canonicalRepos(renames)
 	return recordedWork(manifest.Project, &trace, renames, headRefs(data)), nil
@@ -130,8 +130,9 @@ func pullIssues(project string, trace *traceResult, renames repoRenames, heads m
 func headRefs(data *rawDirData) map[PullKey]string {
 	refs := make(map[PullKey]string)
 	for name, repo := range data.repos {
+		lower := strings.ToLower(name)
 		for number, pull := range repo.pulls {
-			refs[PullKey{Repo: strings.ToLower(name), Number: number}] = pull.HeadRef
+			refs[PullKey{Repo: lower, Number: number}] = pull.HeadRef
 		}
 	}
 	return refs

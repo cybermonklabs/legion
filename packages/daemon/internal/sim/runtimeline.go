@@ -5,16 +5,24 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // This file is the run's own side of the measures of the spec's R4: what it records of its work
-// as it runs (run.record), the scenario it gives the work of an issue the record never started
-// (R2), and the slowdown factor a work segment's length takes (R3).
+// as it runs (run.record), the pod each issue has while it runs (assumption 11), the scenario it
+// gives the work of an issue the record never started (R2), and the slowdown factor a work
+// segment's length takes (R3).
+
+// idleRelease is the idle period of an issue's pod: how long the pod stands with no worker of the
+// issue in a turn before the daemon releases it, and how long a run keeps it (assumption 11). It
+// is the default of the configuration's `runtime.kubernetes.idle_release.idle_minutes`, ten, at
+// every recorded release (config's defaultIdleRelease at legion-v19.57.3, legion-v20.42.5 and
+// legion-v22.14.1), since no window records the period its deployment set.
+const idleRelease = 10 * time.Minute
 
 // slowdownStep is the step in issues in flight the slowdown factor is the slowdown for: the
 // step from 186 to 228 the record's own test measured (R3).
@@ -42,7 +50,7 @@ func slowdownOf(opts Options) (float64, error) {
 		return f, nil
 	}
 	return 0, fmt.Errorf("sim: the slowdown factor %s is no factor: it is a finite number above 0, or none for 1",
-		strconv.FormatFloat(opts.Slowdown, 'g', -1, 64))
+		Number(opts.Slowdown))
 }
 
 // flightAt is how many issues the record shows in flight from a moment on.
@@ -138,6 +146,8 @@ func drawnWork(donor *issueRun, arrive time.Time) []*stage {
 	}
 	for at := range drawn.pieces {
 		drawn.pieces[at].back, drawn.pieces[at].backFrom, drawn.pieces[at].backTo = "", "", ""
+		drawn.pieces[at].backMove, drawn.pieces[at].backConflict = nil, false
+		drawn.pieces[at].backAt = time.Time{}
 	}
 	return []*stage{drawn}
 }
@@ -187,12 +197,18 @@ func (r *run) record() {
 
 // recordStand puts where iss stands at the run's moment into its course. A worker of it is in
 // a turn while the piece it runs stands inside one of its turns (readTurn), as the record reads
-// a turn from the turns it holds and not from the segment around them.
+// a turn from the turns it holds and not from the segment around them. It has its pod while a
+// worker of it is in a turn and for the idle period after its last turn ended (idleFrom), as the
+// daemon releases a pod that idle period has passed over; the run models none of the daemon's
+// other holds of an idle pod (assumption 11): a delivery waiting, a pause's hold, a bundle that
+// failed to save or to restore and a session's background work among them.
 func (r *run) recordStand(iss *issueRun) {
 	r.waitsDirty.add(iss.place)
 	if !iss.flight.flying && len(iss.course.States) == 0 {
 		return
 	}
+	inTurn := iss.flight.flying && iss.running && iss.turn
+	r.idleFrom(iss, inTurn)
 	kind := ""
 	if iss.flight.flying || r.due(iss) {
 		kind, _ = r.heldOf(iss)
@@ -209,7 +225,6 @@ func (r *run) recordStand(iss *issueRun) {
 		iss.course.add(r.now, stand)
 		return
 	}
-	inTurn := iss.running && iss.turn
 	stand := Stand{
 		InFlight:   true,
 		InTurn:     inTurn,
@@ -217,15 +232,55 @@ func (r *run) recordStand(iss *issueRun) {
 		Holds:      iss.slot,
 		Blocked:    kind != "",
 		PastReview: pastReview(iss.standsAt()),
-		// The run models no idle release, so an issue in flight has a pod from its first
-		// start to its done (assumption 11), and the measures give the pod-hours of the
-		// issues that wait for a slot apart.
-		Pod: true,
+		Pod:        inTurn || r.now.Before(iss.podUntil),
 	}
+	stand.Demand = r.slotDemand(iss)
 	if stand.Holds || waitsForSlot(stand) {
 		stand.Place = r.placeOf(iss, stand)
 	}
 	iss.course.add(r.now, stand)
+}
+
+// idleFrom starts the idle period of the issue's pod at the run's moment where the last stand of
+// its course had a worker of it in a turn and inTurn, the one it stands in now, has none: the
+// turn has just ended, and the pod goes at the end of the period (podIdle) unless another turn
+// starts first, which moves that end on.
+func (r *run) idleFrom(iss *issueRun, inTurn bool) {
+	if last := len(iss.course.States) - 1; last >= 0 && iss.course.States[last].InTurn && !inTurn {
+		iss.podUntil = r.now.Add(idleRelease)
+		r.schedule(event{at: iss.podUntil, kind: passPod, issue: iss.key})
+	}
+}
+
+// podIdle takes the issue's pod away at the end of its idle period: the last stand of its course
+// stands on from the run's moment with no pod. An end a later turn has moved on takes nothing, and
+// neither does one a turn standing now has not reached. Nothing else of the stand changes, so the
+// pod-hours of the issues that wait for a slot are the one measure the moment moves.
+func (r *run) podIdle(iss *issueRun) {
+	last := len(iss.course.States) - 1
+	if last < 0 || r.now.Before(iss.podUntil) {
+		return
+	}
+	if stand := iss.course.States[last].Stand; stand.Pod && !stand.InTurn {
+		stand.Pod = false
+		iss.course.add(r.now, stand)
+	}
+}
+
+// enterIdle gives an issue the run enters in flight at the window's start what is left there of
+// the idle period after the last turn the record shows of it ending by then, so that an issue that
+// stood idle at the start keeps its pod no longer than the record's own turns allow.
+func (r *run) enterIdle(iss *issueRun) {
+	var ended time.Time
+	for _, turn := range iss.in.Timeline.Turns {
+		if !turn.End.IsZero() && !turn.End.After(r.now) && turn.End.After(ended) {
+			ended = turn.End
+		}
+	}
+	if until := ended.Add(idleRelease); !ended.IsZero() && until.After(r.now) {
+		iss.podUntil = until
+		r.schedule(event{at: until, kind: passPod, issue: iss.key})
+	}
 }
 
 // pace is how the run's work takes a stretch of the record: recorded is the stretch's own length
@@ -286,16 +341,22 @@ func (r *run) turnMoved(iss *issueRun) {
 }
 
 // placeOf is what the line's order reads of the issue at the run's moment, as a pass reads it
-// (run.stateIn): the fields a priority rule orders the line by, and none of the chain of
-// blockers, which places no issue of its own.
+// (run.stateIn), but for where its work came back to the line, which the run reads by the rule
+// its record is read by (placed.cameBack, recordPlace): the end of the last work it ran, and,
+// where it holds no slot, the moment its slot was taken back for a wait. None of the chain of
+// blockers places an issue of its own.
 func (r *run) placeOf(iss *issueRun, stand Stand) placed {
 	place := placedOf(r.lineFields(iss))
-	place.returned = place.returned && stand.Waiting
+	var givenForWait time.Time
+	if iss.forWait {
+		givenForWait = iss.givenAt
+	}
+	place.cameBack(stand, iss.ended, givenForWait)
 	return place
 }
 
 // waitVisit identifies the phase visit a children wait began in. Pausing and resuming the
-// same piece is no advancement; a parent stopped for its children stands in awaiting_children.
+// same piece is no advancement; an unrun held start keeps its piece's phase as its identity.
 type waitVisit struct {
 	stage, piece int
 	phase        phase.Phase
@@ -335,19 +396,23 @@ func (r *run) recordWaits() {
 
 // recordWait measures links and children independently of waitingOn's admission judgement.
 // Holds, gates and asks are not waits on another issue (recordWaits). A newly eligible course
-// starts now, including at the window's start for a wait already standing there.
+// starts now, including at the window's start for a wait already standing there. The links are
+// read as waitingOn reads them (issueRun.factsAt), so a link a child the run filed early was
+// created with stands from that filing, while its removal and its blocker's close keep their
+// own moments.
 func (r *run) recordWait(iss *issueRun) {
 	openLinks, removed := false, false
+	facts := iss.factsAt(r.now)
 	for _, key := range iss.linkBlockers {
 		if !slices.ContainsFunc(iss.in.BlockedBy, func(link window.BlockLink) bool {
-			return link.Blocker == key && standing(link.From, link.To, r.now)
+			return link.Blocker == key && standing(link.From, link.To, facts)
 		}) {
 			removed = true
 		}
 	}
 	iss.linkBlockers = iss.linkBlockers[:0]
 	for _, link := range iss.in.BlockedBy {
-		if standing(link.From, link.To, r.now) && !r.blockerDone(link.Blocker) {
+		if standing(link.From, link.To, facts) && !r.blockerDone(link.Blocker) {
 			openLinks = true
 			iss.linkBlockers = append(iss.linkBlockers, link.Blocker)
 		}
@@ -367,7 +432,7 @@ func (r *run) recordWait(iss *issueRun) {
 			iss.linkWait.end(iss, r.now, cause)
 		}
 	}
-	if !iss.linkWait.open && openLinks && iss.flight.flying && measuredWaitPhase(visit.phase) {
+	if !iss.linkWait.open && openLinks && iss.flight.flying && raw.MeasuredPhase(raw.Phase(visit.phase)) {
 		iss.linkWait.begin(iss, r.now, visit, "")
 	}
 	if len(r.children[iss.key]) == 0 && !iss.childrenWait.open {
@@ -378,27 +443,32 @@ func (r *run) recordWait(iss *issueRun) {
 	_, openChildren := r.openChildSince(iss, time.Time{})
 	if iss.childrenWait.open {
 		wait := &iss.childrenWait
-		// raw.childrenWaitEnd's stable tie order is child closure or reparenting,
-		// then a gate close (except in awaiting_children), then the visit's exit.
+		// raw.childrenWaitEnds' stable tie order is child closure or reparenting, then the
+		// visit's exit, then a gate close within the same visit (except in awaiting_children),
+		// then the stop of the tree the wait began in.
 		switch {
 		case !openChildren:
 			wait.end(iss, r.now, EndedByChildrenClosed)
-		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(iss, wait):
-			wait.end(iss, r.now, EndedByGateClosed)
 		case wait.visit.stage != visit.stage || wait.inFlight && !iss.flight.flying ||
 			wait.visit.stage < 0 && leftByRecord(iss.in, r.now):
 			wait.end(iss, r.now, EndedByLeftWorkflow)
 		case wait.visit != visit:
 			wait.end(iss, r.now, EndedByMovedOn)
+		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(wait) && !r.stoppedForChildren(iss):
+			wait.end(iss, r.now, EndedByGateClosed)
+		case r.treeStopped(wait.tree):
+			wait.end(iss, r.now, EndedByLeftWorkflow)
 		}
 	}
-	if !iss.childrenWait.open && r.childrenWaiting(iss, tree) {
-		// A gate-ended course can reopen only under an open gate in the same visit,
-		// as raw.childrenWaitAgain requires. A new awaiting_children visit is
-		// independent of that gate under main's StartedParents judgement.
+	if !iss.childrenWait.open && openChildren && !r.treeStopped(tree) && r.childrenWaiting(iss, tree) {
+		// A gate-ended course in the same visit reopens under an open gate or when the
+		// parent stops for children. That stop is independent of the gate under main's
+		// StartedParents judgement. A stopped tree opens no course, as the record opens
+		// none while its tree is not live.
 		wait := &iss.childrenWait
-		gateOpen, _ := r.gateOf(tree)
-		if gateOpen || wait.visit != visit || !wait.endedAtGate {
+		if wait.visit != visit || !wait.endedAtGate {
+			wait.begin(iss, r.now, visit, tree)
+		} else if gateOpen, _ := r.gateOf(tree); gateOpen || r.stoppedForChildren(iss) {
 			wait.begin(iss, r.now, visit, tree)
 		}
 	}
@@ -423,23 +493,24 @@ func (r *run) blockerDone(key string) bool {
 	}) == "done"
 }
 
-// measuredWaitPhase is raw.measuredPhase's opening boundary for a link wait. A wait already
-// open survives later phase advancement until flight or the last unfinished blocker ends it.
-func measuredWaitPhase(at phase.Phase) bool {
-	switch at {
-	case phase.Admitted, phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.AwaitingChildren:
-		return true
-	}
-	return false
+// waitVisit identifies a wait course's phase visit, not the daemon's physical phase.
+// A held start whose piece has run no work keeps that piece's phase through a hold release
+// (Engine.retryPhase), so entering awaiting_children with the same held start does not split
+// the course.
+func (r *run) waitVisit(iss *issueRun) waitVisit {
+	return r.visitOf(iss, iss.ran > 0)
 }
 
-func (r *run) waitVisit(iss *issueRun) waitVisit {
+// visitOf reads a phase visit, with stopped allowing a non-running started parent to read
+// as awaiting_children. stoppedForChildren passes true even before the next piece has run
+// any work; waitVisit preserves that piece's phase to keep a held start's identity.
+func (r *run) visitOf(iss *issueRun, stopped bool) waitVisit {
 	visit := waitVisit{stage: iss.stage, piece: iss.piece, phase: iss.standsAt()}
 	if stage := iss.current(); stage != nil {
 		visit.piece = min(visit.piece, len(stage.pieces)-1)
 		if iss.standsAtAdmitted() {
 			visit.piece, visit.phase = -1, phase.Admitted
-		} else if r.holdsStarted && !iss.running && iss.ran > 0 {
+		} else if r.holdsStarted && !iss.running && stopped {
 			visit.phase = phase.AwaitingChildren
 		}
 	}
@@ -447,6 +518,13 @@ func (r *run) waitVisit(iss *issueRun) waitVisit {
 		visit.stage, visit.piece, visit.phase, visit.entry = -1, -1, phase.Admitted, iss.entryAt(r.now)
 	}
 	return visit
+}
+
+// stoppedForChildren reads the daemon's physical stop, not a wait course's visit identity.
+// A children hold can stop a started parent before its next piece has run any work.
+func (r *run) stoppedForChildren(iss *issueRun) bool {
+	kind, _ := r.heldOf(iss)
+	return kind == WaitChildren && r.visitOf(iss, true).phase == phase.AwaitingChildren
 }
 
 // childrenWaiting reuses the chosen rule's eligibility, not the first hold admission meets.
@@ -464,7 +542,10 @@ func (r *run) childrenWaiting(iss *issueRun, tree string) bool {
 		arrived = r.unworkedAdmission(iss)
 		admitted = !arrived.IsZero()
 	}
-	if open, since := r.gateOf(tree); admitted && open {
+	if !admitted {
+		return false
+	}
+	if open, since := r.gateOf(tree); open {
 		_, held := r.firstPhaseHold(iss, tree, since, arrived)
 		return held
 	}
@@ -498,18 +579,12 @@ func (r *run) unworkedAdmission(iss *issueRun) time.Time {
 	return arrived
 }
 
-func (r *run) waitGateClosed(iss *issueRun, wait *waitCourse) bool {
-	root := r.w.Issues[wait.tree]
-	if root == nil {
-		return false
-	}
-	start := iss.course.Waits[wait.index].Start
-	for _, gate := range root.Gates {
-		if gate.Kind == "closed" && gate.At.After(start) && !gate.At.After(r.now) {
-			return true
-		}
-	}
-	return false
+// waitGateClosed says whether the design gate of the tree the children wait began in stands
+// closed at the run's moment, as admission reads that gate (gateOf): closed by a daemon line, by
+// a person's verdict, or by its root's architect registering its row closed again.
+func (r *run) waitGateClosed(wait *waitCourse) bool {
+	open, _ := r.gateOf(wait.tree)
+	return !open
 }
 
 // recordStart puts the issue's wait in the admission line before the start the run is making
@@ -569,16 +644,20 @@ func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
 	delete(iss.open, starting)
 }
 
-// doneOf is the close the run's course counts. An issue with no work keeps its recorded
-// close, as does an external close after the last worked stage parked; no rule moves it.
-// Link waits read the same close, rather than treating parking itself as completion.
+// doneOf is the close the run's course counts. An issue with no work keeps its recorded close,
+// and so does an issue whose last worked stage has exited where the record shows a close after
+// that exit no daemon line takes back: a Dispatch-only close after a park, and the last close
+// after Dispatch shows the issue leaving done after the daemon's close and reaching it again
+// (recordedDone), which no rule moves; it falls no earlier than the run's own exit. Link waits
+// read the same close, rather than treating parking itself as completion. Drawn work and work
+// whose outcomes come from the models read no such close: it is an outcome of the window.
 func (r *run) doneOf(iss *issueRun) time.Time {
 	if len(iss.stages) == 0 {
 		return recordedDone(iss.in)
 	}
-	if r.lengths == nil && iss.out && iss.current() == nil {
+	if r.lengths == nil && len(iss.in.Timeline.Segments) > 0 && iss.out && iss.current() == nil {
 		last := iss.stages[len(iss.stages)-1]
-		if last.terminal == parked {
+		if last.terminal != unfinished {
 			if close := recordedDone(iss.in); close.After(last.exit) {
 				return maxTime(close, iss.exited)
 			}
@@ -590,11 +669,14 @@ func (r *run) doneOf(iss *issueRun) time.Time {
 // timeline is the run's own work as the measures read it (Timeline): each issue's course, each
 // repository's merge queue, and the line's order under the run's own priority rule. An issue
 // reached the line where the run first brought it there (issueRun.firstArrival), and the wait of
-// urgent work reads its priority from then to its first slot.
+// urgent work reads its priority from then to its first slot, a child the run brought into being
+// before the record created it at the priority it was created with until that creation
+// (issueRun.factsAt). The run models each issue's pod from its start (recordStand), so it knows
+// every pod over its whole span.
 func (r *run) timeline() Timeline {
 	tl := Timeline{
 		Source: "run",
-		From:   r.w.From, To: r.w.To, End: r.end,
+		From:   r.w.From, To: r.w.To, End: r.end, PodsFrom: r.w.From,
 		Issues: make(map[string]*Course, len(r.keys)),
 		Queues: make(map[string]*QueueCourse, len(r.queues)),
 		Order:  r.priority,
@@ -607,7 +689,7 @@ func (r *run) timeline() Timeline {
 		for _, slot := range iss.slots {
 			course.Slots = append(course.Slots, slot.Taken)
 		}
-		course.Priority = urgentPriority(iss.in, course.Todo, firstOf(course.Slots, r.end))
+		course.Priority = urgentPriority(iss.in, iss.factsAt(course.Todo), firstOf(course.Slots, r.end))
 		if len(iss.in.Timeline.Segments) == 0 {
 			tl.NeverStarted++
 		}

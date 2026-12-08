@@ -39,8 +39,6 @@ const (
 	// (run.startedHold), and the merge and the retro of a parent past its last step, under a
 	// rule whose open children hold its acceptance (run.retroHold).
 	WaitChildren = window.WaitChildren
-	// WaitPerson is an ask of the issue that stands unanswered.
-	WaitPerson = window.WaitPerson
 )
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
@@ -52,6 +50,9 @@ type piece struct {
 	recStart time.Time
 	recEnd   time.Time
 	length   time.Duration
+	// answer is the one absolute modeled answer moment of an original person wait.
+	// It is unset for recorded lengths, unbound waits and generated rework.
+	answer time.Time
 	// due is the offset from the start of the stage's work at which the piece falls due: the
 	// record's own offset, and the offset the work before it gives where a rule or a model
 	// has moved that work (run.shapeWork, run.placeConflictLoop).
@@ -68,6 +69,17 @@ type piece struct {
 	back     string
 	backFrom phase.Phase
 	backTo   phase.Phase
+	// backMove is the record's own move for the send-back. Its evidence says whether a
+	// conflicting head made the send-back (run.conflictBack). backMove is nil for a send-back
+	// that the run made, and backConflict classifies such a send-back. A decision's conflict loop
+	// (run.placeConflictLoop) is a conflicting head's send-back, whatever cause the rule's path
+	// reports. A send-back that the models drew (drawStage) is not, whatever cause they drew.
+	// Both fields move with back wherever back moves.
+	backMove     *window.PhaseMove
+	backConflict bool
+	// backAt is a send-back after recEnd, from a phase visit with no worker segment.
+	// It keeps that move's offset from the preceding work, and is cleared once decided.
+	backAt time.Time
 	// approved says the piece is a review the record shows ending in the reviewer's approval
 	// of the head, the move the daemon binds the issue's slot at (workflow's oweSlot), and
 	// merged that it is a stretch in merging the record shows ending in the merge, the move out
@@ -96,23 +108,32 @@ func (p piece) spans() bool { return p.recStart.Before(p.recEnd) }
 
 // mark is one fact of an issue's work that the run places where the work puts it: a child filed
 // by the issue, a pull request of it entering a merge queue, a read of a pull request's merge
-// state, or the merger's ready mark on its work in merging. Its moment moves with the work, so
-// a rule that moves the issue's start moves its children's filing and its conflicts with it (R2).
+// state, the merger's ready mark on its work in merging, or the opening of a pull request of it.
+// Its moment moves with the work, so a rule that moves the issue's start moves its children's
+// filing and its conflicts with it (R2).
 type mark struct {
 	rec   time.Time
 	child string
 	entry *queueEntry
 	read  *window.MergeStateRead
 	ready bool
-	// pull says the fact is the opening of a pull request of the issue, which ends a binding
-	// written before it (run.readOpenings).
-	pull bool
-	// ends says the fact is a read at the recorded end of a piece of the stage's work, inside the
-	// window: the read the move that ended that piece answered, as the daemon reads a head and
-	// moves its issue in one instant and the window's reader builds a read at the move that ended
-	// a stretch (raw's buildStretchReads). It is that piece's, which decides it as it ends
-	// (run.decideEndReads), and no other piece places it.
+	// pull is the pull request whose opening the fact is (run.readOpenings): under a rule that
+	// binds a slot past the review it ends a binding written before it, and under every rule it
+	// tells the pull requests a stretch of the work opened on the moments the work runs at
+	// (run.dropLoopFacts).
+	pull *window.PullRequest
+	// ends says the fact is a read at a piece's recorded end or at its delayed send-back
+	// (piece.backAt). The corresponding end decides it before opening the round, and no
+	// other piece places it.
 	ends bool
+}
+
+// sendBackRead binds reads of a no-worker phase visit to its move and the piece
+// before it. The phase and moment survive a decision that removes that loop.
+type sendBackRead struct {
+	piece int
+	phase phase.Phase
+	at    time.Time
 }
 
 // disposition says what ends a stage, independently of the amount of work observed in it.
@@ -143,12 +164,13 @@ type stage struct {
 	pieces  []piece
 	marks   []mark
 	// stays is each recorded queue stay of the issue's pull requests that the stage holds
-	// (run.readQueues): a stay its work places (a mark), a stay standing in the queue at the
+	// (run.queueStage): a stay its work places (a mark), a stay standing in the queue at the
 	// window's start, and a stay that ended before that start. Its work and these stays are
-	// the stage's obligations (lastObligation). marks says only where the run places facts,
-	// and holds none of the stays standing at the start or ended before it.
+	// the obligations of a stage that closes successfully, and its work alone those of one
+	// that parks (lastObligation). marks says only where the run places facts, and holds none
+	// of the stays standing at the start or ended before it.
 	stays []*queueEntry
-	// terminal is the first workflow exit after this stage's start, exit its recorded
+	// terminal is the first workflow exit of this stage's generation, exit its recorded
 	// moment, and worked the recorded end of its last observed work segment. With no exit the
 	// stage stays unfinished even after every observed piece has run.
 	terminal disposition
@@ -177,6 +199,11 @@ type issueRun struct {
 	// come later (run.fileChild).
 	filed   bool
 	filedAt time.Time
+	// born is the moment the record shows the filing that created the issue, where that filing
+	// is one of its parent's work the run places (run.readFilings) and it brought the issue into
+	// being rather than moved an issue that already stood (window.ChildFiling.Moved): the moment
+	// of the facts it was created with (factsAt). It is the zero time for every other issue.
+	born time.Time
 	// stages is the issue's recorded work and stage the one it stands in; stage past the last
 	// is an issue with no work left.
 	stages []*stage
@@ -215,8 +242,15 @@ type issueRun struct {
 	exited time.Time
 	// dueAt is when the next start fell due.
 	dueAt time.Time
-	// inQueue is how many pull requests of the issue stand in a merge queue.
+	// inQueue is how many stays of the issue's pull requests that its stages hold the run has
+	// offered and that have not left their queue (queueEntry.owner): those waiting to enter it,
+	// standing in it, or waiting for an earlier stay of their pull request to leave.
 	inQueue int
+	// queueStays is each stay of the issue's pull requests the run reads (run.readQueues),
+	// whether a stage of its work holds it or not, but those a dropped conflict loop took out
+	// (run.dropLoopFacts): what a merge of one of its pull requests settles the stays of that
+	// have still to enter the queue (run.settleMerged).
+	queueStays []*queueEntry
 	// stretch is the moment the run began the run of pieces past implementing the issue is
 	// running, in which its head can conflict with its base; the zero time where it runs none.
 	stretch time.Time
@@ -226,10 +260,13 @@ type issueRun struct {
 	// bound says the issue holds a live binding of the approving review of its head under a
 	// rule that binds a slot past the review (run.bindAt), owed that the binding owes it a slot
 	// at the next pass, and retroHeld that the last pass read it held before its retro, which
-	// owes the slot again at its release (run.accountBindings).
-	bound     bool
-	owed      bool
-	retroHeld bool
+	// owes the slot again at its release (run.accountBindings). mergedEarly says a pull request
+	// of the issue merged before it reached merging, even before an approval bound its slot,
+	// so the move into merging ends any binding (run.endBindingAtMerge).
+	bound       bool
+	owed        bool
+	retroHeld   bool
+	mergedEarly bool
 	// slot says the issue holds one of the cap's slots and slotSince when it took it; forWait
 	// says the run took its slot back while a wait on another issue stood over it, as the
 	// daemon marks such a release (record.Issue.ReleasedForWaitAt), so that an issue whose
@@ -265,14 +302,12 @@ type issueRun struct {
 	open map[phase.Phase]int
 	// place is the issue's place in the run's order (run.keys), and runReaders and
 	// recordReaders the issues whose readings a change of it takes back (run.changed): those
-	// that read its work and its record, and those that read its record alone. kept says the
-	// run keeps its readings (run.readReaders), height is how many blocked_by links down the
-	// longest chain of waiters below it runs (run.readHeights), and ranked is the queues whose
-	// delivery order places it (queueRun.ranked).
+	// that read its work and its record, and those that read its record alone. height is how many
+	// blocked_by links down the longest chain of waiters below it runs (run.readHeights), and
+	// ranked is the queues whose delivery order places it (queueRun.ranked).
 	place         int
 	runReaders    []*issueRun
 	recordReaders []*issueRun
-	kept          bool
 	height        int
 	ranked        []*queueRun
 	// held and heldFrom are the run's last reading of what holds the issue (run.waitingOn),
@@ -290,6 +325,10 @@ type issueRun struct {
 	version   uint64
 	recorded  bool
 	holding   int
+	// podUntil is the end of the idle period of the issue's pod after its workers' last turn,
+	// where the run takes the pod away unless another turn starts first (run.podIdle,
+	// assumption 11); the zero time for an issue none of whose turns has ended.
+	podUntil time.Time
 }
 
 // newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each
@@ -349,7 +388,8 @@ func labelled(in *window.Issue, at time.Time) bool {
 
 // stagesOf is the stretches of in's recorded work: the work from arrival, then the work after
 // each reopen the record shows. A stage with no work of its own is none: nothing would run in
-// it. Each piece takes the stretches of turns that fall inside its segment, at their offsets
+// it. Work first recorded after the generation's exit brings no stage: only an entry readmits.
+// Each piece takes the stretches of turns that fall inside its segment, at their offsets
 // from its start.
 func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window.Span) []*stage {
 	segments := slices.Clone(in.Timeline.Segments)
@@ -391,7 +431,7 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 			recEnd:   segment.Start.Add(length),
 			length:   length,
 			turns:    stretchesIn(turns, segment.Start, segment.Start.Add(length)),
-			approved: segment.Phase == string(phase.Reviewing) && segment.Outcome == string(raw.TriggerReviewApproved),
+			approved: approves(segment),
 			merged:   segment.Phase == string(phase.Merging) && segment.Outcome == string(raw.TriggerPullRequestMerged),
 		})
 		stage := stages[at]
@@ -415,7 +455,10 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 		if at+1 < len(stages) {
 			until = stages[at+1].arrive
 		}
-		if terminal, exit := stageExit(in, each.recBase, until); terminal != unfinished {
+		if terminal, exit := stageExit(in, each, until); terminal != unfinished {
+			if exit.Before(each.recBase) {
+				continue
+			}
 			each.terminal, each.exit = terminal, exit
 		}
 		for _, ran := range each.pieces {
@@ -437,11 +480,16 @@ func firstEntry(in *window.Issue) *window.Entry {
 }
 
 // lastObligation is the moment the stage's last obligation ended: worked for its work, and,
-// for each of its queue stays, the moment end reads of that stay. The record's side
+// for each of its queue stays where the stage ends in a successful close, the moment end reads
+// of that stay. A park waits for no queue stay: the daemon parks an issue whatever its pull
+// request does in the queue, and gives back its slot (record.NeedsSlot). The record's side
 // (residual) and the run's side (run.leaveIfOver) read the same obligations through this one
 // walk, so no obligation counts on one side alone.
 func (s *stage) lastObligation(worked time.Time, end func(*queueEntry) time.Time) time.Time {
 	last := worked
+	if s.terminal == parked {
+		return last
+	}
 	for _, stay := range s.stays {
 		last = maxTime(last, end(stay))
 	}
@@ -449,7 +497,8 @@ func (s *stage) lastObligation(worked time.Time, end func(*queueEntry) time.Time
 }
 
 // residual is the time the record shows from the stage's last obligation to its exit: from the
-// end of its last work segment or the recorded exit of its last queue stay, whichever is later.
+// end of its last work segment, or, for a successful close, the recorded exit of its last queue
+// stay where that is later (lastObligation).
 // A run keeps only this gap after its own last obligation (run.leaveIfOver), so a rule that
 // moves the work or the queue moves the close with them, and no part of the gap counts twice.
 func (s *stage) residual() time.Duration {
@@ -466,13 +515,33 @@ func (s *stage) entering() bool {
 	return slices.ContainsFunc(s.stays, func(stay *queueEntry) bool { return !stay.offered })
 }
 
-// stageExit reads the first workflow exit of a stage, before the next arrival. A daemon
-// leave or move is authoritative; Dispatch supplies the exit where the daemon shows none.
-// A Dispatch close after a park is not that stage's exit (run.timeline keeps it separately).
-func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time) {
+// stageExit reads the first workflow exit of a stage's generation, before the next arrival.
+// A daemon leave, done move or linger is authoritative; Dispatch supplies the exit where the
+// daemon shows none. A status returned to active work in this generation is no permanent exit.
+// Returning to todo alone does not continue work: it waits for the next daemon entry.
+// The entry fences the generation as leftByRecord reads it, not the first work segment.
+// With no recorded entry, the stage's arrival supplies the start, including an exit there.
+func stageExit(in *window.Issue, each *stage, until time.Time) (disposition, time.Time) {
+	from, atFrom := each.arrive, true
+	if each.entry != nil {
+		from, atFrom = each.entry.At, false
+	}
+	return exitBetween(in, from, until, atFrom)
+}
+
+// exitBetween reads exits over [from, until), or over (from, until) where atFrom is false:
+// a generation is not left at the instant of its own entry (stageExit, leftByRecord), so a
+// Dispatch status written at that instant opens no exit and reverses none.
+func exitBetween(in *window.Issue, from, until time.Time, atFrom bool) (disposition, time.Time) {
 	kind, exit := unfinished, time.Time{}
+	inside := func(at time.Time) bool {
+		if at.Before(from) || !atFrom && at.Equal(from) {
+			return false
+		}
+		return until.IsZero() || at.Before(until)
+	}
 	consider := func(at time.Time, terminal disposition) {
-		if at.Before(from) || (!until.IsZero() && !at.Before(until)) {
+		if !inside(at) {
 			return
 		}
 		if exit.IsZero() || at.Before(exit) {
@@ -486,6 +555,9 @@ func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time)
 		}
 		consider(leave.At, terminal)
 	}
+	for _, linger := range in.Timeline.Lingers {
+		consider(linger.At, completed)
+	}
 	for _, move := range in.Timeline.Moves {
 		if move.To == string(phase.Done) {
 			consider(move.At, completed)
@@ -493,12 +565,17 @@ func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time)
 	}
 	if exit.IsZero() {
 		for _, status := range in.Status {
+			if !inside(status.At) {
+				continue
+			}
 			if raw.OutOfWorkflow(status.Status) {
 				terminal := parked
 				if status.Status == "done" {
 					terminal = completed
 				}
 				consider(status.At, terminal)
+			} else if status.Status != candidateStatus {
+				kind, exit = unfinished, time.Time{}
 			}
 		}
 	}
@@ -508,9 +585,12 @@ func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time)
 // readSendBacks puts each send-back the record shows on the piece it follows: a backward phase
 // move with a cause belongs to the last piece that had ended by the moment of the move, which
 // is the work the move sent back. A move no piece stands before is of work the window does not
-// hold, and is left out.
+// hold, and is left out. The piece keeps the move itself (piece.backMove). The cause alone does
+// not show whether a conflicting head made the move. A release that told red checks and a
+// conflicting head no better apart wrote one cause for both.
 func readSendBacks(in *window.Issue, stages []*stage) {
-	for _, move := range in.Timeline.Moves {
+	for place := range in.Timeline.Moves {
+		move := &in.Timeline.Moves[place]
 		from, to := phase.Phase(move.From), phase.Phase(move.To)
 		if move.Cause == "" || !phase.MovesBack(from, to) {
 			continue
@@ -525,6 +605,11 @@ func readSendBacks(in *window.Issue, stages []*stage) {
 		}
 		if sent != nil {
 			sent.back, sent.backFrom, sent.backTo = move.Cause, from, to
+			sent.backMove, sent.backConflict = move, false
+			sent.backAt = time.Time{}
+			if move.At.After(sent.recEnd) {
+				sent.backAt = move.At
+			}
 		}
 	}
 }
@@ -542,6 +627,11 @@ func (iss *issueRun) workOver() bool {
 	stage := iss.current()
 	return stage == nil || (!iss.running && iss.piece >= len(stage.pieces))
 }
+
+// worksWithoutSlot says the issue's work goes on while it holds none of the cap's slots, which
+// it gave back for a wait (forWait): the line hands it a slot again and starts nothing of its
+// work, as the daemon's line stands such an issue (record.LineWaitingOnIssue, run.readLine).
+func (iss *issueRun) worksWithoutSlot() bool { return iss.running && !iss.slot && iss.forWait }
 
 // standsAt is the phase a rule reads of the issue: the phase of the work it runs or of the start
 // it waits to make, and, once its work is over, the phase of the work it last ran.
@@ -588,6 +678,29 @@ func (iss *issueRun) standsAtAdmitted() bool {
 	return true
 }
 
+// standsInMerging says whether the daemon's record of the issue stands in merging at the run's
+// moment (workflow's awaitsMerge): in the stage it stands at, the last piece the run has started
+// that is not a retro is of merging. The start of that piece is the move into merging, and the
+// issue stands there until its merge, through a retro that runs beside the merge after it
+// (#6689), while a retro before the merging stands on the path to it and work of another phase
+// after it has left it. It reads the work the run has started, as standsAtAdmitted does.
+func (iss *issueRun) standsInMerging() bool {
+	stage := iss.current()
+	if stage == nil {
+		return false
+	}
+	started := iss.piece
+	if iss.running || iss.ran > 0 {
+		started++
+	}
+	for at := min(started, len(stage.pieces)) - 1; at >= 0; at-- {
+		if in := stage.pieces[at].phase; in != phase.Retro {
+			return in == phase.Merging
+		}
+	}
+	return false
+}
+
 // tree is the tree root the daemon's record names the issue in at at, "" where the record holds
 // no such entry (run.treeOf). While the run holds the issue in a stage of its work (inStage), it
 // is the tree the entry that brought that stage names, wherever the run placed the stage's
@@ -617,9 +730,18 @@ func (iss *issueRun) inStage(at time.Time) bool {
 // entryAt is the daemon's entry of the issue in force at at: its latest entry at or before at,
 // nil where none stands.
 func (iss *issueRun) entryAt(at time.Time) *window.Entry {
+	return entryAt(iss.in, at)
+}
+
+// entryAt is the daemon's entry of in in force at at: its latest entry at or before at, nil
+// where none stands, and for an issue the window holds no record of.
+func entryAt(in *window.Issue, at time.Time) *window.Entry {
+	if in == nil {
+		return nil
+	}
 	var entry *window.Entry
-	for place := range iss.in.Timeline.Entries {
-		if each := &iss.in.Timeline.Entries[place]; !each.At.After(at) && (entry == nil || !each.At.Before(entry.At)) {
+	for place := range in.Timeline.Entries {
+		if each := &in.Timeline.Entries[place]; !each.At.After(at) && (entry == nil || !each.At.Before(entry.At)) {
 			entry = each
 		}
 	}
@@ -630,6 +752,13 @@ func (iss *issueRun) entryAt(at time.Time) *window.Entry {
 // generation the run runs no work of, whose moments the record alone gives (leftByRecord).
 func (iss *issueRun) unworked(entry *window.Entry) bool {
 	return !slices.ContainsFunc(iss.stages, func(each *stage) bool { return each.entry == entry })
+}
+
+// recordsGeneration says whether an entry brought no work and does not precede a stage the run
+// has already left. An earlier generation must not replace a later worked stage's simulated exit.
+func (iss *issueRun) recordsGeneration(entry *window.Entry) bool {
+	return entry != nil && iss.unworked(entry) &&
+		(iss.stage == 0 || entry.At.After(iss.stages[iss.stage-1].recBase))
 }
 
 // recordedExits is each moment at which the record alone says whether the tree the issue roots
@@ -758,19 +887,40 @@ func (iss *issueRun) firstArrival() time.Time {
 	return iss.recArrival
 }
 
-// exists says whether the run has brought the issue into being by at: an issue whose work the
-// run runs is there from the arrival the run placed for it, and a child its parent's work filed
-// from the filing the run placed, so a child filed by work that moved comes into being with that
-// work; an issue the run runs no work of is there as the record's own links give it.
+// exists says whether the run has brought the issue into being by at: a child its parent's work
+// files exists from that filing, whether or not the record shows work of the child. Other worked
+// issues exist from the arrival the run placed, and unworked issues as the record's links give.
 func (iss *issueRun) exists(at time.Time) bool {
+	if iss.filed {
+		return !iss.filedAt.IsZero() && !at.Before(iss.filedAt)
+	}
 	if len(iss.stages) == 0 {
 		return true
 	}
 	first := iss.stages[0].arrive
-	if iss.filed {
-		first = iss.filedAt
-	}
 	return !first.IsZero() && !at.Before(first)
+}
+
+// factsAt gives the recorded moment to read for the issue's Dispatch facts at the run's moment at.
+// A child created early by its parent's filing has its creation-time facts until its recorded
+// creation (born). These include its status, priority, board rank, parent and blocked_by links (R2).
+// Later changes keep their own moments, including changes before the child's recorded arrival.
+// Every other issue, including a nil issue missing from the window, reads at at.
+func (iss *issueRun) factsAt(at time.Time) time.Time {
+	if iss == nil || iss.born.IsZero() || iss.filedAt.IsZero() || at.Before(iss.filedAt) || !at.Before(iss.born) {
+		return at
+	}
+	return iss.born
+}
+
+// factSince maps the start of a fact standing at factsAt's moment to the run's clock.
+// A child created early has its creation-time facts from its simulated filing, not a future
+// recorded start. Later facts keep their recorded starts.
+func (iss *issueRun) factSince(from time.Time) time.Time {
+	if iss == nil || iss.born.IsZero() || iss.filedAt.IsZero() || !iss.filedAt.Before(iss.born) || from.After(iss.born) {
+		return from
+	}
+	return iss.filedAt
 }
 
 // takeGapRead takes read out of the reads of the stretches after the issue's pieces that the run
@@ -908,10 +1058,10 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 // leftByRecord says whether the record shows in out of the workflow at at, or its tree lingering
 // after its close, in the generation that stands then: the stretch after its last entry at or
 // before at, or after its arrival where it shows no entry (arrivalOf), and before its next entry.
-// The generation's exit is read as stageExit reads a stage's: a daemon line in the generation
-// that shows the issue leaving, moving to done or its tree lingering is the exit, and only where
-// the daemon's lines show none is it the first move of Dispatch's status out of the workflow
-// (raw.OutOfWorkflow). An issue the record never shows arriving has left nothing. A tree root
+// The generation's exit is read as stageExit reads a stage's (exitBetween): daemon leaves,
+// done moves and lingers are authoritative, and an unreversed Dispatch exit supplies one only
+// where the daemon shows none, never at the entry's own instant. An issue the record never
+// shows arriving has left nothing. A tree root
 // whose generation the run runs no work of stops its tree and brings it back at these moments
 // (run.treeStopped), which no work of the run moves (leaveFacts, entryFacts).
 func leftByRecord(in *window.Issue, at time.Time) bool {
@@ -931,30 +1081,7 @@ func leftByRecord(in *window.Issue, at time.Time) bool {
 			return false
 		}
 	}
-	var exit time.Time
-	first := func(moment time.Time) {
-		if moment.After(from) && (until.IsZero() || moment.Before(until)) && (exit.IsZero() || moment.Before(exit)) {
-			exit = moment
-		}
-	}
-	for _, leave := range in.Timeline.Leaves {
-		first(leave.At)
-	}
-	for _, linger := range in.Timeline.Lingers {
-		first(linger.At)
-	}
-	for _, move := range in.Timeline.Moves {
-		if move.To == string(phase.Done) {
-			first(move.At)
-		}
-	}
-	if exit.IsZero() {
-		for _, status := range in.Status {
-			if raw.OutOfWorkflow(status.Status) {
-				first(status.At)
-			}
-		}
-	}
+	_, exit := exitBetween(in, from, until, false)
 	return !exit.IsZero() && !exit.After(at)
 }
 

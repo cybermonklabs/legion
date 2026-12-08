@@ -138,9 +138,9 @@ func twoMergers(t *testing.T, second window.PRHead) window.Window {
 	return withPulls(
 		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
 		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:10", "13:00", "merged")),
 		pull(secondPull, "ACME-2", []window.PRHead{second},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:10", "12:00", "merged")),
 	)
 }
 
@@ -254,6 +254,25 @@ func TestGitsVerdictDecidesAConflictWhereTheRuleMovesTheWait(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The base a pull request is read against is its own base branch's: a commit of another branch
+// is no commit of it, though GitHub merged it later. The stack branch stack-ACME-7 took s1 at
+// 12:07, after main's c2 at 12:05, and #10 is a pull request into main, so its read moved to
+// 12:10 stands on c2, as it does in a window that holds main's commits alone, and git's verdict
+// there decides it clean.
+func TestAPullRequestIntoMainReadsMainsBaseAndNoLaterCommitOfAStackBranch(t *testing.T) {
+	t.Parallel()
+	w := movedRead(t, false, readHead(t, "h1", verdict(1, false), verdict(2, false), verdict(3, true)))
+	repo := w.Repositories[conflictRepo]
+	for i := range repo.BaseCommits {
+		repo.BaseCommits[i].Branch = "main"
+	}
+	repo.BaseCommits = append(repo.BaseCommits, window.BaseCommit{
+		SHA: "s1", At: at(t, "12:07"), Committed: at(t, "12:06"), Branch: "stack-ACME-7", PathSet: 0,
+	})
+	got := runFixture(t, w, Options{Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1})
+	requireDecisions(t, got, []string{"12:10:00 #10 base c2 clean git-with-the-base"})
 }
 
 // movedMerger is one issue of these fixtures whose recorded work began an hour after it reached
@@ -375,9 +394,9 @@ func TestAPairIsDecidedOnTheHeadTheWorkOfEachReached(t *testing.T) {
 			w := withPulls(
 				conflictWindow(t, row.slots, append(row.ahead, movedMerger(t, "ACME-2"))...),
 				otherProjectPull(firstPull, []window.PRHead{readHead(t, "g1")},
-					window.QueueStay{Entered: at(t, "11:00"), Exited: at(t, "14:30"), Merged: true, ExitCause: "merged"}),
+					queueStay(t, "11:00", "14:30", "merged")),
 				pull(secondPull, "ACME-2", row.heads,
-					window.QueueStay{Entered: at(t, "12:10"), Exited: at(t, "14:45"), Merged: true, ExitCause: "merged"}),
+					queueStay(t, "12:10", "14:45", "merged")),
 			)
 			w.Repositories[conflictRepo].HeadSHAs = []string{"g1", "h1", "h2", "h3"}
 			w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
@@ -414,9 +433,9 @@ func TestAPairAPullRequestWithNoWorkAsksStandsAtTheRunsMoment(t *testing.T) {
 	w := withPulls(
 		conflictWindow(t, 2, merger(t, "ACME-1"), idle),
 		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:10", "13:00", "merged")),
 		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
-			window.QueueStay{Entered: at(t, "11:20"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+			queueStay(t, "11:20", "12:00", "merged")),
 	)
 	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
 	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{

@@ -879,7 +879,7 @@ func (f *fixture) serveOther(w http.ResponseWriter, path string) bool {
 			fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 		case fmt.Sprintf("/pulls/%d", fixtureOtherPull):
 			fmt.Fprintf(w, `{"number":%d,"state":"open","draft":false,"user":{"login":"person-3"},`+
-				`"head":{"ref":"legion/ACME-1-three","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},`+
+				`"head":{"ref":"legion/ACME-1-three","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q,"default_branch":"main"}},`+
 				`"created_at":"2001-03-05T12:20:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
 				fixtureOtherPull, fixtureOtherHead, fixtureOtherBase, name)
 		case fmt.Sprintf("/issues/%d/timeline", fixtureOtherPull):
@@ -902,7 +902,7 @@ const queueParameters = `{"merge_method":"SQUASH","max_entries_to_build":5,"min_
 // the repository, as every pull request GitHub serves does, whichever of its names was read.
 func (f *fixture) pull10() string {
 	return fmt.Sprintf(`{"number":10,"state":"closed","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 		`"created_at":"2001-03-05T09:40:00Z","closed_at":"2001-03-05T12:30:00Z","merged_at":"2001-03-05T12:30:00Z",`+
 		`"merge_commit_sha":%q}`, f.head10, f.base1, f.base3)
 }
@@ -913,12 +913,12 @@ func (f *fixture) pull10() string {
 func (f *fixture) pull20() string {
 	if f.deletedBase != "" {
 		return fmt.Sprintf(`{"number":20,"state":"closed","draft":false,"user":{"login":"person-1"},`+
-			`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+			`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 			`"created_at":"2001-03-05T09:45:00Z","closed_at":"2001-03-05T12:50:00Z","merged_at":null,`+
 			`"merge_commit_sha":%q}`, f.head20, f.deletedBase, f.base2, f.merge20)
 	}
 	return fmt.Sprintf(`{"number":20,"state":"open","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 		`"created_at":"2001-03-05T09:45:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`, f.head20, f.base1)
 }
 
@@ -927,7 +927,7 @@ func (f *fixture) pull20() string {
 // fixture approves it (fixture.approved77).
 func (f *fixture) pull77() string {
 	return fmt.Sprintf(`{"number":77,"state":"closed","draft":false,"user":{"login":"person-2"},`+
-		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 		`"created_at":"2001-03-05T10:50:00Z","closed_at":"2001-03-05T11:50:00Z","merged_at":null,`+
 		`"merge_commit_sha":null}`, f.head77(), f.base1)
 }
@@ -946,7 +946,7 @@ func (f *fixture) head77() string {
 // beside the main branch's.
 func (f *fixture) sharedPull() string {
 	return fmt.Sprintf(`{"number":%d,"state":"open","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1-four","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"legion/ACME-1-four","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 		`"created_at":"2001-03-05T11:40:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
 		fixtureSharedPull, f.head20, f.sharedBranch, f.base1)
 }
@@ -1047,7 +1047,7 @@ func (f *fixture) secondSubject() string {
 // only read of it and no file of the raw directory holds it.
 func (f *fixture) walkPull() string {
 	return fmt.Sprintf(`{"number":%d,"state":"closed","draft":false,"user":{"login":"person-2"},`+
-		`"head":{"ref":"other-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"other-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 		`"created_at":"2001-03-05T10:10:00Z","closed_at":"2001-03-05T11:40:00Z","merged_at":"2001-03-05T11:40:00Z",`+
 		`"merge_commit_sha":%q}`, fixtureWalkPull, strings.Repeat("8", 40), f.base1, f.base2)
 }

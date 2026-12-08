@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -83,12 +84,12 @@ func (q *wakeQueue) pop() readingTurn {
 // the order the run walks its issues in, the height of the chain of waiters below each issue
 // (readHeights), the readers of each issue that keeps its readings (readsOf), every moment of
 // the window at which a reading of an issue that has readers turns, in time order, the moments
-// of each issue's own work at which one does, and the ends of the window's down spans and of its
-// pauses (readControls). An issue keeps its readings where the run runs work of it, which a pass
-// and the record read, where it waits on another issue, which the state of that issue reads in
-// its chain of waiters (stateIn), and where a pull request of it stands in a delivery order a
-// merge rule reads (run.ranks). Every issue the run runs work of starts active, with no reading
-// taken.
+// of each issue's own work at which one does, and the ends of each span in which no pass of the
+// daemon runs (run.daemonDown) and of each pause (readControls). An issue keeps its readings
+// where the run runs work of it, which a pass and the record read, where it waits on another
+// issue, which the state of that issue reads in its chain of waiters (stateIn), and where a pull
+// request of it stands in a delivery order a merge rule reads (run.ranks). Every issue the run
+// runs work of starts active, with no reading taken.
 func (r *run) readReaders() {
 	r.order = make([]*issueRun, len(r.keys))
 	for place, key := range r.keys {
@@ -111,7 +112,6 @@ func (r *run) readReaders() {
 		if !reader.measuresWaits && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
 			continue
 		}
-		reader.kept = true
 		runs, records := walk.readsOf(r, reader)
 		for _, iss := range runs {
 			iss.runReaders = append(iss.runReaders, reader)
@@ -138,19 +138,19 @@ func (r *run) readReaders() {
 				r.facts = append(r.facts, readingTurn{at: at, iss: iss})
 			}
 		}
-		// A Dispatch-only blocker or unworked parent changes waits at its own status
-		// moments, including an arrival before its first worker. These observations make
+		// Status changes of unworked issues and of worked children change measured waits,
+		// including a completed child reopened without new work. These observations make
 		// no admission pass; the next ordinary pass keeps its original timing.
-		if len(iss.stages) == 0 {
+		if len(iss.stages) == 0 || len(iss.in.Parents) > 0 {
 			for _, status := range iss.in.Status {
 				r.schedule(event{at: status.At, kind: passMeasure})
 			}
 		}
-		if r.lengths != nil || len(iss.stages) == 0 {
+		if r.lengths != nil || len(iss.stages) == 0 || len(iss.in.Timeline.Segments) == 0 {
 			continue
 		}
 		last := iss.stages[len(iss.stages)-1]
-		if last.terminal != parked {
+		if last.terminal == unfinished {
 			continue
 		}
 		if close := recordedDone(iss.in); close.After(last.exit) {
@@ -158,7 +158,7 @@ func (r *run) readReaders() {
 		}
 	}
 	slices.SortFunc(r.facts, func(a, b readingTurn) int { return a.at.Compare(b.at) })
-	for _, span := range r.w.DownSpans {
+	for _, span := range r.daemonDown {
 		r.controlEdges = append(r.controlEdges, span.From, span.To)
 	}
 	for _, pause := range r.w.Pauses {
@@ -208,8 +208,8 @@ func (r *run) readHeights() {
 
 // turnsOf is every moment of the window's record of iss that a reading of it compares the
 // run's moment with: the moments its priorities, its board ranks and its statuses change, each
-// end of its parent and blocked_by links, of its holds and of its asks, each fact of its design
-// gate, each entry and each move of an entry into another tree, which turn the tree it stands
+// end of its parent and blocked_by links and of its holds, each fact of its design gate,
+// each entry and each move of an entry into another tree, which turn the tree it stands
 // in and the generation of the gate it roots (issueRun.tree, gateAt), and each leave and linger
 // of its record in a generation the run runs no work of, which say whether its tree has stopped
 // (issueRun.recordedExits, run.treeStopped).
@@ -240,12 +240,22 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	for _, gate := range in.Gates {
 		out = append(out, gate.At)
 	}
-	for place, ask := range in.Asks {
-		out = append(out, ask.Opened, r.answeredAt(iss.key, place, ask))
-	}
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)
+	r.verifyingFacts(iss, func(at time.Time) { out = append(out, at) })
 	return out
+}
+
+// verifyingFacts visits the moves of an unworked child that release its parent's start under
+// a rule that counts a verifying child closed. Both admission and kept readings observe them.
+func (r *run) verifyingFacts(iss *issueRun, take func(time.Time)) {
+	if r.shaped && r.rule.verifyingChildClosed && len(iss.stages) == 0 {
+		for _, move := range iss.in.Timeline.Moves {
+			if move.To == string(phase.Verifying) {
+				take(move.At)
+			}
+		}
+	}
 }
 
 // readsWalk is the scratch readsOf walks with: a mark of each issue it has named in either list,
@@ -514,7 +524,7 @@ func (r *run) readLine() {
 	for _, iss := range r.lineDirty {
 		r.lineMarked.drop(iss.place)
 		in := false
-		if r.active.has(iss.place) && (r.due(iss) || (iss.running && !iss.slot && iss.forWait)) {
+		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot()) {
 			waiting, _ := r.heldOf(iss)
 			in = waiting == "" && !r.treeStopped(r.treeOf(iss))
 		}

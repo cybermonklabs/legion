@@ -254,7 +254,7 @@ func TestTheWalkHoldsNoBodyOfTheAnswersItReads(t *testing.T) {
 	// walk places every commit at its committer's time and reads nothing else of it. Its body is
 	// the bulk of the answer, as a pull request's body is, and the walk reads none of it.
 	answer := fmt.Sprintf(`[{"number":7,"state":"closed","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1","default_branch":"main"}},`+
 		`"created_at":"2001-03-05T01:00:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null,"body":%q}]`,
 		strings.Repeat("e", 40), strings.Repeat("f", 40), strings.Repeat("b", padding))
 

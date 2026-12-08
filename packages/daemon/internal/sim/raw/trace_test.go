@@ -94,11 +94,11 @@ func TestRetroIsTheImplementersPhase(t *testing.T) {
 			`{"time":"2001-03-05T10:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
 			`{"time":"2001-03-05T10:20:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
 			`{"time":"2001-03-05T10:25:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"in_progress"}`,
-			`{"time":"2001-03-05T10:26:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"resumed":false}`,
+			`{"time":"2001-03-05T10:26:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"incarnation":"00000000-0000-4000-8000-000000000001/1","resumed":false}`,
 			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
 			`{"time":"2001-03-05T10:40:00Z","level":"ERROR","msg":"supervise: claim failed","claim":"legion-acme-acme-1-implementer","cause":"died","why":"deaths with work outstanding ran out"}`,
 			`{"time":"2001-03-05T10:50:00Z","level":"INFO","msg":"workflow: a held phase is released","issue":"ACME-1","phase":"retro","reason":"the operator retried this phase's worker"}`,
-			`{"time":"2001-03-05T10:51:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"resumed":false}`,
+			`{"time":"2001-03-05T10:51:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-implementer","generation":1,"incarnation":"00000000-0000-4000-8000-000000000001/1","resumed":false}`,
 			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: a held phase is released","issue":"ACME-1","phase":"retro","reason":"the operator retried this phase's worker"}`,
 		),
 		RawEventsDir + "/ACME-1.jsonl": jsonLines(
@@ -261,6 +261,113 @@ func TestARootThatFilesAnotherChildWaitsForItsChildrenAgain(t *testing.T) {
 		{Kind: "children", Start: mustAt(t, "2001-03-05T10:30:00Z"), EndedBy: "open", On: []string{"ACME-3"}},
 	}
 	if got := w.Issues["ACME-1"].Timeline.Waits; !reflect.DeepEqual(got, want) {
+		t.Errorf("Waits =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
+// The daemon's notice of a wait on children proves the tree's gate open at that moment, and the
+// gate lines after it still close and open it: a gate that closes ends the wait, and the same gate
+// opening again starts the next one.
+func TestAfterANoticeTheChildrenWaitFollowsTheGateClosingAndOpeningAgain(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T10:10:00Z","level":"INFO","msg":"admission: an issue waits for the Dispatch children under it","issue":"ACME-1","tree":"ACME-1","generation":1,"children":1}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: design gate closed","issue":"ACME-1","artifact":"art-1","version":2,"event":"version"}`,
+			`{"time":"2001-03-05T10:50:00Z","level":"INFO","msg":"workflow: design gate opened","issue":"ACME-1","artifact":"art-1","version":2,"event":"approved"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+		RawEventsDir + "/ACME-2.jsonl": jsonLines(
+			`{"id":201,"seq":1,"issue_key":"ACME-2","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"ACME-2","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-1","blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.Wait{
+		{
+			Kind: "children", Start: mustAt(t, "2001-03-05T10:10:00Z"), End: mustAt(t, "2001-03-05T10:30:00Z"),
+			EndedBy: "gate_closed", On: []string{"ACME-2"}, Told: true,
+		},
+		{Kind: "children", Start: mustAt(t, "2001-03-05T10:50:00Z"), EndedBy: "open", On: []string{"ACME-2"}},
+	}
+	if got := w.Issues["ACME-1"].Timeline.Waits; !reflect.DeepEqual(got, want) {
+		t.Errorf("Waits =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
+// The recorded releases' readmit of a root reopened while its tree lingers clears the linger and
+// writes no `workflow: linger closed the tree`: the root's new entry ends the linger, so the
+// children the root files in its new generation, under the gate it registered open, hold it in a
+// wait.
+func TestARootReopenedInsideItsLingerWaitsForItsChildrenAfterwards(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+			`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"workflow: tree lingers","tree":"ACME-1","generation":1,"until":"2001-03-05T13:05:00Z"}`,
+			`{"time":"2001-03-05T10:35:00Z","level":"INFO","msg":"workflow: design gate registered","issue":"ACME-1","artifact":"art-1","version":1,"open":true,"changes_requested":false,"step":"spec","gated_steps":["spec"]}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":102,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.closed","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"done","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":103,"seq":3,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:30:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+		RawEventsDir + "/ACME-2.jsonl": jsonLines(
+			`{"id":201,"seq":1,"issue_key":"ACME-2","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:40:00Z","payload":{"key":"ACME-2","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-1","blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	root := w.Issues["ACME-1"].Timeline
+	wantLingers := []window.Linger{{At: mustAt(t, "2001-03-05T10:05:00Z"), Until: mustAt(t, "2001-03-05T13:05:00Z"), Closed: mustAt(t, "2001-03-05T10:30:00Z")}}
+	if !reflect.DeepEqual(root.Lingers, wantLingers) {
+		t.Errorf("Lingers =\n  %+v\nwant\n  %+v", root.Lingers, wantLingers)
+	}
+	wantWaits := []window.Wait{{Kind: "children", Start: mustAt(t, "2001-03-05T10:40:00Z"), EndedBy: "open", On: []string{"ACME-2"}}}
+	if !reflect.DeepEqual(root.Waits, wantWaits) {
+		t.Errorf("Waits =\n  %+v\nwant\n  %+v", root.Waits, wantWaits)
+	}
+}
+
+// A child of a tree reads the tree's gate from the root's facts in time order, whatever order its
+// key and the root's sort in: the root's carried registration, which the reader takes before any
+// other line, opened the gate after the older verdict that asked for changes, so the child that
+// files a child of its own under that open gate waits for it.
+func TestAChildReadsItsRootsGateInTimeOrderPastACarriedRegistration(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawCarriedGatesFile: jsonLines(
+			`{"sourceSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","line":{"time":"2001-03-05T08:40:00Z","level":"INFO","msg":"workflow: design gate registered","issue":"ACME-9","artifact":"art-1","version":1,"open":true,"changes_requested":false,"step":"spec","gated_steps":["spec"]}}`,
+		),
+		RawEventsDir + "/ACME-9.jsonl": jsonLines(
+			`{"id":901,"seq":1,"issue_key":"ACME-9","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:00:00Z","payload":{"key":"ACME-9","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":902,"seq":2,"issue_key":"ACME-9","project":"ACME","type":"artifact.changes_requested","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:30:00Z","payload":{"artifact_id":"art-1","name":"spec.md","version":1,"reason":"another reading"}}`,
+		),
+		RawEventsDir + "/ACME-10.jsonl": jsonLines(
+			`{"id":1001,"seq":1,"issue_key":"ACME-10","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:05:00Z","payload":{"key":"ACME-10","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}`,
+		),
+		RawEventsDir + "/ACME-11.jsonl": jsonLines(
+			`{"id":1101,"seq":1,"issue_key":"ACME-11","project":"ACME","type":"issue.created","actor":{"kind":"session","id":"legion-daemon:ACME"},"created_at":"2001-03-05T10:10:00Z","payload":{"key":"ACME-11","project":"ACME","status":"todo","rank":"c0","priority":1,"labels":["legion"],"parent":"ACME-10","blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []window.Wait{{Kind: "children", Start: mustAt(t, "2001-03-05T10:10:00Z"), EndedBy: "open", On: []string{"ACME-11"}}}
+	if got := w.Issues["ACME-10"].Timeline.Waits; !reflect.DeepEqual(got, want) {
 		t.Errorf("Waits =\n  %+v\nwant\n  %+v", got, want)
 	}
 }

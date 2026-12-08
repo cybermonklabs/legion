@@ -378,9 +378,9 @@ type Wait struct {
 	Told     bool      `json:"told,omitempty"`
 }
 
-// The kinds of wait a record holds of an issue (Wait.Kind), which the reader of a raw
-// directory writes and a run reads (sim's WaitHeld, WaitGate, WaitLink, WaitChildren and
-// WaitPerson).
+// The kinds of recorded wait (Wait.Kind). The simulator names the first four as admission
+// holds; WaitPerson remains the raw protocol's explicit person wait, run as an awaiting_person
+// piece, not as a hold inferred from every standing ask. WaitGate is read from the tree's gate.
 const (
 	WaitHeld     = "held"
 	WaitGate     = "gate"
@@ -389,9 +389,12 @@ const (
 	WaitPerson   = "person"
 )
 
-// The words that end a wait which both the reader and a run write (Wait.EndedBy): the blocker
-// is done, its link is gone, the children closed, the gate closed, the issue left the workflow,
-// its phase visit advanced, or the window's end cut a wait that never ended.
+// The words a run's scorecard counts a wait by (Wait.EndedBy, sim's EndedBy*): the blocker is
+// done, its link is gone, the children closed, the gate closed, the issue left the workflow, its
+// phase visit advanced, or the window's end cut a wait that never ended. The reader of a raw
+// directory writes each of them but EndedByChildrenClosed and EndedByWindowEnd: it writes
+// child_done or child_moved_out where the children closed, and open where the window's end cut
+// the wait, which a run reads as those two (sim's timeline.go).
 const (
 	EndedByBlockerDone    = "blocker_done"
 	EndedByLinkRemoved    = "link_removed"
@@ -400,10 +403,14 @@ const (
 	EndedByLeftWorkflow   = "left_workflow"
 	EndedByMovedOn        = "moved_on"
 	EndedByWindowEnd      = "window_end"
+	EndedByChildDone      = "child_done"
+	EndedByChildMovedOut  = "child_moved_out"
 )
 
-// PodSpan is one lifetime of an issue's pod, from its first role start to its idle release
-// or leave.
+// PodSpan is one lifetime of an issue's pod: from the first launch of a role in it to the
+// teardown of the pod (Released), to the first launch in another pod, which replaced it, or to
+// the issue's leave, and open, a zero End, where the record shows none of them. Pod is the pod's
+// UID, which a launch names, or its name where only the start line of a role's process named it.
 type PodSpan struct {
 	Pod      string    `json:"pod,omitempty"`
 	Start    time.Time `json:"start"`
@@ -471,6 +478,11 @@ type FreshRetry struct {
 }
 
 // Repository holds all GitHub, merge-queue and git facts for one owner/repo.
+//
+// BaseBranch is the repository's default branch, as the recorded pull requests give it
+// (base.repo.default_branch): the branch of its merge queue and of that queue's settings. It is
+// "" where no pull request records one, and the window then lists the base branch among the
+// inputs it lacks (Unreadable, kind base-branch); no merge names it.
 type Repository struct {
 	BaseBranch    string          `json:"baseBranch,omitempty"`
 	BaseCommits   []BaseCommit    `json:"baseCommits,omitempty"`
@@ -485,7 +497,10 @@ type Repository struct {
 	PairVerdicts []PairVerdict `json:"pairVerdicts,omitempty"`
 }
 
-// BaseCommit is one first-parent commit of the repository's base branch.
+// BaseCommit is one first-parent commit of one of the repository's base branches, the one Branch
+// names: a commit that stands on several branches, as a stack branch repeats the history of the
+// branch it was cut from, stands once for each. A commit that names no branch is one of every
+// branch, as each commit of a window written by hand for its one base branch is (OnBranch).
 // PathSet is an index into Window.PathSets (-1 where git did not read the commit).
 type BaseCommit struct {
 	SHA       string    `json:"sha"`
@@ -574,7 +589,9 @@ type PRHead struct {
 	Verdicts  []HeadVerdict `json:"verdicts,omitempty"`
 }
 
-// HeadVerdict is git's merge verdict of a head against BaseCommits[Base].
+// HeadVerdict is git's merge verdict of a head against BaseCommits[Base], a commit of the branch
+// its pull request's chain was read on: of the pull request's own base branch wherever that branch
+// holds the commit.
 type HeadVerdict struct {
 	Base      int  `json:"base"`
 	Conflict  bool `json:"conflict,omitempty"`
@@ -592,13 +609,19 @@ type PairVerdict struct {
 	PathCount int  `json:"pathCount,omitempty"`
 }
 
-// Review is one GitHub pull request review on a specific head commit.
+// Review is one GitHub pull request review on a specific head commit: its id, when it was
+// submitted, its reviewer, the head and its state, and when it was dismissed. A review dismissed
+// later holds the state it was given in, approved or changes_requested, and the time of its
+// dismissal, and stands as that state from its submission until then. A review GitHub calls
+// dismissed whose dismissal the record holds no time of, as every window written before that time
+// was kept, holds the state dismissed and no time, and is dismissed from its submission on.
 type Review struct {
-	ID    int64     `json:"id,omitempty"`
-	At    time.Time `json:"at"`
-	Actor string    `json:"actor,omitempty"`
-	Head  string    `json:"head"`
-	State string    `json:"state"`
+	ID        int64     `json:"id,omitempty"`
+	At        time.Time `json:"at"`
+	Actor     string    `json:"actor,omitempty"`
+	Head      string    `json:"head"`
+	State     string    `json:"state"`
+	Dismissed time.Time `json:"dismissed,omitzero"`
 }
 
 // CheckRun is one GitHub Actions workflow run for a pull request or merge group.

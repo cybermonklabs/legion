@@ -28,7 +28,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 33 the ones the simulator adds of its own.
+	// order, and 19 onward the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -40,21 +40,30 @@ type Assumption struct {
 	Reading string `json:"reading"`
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
 	// run of every window rests on. drawn says only a run that draws its outcomes from the
-	// models rests on it (Options.Lengths), and binds only a run under a rule that binds a slot
-	// past the review to the approval of the issue's head (slotRule.bindsPastReview).
+	// models rests on it (Options.Lengths), load only a run given fitted load rates
+	// (Options.Load), binds only a run whose rule binds a slot past the review to the approval
+	// of the issue's head (slotRule.bindsPastReview) or a run of a window recorded under such a
+	// rule, which rests on it even where applies answers false, forward only a run whose
+	// rule can keep a conflicting head in its phase (AssumptionContext.MovesBack), and exits only
+	// a run that keeps the record's own outcomes under the recorded merge rule
+	// (AssumptionContext.RecordedMerge): a run that draws its stays from the models gives each
+	// stay a drawn length from its entry in the run instead of its recorded exit (run.drawStay).
 	applies func(w window.Window) bool
 	drawn   bool
+	load    bool
 	binds   bool
+	forward bool
+	exits   bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the fifteen the simulator adds of its own. A run names
+// the spec's Design in its order, then the ones the simulator adds of its own. A run names
 // the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
 		Number:   1,
 		Text:     "A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.",
-		Evidence: "In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.",
+		Evidence: "In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default. The factor applies to worker pieces only; external awaiting_person waits keep their recorded or modeled response timing.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's."},
 			{Measure: "slotHours", Moves: "Slot-hours and the issues in flight are understated under a rule that starts more work at once."},
@@ -75,12 +84,12 @@ var Assumptions = []Assumption{
 	{
 		Number:   3,
 		Text:     "Send-backs keep their recorded count and cause, or those of their model.",
-		Evidence: "Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).",
+		Evidence: "Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps. Only a conflict is decided again where a rule moves the wait of its head (R2). A Built read at a checks_red move with the cause red_checks_or_conflict is inferred, not observed. Git's verdict can prove the read's original head clean at its recorded branch and base. In that case, the move remains ordinary rework under that cause, in runtime and in fitting. Otherwise the existing conflict fallback remains. The fallback also applies when git cannot answer the original question. The fallback is not proof of a conflict. Logged mergeability remains authoritative at an unchanged base (R2).",
 		Directions: []Direction{
-			{Measure: EveryMeasure, Moves: "A send-back a rule would have caused and the record does not hold favours that rule."},
-			{Measure: "loops", Moves: "The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again."},
+			{Measure: EveryMeasure, Moves: "A send-back a rule would have caused and the record does not hold favours that rule. If an unresolved ambiguous send-back was ordinary rework, the conflict fallback favours a rule whose clean answer at a moved base removes that rework."},
+			{Measure: "loops", Moves: "The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again. If an unresolved ambiguous send-back was ordinary rework, the run can remove that rework when the answer at a moved base is clean."},
 		},
-		Reading: "Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.",
+		Reading: "Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left. Compare git's evidence at the original base for their built ambiguous endpoints. Identify the original questions that git could not answer.",
 	},
 	{
 		Number:   4,
@@ -95,17 +104,17 @@ var Assumptions = []Assumption{
 	{
 		Number:   5,
 		Text:     "A person answers at the recorded time, or at the recorded offset.",
-		Evidence: "Each ask of a recorded window carries the moment it was opened and the moment it was answered (window.Ask), and no window shows an answer waiting on the rule the daemon ran.",
+		Evidence: "Replay keeps each explicit awaiting_person piece's recorded length and offset when its start moves. A modeled run samples one absolute answer per ask at its recorded opening plus the fitted response duration; a bound person piece and the approvals signal share that moment. Binding uses the recorded wait start and exact ask ID, or one eligible approval of the exact artifact opened by that start; ask records hold no version, and ambiguous or missing identity retains the Segment model. Standing asks alone hold no worker start.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner."},
-			{Measure: "waits", Moves: "A wait on a person keeps its recorded length under every rule."},
+			{Measure: "waits", Moves: "Person waits are not waits on another issue; answer timing can instead move completions, line waits and slot-hours."},
 		},
-		Reading: "Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.",
+		Reading: "Compare the recorded person waits and modeled answer moments with the hours of the day each answer came at and the number of asks open; check the waits whose identity is missing or ambiguous separately.",
 	},
 	{
 		Number:   6,
 		Text:     "The issues in flight at the window's start enter in their recorded state.",
-		Evidence: "A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (window.Window.Before). The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (run.enter). Where the record gives no place in the work, an issue whose recorded work had all ended before the start and that stands in no merge queue is done at the start, and a piece whose length a model gives runs that length less the part the record ran. This before-window fallback does not turn parking or work exhausted inside the window into a successful close.",
+		Evidence: "A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (window.Window.Before). The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (run.enter). A piece whose length a model gives runs that length less the part the record ran.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule."},
 			{Measure: "firstDay", Moves: "The first day is read apart for this reason, so that a reader can weigh the rest of the window without it."},
@@ -158,7 +167,7 @@ var Assumptions = []Assumption{
 		Evidence: "On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Doubtful: a rule that leaves more work waiting costs more pods than the run charges it."},
-			{Measure: "waitingPods", Moves: "The pod-hours of waiting issues are given apart for this reason, beside the slots."},
+			{Measure: "waitingPods", Moves: "Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a delivery waiting, a pause hold whether or not a role owned it, a bundle that failed to save or restore, a session's background work, the image, the plugin contract, an update round and a turn in progress among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason."},
 		},
 		Reading: "Read the pod of each waiting issue against its last role turn, over a day of the record.",
 	},
@@ -204,14 +213,14 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   16,
-		Text:     "The tokens and the kills move with the work in flight at the rates fitted on the other windows.",
+		Text:     "The tokens and the kills move with the work in flight at the rates fitted on the other windows. Modelled tokens follow the fitted rate per issue-minute, and kills arrive as a seeded Poisson process at the fitted rate per issue-hour.",
 		Evidence: "On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "A signal modelled too low lets a rule that admits by signals start work the deployment could not have run."},
 			{Measure: "done", Moves: "The issues done are overstated under a signal rule whose signal is modelled too low."},
 		},
 		Reading: "Read each signal's rate in each range of 20 issues in flight, over two windows whose work in flight differs.",
-		applies: func(w window.Window) bool { return len(w.Signals.Provider) > 0 || len(w.Signals.Kills) > 0 },
+		load:    true,
 	},
 	{
 		Number:   17,
@@ -238,15 +247,15 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   19,
-		Text:     "The daemon's down spans happen at their recorded times, and no pass runs inside one.",
-		Evidence: "The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (window.Window.DownSpans).",
+		Text:     "The daemon's down spans happen at their recorded times, and no pass runs inside one or while a process of the daemon initializes, from its start to its first decision.",
+		Evidence: "The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (window.Window.DownSpans). A process decides nothing before its boot's reconcile, whose line that it holds roots for the Dispatch consumer the reader keeps (window.Boot.Holding): on each of the 38 boots of w1 and w3 that line came 124 to 381 seconds after the process started, and the first slot moved after it. A boot that lacks the line holds to its readiness line (window.Boot.Started), which the daemon writes once its boot steps are done, and a boot that lacks both holds nothing.",
 		Directions: []Direction{
-			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could."},
-			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans of the record under every rule."},
-			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it."},
+			{Measure: EveryMeasure, Moves: "Sound for the record: work that arrives while the daemon is down or initializes waits for its first decision under every rule, so a run that passed then would start issues earlier than any daemon could."},
+			{Measure: "lineWait", Moves: "The waits in the admission line hold the down spans and the initializations of the record under every rule; where a boot lacks its holding line, the readiness line bounds the decision only from above, so those waits can be overstated."},
+			{Measure: "slotHours", Moves: "The slot of an issue that is done or leaves the workflow inside a down span or an initialization counts until the first pass after it, as the daemon held it."},
 		},
-		Reading: "Read the daemon's boots and stops against the first start after each of them.",
-		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 },
+		Reading: "Read the daemon's boots and stops, and the first decision of each boot, against the first start and the first slot moved after each of them.",
+		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 || slices.ContainsFunc(w.Boots, initializes) },
 	},
 	{
 		Number:   20,
@@ -369,7 +378,7 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   31,
-		Text:     "Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it.",
+		Text:     "Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it; in a forecast, it holds one from its entry for the run of one group the models give.",
 		Evidence: "GitHub's queue holds a build slot for an entry while its group builds, not while it waits, and its build limit counts every group it builds, whatever project the entry is of. Of the 1,253 stays of other projects' pull requests that entered a merge queue in w1's span, 1,202 hold a group of their pull request that the record shows building in the stay, and the 51 that hold none stood 97 hours in their queues (window.Repository.MergeGroups).",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Where the record holds no group, the slot is held longer than GitHub held it, which holds back this project's groups under every rule and disfavours most a rule that brings more of its own work to the queue at once."},
@@ -395,15 +404,56 @@ var Assumptions = []Assumption{
 	{
 		Number:   33,
 		Text:     "Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.",
-		Evidence: "The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld). A window records none of the three.",
+		Evidence: "The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld). A window records none of the three. A window recorded under a binding rule also holds no binding or owed-start state: its slotless waiting work past review is conservatively counted as waiting for a slot, not assumed unbound. This conservative binding reading applies only where no other recorded fact, such as a stopped tree, proves an exemption.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review."},
 			{Measure: "pastReview", Moves: "The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue."},
 			{Measure: "slotHours", Moves: "Slot-hours are overstated by the time each such issue keeps its slot past its review."},
+			{Measure: "priorityTaken", Moves: "Unknown recorded binding state can overstate slot demand and priority-taken pairs by counting work that needed no slot."},
+			{Measure: "waitingPods", Moves: "Unknown recorded binding state can overstate waiting-pod hours; r3.unknownBindingIssueHours gives the affected issue-hours over the scorecard's span, with its first day apart. This exposure is zero for w1, w2 and w3 because their rules bind no slot to an approval, not because they all release at review."},
 		},
 		Reading: "Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.",
 		applies: hasApproval,
 		binds:   true,
+	},
+	{
+		Number:   34,
+		Text:     "An opaque caller's admission rule, or an unknown recorded rule, leaves every slotless waiting issue conservatively counted as waiting for a slot.",
+		Evidence: "A caller's AdmissionRule exposes its decisions but not the phase, binding and ready-mark conditions that prove a slot exemption; an unregistered recorded rule exposes none of them.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "This changes no work or slot ownership; it changes only the reading of demand where the rule cannot prove an exemption."},
+			{Measure: "priorityTaken", Moves: "Slot demand and priority-taken pairs can run high by including work whose rule requires no slot."},
+			{Measure: "waitingPods", Moves: "Waiting-pod hours can run high by including the pods of such work."},
+		},
+		Reading: "Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.",
+	},
+	{
+		Number:   35,
+		Text:     "A merge-forward conflict adds rework in the same phase and opens no backward send-back round.",
+		Evidence: "w3 records eight conflict returns, four on its first day. Each is an explicit backward move from merging to implementing, with trigger backward and cause conflict. These returns are not the forward-merge operation itself.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "If a failed forward merge causes an explicit backward return, modeling only same-phase rework favours a merge-forward rule."},
+			{Measure: "loops", Moves: "Conflict rounds and loop-hours are understated by each explicit backward return the same-phase model omits, even when it charges rework."},
+			{Measure: "done", Moves: "Completions can be overstated if an omitted return adds work beyond the same-phase rework."},
+		},
+		Reading: "Read every explicit backward conflict return separately from forward-merge attempts. Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+		forward: true,
+	},
+	{
+		Number:   36,
+		Text:     "Under the recorded merge rule, the project's own pull requests keep their recorded queue exits and outcomes. If an entry occurs after its recorded exit, it leaves at entry instead. A stay without a recorded exit never leaves.",
+		Evidence: "For an ended recorded stay, recordedMergeRule.Step uses max(RecordedExited, Entered). The entry keeps its recorded merge or removal outcome and cause. For the project's own stays, run.readQueues moves entries placed by issue work with that work. Entries already standing at the window's start keep their recorded entry times. Other projects' entries also keep their recorded times. With Options.Lengths, run.drawStay replaces the recorded exit with a sampled duration anchored to the run's entry. That route does not use fixed calendar exits. The record supplies entry and exit times and outcomes (window.QueueStay). It does not show what the exit would be after moving an entry.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "For stays with recorded exits, compare fixed calendar exits with preserving each stay's recorded duration. Earlier entry lengthens the queue wait. Later entry shortens it, to zero when entry reaches or passes the recorded exit. Effects on other measures depend on which work and slot releases wait for the queue exit."},
+			{Measure: "queue", Moves: "Compare each stay with preserving its recorded duration. For stays with recorded exits, earlier entry overstates the wait by the entry's shift. Later entry understates it by that shift, capped at the recorded duration."},
+			{Measure: "pastReview", Moves: "If a queue exit holds work past review, earlier entry can extend that period relative to preserving the recorded duration. Later entry can shorten it. The affected issue can hold a slot or have none. Other work can outlast the queue stay, so aggregate counts need not move."},
+			{Measure: "slotHours", Moves: "If a queue exit holds completion, earlier entry can add in-flight hours relative to preserving the recorded duration. Later entry can remove them. Slot-hours change only where the issue holds a slot during the affected period. Other work can outlast the queue stay, so aggregate totals need not move."},
+			{Measure: "done", Moves: "If completion waits for a queue exit, fixed calendar exits can change which issues finish within the window. Later entry can count a completion whose recorded duration would have extended beyond the window. Earlier entry cannot finish that stay before its recorded exit. Other work can still prevent completion."},
+		},
+		Reading: "For each moved own entry, compare the fixed calendar exit with entry plus the recorded duration. Read that pull request's merge-group and check timings. Check whether those events would move with entry or still wait on another entry. Separate queue-limited completions from issues held by later work. Compare their past-review, in-flight and queue hours under both exit conventions.",
+		applies: hasOwnStay,
+		exits:   true,
 	},
 }
 
@@ -411,13 +461,16 @@ var Assumptions = []Assumption{
 // head, which binds a slot under a rule that binds one past the review (assumption 33).
 func hasApproval(w window.Window) bool {
 	for _, in := range w.Issues {
-		if slices.ContainsFunc(in.Timeline.Segments, func(s window.WorkSegment) bool {
-			return s.Phase == string(phase.Reviewing) && s.Outcome == string(raw.TriggerReviewApproved)
-		}) {
+		if slices.ContainsFunc(in.Timeline.Segments, approves) {
 			return true
 		}
 	}
 	return false
+}
+
+// approves says whether a review ends in approval of its head, which binds its issue's slot.
+func approves(segment window.WorkSegment) bool {
+	return segment.Phase == string(phase.Reviewing) && segment.Outcome == string(raw.TriggerReviewApproved)
 }
 
 // hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt
@@ -450,6 +503,22 @@ func hasOtherProjectStay(w window.Window) bool {
 	return false
 }
 
+// hasOwnStay says whether a merge queue of w holds a stay of the project's own pull request that
+// enters it at or after the window's start, whose entry a run can move with its issue's work
+// (assumption 36): a stay that stood in the queue at the start enters at its recorded moment
+// in every run, and so does another project's.
+func hasOwnStay(w window.Window) bool {
+	enters := func(stay window.QueueStay) bool { return !stay.Entered.Before(w.From) }
+	for _, repo := range w.Repositories {
+		for _, pull := range repo.PullRequests {
+			if !pull.OtherProject && slices.ContainsFunc(pull.QueueStays, enters) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ClassifiedRemovals is how many stays in the merge queues of w ended at a cause the reader's
 // classifier gave from GitHub's REST facts rather than at GitHub's own reason, which a run's
 // output names beside the removals by cause (assumption 22).
@@ -467,15 +536,48 @@ func ClassifiedRemovals(w window.Window) int {
 	return classified
 }
 
+// AssumptionContext is what a run brings to the assumptions it rests on, beside its window
+// (AssumptionsOf). The zero value is a run that keeps the record's own outcomes and signals,
+// under a rule that binds no slot past the review and whose conflict path is unknown, and
+// under a merge rule other than the simulator's recorded one.
+type AssumptionContext struct {
+	// Drawn says the run draws its outcomes from the models (Options.Lengths).
+	Drawn bool
+	// Load says the run takes fitted load rates (Options.Load).
+	Load bool
+	// Binds says the run's rule binds a slot past the review to the approval of the issue's
+	// head (slotRule.bindsPastReview).
+	Binds bool
+	// MovesBack says the run's rule is one of the simulator's own and moves a head that
+	// conflicts with its base back to implementing (conflictMovesBack, conflictChecksRed).
+	// A rule that keeps such a head in its phase leaves it false, and so does a caller's own
+	// rule, whose conflict path is unknown: a run then rests on the assumptions of that path.
+	MovesBack bool
+	// RecordedMerge says the run's merge rule is the simulator's recorded rule
+	// (recordedMergeRule), which leaves each entry at the later of its recorded exit and its
+	// entry in the run. The rule a name builds decides, not the name: a caller's own rule leaves
+	// it false under whatever name a registry gives it, and the recorded rule sets it under any.
+	RecordedMerge bool
+}
+
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
 // assumption but those whose window holds nothing for them to bear on, those of a run that draws
-// its outcomes for a run that keeps the record's own, drawn being false, and those of a rule
-// that binds a slot past the review for a run under one that does not, binds being false.
-func AssumptionsOf(w window.Window, drawn, binds bool) []int {
+// its outcomes for a run that keeps the record's own, those of modeled load for a run without
+// it, those of a binding rule where neither the run's rule nor the window's recorded rule binds
+// a slot past the review, those of a conflicting head kept in its phase for a run whose rule
+// moves it back, and those of the recorded merge rule's exits for a run under another merge rule
+// or one that draws its stays from the models.
+func AssumptionsOf(w window.Window, given AssumptionContext) []int {
 	numbers := make([]int, 0, len(Assumptions))
+	recordedBinds := false
+	for _, rule := range recordedRules(w, Rules) {
+		recordedBinds = recordedBinds || rule.bindsPastReview
+	}
 	for _, assumption := range Assumptions {
-		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) ||
-			(assumption.binds && !binds) {
+		if (assumption.applies != nil && !assumption.applies(w) && !(assumption.binds && recordedBinds)) ||
+			(assumption.drawn && !given.Drawn) || (assumption.load && !given.Load) ||
+			(assumption.binds && !given.Binds && !recordedBinds) || (assumption.forward && given.MovesBack) ||
+			(assumption.exits && (!given.RecordedMerge || given.Drawn)) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

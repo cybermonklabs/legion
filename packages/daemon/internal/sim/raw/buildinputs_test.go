@@ -224,6 +224,95 @@ func TestEachBranchsQueueSettingsAreTheBranchsOwn(t *testing.T) {
 	}
 }
 
+// A repository's base branch is its default branch, as the pull requests the window records give
+// it, and no merge decides it. In stack-branch-first the earliest merge the walk read is the stack
+// branch stack-ACME-7's own 5555… at 08:20, before main's first at 08:40, and both pull requests,
+// #30 into main and #31 into the stack branch, record main as the repository's default branch: the
+// base branch is main, and each branch's queue settings stand under its own name, main's merging
+// one entry at a time and the stack branch's two.
+//
+// main's commit 0…02 stands on both branches, at place 3 as main's and at place 4 as the stack
+// branch's copy of it. #30 is a pull request into main, so git's verdict of its head against that
+// commit names place 3, a commit of main.
+func TestTheBaseBranchIsTheDefaultBranchItsPullRequestsRecord(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("stack-branch-first"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(stack-branch-first): %v", err)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	if repo == nil {
+		t.Fatal("the window holds no acme/repo-1")
+	}
+	if repo.BaseBranch != "main" {
+		t.Errorf("the base branch is %q; want main, the default branch both pull requests record", repo.BaseBranch)
+	}
+	params := func(merge int) *window.QueueParams {
+		return &window.QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 2, MinEntriesToMerge: 1,
+			MaxEntriesToMerge: merge, GroupingStrategy: "ALLGREEN", CheckResponseTimeoutMinutes: 60}
+	}
+	want := []window.QueueSettings{
+		{Branch: "main", From: mustAt(t, "2001-03-05T08:00:00Z"), Source: "history", Params: params(1)},
+		{Branch: "stack-ACME-7", From: mustAt(t, "2001-03-05T08:00:00Z"), Source: "history", Params: params(2)},
+	}
+	if got := repo.QueueSettings; !sameSettings(got, want) {
+		t.Errorf("the queue settings are\n  %s\nwant\n  %s", describeSettings(got), describeSettings(want))
+	}
+	var pull *window.PullRequest
+	for i := range repo.PullRequests {
+		if repo.PullRequests[i].Number == 30 {
+			pull = &repo.PullRequests[i]
+		}
+	}
+	if pull == nil || len(pull.Heads) != 1 {
+		t.Fatalf("the window holds #30 as %+v; want it with its one head", pull)
+	}
+	wantVerdicts := []window.HeadVerdict{{Base: 3, Conflict: true, PathCount: 1}}
+	if got := pull.Heads[0].Verdicts; !reflect.DeepEqual(got, wantVerdicts) {
+		var named []string
+		for _, verdict := range got {
+			commit := repo.BaseCommits[verdict.Base]
+			named = append(named, fmt.Sprintf("place %d (%s of %s)", verdict.Base, commit.SHA, commit.Branch))
+		}
+		t.Errorf("#30's head holds the verdicts %+v, at %v; want %+v, at main's own commit", got, named, wantVerdicts)
+	}
+}
+
+// A window whose pull requests record no default branch holds no reading of its base branch: the
+// base branch is unread, and the window lists it among the inputs it lacks. Its one merge stands
+// on main, and still names no base branch, since a merge names the branch the walk read it on and
+// not the branch the repository defaults to.
+func TestAWindowWhosePullRequestsRecordNoDefaultBranchLeavesItsBaseBranchUnread(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(bootLine),
+		RawMergesDir + "/acme__repo-1.jsonl": jsonLines(
+			`{"sha":"0000000000000000000000000000000000000001","at":"2001-03-05T09:30:00Z","committed":"2001-03-05T09:29:00Z","branch":"main","pr":5,"event":true}`,
+		),
+		RawPullsDir + "/acme__repo-1/5.json": `{"number":5,"state":"closed","draft":false,"user":{"login":"person-1"},` +
+			`"head":{"ref":"legion/ACME-1","sha":"1111111111111111111111111111111111111111"},` +
+			`"base":{"ref":"main","sha":"0000000000000000000000000000000000000009","repo":{"full_name":"acme/repo-1"}},` +
+			`"created_at":"2001-03-05T09:00:00Z","closed_at":"2001-03-05T09:30:00Z","merged_at":"2001-03-05T09:30:00Z",` +
+			`"merge_commit_sha":"0000000000000000000000000000000000000001"}`,
+	})
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	if repo == nil {
+		t.Fatal("the window holds no acme/repo-1")
+	}
+	if repo.BaseBranch != "" {
+		t.Errorf("the base branch is %q; want it unread, since no pull request records the default branch", repo.BaseBranch)
+	}
+	want := window.UnreadableInput{Kind: "base-branch", Subject: "acme/repo-1", Reason: "unrecorded",
+		Detail: "no pull request of the repository records its default branch"}
+	if !slices.Contains(w.Unreadable, want) {
+		t.Errorf("the window's inputs it lacks are %+v; want %+v among them", w.Unreadable, want)
+	}
+}
+
 // sameSettings compares two readings of a repository's queue settings, their parameters included.
 func sameSettings(got, want []window.QueueSettings) bool {
 	if len(got) != len(want) {

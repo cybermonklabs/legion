@@ -119,7 +119,7 @@ func TestGitWantsNamesEveryMergeAPartialCloneNeeds(t *testing.T) {
 	if !slices.Equal(named, made) {
 		t.Errorf("git-wants named the merges\n%v\nand the collection in the clone whole made\n%v", named, made)
 	}
-	if merges := mergeCommands(ready.ran.argv); len(merges) > 0 {
+	if merges := ready.ran.merges(); len(merges) > 0 {
 		t.Errorf("git-wants ran %d merges of its own: %v", len(merges), merges)
 	}
 
@@ -130,6 +130,45 @@ func TestGitWantsNamesEveryMergeAPartialCloneNeeds(t *testing.T) {
 		t.Error("git-wants named what the clone without file contents needs with no raw directory to read the window's own reading of the work from")
 	case !strings.Contains(err.Error(), "--raw"):
 		t.Errorf("git-wants refused the clone without file contents with %q; want a refusal naming --raw", err)
+	}
+}
+
+// git marks a clone made without file contents by the promisor key of the remote it fetches from,
+// a boolean, which git reads as true where it says true, yes or on in any case, a number other
+// than 0, or nothing at all, and as false where it says false, no, off or 0, or is empty.
+// git-wants reads the key as git does: a clone so marked is one without file contents, whose
+// merges it does not name with no raw directory to read them from, and any other is a clone that
+// holds its file contents, which needs the blobs of no merge fetched.
+func TestGitWantsReadsThePromisorKeyAsGitReadsABoolean(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// line is the promisor key of the clone's remote as its configuration holds it.
+		line    string
+		partial bool
+	}{
+		{name: "yes", line: "promisor = yes", partial: true},
+		{name: "on in capitals", line: "promisor = ON", partial: true},
+		{name: "a number other than 0", line: "promisor = 1", partial: true},
+		{name: "the key with no value", line: "promisor", partial: true},
+		{name: "no", line: "promisor = no"},
+		{name: "0", line: "promisor = 0"},
+		{name: "an empty value", line: "promisor ="},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newFixture(t, "")
+			appendTo(t, filepath.Join(fixture.clone, ".git", "config"), "[remote \"origin\"]\n\t"+row.line+"\n")
+			_, err := GitWants(context.Background(), fixture.cfg)
+			switch {
+			case row.partial && (err == nil || !strings.Contains(err.Error(), "holds no file contents")):
+				t.Errorf("git-wants of the clone whose remote says %q gave %v; want it taken for a clone without file "+
+					"contents, whose merges it does not name with no raw directory to read them from", row.line, err)
+			case !row.partial && err != nil:
+				t.Errorf("git-wants of the clone whose remote says %q: %v; want it taken for a clone that holds its "+
+					"file contents", row.line, err)
+			}
+		})
 	}
 }
 
@@ -310,10 +349,11 @@ func TestGitWantsNamesTheMergesTheGitPhaseHasLeft(t *testing.T) {
 
 // git-wants reads the raw directory it is given and writes nothing: not into that directory,
 // and not into the directory it is run in. A resume cuts the record of a git phase a stop cut
-// back to the blocks it keeps and removes each file a stop left part written, which are writes
-// of a collection that writes a raw directory and of no other: a collection of another window
-// may be writing that very directory, and git-wants reads it while it runs. It reads the same
-// record all the same, so that a merge the record holds is no merge it names.
+// back to the blocks it keeps, cuts the walk's file back to its whole answers and removes each
+// file a stop left part written, which are writes of a collection that writes a raw directory and
+// of no other: a collection of another window may be writing that very directory, and git-wants
+// reads it while it runs. It reads the same record all the same, so that a merge the record holds
+// is no merge it names.
 func TestGitWantsWritesNothingOfItsOwn(t *testing.T) {
 	// A record is written under a path of its own under the output directory, so a command
 	// with no output directory that wrote one would write it in the directory it runs in.
@@ -341,6 +381,12 @@ func TestGitWantsWritesNothingOfItsOwn(t *testing.T) {
 	if err := os.WriteFile(part, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The walk's file of a collection writing that directory, whose last answer it is writing now.
+	walk := filepath.Join(ready.base, collectWalkFile)
+	walked := []byte(`{"repo":"acme/repo-9","pull":9}` + "\n" + `{"repo":"acme/repo-9","pu`)
+	if err := os.WriteFile(walk, walked, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := GitWants(context.Background(), ready.wants); err != nil {
 		t.Fatalf("GitWants of the raw directory with the record of a git phase that stopped: %v", err)
 	}
@@ -353,6 +399,9 @@ func TestGitWantsWritesNothingOfItsOwn(t *testing.T) {
 	}
 	if !bytes.Equal(left, content) {
 		t.Errorf("git-wants left %d bytes of the record it read, of %d", len(left), len(content))
+	}
+	if kept, err := os.ReadFile(walk); err != nil || !bytes.Equal(kept, walked) {
+		t.Errorf("git-wants left the walk's file holding %q (%v); want the %q it read", kept, err, walked)
 	}
 	entries, err := os.ReadDir(here)
 	if err != nil {
@@ -367,7 +416,7 @@ func TestGitWantsWritesNothingOfItsOwn(t *testing.T) {
 	}
 }
 
-// partialClone is what both tests of a clone without file contents rest on: the window
+// partialClone is what the three tests of a clone without file contents rest on: the window
 // collected with no clone at all, as the windows of the repositories this reads for were
 // collected; that collection carried on in the clone whole, whose git file and pair verdicts
 // hold every merge git made; a clone of that repository made without file contents; and what

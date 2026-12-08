@@ -79,7 +79,14 @@ func (m measuring) span(from, to time.Time) Scorecard {
 	card.PastReviewNotHolding = occupy(counted.pastReviewNotHolding)
 	card.SlotHoursInTurn = counted.inTurn.hours
 	card.SlotHoursNoTurn = counted.noTurn.hours
-	card.WaitingPodHours = counted.waitingPods.hours
+	card.R3.UnknownBindingIssueHours = counted.unknownBinding.hours
+	if card.R3.UnknownBindingIssueHours > 0 {
+		card.R3.Warning = unknownBindingWarning
+	}
+	if !counted.waited || (!m.tl.PodsFrom.IsZero() && m.tl.PodsFrom.Before(to)) {
+		pods := counted.waitingPods.hours
+		card.WaitingPodHours = &pods
+	}
 	if hours > 0 {
 		card.PriorityTaken = PriorityTaken{
 			Rule:          counted.pairs[orderRule].priority / hours,
@@ -379,8 +386,11 @@ func comparePlaced(a, b placed) int {
 	return a.due.Compare(b.due)
 }
 
-// waitsForSlot says whether a stand is an issue that waits for a slot.
-func waitsForSlot(stand Stand) bool { return stand.Waiting && !stand.Holds }
+// waitsForSlot counts slotless waiting work unless its rule proves it exempt. A link wait
+// still counts here: reading (a) alone excludes Blocked, and past-review work is counted apart.
+func waitsForSlot(stand Stand) bool {
+	return stand.Waiting && !stand.Holds && stand.Demand != SlotExempt
+}
 
 // occupancy is a count's integral in issue-hours over a span and its largest value over any
 // stretch of it.
@@ -392,15 +402,16 @@ type occupancy struct {
 
 // sweep reads a timeline's stands in time order over [from, to): the counts of the occupancies
 // and the pairs of a holder and an issue that waits for a slot in each order of the line, and
-// their integrals.
+// their integrals. waited says an issue waited for a slot over some stretch of the span.
 type sweep struct {
 	from, to time.Time
 
 	inFlight, startedWithoutSlot, waitOnlyForSlot           occupancy
 	pastReviewHolding, pastReviewNotHolding, inTurn, noTurn occupancy
-	waitingPods                                             occupancy
+	waitingPods, unknownBinding                             occupancy
 	nHolders, nWaiting                                      int
 	pairs                                                   [boardOrders]pairCount
+	waited                                                  bool
 }
 
 // pairCount counts the pairs of a holder and an issue that waits for a slot in one order of the
@@ -479,8 +490,9 @@ func (s *sweep) add(a, b time.Time) {
 		return
 	}
 	hours := b.Sub(a).Hours()
+	s.waited = s.waited || s.nWaiting > 0
 	for _, o := range []*occupancy{&s.inFlight, &s.startedWithoutSlot, &s.waitOnlyForSlot,
-		&s.pastReviewHolding, &s.pastReviewNotHolding, &s.inTurn, &s.noTurn, &s.waitingPods} {
+		&s.pastReviewHolding, &s.pastReviewNotHolding, &s.inTurn, &s.noTurn, &s.waitingPods, &s.unknownBinding} {
 		o.hours += float64(o.count) * hours
 		o.max = max(o.max, o.count)
 	}
@@ -501,10 +513,10 @@ func (s *sweep) apply(old, stand Stand) {
 			o.count++
 		}
 	}
-	// Reading (a) of R4 is the started work whose wait has ended and that waits only for a
-	// slot, and reading (b) every started issue before its review that holds no slot, its
-	// waits on other issues included.
-	onlySlot := func(st Stand) bool { return waitsForSlot(st) && !st.Blocked }
+	// Reading (a) of R4 is the started work not past its review whose wait has ended and that
+	// waits only for a slot, and reading (b) every started issue before its review that holds
+	// no slot, its waits on other issues included. Work past its review is counted apart.
+	onlySlot := func(st Stand) bool { return waitsForSlot(st) && !st.PastReview && !st.Blocked }
 	withoutSlot := func(st Stand) bool { return st.InFlight && !st.PastReview && !st.Holds }
 	count(&s.inFlight, old.InFlight, stand.InFlight)
 	count(&s.waitOnlyForSlot, onlySlot(old), onlySlot(stand))
@@ -514,6 +526,8 @@ func (s *sweep) apply(old, stand Stand) {
 	count(&s.inTurn, old.Holds && old.InTurn, stand.Holds && stand.InTurn)
 	count(&s.noTurn, old.Holds && !old.InTurn, stand.Holds && !stand.InTurn)
 	count(&s.waitingPods, waitsForSlot(old) && old.Pod, waitsForSlot(stand) && stand.Pod)
+	unknownBinding := func(st Stand) bool { return waitsForSlot(st) && st.Demand == SlotBindingUnknown }
+	count(&s.unknownBinding, unknownBinding(old), unknownBinding(stand))
 	if old.Holds {
 		s.holder(old.Place, -1)
 	}

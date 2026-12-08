@@ -92,8 +92,8 @@ type IssueState struct {
 	Priority string
 	// Rank is the issue's board rank key.
 	Rank string
-	// Root is the issue at the top of the parent links standing above it, the issue itself
-	// where none stands above it, and RootRank that issue's board rank key.
+	// Root is the root of the tree the daemon's record names the issue in, which the line orders
+	// the work that never started by, and RootRank that root's board rank key.
 	Root     string
 	RootRank string
 	// Blocking is each issue whose start waits on this one at the pass and whose work the run
@@ -111,10 +111,10 @@ type IssueState struct {
 	// Returned says the issue has run work since it arrived: its work came back to the line.
 	Returned bool
 	// Waiting says the issue waits on something outside it: a hold, a design gate, another
-	// issue, its children or a person.
+	// issue or its children.
 	Waiting bool
-	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink, WaitChildren or
-	// WaitPerson), "" where it waits on nothing.
+	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink or WaitChildren),
+	// "" where it waits on nothing.
 	WaitKind string
 	// Ready says the merger has marked the work the issue runs in merging ready: its own work
 	// is over and the issue waits in merging for the merge itself. A rule that gives the slot
@@ -317,7 +317,7 @@ type Queue struct {
 	// PullsChanged answers, after a call of Pulls, the place in its answer of each pull request
 	// whose head, rank, merge, predecessors or work (WorkAt, WorkSince, WorkStill, WorkStops) the
 	// run has changed since the last call of PullsChanged, in order; the place of each pull
-	// request stands from one call of Pulls to the next. The answer stands until the next step.
+	// request stands from one call of Pulls to the next. The answer is borrowed until Step returns.
 	// It is nil for a caller that keeps no such account, whose every pull request a rule reads
 	// afresh at each step.
 	PullsChanged func() []int
@@ -408,6 +408,9 @@ const (
 	DrawStay DrawKind = "stay"
 	// DrawAnswer is the run's draw of the time a person takes to answer an ask.
 	DrawAnswer DrawKind = "answer"
+	// DrawKill is the fitted Poisson kill process, independent of every
+	// existing stream and of how often an admission signal is read.
+	DrawKill DrawKind = "kill"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -422,6 +425,7 @@ var streams = map[DrawKind]uint64{
 	DrawSendBack:  0x73656e6462, // "sendb"
 	DrawStay:      0x73746179,   // "stay"
 	DrawAnswer:    0x616e737772, // "answr"
+	DrawKill:      0x6b696c6c73, // "kills"
 }
 
 // draws is a run's sources, one for each kind of draw.

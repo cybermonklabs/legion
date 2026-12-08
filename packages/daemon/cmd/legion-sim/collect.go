@@ -19,9 +19,10 @@ import (
 // the raw directory records beside its inputs. Both commands take the same flags, since
 // git-wants reads the same window to say what the clones given do not answer; both take
 // --merges besides, which merges the git phase makes and git-wants names; collect takes
-// --resume, which carries on the raw directory it writes; and git-wants takes --raw, the raw
-// directory it reads and never writes, and --merges-left, what the git phase of that directory
-// has left to merge.
+// --resume, which carries on the raw directory it writes, and --refresh-logs, which has that
+// resume read the gathered logs again for the lines of a pod's start, teardown or absence; and
+// git-wants takes --raw, the raw directory it reads and never writes, and --merges-left, what the
+// git phase of that directory has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -29,6 +30,7 @@ type collectFlags struct {
 
 	dispatchURL   string
 	tokenFile     string
+	proxySocket   string
 	concurrency   int
 	githubAPI     string
 	githubTokenIn []string
@@ -52,11 +54,12 @@ type collectFlags struct {
 	parts           []string
 	collector       string
 
-	out        string
-	resume     bool
-	merges     string
-	raw        string
-	mergesLeft bool
+	out         string
+	resume      bool
+	refreshLogs bool
+	merges      string
+	raw         string
+	mergesLeft  bool
 }
 
 // bind gives flags to the command every collection takes them from.
@@ -70,6 +73,9 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringVar(&f.dispatchURL, "dispatch-url", os.Getenv("DISPATCH_URL"), "the base URL of Dispatch (DISPATCH_URL)")
 	set.StringVar(&f.tokenFile, "dispatch-token-file", os.Getenv("DISPATCH_TOKEN_FILE"),
 		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE)")
+	set.StringVar(&f.proxySocket, "dispatch-proxy-socket", os.Getenv("DISPATCH_PROXY_SOCKET"),
+		"the unix socket of a dispatch proxy, which reads Dispatch with its session's broker token; where it is set, "+
+			"--dispatch-url and --dispatch-token-file are not read (DISPATCH_PROXY_SOCKET)")
 	set.IntVar(&f.concurrency, "concurrency", 0, "how many issues are read from Dispatch at once (0 for the default)")
 	set.StringVar(&f.githubAPI, "github-api", collect.DefaultGitHubAPI, "the base URL of GitHub's REST API")
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
@@ -103,17 +109,20 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
-// reads the Dispatch token from the file and a GitHub token from each environment variable the
-// flags name, none of which it prints anywhere.
+// reads a GitHub token from each environment variable the flags name and, where no proxy socket
+// is named, the Dispatch token from its file, none of which it prints anywhere. A socket named
+// beside a token file is what Dispatch is read through, and the file is not read: `dispatch proxy`
+// starts its command with its own environment, so a collection it runs inherits the file's path.
 func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	cfg := collect.Config{
 		Project: f.project, Before: f.before, After: f.after,
-		DispatchURL: f.dispatchURL, Concurrency: f.concurrency,
+		DispatchURL: f.dispatchURL, DispatchProxySocket: f.proxySocket, Concurrency: f.concurrency,
 		GitHubAPI: f.githubAPI, Reserve: f.reserve, Rate: f.rate,
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out, Resume: f.resume, Merges: f.merges, Raw: f.raw, MergesLeft: f.mergesLeft,
+		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs, Merges: f.merges, Raw: f.raw,
+		MergesLeft: f.mergesLeft,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -123,8 +132,11 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	switch {
-	case f.tokenFile == "":
-		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in the environment")}
+	case f.tokenFile == "" && f.proxySocket == "":
+		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in " +
+			"the environment; or else --dispatch-proxy-socket, or DISPATCH_PROXY_SOCKET in the environment, which " +
+			"`dispatch proxy --socket <path> -- legion-sim collect ...` sets where the secrets broker holds the " +
+			"Dispatch credential")}
 	case len(f.githubTokenIn) == 0:
 		return collect.Config{}, usageError{errors.New(
 			"--github-token-env is required: the variable holding a GitHub token, as <owner>=<VARIABLE> or <VARIABLE>")}
@@ -139,12 +151,14 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	case f.collector == "":
 		return collect.Config{}, usageError{errors.New("--collector is required: the commit the collection runs from")}
 	}
-	token, err := os.ReadFile(f.tokenFile)
-	if err != nil {
-		return collect.Config{}, fmt.Errorf("read the Dispatch token: %w", err)
-	}
-	if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
-		return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
+	if f.proxySocket == "" {
+		token, err := os.ReadFile(f.tokenFile)
+		if err != nil {
+			return collect.Config{}, fmt.Errorf("read the Dispatch token: %w", err)
+		}
+		if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
+			return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
+		}
 	}
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
 		return collect.Config{}, err
@@ -281,7 +295,15 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"merge queue's settings of each base branch are read again. What git failed to give, each merge a "+
 			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
 			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
-			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same")
+			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same, "+
+			"but the gathered logs and their manifests under --refresh-logs")
+	cmd.Flags().BoolVar(&flags.refreshLogs, "refresh-logs", false,
+		"with --resume, read the daemon and launcher files and their manifests again. "+
+			"Within the log reach, add and correct pod starts, teardowns and UID-specific replacement or absence observations. "+
+			"Keep every other log line unchanged. Refuse files whose other lines differ, or whose pod lines change the "+
+			"issues named by the log. A refusal leaves the log and collect.json unchanged. "+
+			"Also add pre-reach gate registrations and changes in a separate carried file. They change no git want. "+
+			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+
@@ -355,7 +377,11 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 		len(collected.Files), collected.Reused)
 	fmt.Fprintf(stdout, "daemon lines: %d; launcher lines: %d; provider minutes: %d\n",
 		collected.LogLines, collected.LauncherLines, collected.ProviderMinutes)
-	fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))
+	if collected.IssueTotalsUnavailable {
+		fmt.Fprintln(stdout, "issues: unavailable; missing issues: unavailable (no first-read issue records)")
+	} else {
+		fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))
+	}
 	if len(collected.MissingAncestors) > 0 {
 		fmt.Fprintf(stdout, "ancestors Dispatch does not have: %s\n", strings.Join(collected.MissingAncestors, ", "))
 	}

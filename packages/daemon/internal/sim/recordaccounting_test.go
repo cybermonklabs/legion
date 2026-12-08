@@ -200,7 +200,7 @@ func TestOnlyTheCurrentWaitReleaseSuppliesTheRecordsReturnedPlace(t *testing.T) 
 			when := at(t, row.at)
 			stand := Stand{InFlight: true, Waiting: true,
 				Holds: inSpans(row.slots, when, func(s window.SlotSpan) (time.Time, time.Time) { return s.Start, s.End })}
-			got := recordPlace(w, issue, when, stand)
+			got := recordPlace(w, issue, treeAt(w, issue.Key, when), when, stand)
 			if got.returned != row.returned || !got.due.Equal(moment(t, row.due)) {
 				t.Errorf("the record gives returned=%t, due=%s; want returned=%t, due=%s", got.returned, got.due, row.returned, moment(t, row.due))
 			}

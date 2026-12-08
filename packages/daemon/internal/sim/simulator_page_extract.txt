@@ -27,60 +27,89 @@ to: given apart from the slots (assumption 11).
   A workflow leave is not always a successful close.
   A leave at `backlog`, `triage` or `icebox` is no `done`.
   It ends flight and releases the slot, which a down span of the daemon or a pause of the project holds until the first pass after it (assumptions 19 and 32), and a later reopen can start the next stage.
-  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it.
+  Such a leave waits for no queue stay of its stage: the run keeps the recorded time from the end of the stage's last work segment to the leave, and a stay still in its queue then plays on apart from the issue.
+  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it, and so does the last close where Dispatch shows the issue leaving `done` after the daemon's close of its work and reaching it again.
   Exhausting an unfinished segment does not make a close.
   This applies to a finite segment that ends with `implementation_ready`, and to an edge-cut segment that a rule moves earlier.
   Forecasts take their outcomes from the fitted models, not the held-out window's future done, parked or censored disposition.
   `doneWithoutWork` is how many of them stood in flight at no moment of the window: issues that did no work in it, which no rule moves, counted apart so that a reader sees their share.
   `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
 
-- **`waitOnlyForSlot`**: the started issues whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
+- **`waitOnlyForSlot`**: the started issues not past their review whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
 
 - **`startedWithoutSlot`**: every started issue before its review that holds no slot, its waits on other issues included, in the same three numbers.
   The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.
 
 - **`pastReview`**: the issues past their review, counted apart: those that hold a slot (`pastReview.holding`) and those that hold none (`pastReview.notHolding`), each as an average, a maximum and total hours.
+  The first work segment after a reopen resets the recorded phase, even when no new phase-change line was logged.
 
 - **`lineWait`**: the time an issue waits in the admission line, before its first start (`lineWait.firstStart`) and before a return (`lineWait.return`), as a median and a 90th percentile in minutes.
   The `cut` beside each is how many of those waits the window's end cut short.
 
 - **`priorityTaken`**: the share of pairs of a holder and an issue that waits for a slot in which the holder ranks below the waiting issue, as an average over time, in the line's own order under the run's priority rule.
   A window recorded before the line banded by priority is read in both orders, `priorityTaken.rank` beside `priorityTaken.priorityFirst`.
+  Slotless waiting work enters the pairs unless its rule and known state prove that no slot is required.
+  This includes genuine bound work past review and a link-blocked issue whose slot was released for its wait, but not proven slot-exempt work.
+  Under a known recorded rule, work in a tree whose root has stopped is slot-exempt until a real entry readmits that root.
+  Under `main`, a started parent stopped for its actual children wait is slot-exempt in `awaiting_children`.
+  A parent still at `admitted` gets no exemption from its children wait alone.
+  This changes neither flight nor `startedWithoutSlot` nor the past-review occupancy counts.
+  Tree ownership and root rank follow their recorded changes, including changes in the fallback ancestor chain.
   An issue whose slot was released for a wait is returned work from that release.
   This applies while its first segment continues.
   A release for another reason sets no such return mark.
 
 - **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
+  A read at a conflict send-back decides that move even when the phase it leaves has no worker segment.
+  The move and its read keep their recorded offset after the preceding work, rather than occurring at that work's earlier end.
+  A later send-back keeps its own read when a clean answer removes an earlier loop, even if their offsets become equal.
+  The read keeps its original recorded moment, head and base.
+  A built ambiguous endpoint can have a clean original native git verdict.
+  Such an endpoint keeps its ordinary rework and the cause `red_checks_or_conflict`, at unchanged and moved bases.
+  Runtime, conflict fitting, donor selection and ordinary send-back fitting use that distinction.
+  Ordinary draws keep it too.
+  An earlier merge-forward conflict in the same stretch remains fitting evidence.
 
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
   Link waits and children waits count independently, even when they overlap.
   A design-gate wait, a hold and a wait on a person count in neither.
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
+  A course already standing at the window's start continues there, including in accepting; this opens no new accepting-only wait.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
-  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow (`left_workflow`) or when its phase visit advances (`moved_on`).
-  A gate-ended wait can reopen when the gate opens again; each new course starts at that moment, never at an earlier link's start.
+  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
+  A root's Dispatch-only exit stops the tree even when an earlier admitted visit remains open.
+  An authoritative daemon exit in the same generation takes precedence over an earlier Dispatch status, and an earlier generation's exit stops no reopened tree.
+  A Dispatch-only exit reversed by active work in the same generation stops neither the stage nor its tree.
+  The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
+  A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
-  For children, the last child's close or move wins over gate closure, which wins over the visit's exit.
+  For children, the last child's close or move wins over the visit's exit, which wins over a gate closure in the same visit, which wins over the tree's stop.
 
 - **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
   A recorded slot counts from its take until its release.
   This includes any interval between a workflow leave and the later release.
-  A run counts its own slots the same way, so a slot a down span or a pause holds past the exit of its issue counts until the first pass after the boot or the resume (assumptions 19 and 32).
+  A run counts its own slots the same way, so a slot a down span, an initialization or a pause holds past the exit of its issue counts until the first pass after the boot's first decision or the resume (assumptions 19 and 32).
   A slot still counts when no work segment overlaps the window.
 
 - **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
+  Reparenting an issue that already reached the line does not change that first arrival or add it to a new urgent-arrival cohort.
+  A child its parent's work files before the record created it reaches the line at the priority it was created with, and a later change of its priority keeps its own moment.
 
 - **`queue`**: for each repository, the wait from a pull request's entry into its merge queue to its merge (`toMerge`) or to its removal (`toRemoval`), as a median and a 90th percentile in minutes, the groups the queue built again (`rebuiltGroups`), and the removals by cause: `failed-checks`, `conflict`, `head-pushed`, `dequeued` for a removal by a person or an App, and `unknown` for one the window's facts fit no class of.
 
 - **`firstDay`**: each measure above over the window's first day, given apart, because the issues in flight at its start enter in their recorded state (assumption 6).
 
-- **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
+- **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod.
+  A run gives an issue its pod while a worker of it is in a turn and for the ten minutes of the idle release after its last turn ends.
+  A record gives no number for a span in which an issue waits for a slot and before whose end the record shows no pod: `score` prints no line of it, `score --json` writes it as null, and a forecast has no row of it, so the span never reads as a measured zero.
+  It is given apart from the slots (assumption 11).
 
 from: **1.** A work segment takes the length
-to: against the facts the window records at those moments.
+to: past-review, in-flight and queue hours under both exit conventions.
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
+  The factor applies to worker pieces only; external `awaiting_person` waits keep their recorded or modeled response timing.
   If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
   If it is wrong, `slotHours`: Slot-hours and the issues in flight are understated under a rule that starts more work at once.
   If it is wrong, `done`: The issues done are overstated under that rule.
@@ -93,10 +122,22 @@ to: against the facts the window records at those moments.
   The reading that would test it: Read the length of the stretches past the review against the number of issues standing past it, over a window whose work past the review piled up.
 
 - **3.** Send-backs keep their recorded count and cause, or those of their model.
-  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).
+  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps.
+  Only a conflict is decided again where a rule moves the wait of its head (R2).
+  A `Built` read at a `checks_red` move with the cause `red_checks_or_conflict` is inferred, not observed.
+  Git's verdict can prove the read's original head clean at its recorded branch and base.
+  In that case, the move remains ordinary rework under that cause, in runtime and in fitting.
+  Otherwise the existing conflict fallback remains.
+  The fallback also applies when git cannot answer the original question.
+  The fallback is not proof of a conflict.
+  Logged mergeability remains authoritative at an unchanged base (R2).
   If it is wrong, every measure: A send-back a rule would have caused and the record does not hold favours that rule.
+  If an unresolved ambiguous send-back was ordinary rework, the conflict fallback favours a rule whose clean answer at a moved base removes that rework.
   If it is wrong, `loops`: The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again.
+  If an unresolved ambiguous send-back was ordinary rework, the run can remove that rework when the answer at a moved base is clean.
   The reading that would test it: Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.
+  Compare git's evidence at the original base for their built ambiguous endpoints.
+  Identify the original questions that git could not answer.
 
 - **4.** A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.
   Evidence: Dispatch's events give each link, each child and each gate its own moments, which the reader keeps as the lifetime of the link (`window.BlockLink`, `window.GateEvent`).
@@ -105,16 +146,18 @@ to: against the facts the window records at those moments.
   The reading that would test it: Read the offset of each link removal from the start of the wait it ended, over two windows whose work ran at different speeds.
 
 - **5.** A person answers at the recorded time, or at the recorded offset.
-  Evidence: Each ask of a recorded window carries the moment it was opened and the moment it was answered (`window.Ask`), and no window shows an answer waiting on the rule the daemon ran.
+  Evidence: Replay keeps each explicit `awaiting_person` piece's recorded length and offset when its start moves.
+  A modeled run samples one absolute answer per ask at its recorded opening plus the fitted response duration; a bound person piece and the approvals signal share that moment.
+  Binding uses the recorded wait start and exact ask ID, or one eligible approval of the exact artifact opened by that start; ask records hold no version, and ambiguous or missing identity retains the Segment model.
+  Standing asks alone hold no worker start.
   If it is wrong, every measure: Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner.
-  If it is wrong, `waits`: A wait on a person keeps its recorded length under every rule.
-  The reading that would test it: Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.
+  If it is wrong, `waits`: Person waits are not waits on another issue; answer timing can instead move completions, line waits and slot-hours.
+  The reading that would test it: Compare the recorded person waits and modeled answer moments with the hours of the day each answer came at and the number of asks open; check the waits whose identity is missing or ambiguous separately.
 
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
   The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (`run.enter`).
-  Where the record gives no place in the work, an issue whose recorded work had all ended before the start and that stands in no merge queue is done at the start, and a piece whose length a model gives runs that length less the part the record ran.
-  This before-window fallback does not turn parking or work exhausted inside the window into a successful close.
+  A piece whose length a model gives runs that length less the part the record ran.
   If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.
   If it is wrong, `firstDay`: The first day is read apart for this reason, so that a reader can weigh the rest of the window without it.
   The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.
@@ -146,7 +189,7 @@ to: against the facts the window records at those moments.
 - **11.** A waiting issue costs no pod after the idle release.
   Evidence: On one recorded day 43 of 110 waiting issues with a pod had had no role turn for more than 10 minutes.
   If it is wrong, every measure: Doubtful: a rule that leaves more work waiting costs more pods than the run charges it.
-  If it is wrong, `waitingPods`: The pod-hours of waiting issues are given apart for this reason, beside the slots.
+  If it is wrong, `waitingPods`: Understated: a run takes a waiting issue's pod away ten minutes after its last role turn, the idle period every recorded release sets by default, and models none of the daemon's other holds of an idle pod, a delivery waiting, a pause hold whether or not a role owned it, a bundle that failed to save or restore, a session's background work, the image, the plugin contract, an update round and a turn in progress among them, so it charges fewer pod-hours than the daemon spent where such a hold kept a pod; the pod-hours of waiting issues are given apart from the slots for this reason.
   The reading that would test it: Read the pod of each waiting issue against its last role turn, over a day of the record.
 
 - **12.** An issue that stops working at the window's end would not have finished.
@@ -163,6 +206,7 @@ to: against the facts the window records at those moments.
 
 - **14.** A child's filing moves with its parent's start.
   Evidence: A planner files its children inside its own work segment, which the reader holds as a mark of that segment (`mark.child`), so a rule that moves the parent's start moves the filing.
+  Moving an existing historical issue under a parent changes its parent link, not its first arrival or its generations.
   If it is wrong, every measure: Children filed at their recorded times instead would favour a rule that starts parents later.
   If it is wrong, `done`: The issues done move with each child's own arrival in the line.
   The reading that would test it: Read the offset of each child's filing from its parent's start, over a window with many trees.
@@ -174,6 +218,7 @@ to: against the facts the window records at those moments.
   The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
 
 - **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+  Modelled tokens follow the fitted rate per issue-minute, and kills arrive as a seeded Poisson process at the fitted rate per issue-hour.
   Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
   If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
   If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.
@@ -192,12 +237,14 @@ to: against the facts the window records at those moments.
   If it is wrong, `queue`: The queue's waits hold the base's merges at their recorded moments, whichever of its own pull requests a rule brings to the queue.
   The reading that would test it: Read the moment each of a window's own merges entered the base against the moment the run's rule brings that pull request to the queue, over a window whose rules move many merges.
 
-- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
+- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one or while a process of the daemon initializes, from its start to its first decision.
   Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
-  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
-  If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
-  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it.
-  The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
+  A process decides nothing before its boot's reconcile, whose line that it holds roots for the Dispatch consumer the reader keeps (`window.Boot.Holding`): on each of the 38 boots of w1 and w3 that line came 124 to 381 seconds after the process started, and the first slot moved after it.
+  A boot that lacks the line holds to its readiness line (`window.Boot.Started`), which the daemon writes once its boot steps are done, and a boot that lacks both holds nothing.
+  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down or initializes waits for its first decision under every rule, so a run that passed then would start issues earlier than any daemon could.
+  If it is wrong, `lineWait`: The waits in the admission line hold the down spans and the initializations of the record under every rule; where a boot lacks its holding line, the readiness line bounds the decision only from above, so those waits can be overstated.
+  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span or an initialization counts until the first pass after it, as the daemon held it.
+  The reading that would test it: Read the daemon's boots and stops, and the first decision of each boot, against the first start and the first slot moved after each of them.
 
 - **20.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
   Evidence: The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.
@@ -266,7 +313,7 @@ to: against the facts the window records at those moments.
   If it is wrong, `loops`: The rounds and hours of the send-back loops are the drawn rounds': a walk shorter than the record's understates their hours, and the bound understates the rounds of models whose chance of a send-back is near one.
   The reading that would test it: Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.
 
-- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it.
+- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it; in a forecast, it holds one from its entry for the run of one group the models give.
   Evidence: GitHub's queue holds a build slot for an entry while its group builds, not while it waits, and its build limit counts every group it builds, whatever project the entry is of.
   Of the 1,253 stays of other projects' pull requests that entered a merge queue in w1's span, 1,202 hold a group of their pull request that the record shows building in the stay, and the 51 that hold none stood 97 hours in their queues (`window.Repository.MergeGroups`).
   If it is wrong, every measure: Where the record holds no group, the slot is held longer than GitHub held it, which holds back this project's groups under every rule and disfavours most a rule that brings more of its own work to the queue at once.
@@ -286,7 +333,66 @@ to: against the facts the window records at those moments.
 - **33.** Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.
   Evidence: The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld).
   A window records none of the three.
+  A window recorded under a binding rule also holds no binding or owed-start state: its slotless waiting work past review is conservatively counted as waiting for a slot, not assumed unbound.
+  This conservative binding reading applies only where no other recorded fact, such as a stopped tree, proves an exemption.
   If it is wrong, every measure: An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review.
   If it is wrong, `pastReview`: The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue.
   If it is wrong, `slotHours`: Slot-hours are overstated by the time each such issue keeps its slot past its review.
+  If it is wrong, `priorityTaken`: Unknown recorded binding state can overstate slot demand and priority-taken pairs by counting work that needed no slot.
+  If it is wrong, `waitingPods`: Unknown recorded binding state can overstate waiting-pod hours; `r3.unknownBindingIssueHours` gives the affected issue-hours over the scorecard's span, with its first day apart.
+  This exposure is zero for w1, w2 and w3 because their rules bind no slot to an approval, not because they all release at review.
   The reading that would test it: Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.
+
+- **34.** An opaque caller's admission rule, or an unknown recorded rule, leaves every slotless waiting issue conservatively counted as waiting for a slot.
+  Evidence: A caller's `AdmissionRule` exposes its decisions but not the phase, binding and ready-mark conditions that prove a slot exemption; an unregistered recorded rule exposes none of them.
+  If it is wrong, every measure: This changes no work or slot ownership; it changes only the reading of demand where the rule cannot prove an exemption.
+  If it is wrong, `priorityTaken`: Slot demand and priority-taken pairs can run high by including work whose rule requires no slot.
+  If it is wrong, `waitingPods`: Waiting-pod hours can run high by including the pods of such work.
+  The reading that would test it: Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.
+
+- **35.** A merge-forward conflict adds rework in the same phase and opens no backward send-back round.
+  Evidence: w3 records eight conflict returns, four on its first day.
+  Each is an explicit backward move from merging to implementing, with trigger `backward` and cause `conflict`.
+  These returns are not the forward-merge operation itself.
+  If it is wrong, every measure: If a failed forward merge causes an explicit backward return, modeling only same-phase rework favours a merge-forward rule.
+  If it is wrong, `loops`: Conflict rounds and loop-hours are understated by each explicit backward return the same-phase model omits, even when it charges rework.
+  If it is wrong, `done`: Completions can be overstated if an omitted return adds work beyond the same-phase rework.
+  The reading that would test it: Read every explicit backward conflict return separately from forward-merge attempts.
+  Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.
+
+- **36.** Under the recorded merge rule, the project's own pull requests keep their recorded queue exits and outcomes.
+  If an entry occurs after its recorded exit, it leaves at entry instead.
+  A stay without a recorded exit never leaves.
+  Evidence: For an ended recorded stay, `recordedMergeRule.Step` uses `max(RecordedExited, Entered)`.
+  The entry keeps its recorded merge or removal outcome and cause.
+  For the project's own stays, `run.readQueues` moves entries placed by issue work with that work.
+  Entries already standing at the window's start keep their recorded entry times.
+  Other projects' entries also keep their recorded times.
+  With `Options.Lengths`, `run.drawStay` replaces the recorded exit with a sampled duration anchored to the run's entry.
+  That route does not use fixed calendar exits.
+  The record supplies entry and exit times and outcomes (`window.QueueStay`).
+  It does not show what the exit would be after moving an entry.
+  If it is wrong, every measure: For stays with recorded exits, compare fixed calendar exits with preserving each stay's recorded duration.
+  Earlier entry lengthens the queue wait.
+  Later entry shortens it, to zero when entry reaches or passes the recorded exit.
+  Effects on other measures depend on which work and slot releases wait for the queue exit.
+  If it is wrong, `queue`: Compare each stay with preserving its recorded duration.
+  For stays with recorded exits, earlier entry overstates the wait by the entry's shift.
+  Later entry understates it by that shift, capped at the recorded duration.
+  If it is wrong, `pastReview`: If a queue exit holds work past review, earlier entry can extend that period relative to preserving the recorded duration.
+  Later entry can shorten it.
+  The affected issue can hold a slot or have none.
+  Other work can outlast the queue stay, so aggregate counts need not move.
+  If it is wrong, `slotHours`: If a queue exit holds completion, earlier entry can add in-flight hours relative to preserving the recorded duration.
+  Later entry can remove them.
+  Slot-hours change only where the issue holds a slot during the affected period.
+  Other work can outlast the queue stay, so aggregate totals need not move.
+  If it is wrong, `done`: If completion waits for a queue exit, fixed calendar exits can change which issues finish within the window.
+  Later entry can count a completion whose recorded duration would have extended beyond the window.
+  Earlier entry cannot finish that stay before its recorded exit.
+  Other work can still prevent completion.
+  The reading that would test it: For each moved own entry, compare the fixed calendar exit with entry plus the recorded duration.
+  Read that pull request's merge-group and check timings.
+  Check whether those events would move with entry or still wait on another entry.
+  Separate queue-limited completions from issues held by later work.
+  Compare their past-review, in-flight and queue hours under both exit conventions.

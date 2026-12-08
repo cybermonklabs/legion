@@ -29,7 +29,8 @@ type Route struct {
 // table that names them: the collector's own reads are held to it, and so is the shape each
 // parser reads. Each has a file under testdata/captured that holds it, read once from the real
 // system: a route GitHub refuses with every credential the collection holds, the history of a
-// ruleset, is held by its refusal (ParseRefusal).
+// ruleset, is held by its refusal (ParseRefusal). Pod teardown, replacement and absence lines
+// that no captured file held are represented by files written from the releases' own log calls.
 var Routes = routes()
 
 // httpRoutes is the Dispatch and GitHub part of Routes.

@@ -126,6 +126,41 @@ func TestTheForecastsRebuiltGroupsComeFromTheQueueModel(t *testing.T) {
 	t.Fatalf("the forecast holds no row %q", measure)
 }
 
+// A forecast compares each measure the held-out window's record gives with its forecast of it,
+// and no measure the record cannot give: the pod-hours of the issues that wait for a slot over a
+// span in which an issue waits and before whose end the record observed no pod. The record of
+// these fixtures observes no pod, and ACME-8, whose work falls before and after the span, waits
+// with no turn through the whole of it; a pod of ACME-8 from 07:50 to 08:30 gives the record half
+// an hour of it, which the forecast then compares.
+func TestAForecastComparesNoMeasureItsRecordCannotGive(t *testing.T) {
+	t.Parallel()
+	const measure = "waitingPods.hours"
+	models := fitted(t)
+	row := func(held Window) (Row, bool) {
+		for _, each := range forecastOf(t, held, models, []uint64{1}).Rows {
+			if each.Measure == measure {
+				return each, true
+			}
+		}
+		return Row{}, false
+	}
+	if got, ok := row(fixture(t, "three", "2001-03-07", 10)); ok {
+		t.Errorf("the forecast compares %s, recorded as %v, with %v, although the record observed no pod",
+			measure, got.Recorded, got.Mean)
+	}
+	observed := fixture(t, "three", "2001-03-07", 10)
+	observed.W.Issues["ACME-8"].Timeline.Pods = []window.PodSpan{{
+		Start: at(t, "2001-03-07", "07:50"), End: at(t, "2001-03-07", "08:30"), Released: true,
+	}}
+	got, ok := row(observed)
+	if !ok {
+		t.Fatalf("the forecast compares no %s, which the record observing a pod gives", measure)
+	}
+	if got.Recorded != 0.5 {
+		t.Errorf("the forecast's row of %s gives the record's value as %v; want 0.5", measure, got.Recorded)
+	}
+}
+
 // TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow proves R5: a forecast
 // reads from the held-out window its arrivals with their priorities and ranks, its
 // dependencies and its queues' entries of other projects, and every length and outcome from
@@ -229,6 +264,42 @@ func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *t
 	}
 	if got := forecasts(forecastOf(t, moved, models, seeds)); reflect.DeepEqual(got, was) {
 		t.Error("a later arrival moved no forecast")
+	}
+}
+
+// A forecast takes another project's entries of its window's queues from the held-out window, and
+// every outcome of them from the models fitted on the other windows, the build slot each holds
+// included (R5): a group of another project's pull request that the held-out window ran is an
+// outcome of it. The held-out window's queue builds one group at a time, the models give another
+// project's stay eight hours, and the record shows the other project's pull request 30 building a
+// group from 11:00 to 11:05; the same window with that group's recorded end moved to 19:00 must
+// give the same forecast.
+func TestAForecastTakesNoBuildOfAnotherProjectsEntryFromItsWindow(t *testing.T) {
+	t.Parallel()
+	models := fitted(t)
+	for at := range models.Queues {
+		if models.Queues[at].Other {
+			models.Queues[at].Merged, models.Queues[at].Removed = []sim.Duration{sim.Duration(8 * time.Hour)}, nil
+		}
+	}
+	seeds := []uint64{1, 2, 3}
+	held := func(ends string) Window {
+		each := fixture(t, "three", "2001-03-07", 10)
+		repo := each.W.Repositories[fixtureRepo]
+		repo.QueueSettings[0].Params.MaxEntriesToBuild = 1
+		repo.MergeGroups = append(repo.MergeGroups, window.MergeGroup{
+			PullRequest: otherPull, Base: "main", BaseSHA: "c1", HeadBranch: "gh-readonly-queue/main/4",
+			Start: at(t, "2001-03-07", "11:00"), End: at(t, "2001-03-07", ends), Conclusion: "success",
+		})
+		return each
+	}
+	was := forecasts(forecastOf(t, held("11:05"), models, seeds))
+	got := forecasts(forecastOf(t, held("19:00"), models, seeds))
+	for _, name := range sortedNames(was) {
+		if got[name] != was[name] {
+			t.Errorf("%s forecast %v once another project's group in the held-out window ended at 19:00, want %v: "+
+				"the forecast held the build slot for the window's own group", name, got[name], was[name])
+		}
 	}
 }
 
@@ -399,6 +470,17 @@ func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 	} {
 		if !strings.Contains(text, heading) {
 			t.Errorf("the document holds no %q", heading)
+		}
+	}
+	// The run with the window's recorded lengths and outcomes gives the last value of each row.
+	if !slices.ContainsFunc(got.Rows, func(row Row) bool { return row.WithRecorded != 0 }) {
+		t.Error("no measure holds a value of the run with the window's recorded lengths and outcomes")
+	}
+	for _, row := range got.Rows {
+		line, _, _ := strings.Cut(text[strings.Index(text, "\n| "+row.Measure+" | ")+1:], "\n")
+		if !strings.HasSuffix(line, " | "+sim.Number(row.WithRecorded)+" |") {
+			t.Errorf("the document's row of %s is %q; want it to end with %s, the run with recorded lengths",
+				row.Measure, line, sim.Number(row.WithRecorded))
 		}
 	}
 	if len(got.Largest) != 5 {

@@ -2,6 +2,7 @@ package sim
 
 import (
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -31,7 +32,6 @@ func startedWindow(t *testing.T) window.Window {
 		issue.Timeline.Entries = []window.Entry{{At: at(t, todo), Tree: key, Generation: 1}}
 		issue.Timeline.Slots = []window.SlotSpan{{Start: at(t, from), End: at(t, to)}}
 		issue.Timeline.Turns = turns(t, "implementer", from, to)
-		issue.Timeline.Leaves = []window.Leave{{At: at(t, to), Status: "done"}}
 		return issue
 	}
 	idle := func(key, todo, left, status string) *window.Issue {
@@ -133,6 +133,46 @@ func TestTheRunAndItsRecordStandTheSameIssuesInFlight(t *testing.T) {
 	}
 }
 
+// Each reopened stretch ends at its own workflow exit, whether the daemon or only Dispatch
+// recorded that exit. Both timelines stand ACME-1 in flight from 10:00 to 11:00 and from 13:00
+// to 14:00, with no flight between those stretches or after the second close.
+func TestAReopenedIssuesRecordAndRunEndEachFlightAtItsOwnExit(t *testing.T) {
+	t.Parallel()
+	for _, leave := range []string{"11:00", "14:00"} {
+		t.Run("daemon leave at "+leave, func(t *testing.T) {
+			t.Parallel()
+			iss := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Implementing, "10:00", "11:00"),
+				work(t, phase.Implementing, "13:00", "14:00"))
+			iss.Status = append(iss.Status,
+				window.StatusAt{At: at(t, "11:00"), Status: "done"},
+				window.StatusAt{At: at(t, "13:00"), Status: "todo"},
+				window.StatusAt{At: at(t, "14:00"), Status: "done"})
+			iss.Timeline.Entries = []window.Entry{
+				{At: at(t, "10:00"), Tree: iss.Key, Generation: 1},
+				{At: at(t, "13:00"), Tree: iss.Key, Generation: 2, Reopen: true},
+			}
+			iss.Timeline.Leaves = []window.Leave{{At: at(t, leave), Status: "done"}}
+			w := fixtureWindow(t, 1, iss)
+			for name, timeline := range map[string]Timeline{
+				"run": runTimeline(t, w, startedRun), "record": recordTimeline(w),
+			} {
+				for _, row := range []struct {
+					clock string
+					want  int
+				}{
+					{"09:00", 0}, {"10:00", 1}, {"10:30", 1}, {"11:00", 0},
+					{"12:00", 0}, {"13:00", 1}, {"13:30", 1}, {"14:00", 0}, {"15:00", 0},
+				} {
+					if got := inFlightAt(timeline, at(t, row.clock)); got != row.want {
+						t.Errorf("at %s the %s stands %d issues in flight; want %d", row.clock, name, got, row.want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // A run starts at the window's start, with each issue in the state the record shows it in
 // there (assumption 6): ACME-1, which started before the window, enters running its
 // implementing with its slot and finishes at 10:00, its recorded time, under the rule and the
@@ -193,3 +233,49 @@ func TestAnIssueWaitingInTheLineAtTheWindowsStartEntersAtItsRecordedPlace(t *tes
 		"ACME-3": ran(t, "10:00", []string{"10:00-11:00"}, "11:00"),
 	})
 }
+
+// A run that takes its outcomes from the models keeps the piece the window's start falls in,
+// with what the record ran of it before the start, where the record sends that piece back after
+// the start: the send-back and its rework are outcomes of the window (forwardWork), and the piece
+// running at the start is the forward visit of its phase (assumption 6). ACME-1 reviews from
+// 07:00 to 09:00 with the slot, the review asks for changes, it implements again to 10:00 and is
+// reviewed again to 11:00, where it leaves at done; in the second row it implemented from 06:00
+// to 07:00 before the review. The models give every segment two hours and send none back, so the
+// review the run enters at 08:00 has run an hour and runs one more: ACME-1 is done at 09:00.
+func TestASendBackAfterTheWindowsStartKeepsThePieceRunningThere(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before []window.WorkSegment
+	}{
+		{name: "the review is the first piece"},
+		{name: "an implementing piece comes before the review", before: []window.WorkSegment{
+			work(t, phase.Implementing, "06:00", "07:00"),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			segments := append(slices.Clone(row.before),
+				work(t, phase.Reviewing, "07:00", "09:00"),
+				work(t, phase.Implementing, "09:00", "10:00"),
+				work(t, phase.Reviewing, "10:00", "11:00"))
+			iss := fixtureIssue(t, "ACME-1", "06:00", segments...)
+			iss.Timeline.Slots = []window.SlotSpan{{Start: segments[0].Start, End: at(t, "11:00")}}
+			iss.Timeline.Moves = []window.PhaseMove{{
+				At: at(t, "09:00"), From: string(phase.Reviewing), To: string(phase.Implementing),
+				Trigger: "review_rejected", Cause: "review_changes",
+			}}
+			got := runFixture(t, fixtureWindow(t, 1, iss), Options{
+				Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival",
+				Seed: 1, Lengths: twoHourWork{},
+			})
+			requireIssues(t, got, map[string]IssueResult{"ACME-1": ran(t, "", []string{"08:00-09:00"}, "09:00")})
+		})
+	}
+}
+
+// twoHourWork is models that give every work segment two hours, and every other length and
+// outcome as drawnLengths gives it.
+type twoHourWork struct{ drawnLengths }
+
+func (twoHourWork) Segment(phase.Phase, *rand.Rand) Work { return Work{Length: 2 * time.Hour} }

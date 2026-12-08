@@ -80,7 +80,9 @@ func beforeReview(p Phase) bool {
 	return p == PhaseAdmitted || p == PhasePlanning || p == PhaseImplementing || p == PhaseTesting || p == PhaseReviewing
 }
 
-func measuredPhase(p Phase) bool {
+// MeasuredPhase says whether a phase can open a measured wait on a blocked_by link.
+// An open wait survives later phase advancement until flight or its last unfinished blocker ends.
+func MeasuredPhase(p Phase) bool {
 	return beforeReview(p) || p == PhaseAwaitingChildren
 }
 

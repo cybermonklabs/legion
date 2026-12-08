@@ -746,9 +746,6 @@ func (c *collection) reusePairs(ctx context.Context, r *repoReads, git *cloneRea
 			return err
 		}
 	}
-	if !git.given() {
-		return nil
-	}
 	return c.readPairs(ctx, r, git.clone, pulls, kept.headPaths)
 }
 
@@ -970,7 +967,7 @@ func (c *collection) writeKept(name string, out *rawFile, kept *gitKept) (*os.Fi
 	}
 	prefix := io.NewSectionReader(file, 0, kept.prefix())
 	if kept.cut {
-		err = cutGitRecord(c.out, name, io.TeeReader(prefix, rawFileWriter{out}))
+		err = writeWhole(c.out, name, io.TeeReader(prefix, rawFileWriter{out}))
 	} else {
 		_, err = io.Copy(rawFileWriter{out}, prefix)
 	}
@@ -1318,10 +1315,12 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 	if !run.ok() || slices.ContainsFunc(chain, func(sha string) bool { return !raw.IsCommitSHA(sha) }) {
 		return failed(run, pull.tip, "git rev-list of the tip's first parents since the head")
 	}
+	// Each base is copied out of the command's output, which the memo of verdicts would otherwise
+	// hold whole for as long as it holds the pair the base is of.
 	var bases []string
 	for _, base := range chain {
 		if touched, known := paths[base]; known && sharePath(touched, changed) {
-			bases = append(bases, base)
+			bases = append(bases, strings.Clone(base))
 		}
 	}
 	// keeps is each base commit this collection merges the head with under a cap (cappedBases),
@@ -1639,7 +1638,8 @@ type pairKept struct {
 // batches this collection keeps follow them. It takes git's verdict of each pair they hold, so
 // this collection merges none of those pairs again, and counts the lines it keeps as merged. A
 // record whose pairs are not the first of this collection's, which no collection of this
-// configuration writes, is left out whole and every pair is merged.
+// configuration writes, is left out whole, and of its pairs only those the memo holds no verdict
+// of are merged again.
 //
 // A pair git failed to give a verdict of is a failure of the collection that asked and no fact
 // of the window, and so is one a collection that made no merge left: the record is kept up to

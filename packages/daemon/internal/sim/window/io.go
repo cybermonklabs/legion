@@ -246,12 +246,18 @@ func Read(path, expectedSHA256 string) (Window, string, error) {
 }
 
 // decodeJSON decodes the JSON text of a window file: by the fast reading where it reads the
-// whole text, and otherwise under the options a json.Decoder that disallows unknown fields
-// decodes with, but for its errors, which name the first fault the decoding meets.
+// whole text, and by json/v2 otherwise (decodeJSONv2).
 func decodeJSON(text []byte) (Window, error) {
 	if w, ok := decodeWindow(text); ok {
 		return w, nil
 	}
+	return decodeJSONv2(text)
+}
+
+// decodeJSONv2 decodes the JSON text of a window file under the options a json.Decoder that
+// disallows unknown fields decodes with, but for its errors, which name the first fault the
+// decoding meets.
+func decodeJSONv2(text []byte) (Window, error) {
 	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true),
 		json.ReportErrorsWithLegacySemantics(false))
 	dec := jsontext.NewDecoder(bytes.NewReader(text), options)

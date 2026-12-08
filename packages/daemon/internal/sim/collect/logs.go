@@ -55,13 +55,20 @@ type lineFacts struct {
 // inputs' reach from the files an operator gathered, writes each as an input of the raw
 // directory and keeps what the daemon's lines name (lineFacts). A resume whose directory holds
 // one of the three files reads it rather than the gathered files it was made from: the file
-// holds the lines the collection kept, which name what they named when they were gathered.
+// holds the lines the collection kept, which name what they named when they were gathered. One
+// whose directory holds the daemon's lines and no carried gates reads the gathered files again
+// for the gate facts before the reach (readDaemonLogs). A refresh of the gathered logs
+// (Config.RefreshLogs) reads the daemon's and the launcher's lines again from the files it is
+// given (refreshLogs).
 func (c *collection) readLogs() error {
 	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	if c.cfg.RefreshLogs {
+		return c.refreshLogs()
+	}
 	var digests gatheredDigests
 	// The manifests say what each gathered file must hash to, so they are read for the files
 	// this collection still has to gather and for no others.
-	gathers := !c.takes(raw.RawLogFile) ||
+	gathers := !c.takes(raw.RawLogFile) || !c.takes(raw.RawCarriedGatesFile) ||
 		(len(c.cfg.LauncherLogs) > 0 && !c.takes(raw.RawLauncherFile)) ||
 		(c.cfg.Provider != "" && !c.takes(raw.RawProviderFile))
 	if gathers {
@@ -81,7 +88,10 @@ func (c *collection) readLogs() error {
 }
 
 // readDaemonLogs writes the daemon's lines of the inputs' reach, in time order, each once, and
-// keeps what they name.
+// keeps what they name. A resume that takes the daemon's lines takes the carried gates too where
+// the directory holds them, and otherwise reads the gathered files again for the gate facts
+// before the reach alone: a collection that stopped after it wrote the lines and before it wrote
+// those facts left them in no file of the directory.
 func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	if lines, reused, err := c.reuseLines(raw.RawLogFile); err != nil {
 		return err
@@ -96,24 +106,54 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
-		return nil
-	}
-	files, err := filesOf(c.cfg.Logs, nil)
-	if err != nil {
-		return err
+		if _, held, err := c.reuse(raw.RawCarriedGatesFile); err != nil || held {
+			return err
+		}
+		return c.eachDaemonLine(digests, nil)
 	}
 	type kept struct {
 		at  time.Time
 		raw json.RawMessage
 	}
 	var lines []kept
+	err := c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, _ [sha256.Size]byte) {
+		lines = append(lines, kept{at: parsed.Head().Time, raw: bytes.Clone(line)})
+		c.lines.keep(parsed)
+	})
+	if err != nil {
+		return err
+	}
+	slices.SortStableFunc(lines, func(a, b kept) int { return a.at.Compare(b.at) })
+	content := make([]json.RawMessage, 0, len(lines))
+	for _, line := range lines {
+		content = append(content, line.raw)
+	}
+	c.counts.LogLines = len(content)
+	return c.putLines(raw.RawLogFile, content, true)
+}
+
+// eachDaemonLine hands keep each of the daemon's lines of the inputs' reach in the files an
+// operator gathered, each file held to its manifest, in the order the files give them and each
+// once, the first copy of a line standing for every other: its bytes, which keep copies to hold
+// them past the call, the line it reads as, and its identity (lineIdentity). Each file gives its
+// gate facts before the reach to the carried gates (carryGate) all the same, and a nil keep
+// gathers those alone.
+func (c *collection) eachDaemonLine(digests gatheredDigests,
+	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte),
+) error {
+	files, err := filesOf(c.cfg.Logs, nil)
+	if err != nil {
+		return err
+	}
 	seen := map[[sha256.Size]byte]bool{}
+	c.gatheredGates = true
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
 		if err != nil {
 			return err
 		}
-		err = readElements(file, want, func(file string, at int, element []byte) error {
+		firstGate := len(c.gates)
+		sum, err := readElementsSource(file, want, true, func(file string, at int, element []byte) error {
 			line, ok := daemonLine(element)
 			if !ok {
 				return nil
@@ -126,7 +166,14 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				return nil
 			}
 			when := parsed.Head().Time
-			if when.Before(c.reach) || !when.Before(c.end) {
+			if !when.Before(c.end) {
+				return nil
+			}
+			if when.Before(c.reach) {
+				c.carryGate(raw.CarriedGateLine{Line: line}, parsed)
+				return nil
+			}
+			if keep == nil {
 				return nil
 			}
 			identity, err := lineIdentity(line)
@@ -137,30 +184,22 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				return nil
 			}
 			seen[identity] = true
-			lines = append(lines, kept{at: when, raw: bytes.Clone(line)})
-			c.lines.keep(parsed)
+			keep(line, parsed, identity)
 			return nil
 		})
 		if err != nil {
 			return err
 		}
+		for i := firstGate; i < len(c.gates); i++ {
+			c.gates[i].source.SourceSHA256 = sum
+		}
 	}
-	slices.SortStableFunc(lines, func(a, b kept) int { return a.at.Compare(b.at) })
-	content := make([]json.RawMessage, 0, len(lines))
-	for _, line := range lines {
-		content = append(content, line.raw)
-	}
-	c.counts.LogLines = len(content)
-	return c.putLines(raw.RawLogFile, content, true)
+	return nil
 }
 
 // keep adds what one daemon line names to the facts the lines give.
 func (f *lineFacts) keep(line raw.LogLine) {
-	for _, key := range issuesOfLine(line) {
-		if key != "" {
-			f.issues[key] = true
-		}
-	}
+	nameIssues(f.issues, line)
 	switch l := line.(type) {
 	case raw.QueueLeftNothingRead:
 		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true
@@ -176,6 +215,15 @@ func (f *lineFacts) keep(line raw.LogLine) {
 		}
 		f.reads = append(f.reads, mergeStateRead{issue: l.Issue, repo: l.Repo, number: l.PullRequest, headSHA: l.HeadSHA,
 			recordedHead: l.RecordedHead, base: l.Base, at: at.UTC()})
+	}
+}
+
+// nameIssues adds each issue the line names (issuesOfLine) to issues.
+func nameIssues(issues map[string]bool, line raw.LogLine) {
+	for _, key := range issuesOfLine(line) {
+		if key != "" {
+			issues[key] = true
+		}
 	}
 }
 
@@ -234,6 +282,8 @@ func issuesOfLine(line raw.LogLine) []string {
 		return []string{l.Claim.Issue}
 	case raw.PodReleased:
 		return []string{l.Issue, l.Tree}
+	case raw.PodGone:
+		return []string{l.Issue}
 	case raw.QueueLeftNothingRead:
 		return []string{l.Issue}
 	case raw.QueueLeftReadOnce:
@@ -278,16 +328,28 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 		c.counts.LauncherLines = count
 		return nil
 	}
-	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
+	content, err := c.gatherLauncherLines(digests)
 	if err != nil {
 		return err
+	}
+	c.counts.LauncherLines = len(content)
+	return c.putLines(raw.RawLauncherFile, content, true)
+}
+
+// gatherLauncherLines is the launcher's lines of the project's issue pods in the inputs' reach in
+// the files an operator gathered, each file held to its manifest, in time order and each once, as
+// the raw directory holds them.
+func (c *collection) gatherLauncherLines(digests gatheredDigests) ([]json.RawMessage, error) {
+	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
+	if err != nil {
+		return nil, err
 	}
 	var lines []raw.LauncherLine
 	seen := map[raw.LauncherLine]bool{}
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		err = readElements(file, want, func(file string, at int, element []byte) error {
 			line, err := raw.ParseLauncherEntry(element)
@@ -302,7 +364,7 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 			return nil
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	slices.SortStableFunc(lines, func(a, b raw.LauncherLine) int { return a.Time.Compare(b.Time) })
@@ -310,12 +372,11 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 	for _, line := range lines {
 		element, err := json.Marshal(raw.LauncherLine{Time: line.Time.UTC(), Pod: line.Pod, Text: line.Text})
 		if err != nil {
-			return fmt.Errorf("collect: encode a launcher line: %w", err)
+			return nil, fmt.Errorf("collect: encode a launcher line: %w", err)
 		}
 		content = append(content, element)
 	}
-	c.counts.LauncherLines = len(content)
-	return c.putLines(raw.RawLauncherFile, content, true)
+	return content, nil
 }
 
 // readProvider writes the deployment's record of the model provider over the inputs' reach, in
@@ -493,27 +554,34 @@ func filesOf(paths []string, keep func(name string) bool) ([]string, error) {
 // where the two differ, before whatever the reading of its elements found: a file that did not
 // arrive whole is no file to read.
 func readElements(file, want string, keep func(file string, at int, element []byte) error) error {
+	_, err := readElementsSource(file, want, false, keep)
+	return err
+}
+
+// readElementsSource also returns the source file's digest where a carried fact needs it.
+func readElementsSource(file, want string, hashSource bool, keep func(file string, at int, element []byte) error) (string, error) {
 	handle, err := os.Open(file)
 	if err != nil {
-		return fmt.Errorf("collect: %w", err)
+		return "", fmt.Errorf("collect: %w", err)
 	}
 	defer handle.Close()
 	var source io.Reader = handle
 	digest := sha256.New()
-	if want != "" {
+	if want != "" || hashSource {
 		source = io.TeeReader(handle, digest)
 	}
 	read := readElementsFrom(source, file, keep)
-	if want == "" {
-		return read
+	if want == "" && !hashSource {
+		return "", read
 	}
 	if _, err := io.Copy(io.Discard, source); err != nil {
-		return fmt.Errorf("collect: read %s: %w", file, err)
+		return "", fmt.Errorf("collect: read %s: %w", file, err)
 	}
-	if got := hex.EncodeToString(digest.Sum(nil)); got != want {
-		return fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
+	got := hex.EncodeToString(digest.Sum(nil))
+	if want != "" && got != want {
+		return "", fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
 	}
-	return read
+	return got, read
 }
 
 // readElementsFrom hands keep each JSON element the source holds, which is the elements of the

@@ -3,6 +3,9 @@ package sim
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // A run's output names what it ran and what it rested on: the rule of each kind with the
@@ -152,6 +155,34 @@ func TestTheScenarioDecidesTheWorkOfAnIssueTheRecordNeverStarted(t *testing.T) {
 			}
 			if got.Scorecard.NeverStarted != 1 {
 				t.Errorf("the scorecard counts %d issues the record never started; want 1", got.Scorecard.NeverStarted)
+			}
+		})
+	}
+}
+
+// Drawing a donor's hour of work does not draw its recorded close. ACME-2 starts at 10:00
+// and finishes at 11:00, whether its donor worked before or after ACME-2's own Dispatch close
+// at 12:00. That close describes unworked recorded history, not the drawn work's completion.
+func TestADrawnIssuesDoneDoesNotCompareItsCloseWithTheDonorsExit(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []Scenario{ScenarioDrawn, ScenarioDrawnDone} {
+		t.Run(string(scenario), func(t *testing.T) {
+			t.Parallel()
+			for _, row := range []struct{ from, to string }{
+				{"09:00", "10:00"}, {"12:00", "13:00"},
+			} {
+				t.Run(row.from, func(t *testing.T) {
+					t.Parallel()
+					donor := fixtureIssue(t, "ACME-1", row.from, work(t, phase.Implementing, row.from, row.to))
+					drawn := fixtureIssue(t, "ACME-2", "10:00")
+					drawn.Status = append(drawn.Status, window.StatusAt{At: at(t, "12:00"), Status: "done"})
+					got := runTimeline(t, fixtureWindow(t, 2, donor, drawn), Options{
+						Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1, Scenario: scenario,
+					})
+					if done := got.Issues[drawn.Key].Done; !done.Equal(at(t, "11:00")) {
+						t.Errorf("%s is done at %s; want 11:00:00", drawn.Key, clock(done))
+					}
+				})
 			}
 		})
 	}

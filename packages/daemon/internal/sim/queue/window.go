@@ -71,9 +71,8 @@ func indexOf(record *window.Repository) *recordIndex {
 		}
 		// Successful checks and review comments cannot change approved's verdict.
 		for _, review := range pull.Reviews {
-			switch strings.ToLower(review.State) {
-			case "approved", "changes_requested", "dismissed":
-				moments = append(moments, review.At)
+			if _, counts := reviewWord(review.State); counts {
+				moments = append(moments, review.At, review.Dismissed)
 			}
 		}
 		for _, check := range pull.Checks {
@@ -162,10 +161,9 @@ type reading struct {
 	last   map[int]int
 	places map[int][]int
 	unique bool
-	// readyOf is each number's readiness, its last place's, and ready marks each place whose
-	// number is ready, which the conflict questions walk in the order of pulls. watched marks
-	// each place whose work stands short of its next fact.
-	readyOf map[int]bool
+	// ready marks each place whose number is ready, as its last place reads it, which the
+	// conflict questions walk in the order of pulls. watched marks each place whose work
+	// stands short of its next fact.
 	ready   placeSet
 	watched placeSet
 	// heads is the places of the unmerged pull requests by the head they stand on, in order.
@@ -191,7 +189,7 @@ type reading struct {
 	// asked it (adds). due is the moment of each place's next fact, the earliest first.
 	held  map[int]keptHold
 	asked map[int]*keptAnswers
-	due   dueMoments
+	due   sim.PlaceMoments
 	// These are the scratch of one step: moved is the pull requests it read again with a move a
 	// hold may read (readPull).
 	again []int
@@ -244,54 +242,6 @@ func (s placeSet) each(yield func(int) bool) {
 			held &^= 1 << low
 		}
 	}
-}
-
-// dueMoment is the moment the next fact of the pull request at place comes, read at stamp.
-type dueMoment struct {
-	at    time.Time
-	place int
-	stamp uint64
-}
-
-// dueMoments is a heap of the moments the pull requests' next facts come, the earliest first.
-type dueMoments []dueMoment
-
-// push puts moment on the heap.
-func (d *dueMoments) push(moment dueMoment) {
-	*d = append(*d, moment)
-	h := *d
-	for at := len(h) - 1; at > 0; {
-		parent := (at - 1) / 2
-		if !h[at].at.Before(h[parent].at) {
-			break
-		}
-		h[at], h[parent] = h[parent], h[at]
-		at = parent
-	}
-}
-
-// pop takes the earliest moment off the heap, which holds one at least.
-func (d *dueMoments) pop() dueMoment {
-	h := *d
-	first, last := h[0], len(h)-1
-	h[0] = h[last]
-	h = h[:last]
-	for at := 0; ; {
-		child := 2*at + 1
-		if child >= len(h) {
-			break
-		}
-		if right := child + 1; right < len(h) && h[right].at.Before(h[child].at) {
-			child = right
-		}
-		if !h[child].at.Before(h[at].at) {
-			break
-		}
-		h[at], h[child] = h[child], h[at]
-		at = child
-	}
-	*d = h
-	return first
 }
 
 // readingOf is the reading kept over record's repository.
@@ -351,10 +301,10 @@ func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
 		r.queued, r.wasQueued = queued, r.queued
 		r.entered = numbersOf(r.entered[:0], q.Entries)
 	}
-	for len(r.due) > 0 && !r.due[0].at.After(at) {
-		next := r.due.pop()
-		if r.states[next.place].stamp == next.stamp {
-			r.again = append(r.again, next.place)
+	for len(r.due) > 0 && !r.due[0].At.After(at) {
+		next := r.due.Pop()
+		if r.states[next.Place].stamp == next.Stamp {
+			r.again = append(r.again, next.Place)
 		}
 	}
 	// A hold stands while the pull request waits and nothing it reads moves: its own head, rank,
@@ -416,7 +366,6 @@ func (r *reading) reset() {
 	r.states = make([]pullState, len(r.pulls))
 	r.last = make(map[int]int, len(r.pulls))
 	r.places = make(map[int][]int, len(r.pulls))
-	r.readyOf = map[int]bool{}
 	r.ready, r.watched = make(placeSet, words), make(placeSet, words)
 	r.heads = map[string][]int{}
 	clear(r.queued)
@@ -464,17 +413,16 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 			r.ordering++
 		}
 	}
-	wasReady := r.readyOf[pull.Number]
+	wasReady := r.ready.has(place)
 	ready := !pull.Merged && (r.queued[pull.Number] || approved(r.index, pull, at))
 	readyMoved := ready != state.ready
 	state.ready = ready
-	if r.last[pull.Number] == place && r.readyOf[pull.Number] != ready {
-		r.readyOf[pull.Number] = ready
+	if readyMoved && r.last[pull.Number] == place {
 		for _, each := range r.places[pull.Number] {
 			r.ready.set(each, ready)
 		}
 	}
-	isReady := r.readyOf[pull.Number]
+	isReady := r.ready.has(place)
 	lendMoved = r.ordering > 0 && (fresh || predsMoved || mergedMoved || rankMoved || readyMoved)
 	holdsMoved = fresh || predsMoved || queuedMoved || wasReady != isReady ||
 		((wasReady || isReady) && (rankMoved || headMoved)) ||
@@ -497,7 +445,7 @@ func (r *reading) readPull(place int, at time.Time, waits map[int]bool, waitHead
 		case pull.WorkStill || (!pull.WorkStops.IsZero() && moments[next].After(pull.WorkStops)):
 			watched = true
 		default:
-			r.due.push(dueMoment{at: at.Add(moments[next].Sub(reached)), place: place, stamp: state.stamp})
+			r.due.Push(sim.PlaceMoment{At: at.Add(moments[next].Sub(reached)), Place: place, Stamp: state.stamp})
 		}
 	}
 	if watched != r.watched.has(place) {
@@ -587,7 +535,7 @@ func (r *reading) readHold(q sim.Queue, number int, at time.Time) keptHold {
 	}
 	place := r.rankOf(number)
 	for _, member := range share {
-		if each := r.pulls[member].Number; r.readyOf[each] && r.rankOf(each) < place {
+		if each := r.pulls[member].Number; r.ready.has(member) && r.rankOf(each) < place {
 			place = r.rankOf(each)
 		}
 	}
@@ -765,7 +713,8 @@ func (r *reading) atHead(place int) []int {
 // approved says whether an approving review stands on the pull request's head and no check the
 // repository requires has failed there (R2). The window holds no list of the checks a
 // repository requires, so every run the record holds of that head is read as one. A dismissal
-// or a request for changes by the same reviewer takes that reviewer's approval back.
+// or a request for changes by the same reviewer takes that reviewer's approval back; an approval
+// stands from its submission until its own dismissal (window.Review.Dismissed).
 //
 // Each of these is a fact of the pull request's own work, so it has come where that work has
 // reached the moment the record gave it (sim.QueuePull.Reached): a review, check or merge
@@ -810,14 +759,24 @@ func approved(record *recordIndex, pull sim.QueuePull, at time.Time) bool {
 }
 
 // reviewState is the state of a review on head given by reached, read in lower case, and
-// whether it is one that gives or takes back an approval.
+// whether it is one that gives or takes back an approval. A review dismissed by reached reads as
+// dismissed from its dismissal on, and as the state it was given in before then.
 func reviewState(review window.Review, head string, reached time.Time) (string, bool) {
 	if review.Head != head || review.At.After(reached) {
 		return "", false
 	}
-	for _, state := range []string{"approved", "changes_requested", "dismissed"} {
-		if lowerIs(review.State, state) {
-			return state, true
+	if came(review.Dismissed, reached) {
+		return "dismissed", true
+	}
+	return reviewWord(review.State)
+}
+
+// reviewWord is the state a review was given in, read in lower case, and whether it is one
+// that gives or takes back an approval.
+func reviewWord(state string) (string, bool) {
+	for _, word := range []string{"approved", "changes_requested", "dismissed"} {
+		if lowerIs(state, word) {
+			return word, true
 		}
 	}
 	return "", false
@@ -856,12 +815,12 @@ func came(moment, at time.Time) bool {
 // moment of the clock: it is watched instead, each pull request of it named once, in the order
 // of pulls. The list stands until the next step.
 func (r *reading) nextFact() (time.Time, []int) {
-	for len(r.due) > 0 && r.states[r.due[0].place].stamp != r.due[0].stamp {
-		r.due.pop()
+	for len(r.due) > 0 && r.states[r.due[0].Place].stamp != r.due[0].Stamp {
+		r.due.Pop()
 	}
 	next := time.Time{}
 	if len(r.due) > 0 {
-		next = r.due[0].at
+		next = r.due[0].At
 	}
 	if !r.watchRead {
 		r.watchRead = true
@@ -886,7 +845,7 @@ func (r *reading) nextFact() (time.Time, []int) {
 func init() {
 	mustRegister(sim.Rule[sim.MergeRule]{
 		Name:   "merge-window",
-		Doc:    "the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, or an explicit predecessor, holds entry",
+		Doc:    "the merge window's order of entry in front of GitHub's queue: a conflict with ready work of higher rank, a conflict with an entry already in the queue at any rank, or an explicit predecessor, holds entry",
 		Params: queueParams(),
 		New: func(given sim.Params) (sim.MergeRule, error) {
 			queue, err := newGitHub(given)

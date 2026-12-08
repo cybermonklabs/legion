@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
 // Collections of windows that overlap share pull requests, and git's verdict of a pair of commits
@@ -185,8 +187,8 @@ func TestAResumeTakesTheVerdictsItsOwnRecordHolds(t *testing.T) {
 // The record a collection beside this one writes grows as that collection merges, so this one
 // reads the bytes it has not read yet before each batch of merges it makes: a verdict appended
 // before a batch is taken by that batch. The last line of such a file is as often as not one its
-// writer has not finished, which this collection leaves for the read that follows and merges the
-// pair itself.
+// writer has not finished, which this collection takes no verdict from: it merges that pair
+// itself.
 func TestAVerdictAppendedWhileACollectionRunsIsTakenAtItsNextBatch(t *testing.T) {
 	t.Parallel()
 	dirs := t.TempDir()
@@ -353,12 +355,12 @@ func TestARefusalInAnotherCollectionsFilesIsNoVerdictToTake(t *testing.T) {
 
 	// The directory of a collection git refused both merges in: its git file names the base
 	// commit of the first head as an input it could not read, and its pair verdicts the two heads.
-	writeLines(t, filepath.Join(refused, "git", "acme__repo-1.jsonl"),
-		fmt.Sprintf(`{"kind":"missing","pr":10,"head":%q,"base":%q,"reason":"git-error",`+
-			`"detail":"git merge-tree of the head with the base commit exited 128"}`, fixture.head10, fixture.base2))
-	writeLines(t, filepath.Join(refused, "git-pairs", "acme__repo-1.jsonl"),
-		fmt.Sprintf(`{"kind":"missing","pr1":10,"head1":%q,"pr2":20,"head2":%q,"reason":"memory-cap",`+
-			`"detail":"git merge-tree of the two heads was killed past the guard's memory cap"}`,
+	writeRecord(t, refused, rawPath(raw.RawGitDir, "acme__repo-1.jsonl"),
+		fmt.Appendf(nil, `{"kind":"missing","pr":10,"head":%q,"base":%q,"reason":"git-error",`+
+			`"detail":"git merge-tree of the head with the base commit exited 128"}`+"\n", fixture.head10, fixture.base2))
+	writeRecord(t, refused, rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl"),
+		fmt.Appendf(nil, `{"kind":"missing","pr1":10,"head1":%q,"pr2":20,"head2":%q,"reason":"memory-cap",`+
+			`"detail":"git merge-tree of the two heads was killed past the guard's memory cap"}`+"\n",
 			fixture.head10, fixture.head20))
 
 	cfg := fixture.cfg
@@ -408,21 +410,6 @@ func appendTo(t *testing.T, path, text string) {
 		t.Fatal(err)
 	}
 	if err := handle.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// writeLines writes the lines as a file of one JSON value a line, making the directories above it.
-func writeLines(t *testing.T, path string, lines ...string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var content []byte
-	for _, line := range lines {
-		content = append(append(content, line...), '\n')
-	}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

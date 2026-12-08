@@ -119,6 +119,100 @@ func TestAReopenedIssueKeepsItsLaterWork(t *testing.T) {
 	})
 }
 
+// A generation may have left before its first observed work. Later housekeeping is no new
+// admission, and active status in the next generation cannot reverse the earlier exit.
+func TestRecordedWorkUsesItsGenerationsPreWorkExit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		change   func(*testing.T, *window.Issue)
+		start    string
+		exit     string
+		terminal disposition
+	}{
+		{name: "todo does not readmit"},
+		{name: "active status reverses the park", start: "08:00", change: func(_ *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+		}},
+		{name: "a daemon leave still wins", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+		}},
+		{name: "a daemon linger still wins", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Lingers = []window.Linger{{At: at(t, "07:30")}}
+		}},
+		{name: "a daemon done move still wins", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Moves = []window.PhaseMove{{At: at(t, "07:30"), From: "admitted", To: "done"}}
+		}},
+		{name: "arrival fences a missing entry", change: func(_ *testing.T, in *window.Issue) {
+			in.Timeline.Entries = nil
+		}},
+		{name: "an exit at the entry instant stops no generation", start: "08:00", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Leaves = []window.Leave{{At: at(t, "06:00"), Status: "backlog"}}
+		}},
+		{name: "the next entry fences later active status", start: "09:30", change: func(t *testing.T, in *window.Issue) {
+			in.Timeline.Entries = append(in.Timeline.Entries,
+				window.Entry{At: at(t, "09:00"), Tree: in.Key, Generation: 2, Reopen: true})
+			in.Status = append(in.Status, window.StatusAt{At: at(t, "09:00:04"), Status: "in_progress"})
+			in.Timeline.Segments = append(in.Timeline.Segments,
+				window.WorkSegment{Phase: string(phase.Admitted), Start: at(t, "09:30"), EndedBy: "open"})
+		}},
+		{name: "an authoritative exit after first work stays terminal", start: "08:00", exit: "08:30", terminal: parked,
+			change: func(t *testing.T, in *window.Issue) {
+				in.Timeline.Leaves = []window.Leave{{At: at(t, "08:30"), Status: "backlog"}}
+			}},
+		{name: "work before the park keeps its exit", start: "06:30", exit: "07:00", terminal: parked,
+			change: func(t *testing.T, in *window.Issue) {
+				in.Timeline.Segments = []window.WorkSegment{work(t, phase.Admitted, "06:30", "06:45")}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			in := fixtureIssue(t, "ACME-1", "06:00",
+				window.WorkSegment{Phase: string(phase.Admitted), Start: at(t, "08:00"), EndedBy: "open"})
+			in.Timeline.Entries = entered(t, in.Key, "06:00")
+			in.Status = append(in.Status,
+				window.StatusAt{At: at(t, "07:00"), Status: "backlog"},
+				window.StatusAt{At: at(t, "07:00:04"), Status: "todo"})
+			if row.change != nil {
+				row.change(t, in)
+			}
+			want := 0
+			if row.start != "" {
+				want = 1
+			}
+			end := at(t, "12:00")
+			iss := newIssueRun(in, end, nil)
+			if len(iss.stages) != want {
+				t.Fatalf("recorded stages = %d; want %d", len(iss.stages), want)
+			}
+			flights := recordedFlight(in, end)
+			if len(flights) != want {
+				t.Fatalf("recorded flights = %d; want %d", len(flights), want)
+			}
+			if want == 0 {
+				return
+			}
+			got := iss.stages[0]
+			if !got.recBase.Equal(at(t, row.start)) || got.entry != &in.Timeline.Entries[len(in.Timeline.Entries)-1] {
+				t.Errorf("stage starts at %s with entry %+v; want %s in the latest generation", got.recBase, got.entry, row.start)
+			}
+			if got.terminal != row.terminal || !got.exit.Equal(moment(t, row.exit)) {
+				t.Errorf("stage exit = %d at %s; want %d at %s", got.terminal, got.exit, row.terminal, row.exit)
+			}
+			if row.exit != "" {
+				end = at(t, row.exit)
+			}
+			if !flights[0].From.Equal(at(t, row.start)) || !flights[0].To.Equal(end) {
+				t.Errorf("recorded flight = %+v; want %s to %s", flights[0], row.start, end)
+			}
+		})
+	}
+}
+
 // A hold on an ancestor holds a start at the hold's own recorded time: the child starts when
 // the record released the hold, and the same window without the hold starts it at its arrival.
 func TestAnAncestorsHoldHoldsAStartAtItsRecordedTime(t *testing.T) {

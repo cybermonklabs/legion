@@ -17,7 +17,7 @@ Every path below is relative to `packages/daemon/internal/sim/raw/testdata/captu
 
 These files are the replay's (`packages/daemon/internal/replay/testdata/` at commit `f845b19325b5`, which `main` does not hold), copied with their neutral keys; that tree's `captured/CAPTURED.md` and `signals/README.md` give each one's command and capture time (2026-11-21 to 2026-11-25).
 
-- `log/*.json` but the files of the next section: 53 daemon lines, each a one-entry array of `{timestamp, jsonPayload}`.
+- `log/*.json` but the files of the sections "New: the daemon's lines" and "Written from the releases' source": 53 daemon lines, each a one-entry array of `{timestamp, jsonPayload}`.
 - `events/*.json` but the three of the next section: 11 events of issues' logs, each a one-event array.
 - `github/commits.json`: a page of the commit listing of `main`.
 - `launcher/memory-guard.json`, `provider/minutes.jsonl`, `dispatch/settings-events.json` and `dispatch/attribution-events.json`.
@@ -82,6 +82,46 @@ GOMAXPROCS=2 GOGC=20 go test -p=1 -count=1 -v -run '^TestEachReadOfAMergeStateIs
 
 No log store took these five in, so each is a one-entry array of `{jsonPayload}` with no timestamp.
 
+## Written from the releases' source
+
+The recorded releases word the teardown of an issue's pod in two lines that later releases replaced, and no file above holds either; nor does any hold the later wording of the release of a pod no role can use, which `main` writes since 2026-12-01.
+Each of these three files was written from the release's own log call, in `releaseIssue` of `packages/daemon/internal/daemon/outbox.go`, and was read from no log store: its msg and its attributes are the call's, in the order the daemon's JSON handler writes them, with neutral keys and a moment of the fixtures' day.
+
+| File | msg | Log call |
+|---|---|---|
+| `log/outbox-idle-pod-released-recorded-releases.json` | `outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake` | `legion-v19.57.3` line 1899, `legion-v20.42.5` line 2682, `legion-v22.14.1` line 3244 |
+| `log/outbox-pod-no-role-can-use-released.json` | `outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake` | `legion-v19.57.3` line 1886, `legion-v20.42.5` line 2669, `legion-v22.14.1` line 3231 |
+| `log/outbox-pod-no-role-can-use-released-later.json` | `outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod` | `main` at `c8826048`, line 4962 |
+
+The idle release's line carries `issue`, `tree`, `generation` and `bundle`, the bytes of the workspace bundle it saved.
+The other two carry `issue`, `tree`, `generation`, `sandbox`, the Sandbox the teardown deleted, and `claims`, each claim's role and state as the text `store.ClaimStates` marshals to (`role=state`, space separated).
+Each is a one-entry array of `{jsonPayload}` with no timestamp, as the lines above that no log store took in are.
+
+The following eleven samples were also written from the tags' own log calls, not read from a log store.
+They retain each call's message and attribute names and types, with neutral UIDs and a moment of the fixtures' day.
+The supervisor calls are in `packages/daemon/internal/daemon/podupdate.go`; the runtime calls are in `packages/daemon/internal/runtime/sandbox/drift.go`.
+
+| File | Function | Log call at each tag |
+|---|---|---|
+| `log/runtime-pod-replaced.json` | `ReplacePod` | `legion-v19.57.3`:368, `legion-v20.42.5`:461, `legion-v22.14.1`:452 |
+| `log/runtime-issue-pod-replaced.json` | `ReplaceIssuePod`, through `replaceRoundPod` | first written by `legion-v22.21.1`:522, the issue passed at :484; `main` at `b187459f`:881, the issue passed at :744; no such call in `legion-v22.16.2` or earlier |
+| `log/supervise-pod-absent.json` | `endRoundOverAGonePod` | `legion-v19.57.3`:994, `legion-v20.42.5`:1017, `legion-v22.14.1`:1233 |
+| `log/supervise-round-pod-replaced-earlier.json` | `replacePodForRound` | `legion-v19.57.3`:521 |
+| `log/supervise-round-pod-replaced.json` | `replacePodForRound` | `legion-v20.42.5`:639, `legion-v22.14.1`:822 |
+| `log/supervise-round-pod-gone-earlier.json` | `reconcileIssuePodUpdate` | `legion-v19.57.3`:191 |
+| `log/supervise-round-pod-gone.json` | `reconcileIssuePodUpdate` | `legion-v20.42.5`:192, `legion-v22.14.1`:291 |
+| `log/supervise-round-sandbox-pod-gone.json` | `podlessRound` | `legion-v20.42.5`:916, `legion-v22.14.1`:1121; no such call in `legion-v19.57.3` |
+| `log/supervise-round-pod-lost-work.json` | `podWentWithoutItsRound` | `legion-v19.57.3`:963, `legion-v20.42.5`:986, `legion-v22.14.1`:1197 |
+| `log/supervise-round-pod-kept-volume.json` | `podWentWithoutItsRound`, where the issue's next launch keeps its volume | `legion-v22.16.2`:1293, `main` at `b187459f`:3646; no such call in `legion-v22.14.1` or earlier |
+| `log/supervise-round-pod-all-answered.json` | `endRoundOverAGonePod` | `legion-v19.57.3`:1003, `legion-v20.42.5`:1026, `legion-v22.14.1`:1242 |
+
+The round's `pod:<UID>` names the pod that ended.
+The `pod` or `sandboxPod` attribute can instead name its replacement, as the two `round-pod-gone` samples, the lost-work sample and the kept-volume sample do.
+The runtime calls name the ended UID in `pod`, and the issue through `claim` (`ReplacePod`) or as `issue` (`ReplaceIssuePod`, of a pod no claim records a process in).
+The absence call with no round names the ended UID in `pod`.
+Each sample is a one-entry array of `{jsonPayload}` with no export timestamp.
+
+
 ## New: Dispatch
 
 ```sh
@@ -121,8 +161,11 @@ gh api -i '<route>'                                 # a refused read, with its h
 | `github/pull.json` | `repos/cybermonklabs/legion/pulls/6366` | 2026-12-01T20:45:25Z |
 | `github/timeline-6366.json` | `repos/cybermonklabs/legion/issues/6366/timeline`: removed after a head push, removed after its group's check failed, merged, and reviews on its heads | 2026-12-01T20:45:26Z |
 | `github/timeline-6469.json` | `repos/cybermonklabs/legion/issues/6469/timeline`: removed by a person, then merged | 2026-12-01T20:45:27Z |
+| `github/timeline-3769.json` | `repos/cybermonklabs/legion/issues/3769/timeline`: an approval a `review_dismissed` event dismissed 23 seconds after it, the approval of the same head that followed, then merged | 2026-12-06T16:11:30Z |
 
-The two timelines were found with GitHub's GraphQL search of the pull requests updated from 2026-11-20 for their merge queue events and `RemovedFromMergeQueueEvent.reason`.
+`timeline-6366.json` and `timeline-6469.json` were found with GitHub's GraphQL search of the pull requests updated from 2026-11-20 for their merge queue events and `RemovedFromMergeQueueEvent.reason`.
+`timeline-3769.json` was found by its `review_dismissed` event among the timelines a collection of a recorded window had read, and was read again with the command above.
+The reader keeps a `review_dismissed` event as the time of its review's dismissal, so its strings were kept as the rest of a kept event's are, its dismissal message becoming `text <n>`.
 
 The ruleset's history and its versions could not be read.
 GitHub refuses both to the pod's token and to the broker's `GITHUB_ADMIN_READ` (`agent-secrets GITHUB_ADMIN_READ --target cybermonklabs/legion -- sh -c '…curl…'`, the same 403 at 2026-12-01T20:14:38Z), and names `X-Accepted-GitHub-Permissions: administration=write`, which no credential of the collection holds.

@@ -114,6 +114,9 @@ const (
 	// stopped. No recorded release did: release 22.14.1 paused a project and left such a tree
 	// holding its old slots (run.releaseReadmittedTree).
 	alwaysReadmissionReleasesTree = true
+	// alwaysVerifyingChildClosed: record.ChildOpen at main excludes a child in verifying,
+	// because its work has merged and only its close waits. No recorded release did so.
+	alwaysVerifyingChildClosed = true
 )
 
 // priorityP0 is the priority an issue admission starts outside the cap stands at, the one
@@ -160,8 +163,9 @@ type slotRule struct {
 	// its work starts again from where it stopped when it comes back. It is also what makes an
 	// open child hold a parent whose phases have started at all: under a rule where it stops
 	// none, as under each recorded release, an open child holds only the first worker phase of
-	// a parent standing at admitted (run.holdsStarted). A wait on a link and a wait on a person
-	// stop the work of no rule (alwaysChildrenWaitStopsPhase).
+	// a parent standing at admitted (run.holdsStarted). A wait on a link stops the work of no
+	// rule (alwaysChildrenWaitStopsPhase). A genuine wait on a person runs as an explicit
+	// awaiting_person piece, not as a generic hold of a standing ask.
 	childrenWaitStopsPhase bool
 	// criteriaJoinsGate says whether a criteria row a tree root's architect registered joins the
 	// steps the tree's design gate waits on, where the deployment gates spec and not criteria
@@ -172,6 +176,9 @@ type slotRule struct {
 	// issue's acceptance. The run reads the acceptance the record shows, so the field says which
 	// of the two the window's own moves were recorded under.
 	openChildHoldsAcceptance bool
+	// verifyingChildClosed says a child whose work merged and whose close waits no longer
+	// holds its parent (record.ChildOpen at main, unlike the recorded releases).
+	verifyingChildClosed bool
 	// conflict is what a head that conflicts with its base does under the rule. The run reads
 	// the moves the record shows, so the field says which path those moves were recorded under.
 	conflict conflictPath
@@ -484,6 +491,7 @@ func windowTwoRule() slotRule {
 		childrenWaitStopsPhase:   false,
 		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
+		verifyingChildClosed:     false,
 		conflict:                 conflictChecksRed,
 		releaseAtReady:           true,
 		startsNow:                false,
@@ -510,6 +518,7 @@ func windowOneRule() slotRule {
 		childrenWaitStopsPhase:   false,
 		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
+		verifyingChildClosed:     false,
 		conflict:                 conflictMovesBack,
 		releaseAtReady:           false,
 		startsNow:                false,
@@ -537,6 +546,7 @@ func windowThreeRule() slotRule {
 		childrenWaitStopsPhase:   false,
 		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
+		verifyingChildClosed:     false,
 		conflict:                 conflictImplementerMergesForward,
 		releaseAtReady:           false,
 		startsNow:                false,
@@ -571,6 +581,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
 		criteriaJoinsGate:        alwaysCriteriaJoinsGate,
 		openChildHoldsAcceptance: alwaysOpenChildHoldsAcceptance,
+		verifyingChildClosed:     alwaysVerifyingChildClosed,
 		conflict:                 alwaysMergesForward,
 		releaseAtReady:           neverReleasesAtReady,
 		startsNow:                main.StartsNow,

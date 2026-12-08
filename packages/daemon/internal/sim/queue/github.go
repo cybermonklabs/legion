@@ -209,11 +209,11 @@ type entry struct {
 	recExited  time.Time
 	recMerged  bool
 	recCause   string
-	// recBuilds is each stretch the record shows another project's entry building a group in
-	// this stay, in the order they end, and freed how many of them the queue's own work has
-	// seen end (state.free): while one builds, the entry holds one of the queue's build slots.
-	recBuilds []window.Span
-	freed     int
+	// buildSpans is each stretch another project's entry builds a group in this stay, in the order
+	// they end (inputs.otherBuilds), and freed how many of them the queue's own work has seen end
+	// (state.free): while one builds, the entry holds one of the queue's build slots.
+	buildSpans []window.Span
+	freed      int
 	// jumped marks an entry the record shows going ahead of entries that stood before it.
 	jumped bool
 	status status
@@ -263,8 +263,8 @@ type what int
 
 const (
 	whatNone what = iota
-	// whatDone is a group's run ending, whatFreed the record's group of another project's
-	// entry ending, which frees its build slot, whatMerge a batch of entries merging, and
+	// whatDone is a group's run ending, whatFreed a group of another project's entry ending
+	// (entry.buildSpans), which frees its build slot, whatMerge a batch of entries merging, and
 	// whatBuild the queue trying to build the groups it can.
 	whatDone
 	whatFreed
@@ -273,8 +273,10 @@ const (
 )
 
 // next is the earliest moment the queue has work at, and what that work is: a group's run
-// ending comes first of the work of one instant, then a merge falling due, then the next try at
-// building, which is the order GitHub's own queue takes them in.
+// ending comes first of the work of one instant, then a group of another project's entry
+// ending, which frees its build slot, then a merge falling due, then the next try at building,
+// which is the order GitHub's own queue takes them in. The two walks of the entries stay apart
+// to keep the first two in that order.
 func (s *state) next() (time.Time, what) {
 	when, work := time.Time{}, whatNone
 	take := func(moment time.Time, kind what) {
@@ -289,8 +291,8 @@ func (s *state) next() (time.Time, what) {
 		}
 	}
 	for _, e := range s.entries {
-		if e.freed < len(e.recBuilds) {
-			take(e.recBuilds[e.freed].To, whatFreed)
+		if e.freed < len(e.buildSpans) {
+			take(e.buildSpans[e.freed].To, whatFreed)
 		}
 	}
 	take(s.mergeAt, whatMerge)
@@ -355,17 +357,16 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 		// Another project's entry stands in the queue from the moment it enters to the moment
 		// the record shows it leaving, and leaves with the outcome the record gives it: the
 		// rule orders neither its place nor its end. The model builds no group of it, and the
-		// entries behind it stand on it all the same, as they stand on any entry ahead. The
-		// group the record shows it building holds one of the queue's build slots while it
-		// builds, since GitHub's build limit counts every entry it builds, whatever project
-		// it is of (entry.building).
+		// entries behind it stand on it all the same, as they stand on any entry ahead. Each
+		// group it builds holds one of the queue's build slots while it builds, since GitHub's
+		// build limit counts every entry it builds, whatever project it is of (entry.building).
 		end := e.recExited
 		if !end.IsZero() && end.Before(at) {
 			end = at
 		}
 		e.group = &group{start: at, end: end}
 		e.status = statusRunning
-		e.recBuilds = recordedBuilds(in.record, e)
+		e.buildSpans = in.otherBuilds(e, at)
 		e.passBuilds(at)
 		s.entries = append(s.entries, e)
 		s.arm(at)
@@ -516,14 +517,27 @@ func recordedBuilds(record *window.Repository, e *entry) []window.Span {
 	return builds
 }
 
+// otherBuilds is each stretch another project's entry that enters the queue at at builds a group
+// in its stay: in a run with the record's own lengths and outcomes, the groups the record shows
+// (recordedBuilds); in a run that takes its outcomes from the models, one group from its entry,
+// for the run the models give a group of the queue, since a group the held-out window ran is an
+// outcome of that window (R5).
+func (in *inputs) otherBuilds(e *entry, at time.Time) []window.Span {
+	if in.models == nil {
+		return recordedBuilds(in.record, e)
+	}
+	length, _ := in.models()
+	return []window.Span{{From: at, To: at.Add(length)}}
+}
+
 // building says whether another project's entry holds one of the queue's build slots at at:
-// while a group of it the record shows builds, or, where the record shows it building none in
-// this stay, for the whole of the stay, the one stretch the record gives of it in the queue.
+// while a group of it builds (entry.buildSpans), or, where it builds none in this stay, for the
+// whole of the stay, the one stretch the record gives of it in the queue.
 func (e *entry) building(at time.Time) bool {
-	if len(e.recBuilds) == 0 {
+	if len(e.buildSpans) == 0 {
 		return true
 	}
-	for _, build := range e.recBuilds[e.freed:] {
+	for _, build := range e.buildSpans[e.freed:] {
 		if !build.From.After(at) && (build.To.IsZero() || build.To.After(at)) {
 			return true
 		}
@@ -531,8 +545,8 @@ func (e *entry) building(at time.Time) bool {
 	return false
 }
 
-// free marks each recorded group of another project's entry that has ended by at, which frees
-// the build slot it held: the queue tries to build again after the lag a freed slot takes.
+// free marks each group of another project's entry that has ended by at, which frees the build
+// slot it held: the queue tries to build again after the lag a freed slot takes.
 func (s *state) free(at time.Time) {
 	for _, e := range s.entries {
 		e.passBuilds(at)
@@ -540,9 +554,9 @@ func (s *state) free(at time.Time) {
 	s.arm(at)
 }
 
-// passBuilds counts each recorded group of the entry that has ended by at as freed.
+// passBuilds counts each group of the entry that has ended by at as freed.
 func (e *entry) passBuilds(at time.Time) {
-	for e.freed < len(e.recBuilds) && !e.recBuilds[e.freed].To.IsZero() && !e.recBuilds[e.freed].To.After(at) {
+	for e.freed < len(e.buildSpans) && !e.buildSpans[e.freed].To.IsZero() && !e.buildSpans[e.freed].To.After(at) {
 		e.freed++
 	}
 }

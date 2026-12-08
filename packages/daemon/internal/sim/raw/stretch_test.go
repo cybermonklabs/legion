@@ -92,6 +92,33 @@ func TestAStretchThatEndedInAConflictGetsAConflictingRead(t *testing.T) {
 	}
 }
 
+// A read the reader builds stands on the base of its own pull request's branch: a pull request
+// into main on the last commit main had merged by then, and one into a stack branch on that
+// branch's. The stack branch stack-ACME-7 took s1 at 11:30, after main's b2 at eleven, so the read
+// at noon of #20, a pull request into main, stands on b2 and not on s1, and that of #10, which
+// stands into the stack branch here, on s1.
+func TestABuiltReadStandsOnTheBaseOfItsPullRequestsOwnBranch(t *testing.T) {
+	t.Parallel()
+	w := stretchWindow(t)
+	repo := w.Repositories["acme/repo-1"]
+	for i := range repo.BaseCommits {
+		repo.BaseCommits[i].Branch = "main"
+	}
+	repo.BaseCommits = append(repo.BaseCommits,
+		window.BaseCommit{SHA: "s1", At: mustAt(t, "2001-03-05T11:30:00Z"), Branch: "stack-ACME-7"})
+	repo.PullRequests[0].Base = "stack-ACME-7"
+	buildStretchReads(&w)
+	for _, row := range []struct{ issue, base, sha string }{
+		{issue: "ACME-1", base: "stack-ACME-7", sha: "s1"},
+		{issue: "ACME-2", base: "main", sha: "b2"},
+	} {
+		reads := w.Issues[row.issue].Timeline.MergeStateReads
+		if len(reads) != 1 || reads[0].Base != row.base || reads[0].BaseSHA != row.sha {
+			t.Errorf("the reader built %+v for %s; want one read on %s at %s", reads, row.issue, row.base, row.sha)
+		}
+	}
+}
+
 // stretchWindow is the window of these tests: two issues of one repository, each with a pull
 // request of its own, each working one stretch in testing that a move at noon ended — the one
 // by a failed test and the other by a conflict. The base branch took b1 at ten and b2 at

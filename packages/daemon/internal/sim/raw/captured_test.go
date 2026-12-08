@@ -265,7 +265,8 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 		"supervise-turn-ended-outcome.json": TurnEnded{LineHead: head("supervise: a turn ended", "2026-11-21T08:06:02.659521763Z"),
 			Claim: claimOf("legion-acme-acme-51-merger", "ACME-51", "merger"), Generation: 8, Outcome: true},
 		"supervise-launched.json": Launched{LineHead: head("supervise: launched", "2026-11-21T05:08:53.046995199Z"),
-			Claim: claimOf("legion-acme-acme-51-tester", "ACME-51", "tester"), Generation: 3, Resumed: true},
+			Claim: claimOf("legion-acme-acme-51-tester", "ACME-51", "tester"), Generation: 3, Resumed: true,
+			Incarnation: "00000000-0000-4000-8000-000000000003/3"},
 		"supervise-suspended.json": Suspended{LineHead: head("supervise: suspended", "2026-11-21T05:08:35.479252159Z"),
 			Claim: claimOf("legion-acme-acme-7-architect", "ACME-7", "architect"), By: "released", Reason: "the issue's pod has been idle for the release period"},
 		"supervise-claim-failed.json": ClaimFailed{LineHead: head("supervise: claim failed", "2026-11-18T10:37:34.716550893Z"),
@@ -287,6 +288,37 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 			Claim: claimOf("legion-acme-acme-333-architect", "ACME-333", "architect"), Generation: 3, Pod: "legion-acme-acme-333"},
 		"outbox-idle-pod-released.json": PodReleased{LineHead: head(idleRelease, "2026-12-01T20:45:10.597179089Z"),
 			Issue: "ACME-1", Tree: "ACME-2", Generation: 2},
+		"outbox-idle-pod-released-recorded-releases.json": PodReleased{LineHead: head(
+			"outbox: released the idle pod of an issue; its roles resume in the same sessions at the next wake", "2001-03-05T10:30:05Z"),
+			Issue: "ACME-4", Tree: "ACME-3", Generation: 3},
+		"outbox-pod-no-role-can-use-released.json": PodReleased{LineHead: head(
+			"outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake", "2001-03-05T11:00:00Z"),
+			Issue: "ACME-5", Tree: "ACME-3", Generation: 2},
+		"outbox-pod-no-role-can-use-released-later.json": PodReleased{LineHead: head(
+			"outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod", "2001-03-05T12:00:00Z"),
+			Issue: "ACME-6", Tree: "ACME-3", Generation: 4},
+		"runtime-pod-replaced.json": PodGone{LineHead: head("sandbox runtime: the pod of a finished update round is replaced", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"runtime-issue-pod-replaced.json": PodGone{LineHead: head("sandbox runtime: the pod of a finished update round is replaced", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-pod-absent.json": PodGone{LineHead: head("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-replaced.json": PodGone{LineHead: head("supervise: the pod of this update round is replaced and the round is over", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-replaced-earlier.json": PodGone{LineHead: head("supervise: every worker of this update round has answered; the pod is replaced and the round is over", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-gone.json": PodGone{LineHead: head("supervise: the pod this issue's update round was opened over is gone; the round is over", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-gone-earlier.json": PodGone{LineHead: head("supervise: the pod this issue's update round was opened over is gone, and the pod in its place has drifted from nothing; the round is over", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-sandbox-pod-gone.json": PodGone{LineHead: head("supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-lost-work.json": PodGone{LineHead: head("supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-kept-volume.json": PodGone{LineHead: head("supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
+		"supervise-round-pod-all-answered.json": PodGone{LineHead: head("supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over", "2001-03-05T10:30:00Z"),
+			Issue: "ACME-1", Pod: podA},
 		"workflow-guard-kill-told.json": GuardKill{LineHead: head("workflow: the role whose process the memory guard ended is told why", "2026-12-01T20:36:09.416298696Z"),
 			Issue: "ACME-189", Claim: claimOf("legion-acme-acme-189-implementer", "ACME-189", "implementer"), PID: 7648},
 		"workflow-production-check-closed.json": CheckClosed{LineHead: head("workflow: production check closed", "2026-12-01T20:44:15.778513429Z"),
@@ -495,6 +527,12 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	commit := func(sha, stamp string) TimelineEvent {
 		return TimelineEvent{Kind: EventCommitted, At: at(t, stamp), Commit: sha}
 	}
+	// dismissed is a review a review_dismissed event of its timeline names: dismissed at stamp,
+	// from the state given.
+	dismissed := func(review TimelineEvent, stamp, state string) TimelineEvent {
+		review.Dismissed, review.DismissedState = at(t, stamp), state
+		return review
+	}
 	merge := func(sha, stamp string, pr int) Merge {
 		return Merge{SHA: sha, At: at(t, stamp), Branch: "main", PR: pr}
 	}
@@ -504,7 +542,7 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	}
 	pull := PullRequest{Number: 6366, State: "closed", Author: agent, HeadRef: "fix/search-timeout-fallback",
 		HeadSHA: "6f42a9a65dba5050eb19d746daaff2e3052dcaed", BaseRef: "main", BaseSHA: "8773a08a80d36dd85c6b00adf70fd9ef13771135",
-		BaseRepo: "cybermonklabs/legion", Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"),
+		BaseRepo: "cybermonklabs/legion", DefaultBranch: "main", Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"),
 		Merged: at(t, "2026-11-30T11:56:35Z"), MergeCommit: "29147baa110ec2af7cc33300446281efa97c303d"}
 	params := QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 5, MinEntriesToMerge: 1, MaxEntriesToMerge: 4, GroupingStrategy: "ALLGREEN",
 		CheckResponseTimeoutMinutes: 180}
@@ -587,6 +625,28 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 				event(EventAddedToQueue, 37726695399, "2026-11-30T17:05:29Z", "person-1", "", ""),
 				event(EventMerged, 37731160655, "2026-11-30T17:48:31Z", "person-1", "1aa86112d7b1cc7bb2f93a987cda88cd490b9ab0", ""),
 				event(EventRemovedFromQueue, 37731161175, "2026-11-30T17:48:31Z", queue, "", ""),
+			}}},
+		// The review_dismissed event of 16:37:18 names the approval #5894675092 of 16:36:55, which
+		// GitHub's REST answer calls dismissed: the review keeps that time and the state the event
+		// says it was dismissed from. No other review of the timeline, nor of the timelines above,
+		// has a review_dismissed event, so none of them holds a time of dismissal.
+		"timeline-3769.json": {route: timelineRoute, read: readTimeline, want: timelineReading{commits: 38,
+			named: []TimelineEvent{commit("f3467fea5262afd4b88573b6871a762beecb69ab", "2026-11-13T16:09:49Z")},
+			others: []TimelineEvent{
+				event(EventReviewed, 5872780419, "2026-11-12T10:24:13Z", reviewer, "2d26c58c06f142d22c03489f6a843c943e250fd3", "changes_requested"),
+				event(EventReviewed, 5881040984, "2026-11-12T19:50:11Z", reviewer, "c493d388859487665ac4827e6b0ace0e451e57a2", "changes_requested"),
+				event(EventReviewed, 5882657392, "2026-11-12T21:58:34Z", reviewer, "092d8bb39e1a023a2bda6ad9af182f93ba705a7a", "changes_requested"),
+				event(EventReviewed, 5884366299, "2026-11-13T00:44:41Z", reviewer, "30895367c7a7d54f70b2701a97ff61a401c191fd", "changes_requested"),
+				event(EventReviewed, 5885493346, "2026-11-13T03:17:48Z", reviewer, "bcf27c220e1bd59925b91518e7f83069e1ddd5a4", "changes_requested"),
+				event(EventReviewed, 5887258313, "2026-11-13T06:51:07Z", reviewer, "8e32b2c46b2f604761768a93364ff0daedf6ae23", "changes_requested"),
+				event(EventReviewed, 5888728479, "2026-11-13T09:22:38Z", reviewer, "bc3eb067314ec693f7ecf3f3e1ea5021c770aa3f", "changes_requested"),
+				event(EventReviewed, 5891971839, "2026-11-13T13:39:36Z", reviewer, "977114376ea463fed267e8a5537198783d2e6924", "changes_requested"),
+				dismissed(event(EventReviewed, 5894675092, "2026-11-13T16:36:55Z", reviewer, "f3467fea5262afd4b88573b6871a762beecb69ab", "dismissed"),
+					"2026-11-13T16:37:18Z", "approved"),
+				event(EventReviewed, 5894921034, "2026-11-13T16:55:10Z", reviewer, "f3467fea5262afd4b88573b6871a762beecb69ab", "approved"),
+				event(EventAddedToQueue, 36055102420, "2026-11-13T17:20:05Z", implementer, "", ""),
+				event(EventRemovedFromQueue, 36057685262, "2026-11-13T17:49:15Z", queue, "", ""),
+				event(EventMerged, 36057684797, "2026-11-13T17:49:16Z", implementer, "b601d25b3fa1966a1ee66f4be948e613164a5a8b", ""),
 			}}},
 		"runs-merge-group.json": {route: mergeGroupRunsRoute, read: readRuns, want: runsReading{Total: 2, Runs: []Run{
 			run(45202263114, "CI", "merge_group", "gh-readonly-queue/main/pr-5138-2d5812de99b232492a140828dd02214d425aec22",

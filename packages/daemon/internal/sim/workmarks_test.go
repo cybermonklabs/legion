@@ -570,6 +570,53 @@ func TestAFilingStandsOnceTheParentsWorkReachesIt(t *testing.T) {
 	}
 }
 
+// A child its parent's work files with no work of its own comes into being at that filing too,
+// so it holds its parent only once the parent's work reaches it, as a child with work does
+// (TestAFilingStandsOnceTheParentsWorkReachesIt). ACME-1 plans from 10:00 to 11:00, files ACME-2
+// at 10:30 and implements from 11:30 to 12:30 under its tree's open gate; ACME-2, filed in
+// backlog under it at 10:30 and never worked, is done in Dispatch at 12:00. With no hold ACME-1
+// runs as recorded: the child comes once its planning has started, which no open child holds
+// under the cap rule. A hold of ACME-1 until 11:00 moves its planning, and with it the filing, to
+// 11:30, so the child does not hang under it at 11:00 and its planning starts then, to 12:00,
+// and its implementing at its recorded offset, from 12:30 to 13:30. A run that hung the child
+// under it from its recorded 10:30 would hold ACME-1's first phase on it until 12:00.
+func TestAFilingOfAChildWithNoWorkStandsOnceTheParentsWorkReachesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		hold   []window.HoldSpan
+		parent IssueResult
+	}{
+		{
+			name:   "the parent runs as recorded",
+			parent: ran(t, "10:00", []string{"10:00-12:30"}, "12:30"),
+		},
+		{
+			name:   "a hold moves the parent's work and its filing by an hour",
+			hold:   []window.HoldSpan{{Start: at(t, "10:00"), End: at(t, "11:00"), EndedBy: "released"}},
+			parent: ran(t, "11:00", []string{"11:00-13:30"}, "13:30"),
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			parent := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Planning, "10:00", "11:00"), work(t, phase.Implementing, "11:30", "12:30"))
+			parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "10:30")}}
+			parent.Gates = openedGate(t, "09:00")
+			parent.Holds = row.hold
+			child := &window.Issue{
+				Key: "ACME-2", Project: "ACME",
+				Status:  []window.StatusAt{{At: at(t, "10:30"), Status: "backlog"}, {At: at(t, "12:00"), Status: "done"}},
+				Parents: []window.ParentLink{{Parent: "ACME-1", From: at(t, "10:30")}},
+			}
+			got := runFixture(t, fixtureWindow(t, 2, parent, child), Options{
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{"ACME-1": row.parent, "ACME-2": ran(t, "", nil, "")})
+		})
+	}
+}
+
 // A filing of work the run takes out of the issue's work never comes, and the child never
 // comes into being: the work that would have filed it is not work the issue runs.
 //
@@ -666,26 +713,27 @@ func mergeLoop(t *testing.T, trigger, cause string) (*window.Issue, window.PullR
 	iss.Timeline.Moves = []window.PhaseMove{sentBack(t, "11:00", phase.Merging, trigger, cause)}
 	reads(iss, stateRead(t, "10:50", firstPull, "h1", "c1", true))
 	return iss, pull(firstPull, "ACME-1", nil,
-		window.QueueStay{Entered: at(t, "10:40"), Exited: at(t, "10:55"), ExitCause: "conflict"},
-		window.QueueStay{Entered: at(t, "11:45"), Exited: at(t, "11:55"), Merged: true, ExitCause: "merged"})
+		queueStay(t, "10:40", "10:55", "conflict"),
+		queueStay(t, "11:45", "11:55", "merged"))
 }
 
-// The queue stays of the work a clean decision takes out go with it, but for a later stay of a
-// pull request whose earlier stay the run still plays: that is the pull request entering the
-// queue again, and the merge the piece the decision leaves standing ends in.
+// The queue stays of the work a clean decision takes out go with it where that work opened their
+// pull request, and a stay of a pull request opened before the loop stands: that is the pull
+// request entering the queue again, and the merge the piece the decision leaves standing ends in.
 //
-// ACME-1 is mergeLoop's under legion-v20.42.5, and its rework opened pull request 20, which stays
-// in the queue from 11:10 to 11:20 and is dequeued. The run's model decides the read clean, so
-// the conflict loop is no work of the run: 20's stay, of the rework alone, goes with it, while
-// 10's second stay stands, after its first, placed after the first merging at its recorded
+// ACME-1 is mergeLoop's under legion-v20.42.5, and its rework opened pull request 20 at 11:05,
+// which stays in the queue from 11:10 to 11:20 and is dequeued. The run's model decides the read
+// clean, so the conflict loop is no work of the run: 20's stay, of the rework alone, goes with it,
+// while 10's second stay stands, after its first, placed after the first merging at its recorded
 // offset from that merging's end, 11:45. The queue holds one removal, on the conflict after a
 // quarter of an hour, and one merge after ten minutes, and ACME-1 is done when 10 merges, at 11:55.
 func TestAConflictLoopTheRunDropsTakesTheQueueStaysOfItsWorkWithIt(t *testing.T) {
 	t.Parallel()
 	iss, first := mergeLoop(t, "conflict", "conflict")
-	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), first,
-		pull(secondPull, "ACME-1", nil,
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "11:20"), ExitCause: "dequeued"}))
+	opened := pull(secondPull, "ACME-1", nil,
+		queueStay(t, "11:10", "11:20", "dequeued"))
+	opened.Created = at(t, "11:05")
+	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), first, opened)
 	model := neverConflicts
 	got := runFixture(t, w, Options{
 		Admission: recordedRule, Merge: "recorded", Priority: "priority-first", Seed: 1, Conflicts: &model,

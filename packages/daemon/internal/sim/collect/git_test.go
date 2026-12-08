@@ -44,7 +44,7 @@ func TestTheCollectorsGitReachesNoRemote(t *testing.T) {
 				t.Helper()
 				lacking := strings.Repeat("c", 40)
 				var missing []raw.GitMissing
-				for _, line := range rawLines(t, out, filepath.Join("git", "acme__repo-1.jsonl")) {
+				for _, line := range rawLines(t, out, filepath.Join(raw.RawGitDir, "acme__repo-1.jsonl")) {
 					read, err := raw.ParseGitLine([]byte(line))
 					if err != nil {
 						t.Fatalf("the git line %s: %v", line, err)

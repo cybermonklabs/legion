@@ -312,7 +312,12 @@ func TestARetroAfterCloseMovesTheMergeEarlier(t *testing.T) {
 
 // A stage whose record holds two retros is ordered once: each retro goes past the work that
 // follows it, the retros keeping their own order, and the merge moves ahead of both as it does
-// for a stage of one retro.
+// for a stage of one retro. ACME-1's record, under legion-v20.42.5, implements from 10:00 to
+// 11:00, runs its retro R1 to 11:30 and its retro R2 to 12:00, and merges to 12:30. Its pull
+// request 20 enters the queue at 11:10, ten minutes into R1, and is dequeued at 12:20, and its
+// pull request 10 stays in the queue from 12:10 to 12:25 and merges. Under a rule whose close
+// opens the retro after it, the merging runs from 11:00 to 11:30, R1 to 12:00 and R2 to 12:30:
+// 10 enters at 11:10 and waits 75 minutes to merge, and 20 enters at 11:40.
 func TestAStageOfTwoRetrosIsOrderedOnce(t *testing.T) {
 	t.Parallel()
 	fixture := func(t *testing.T) window.Window {
@@ -324,27 +329,61 @@ func TestAStageOfTwoRetrosIsOrderedOnce(t *testing.T) {
 			work(t, phase.Merging, "12:00", "12:30"))
 		iss.Repo = conflictRepo
 		w := conflictWindow(t, 2, iss)
-		stay := window.QueueStay{Entered: at(t, "12:10"), Exited: at(t, "12:25"), Merged: true, ExitCause: "merged"}
-		return recordedBy(withPulls(w, pull(firstPull, "ACME-1", nil, stay)), recordedRule)
+		stay := queueStay(t, "12:10", "12:25", "merged")
+		inRetro := pull(secondPull, "ACME-1", nil, queueStay(t, "11:10", "12:20", "dequeued"))
+		return recordedBy(withPulls(w, pull(firstPull, "ACME-1", nil, stay), inRetro), recordedRule)
 	}
 	for _, each := range []struct {
 		name  string
 		rule  string
 		waits float64
+		stays []string
 	}{
-		{name: "the rule the record was written under", rule: recordedRule, waits: 15},
-		{name: "a rule under which the close opens the retro after it", rule: "test-retro-after-close", waits: 75},
+		{
+			name: "the rule the record was written under", rule: recordedRule, waits: 15,
+			stays: []string{"11:10:00-12:20:00 removed:dequeued", "12:10:00-12:25:00 merged"},
+		},
+		{
+			name: "a rule under which the close opens the retro after it", rule: "test-retro-after-close", waits: 75,
+			stays: []string{"11:10:00-12:25:00 merged", "11:40:00-12:20:00 removed:dequeued"},
+		},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
-			got := runFixture(t, fixture(t), Options{
-				Admission: each.rule, Merge: "recorded", Priority: "priority-first", Seed: 1,
-			})
+			opts := Options{Admission: each.rule, Merge: "recorded", Priority: "priority-first", Seed: 1}
+			got := runFixture(t, fixture(t), opts)
 			if waits := got.Scorecard.Queues[conflictRepo].ToMerge.MedianMinutes; waits != each.waits {
 				t.Errorf("the pull request waited %v minutes to merge, want %v", waits, each.waits)
 			}
+			requireStays(t, fixture(t), opts, each.stays...)
 		})
 	}
+}
+
+// A rule that differs from the record's in both of the choices that move a retro, as `main` and
+// each recorded release do, moves the stage once: run under a recorded release, a window recorded
+// under `main` has each retro moved back past the work before it once, so the retros moved past
+// the same work stand in the reverse of their order, and the stage is laid out once, from the
+// place of the first. ACME-1's record implements from 10:00 to 11:00, merges to 11:30,
+// implements again to 12:00, and runs its retro R1 to 12:30 and its retro R2 to 13:30. Its pull
+// request 10 enters the queue at 12:10, ten minutes into R1, and merges at 13:20; its pull
+// request 20 enters at 12:40, ten minutes into R2, and is dequeued at 13:25. Under
+// legion-v20.42.5 R2 runs from 11:30 to 12:30, R1 to 13:00 and the implementing to 13:30, so 20
+// enters at 11:40 and 10 at 12:40.
+func TestARuleThatDiffersInBothRetroChoicesMovesTheStageOnce(t *testing.T) {
+	t.Parallel()
+	iss := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Merging, "11:00", "11:30"),
+		work(t, phase.Implementing, "11:30", "12:00"),
+		work(t, phase.Retro, "12:00", "12:30"),
+		work(t, phase.Retro, "12:30", "13:30"))
+	iss.Repo = conflictRepo
+	w := recordedBy(withPulls(conflictWindow(t, 2, iss),
+		pull(firstPull, "ACME-1", nil, queueStay(t, "12:10", "13:20", "merged")),
+		pull(secondPull, "ACME-1", nil, queueStay(t, "12:40", "13:25", "dequeued"))), "main")
+	requireStays(t, w, Options{Admission: recordedRule, Merge: "recorded", Priority: "priority-first", Seed: 1},
+		"11:40:00-13:25:00 removed:dequeued", "12:40:00-13:20:00 merged")
 }
 
 // TestAConflictDefersForTheRoundUnderARuleThatSaysSo proves that the rule's field leaves the
@@ -453,5 +492,33 @@ func TestARunOverSeedsCountsTheConflictsOfEachSeedByPhase(t *testing.T) {
 		if !reflect.DeepEqual(report.ConflictPhases[at], want) {
 			t.Errorf("seed %d decided %v, and the run over seeds kept %v", seed, want, report.ConflictPhases[at])
 		}
+	}
+}
+
+// A piece a rule lays out again keeps the read at its end where the models drew its length: the
+// read moves to the piece's new end, and the piece decides it as it ends. ACME-1's record, under
+// legion-v20.42.5, implements from 10:00 to 11:00, runs its retro from 11:00 to 12:00 and merges
+// from 12:00 to 12:20, where the daemon read its pull request's merge state. The daemon's own rule
+// runs the retro beside the merge. The models give every segment thirty minutes, so implementing
+// ends at 10:30 and the relaid merging runs to 11:00, where the run decides that read.
+func TestARelaidPieceOfADrawnLengthDecidesTheReadAtItsEnd(t *testing.T) {
+	t.Parallel()
+	iss := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Retro, "11:00", "12:00"),
+		work(t, phase.Merging, "12:00", "12:20"))
+	iss.Repo = conflictRepo
+	reads(iss, stateRead(t, "12:20", firstPull, "h1", "c2", false))
+	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), pull(firstPull, "ACME-1", nil))
+	model := neverConflicts
+	got := runFixture(t, w, Options{
+		Admission: "main", Merge: "recorded", Priority: "priority-first", Seed: 1,
+		Lengths: drawnLengths{}, Conflicts: &model,
+	})
+	if decided := len(got.Conflicts.Decisions); decided != 1 {
+		t.Fatalf("the run decided %d reads; want 1, the read at the end of the relaid merging", decided)
+	}
+	if decided := got.Conflicts.Decisions[0].At; !decided.Equal(at(t, "11:00")) {
+		t.Errorf("the read was decided at %s; want 11:00:00, the relaid merging's end", clock(decided))
 	}
 }

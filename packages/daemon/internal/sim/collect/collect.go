@@ -2,6 +2,7 @@ package collect
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -56,8 +57,12 @@ type Config struct {
 
 	// DispatchURL is the base URL of the Dispatch the issues' events and the project's settings
 	// are read from, and DispatchToken the token each read sends as its Authorization header, and
-	// which is written nowhere.
+	// which is written nowhere. DispatchProxySocket, where set, is the unix socket of a
+	// `dispatch proxy` the reads go through in their place: the proxy sends each read on to its
+	// session's Dispatch with that session's own credential, so the collection holds none and
+	// reads neither DispatchURL nor DispatchToken.
 	DispatchURL, DispatchToken string
+	DispatchProxySocket        string
 	// Concurrency bounds how many issues are read from Dispatch at once; 0 is DefaultConcurrency.
 	Concurrency int
 
@@ -133,6 +138,17 @@ type Config struct {
 	// repository a clone is given for now and each commit a clone holds now that none held
 	// then; a directory whose marker is another collection's is refused.
 	Resume bool
+	// RefreshLogs has a resume read the daemon's and the launcher's lines again, from the files
+	// Logs and LauncherLogs name now, each held to the Manifests named now, where any other resume
+	// is held to the paths the directory was collected with and reuses the lines it wrote. It adds
+	// and corrects pod starts, teardowns and UID-specific replacement or absence observations.
+	// Every other in-reach log line stays where it stands, byte for byte. Files whose other
+	// lines differ, or whose pod lines change the issues named, are refused before any write.
+	// Pre-reach gate registrations and changes are added separately and change no git want.
+	// The provider's record, every answer of Dispatch and GitHub and every git verdict the
+	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
+	// collector marked whose log is whole.
+	RefreshLogs bool
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request
 	// for one of them, and the reading of the work it recorded, which names the heads the git
@@ -182,6 +198,9 @@ type Collected struct {
 	// does not have, and MissingAncestors those of them on the parent chain of an issue it holds.
 	Issues                    int
 	Missing, MissingAncestors []string
+	// IssueTotalsUnavailable means first-read records are absent from a finished legacy
+	// directory. Issues and Missing then prove only partial totals. MissingAncestors stays known.
+	IssueTotalsUnavailable bool
 	// Repositories is each repository read, sorted, PullRequests how many pull requests of them
 	// the window holds, and Heads, Verdicts, Conflicts and Pairs what git read of them. Skipped
 	// is each repository the collection read nothing of, Unread each other input it could not
@@ -300,14 +319,16 @@ func GitWants(ctx context.Context, cfg Config) ([]Want, error) {
 // collection is one run of Collect: its configuration, the reach of its inputs, what each system
 // gave it, and the sha256 of every file it has written.
 type collection struct {
-	cfg        Config
-	reach, end time.Time
-	out        string
-	guard      *gitGuard
-	dispatch   *dispatchReader
-	github     *githubReader
-	lines      lineFacts
-	issues     map[string]*issueFacts
+	cfg           Config
+	reach, end    time.Time
+	out           string
+	guard         *gitGuard
+	dispatch      *dispatchReader
+	github        *githubReader
+	lines         lineFacts
+	gates         []carriedGate
+	gatheredGates bool
+	issues        map[string]*issueFacts
 	// work is what the record this collection has written makes of the work the window holds:
 	// the issue each pull request is of, and the end of each stretch of each issue's recorded
 	// work. The git phase reads it from the directory before it merges anything, through the
@@ -345,6 +366,14 @@ type collection struct {
 	verdicts   map[commitPair]mergeVerdict
 	shared     verdictShare
 	collectors []string
+
+	// keptIssues holds first-read detail links, including those changed after the events'
+	// cutoff. finished names the complete input set a finished directory already holds.
+	keptIssues     map[string]issueRead
+	discovered     *issueDiscovery
+	closedDispatch *dispatchClosure
+	finished       *raw.RawManifest
+
 	// listing, where set, is the merges the git phase would make, which GitWants names: with it
 	// the phase makes no merge at all and reads each as clean, so it runs on as it will once
 	// the blobs those merges read are fetched (mergePairs).
@@ -429,6 +458,9 @@ func (c *collection) read(ctx context.Context) error {
 	if err := c.readDispatch(ctx); err != nil {
 		return err
 	}
+	if err := c.writeCarriedGates(); err != nil {
+		return err
+	}
 	return c.readGitHub(ctx)
 }
 
@@ -438,8 +470,8 @@ func (c *collection) read(ctx context.Context) error {
 // names no rule, a clone named for no repository, a raw directory to read beside the one the
 // collection writes, the merges a git phase has left asked for with no raw directory to count
 // them of, the merges a git phase makes given as none of all, none and a whole number of at
-// least one, and an output directory that holds files already, which only a resume carries on
-// (readEarlier).
+// least one, a refresh of the gathered logs that resumes no output directory, and an output
+// directory that holds files already, which only a resume carries on (readEarlier).
 func (cfg Config) check() error {
 	_, capped := mergeCapOf(cfg.Merges)
 	switch {
@@ -455,8 +487,8 @@ func (cfg Config) check() error {
 			"the guard kills every command it runs", cfg.MemoryCap)
 	case len(cfg.Logs) == 0:
 		return errors.New("collect: no file of the daemon's lines is named")
-	case cfg.DispatchURL == "" || cfg.DispatchToken == "":
-		return errors.New("collect: no Dispatch URL or no Dispatch token is given")
+	case cfg.DispatchProxySocket == "" && (cfg.DispatchURL == "" || cfg.DispatchToken == ""):
+		return errors.New("collect: no Dispatch proxy socket is given, and no Dispatch URL or no Dispatch token")
 	case len(cfg.GitHubTokens) == 0:
 		return errors.New("collect: no GitHub token is given")
 	case cfg.Collector == "":
@@ -469,6 +501,9 @@ func (cfg Config) check() error {
 	case cfg.MergesLeft && cfg.Raw == "":
 		return errors.New("collect: which merges a git phase still has to make rests on the window's own reading " +
 			"of the work the record holds: give --raw the raw directory whose merges left are counted")
+	case cfg.RefreshLogs && (!cfg.Resume || cfg.Out == ""):
+		return errors.New("collect: --refresh-logs reads the gathered logs of the collection --out holds again, and " +
+			"so carries that collection on: give it --resume and that --out")
 	case cfg.Merges != "" && cfg.Merges != MergesAll && cfg.Merges != MergesNone && !capped:
 		return fmt.Errorf("collect: the merges the git phase makes are given as %q; name %q, which makes each "+
 			"merge it has to make, %q, which makes none and names each one it leaves, or a whole number of at "+
@@ -718,9 +753,10 @@ func (c *collection) manifest() raw.RawManifest {
 // settings and parts the caller gave, each collector commit that wrote part of the directory
 // where more than one did, the issues whose ancestors Dispatch does not have, the repositories
 // the collection read nothing of, each repository whose rename it followed, the other inputs it
-// could not read, and the sha256 of every file it wrote. A resume that left a file of the
-// collection before it unread writes no manifest: the directory would hold an input the manifest
-// does not name, which no window reads.
+// could not read, and the sha256 of every file it wrote. The manifest itself is written whole
+// (writeWhole): a write of it that fails or is stopped leaves the manifest the directory held,
+// where it held one. A resume that left a file of the collection before it unread writes no
+// manifest: the directory would hold an input the manifest does not name, which no window reads.
 func (c *collection) writeManifest() error {
 	if c.out == "" {
 		return nil
@@ -740,14 +776,10 @@ func (c *collection) writeManifest() error {
 	if err != nil {
 		return fmt.Errorf("collect: encode %s: %w", raw.RawManifestFile, err)
 	}
-	file := filepath.Join(c.out, raw.RawManifestFile)
 	if err := os.MkdirAll(c.out, 0o755); err != nil {
 		return fmt.Errorf("collect: make %s: %w", c.out, err)
 	}
-	if err := os.WriteFile(file, append(content, '\n'), 0o644); err != nil {
-		return fmt.Errorf("collect: write %s: %w", raw.RawManifestFile, err)
-	}
-	return nil
+	return writeWhole(c.out, raw.RawManifestFile, bytes.NewReader(append(content, '\n')))
 }
 
 // collected is what the run read and wrote.

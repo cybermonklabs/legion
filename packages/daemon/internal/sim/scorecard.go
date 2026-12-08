@@ -144,6 +144,8 @@ type QueueMeasure struct {
 type Scorecard struct {
 	// Source is "run" or "record".
 	Source string `json:"source"`
+	// R3 is assumption-exposure metadata, not a measure of R4 (MeasuresOf).
+	R3 DemandDiagnostic `json:"r3"`
 	// From and To are the span the measures are read over.
 	From time.Time `json:"from"`
 	To   time.Time `json:"to"`
@@ -162,9 +164,9 @@ type Scorecard struct {
 	DoneWithoutWork int `json:"doneWithoutWork"`
 	WorkLeft        int `json:"workLeft"`
 	NeverStarted    int `json:"neverStarted"`
-	// WaitOnlyForSlot is the started work whose wait has ended and that waits only for a slot,
-	// and StartedWithoutSlot every started issue before its review that holds no slot, its
-	// waits on other issues included: R4's two readings, given side by side.
+	// WaitOnlyForSlot is the started work not past its review whose wait has ended and that
+	// waits only for a slot, and StartedWithoutSlot every started issue before its review that
+	// holds no slot, its waits on other issues included: R4's two readings, given side by side.
 	WaitOnlyForSlot    Occupancy `json:"waitOnlyForSlot"`
 	StartedWithoutSlot Occupancy `json:"startedWithoutSlot"`
 	// PastReviewHolding and PastReviewNotHolding are the issues past their review that hold a
@@ -178,8 +180,10 @@ type Scorecard struct {
 	SlotHoursInTurn float64 `json:"slotHoursInTurn"`
 	SlotHoursNoTurn float64 `json:"slotHoursNoTurn"`
 	// WaitingPodHours is the pod-hours of the issues that wait for a slot with a pod, which
-	// assumption 11 asks to be given apart from the slots.
-	WaitingPodHours float64       `json:"waitingPodHours"`
+	// assumption 11 asks to be given apart from the slots; nil, null in the JSON, where the
+	// span's source cannot give it: a record in which an issue waits for a slot over the span and
+	// that observed no pod before the span's end (Timeline.PodsFrom). A zero is a measured zero.
+	WaitingPodHours *float64      `json:"waitingPodHours"`
 	PriorityTaken   PriorityTaken `json:"priorityTaken"`
 	LineWait        LineWait      `json:"lineWait"`
 	// Loops is the rounds and hours of the send-back loops by the word of their cause, Waits
@@ -231,7 +235,8 @@ func GroupOf(name string) string {
 
 // MeasuresOf is every number of card by its name, in a fixed order: what a run's output and a
 // record's scorecard are read measure by measure through, and what a run over seeds takes the
-// mean, the 95% interval and the standard error of (Summary).
+// mean, the 95% interval and the standard error of (Summary). A number the card cannot give
+// (Scorecard.WaitingPodHours) is not among them.
 func MeasuresOf(card Scorecard) []Measured {
 	measured := measuresOf(card, "")
 	if card.FirstDay != nil {
@@ -295,7 +300,9 @@ func measuresOf(card Scorecard, prefix string) []Measured {
 			add(fmt.Sprintf("queue[%s].removals[%s]", repo, cause), float64(queue.Removals[cause]))
 		}
 	}
-	add("waitingPods.hours", card.WaitingPodHours)
+	if card.WaitingPodHours != nil {
+		add("waitingPods.hours", *card.WaitingPodHours)
+	}
 	return measured
 }
 
