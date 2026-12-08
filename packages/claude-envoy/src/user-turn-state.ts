@@ -35,8 +35,10 @@ const TURNS_DIRECTORY = "turns"
  *  accepts only an attempt a person asked for within the last minute. */
 const HANDLED_ATTEMPTS_MAX = 1_000
 
-/** The most delivered rows one session's file keeps. It only has to outlive the live view's own
- *  ring, which holds far fewer messages than this. */
+/** The most delivered rows one session's file keeps. A read of the transcript reaches rows older
+ *  than these, and takes the Dispatch message of such a row from the identity the live view kept
+ *  beside the transcript when it drew the row (`./agent-stream-claude`, `ClaudeRowIdentity`'s
+ *  `dispatchMessageId`). */
 const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })

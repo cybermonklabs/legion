@@ -855,6 +855,18 @@ function issueCard(): string {
   ).content
 }
 
+/** The row Claude Code writes for a card this plugin submitted without `asUser`: one text block,
+ *  under Claude Code's framing (`writtenCardText` in `./agent-stream-claude`). */
+function framed(card: string) {
+  return [text(`The claude-envoy plugin sent a message:\n${card}`)]
+}
+
+/** A card as the pane's card writer splits it (`trackPaneCards`): at its last newline. */
+function splitCard(card: string) {
+  const at = card.lastIndexOf("\n")
+  return [text(card.slice(0, at)), text(card.slice(at + 1))]
+}
+
 /** One process's live view (`liveView`) with the session behind it: its claims on the rows the mod
  *  wrote (`./mod-session`), its record of which Dispatch message a row is, kept in the file
  *  `turns` (`./user-turn-state`), and the router that records a row its writer names as one
@@ -876,14 +888,23 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     warn: () => undefined,
     ...(isPane ? { inbox: async () => "taken" as const } : {}),
   })
+  /** The rows the session's records no longer hold (`age`). */
+  const aged = new Set<string>()
   const live = liveView(configDir, {
-    appendedRow: (row) => claude.appendedRow(row),
+    appendedRow: (row) => !aged.has(row) && claude.appendedRow(row),
     isPane,
-    tagFor: (row) => state.messageOf(row),
+    tagFor: (row) => (aged.has(row) ? undefined : state.messageOf(row)),
   })
   return {
     ...live,
     state,
+    /** The rows `uuids` leave the session's records, as a row of a long session does once enough
+     *  newer rows arrive: the router keeps which Dispatch message a row is for its newest rows
+     *  only (`DELIVERED_ROWS_MAX` in `./user-turn-state`), and the session its claims on fewer
+     *  still (`CLAIMED_ROWS_MAX` in `./mod-session`). */
+    age(uuids: readonly string[]): void {
+      for (const uuid of uuids) aged.add(uuid)
+    },
     /** One of the mod's events, handed to the session and the router before the view records
      *  it, as the server hands each one (`./envoy-channel-server`). */
     draw(event: AppendEvent, paneCard?: string): void {
@@ -892,6 +913,68 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
       live.record(event, paneCard)
     },
   }
+}
+
+/**
+ * The rows a live view drew from the lines `lines` of a transcript, each of the mod's events handed
+ * to it as the server hands it (`draw`), read once the session's records of them are gone (`age`);
+ * and what the live view drew. Each read must draw them as the live view did: in the same process,
+ * from the index a read built while the records still held each row, and in the next process, from
+ * an index built afresh; by a restore, and by a history page once newer turns have moved them out
+ * of the ring.
+ */
+async function readAfterTheRecordsAreGone(
+  isPane: boolean,
+  lines: readonly string[],
+  draw: (record: (event: AppendEvent, paneCard?: string) => void) => void,
+) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  await writeFile(path, lines.join(""))
+  const turns = join(configDir, "turns.json")
+  const live = await cardTakeView(configDir, turns, isPane)
+  draw((event, paneCard) => live.draw(event, paneCard))
+  const drawn = live.replayed()
+  const published = drawn.map(({ id }) => live.drawn(id))
+  const rows = drawn.map(({ id }) => id.slice(2))
+  const last = rows.at(-1)
+  if (last === undefined) throw new Error("Expected the live view to draw the rows")
+  await identitiesSaved(configDir, rows)
+  await live.state.idle()
+  // What the session keeps beside the transcript names each row, and holds none of its words.
+  const index = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  const saved = await readFile(index, "utf8")
+  for (const { parts } of drawn) {
+    for (const part of parts) {
+      if (part.type === "text") expect(saved).not.toContain(JSON.stringify(part.text).slice(1, -1))
+    }
+  }
+  // The first read indexes the rows while the session's records still hold each one.
+  await live.restore()
+  live.age(rows)
+
+  await live.restore()
+  expect(live.replayed()).toEqual(drawn)
+  const restarted = await cardTakeView(configDir, turns, isPane)
+  restarted.age(rows)
+  await restarted.restore()
+  expect(restarted.replayed()).toEqual(drawn)
+
+  const later = personTurns(last, 10, AGENT_STREAM_LIMITS.historyMessages)
+  await appendFile(path, later.lines)
+  for (const event of later.events) live.draw(event)
+  await identitiesSaved(
+    configDir,
+    later.events.map(({ uuid }) => uuid),
+  )
+  expect(await live.earlierPage()).toEqual(published)
+  const next = await cardTakeView(configDir, turns, isPane)
+  next.age(rows)
+  await next.restore()
+  expect(await next.earlierPage()).toEqual(published)
+  return drawn
 }
 
 // A person's Send a terminal session took as a card is drawn live as the person's row, tagged with
@@ -907,7 +990,6 @@ test("a person's Send a terminal session took as a card restores as the person's
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
   const plugin = { kind: "plugin", name: "claude-envoy" } as const
-  const framed = (card: string) => [text(`The claude-envoy plugin sent a message:\n${card}`)]
   const idleCard = sendCard(TAKEN)
   const turnCard = sendCard(TAKEN_IN_TURN)
   const issue = issueCard()
@@ -967,13 +1049,8 @@ test("a person's Send a pane took as a card restores as the person's tagged row 
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
-  /** A card as the pane's card writer splits it (`trackPaneCards`): at its last newline. */
-  const split = (card: string) => {
-    const at = card.lastIndexOf("\n")
-    return [text(card.slice(0, at)), text(card.slice(at + 1))]
-  }
-  const sent = split(sendCard(TAKEN))
-  const issue = split(issueCard())
+  const sent = splitCard(sendCard(TAKEN))
+  const issue = splitCard(issueCard())
   await writeFile(
     join(project, `${SESSION}.jsonl`),
     [
@@ -1002,6 +1079,102 @@ test("a person's Send a pane took as a card restores as the person's tagged row 
   const restarted = await cardTakeView(configDir, turns, true)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
+})
+
+// The router keeps which Dispatch message a row is for its newest rows only, and the session its
+// claims on the rows the mod wrote for fewer still, so in a long session the rows a history page or
+// the next process reads have left both. Each row's identity beside the transcript keeps the
+// message the live view drew the row as (`ClaudeRowIdentity`, `dispatchMessageId`), so every read
+// draws a person's Send a terminal session took as a card as the person's tagged row it was live,
+// idle and in a running turn alike, and the card of a person's issue message, which no message
+// names, stays the card it was.
+test("a person's Send a terminal session took as a card reads as the person's tagged row once the session's records of it are gone", async () => {
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+  const idleCard = sendCard(TAKEN)
+  const turnCard = sendCard(TAKEN_IN_TURN)
+  const issue = issueCard()
+  const lines = [
+    promptLine("idle-card", null, 1, framed(idleCard), {
+      origin: plugin,
+      promptSource: "plugin",
+    }),
+    promptLine("turn-card", "idle-card", 2, [text(turnCard)], { isMeta: true }),
+    promptLine("issue-card", "turn-card", 3, framed(issue), {
+      origin: plugin,
+      promptSource: "plugin",
+    }),
+  ]
+  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+    draw({
+      ...prompt("idle-card", 1, framed(idleCard), plugin),
+      dispatchMessageId: TAKEN.messageId,
+      wrote: "message",
+    })
+    draw({
+      at: AT + 2,
+      dispatchMessageId: TAKEN_IN_TURN.messageId,
+      door: "note",
+      kind: "append",
+      message: { content: [text(turnCard)], isMeta: true, role: "user", type: "user" },
+      origin: plugin,
+      uuid: "turn-card",
+      wrote: "message",
+    })
+    draw({ ...prompt("issue-card", 3, framed(issue), plugin), wrote: "message" })
+  })
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:idle-card", TAKEN.messageId, [text(TAKEN.body)]],
+    ["u:turn-card", TAKEN_IN_TURN.messageId, [text(TAKEN_IN_TURN.body)]],
+    ["e:issue-card", undefined, [text("Envoy message from dispatch:"), text(issue)]],
+  ])
+})
+
+// The same in a Legion pane: a person's Send the pane's inbox took as a card reads as the person's
+// tagged row it was live, the card of a person's issue message stays the card it was, and a row of
+// the Send's card's very shape that no inbox wrote stays the person's row, with no tag.
+test("a person's Send a pane took as a card reads as the person's tagged row once the session's records of it are gone", async () => {
+  const sent = splitCard(sendCard(TAKEN))
+  const issue = splitCard(issueCard())
+  const lines = [
+    promptLine("pane-card", null, 1, sent),
+    promptLine("pane-issue", "pane-card", 2, issue),
+    promptLine("pane-copy", "pane-issue", 3, sent),
+  ]
+  const drawn = await readAfterTheRecordsAreGone(true, lines, (draw) => {
+    draw(
+      { ...prompt("pane-card", 1, sent), dispatchMessageId: TAKEN.messageId },
+      paneCardText(sent),
+    )
+    draw(prompt("pane-issue", 2, issue), paneCardText(issue))
+    draw(prompt("pane-copy", 3, sent))
+  })
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:pane-card", TAKEN.messageId, [text(TAKEN.body)]],
+    ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
+    ["u:pane-copy", undefined, sent],
+  ])
+})
+
+// A person's Send the session took as their own prompt is their row whatever its tag says, and the
+// tag is what pairs the row with the copy of the message Dispatch stored: without it the page shows
+// the person's message twice. The row's identity keeps it for every read.
+test("a person's Send the session took as their prompt reads as their tagged row once the session's records of it are gone", async () => {
+  const asUser = { asUser: true, kind: "plugin", name: "claude-envoy" } as const
+  const words = [text("Roll the canary back.")]
+  const messageId = "88888888-8888-4888-8888-888888888888"
+  const lines = [
+    promptLine("person-send", null, 1, words, { origin: asUser, promptSource: "plugin" }),
+  ]
+  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+    draw({
+      ...prompt("person-send", 1, words, asUser),
+      dispatchMessageId: messageId,
+      wrote: "message",
+    })
+  })
+  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    ["u:person-send", messageId, words],
+  ])
 })
 
 // Measured on 2.1.311: Claude Code's own row of a `!` command's output and an SDK client's prompt

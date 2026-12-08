@@ -143,6 +143,12 @@ export interface ClaudeRowIdentity {
    *  message it delivers (`ModEvent`'s `dispatchMessageId`). A person can write a row of a card's
    *  shape, so this claim is what makes the row a card when the transcript is read. */
   readonly card?: true
+  /** The Dispatch message the live view drew the row as (`ClaudeAgentStreamDeps`, `tagFor`). The
+   *  router keeps which message a row is for its newest rows only (`./user-turn-state`), and a
+   *  read of the transcript reaches rows older than those, so the row's identity keeps the id: a
+   *  read takes the router's answer first and this one after, and draws the row as the live view
+   *  drew it, tagged with the same message. */
+  readonly dispatchMessageId?: string
 }
 
 /** The effort the last `turn.step` of the session ran under, and the model it ran on. Claude Code
@@ -211,12 +217,16 @@ export interface ClaudeAgentStream {
   /** Project the row's content after the caller checks its claims (`canShowNativeAppend`).
    *  `claimedCard` is the text of the card this session claimed the row as: the pane inbox's
    *  (`./legion-inbox`, `paneCardText`), or the card the mod wrote (`writtenCardText`), live or as
-   *  the claim the row's identity keeps (`ClaudeRowIdentity`, `card`). */
+   *  the claim the row's identity keeps (`ClaudeRowIdentity`, `card`). `dispatchMessageId` is the
+   *  Dispatch message the caller read the row as, which a read of the transcript takes from the
+   *  row's identity once the router's record of the row is gone (`ClaudeRowIdentity`,
+   *  `dispatchMessageId`); where it is absent the projection asks the router (`tagFor`). */
   readonly appendMessages: (
     event: AppendEvent,
     at: number,
     mode?: "metadata",
     claimedCard?: string,
+    dispatchMessageId?: string,
   ) => Iterable<StreamInput>
   /** Whether a native row may be drawn: no claim of this process's holds it, and the live view
    *  did not note it hidden (`visible`). The claims can change after the row was indexed. */
@@ -619,12 +629,14 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   /** Project the same public row for live output and native history. The live path checks the
    *  row's claims (`appendVisibility`) before it projects the row, and the native reader before
    *  it draws one (`canShowNativeAppend`). `claimedCard` is the text of the card this session
-   *  claimed the row as (`ClaudeAgentStream["appendMessages"]`). */
+   *  claimed the row as, and `dispatchMessageId` the Dispatch message the caller read the row as
+   *  (`ClaudeAgentStream["appendMessages"]`). */
   function* appendMessages(
     event: AppendEvent,
     at: number,
     mode?: "metadata",
     claimedCard?: string,
+    dispatchMessageId?: string,
   ): Iterable<StreamInput> {
     const { door, message, origin, uuid } = event
     if (door === "response") return
@@ -662,7 +674,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     if (isPictureAttachmentRow(message.content)) return
     const claimed = deps.appendedRow?.(uuid) === true
     const foreignMeta = message.isMeta === true && !claimed
-    const dispatchId = deps.tagFor?.(uuid)
+    const dispatchId = dispatchMessageId ?? deps.tagFor?.(uuid)
     const personOrigin = isPersonOrigin(origin)
     // The command a pane is seeded with arrives by this door, written to the session's input by
     // the daemon's bridge before anything else happens in the pane: it names the pane, and no
@@ -839,22 +851,27 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       !isPersonOrigin(event.origin)
         ? writtenCardText(event.message.content)
         : undefined)
+    const tag = deps.tagFor?.(uuid)
     let visible = false
-    for (const message of appendMessages(event, at, undefined, claimedCard)) {
+    let drawnAs: string | undefined
+    for (const message of appendMessages(event, at, undefined, claimedCard, tag)) {
       visible = true
       if (!sourceTime) allocated = at
-      record(
-        subject,
-        message,
-        false,
-        message.role === "user" ? deps.tagFor?.(uuid) : undefined,
-        event,
-      )
+      const dispatchMessageId = message.role === "user" ? tag : undefined
+      drawnAs ??= dispatchMessageId
+      record(subject, message, false, dispatchMessageId, event)
     }
     if (visible) {
-      // The card claim is kept with the row's identity, so a read of the transcript draws the
-      // row as the live view drew it once the session's own claim is gone.
-      deps.noteRow?.({ at, uuid, visible, ...(claimedCard !== undefined && { card: true }) })
+      // The card claim and the Dispatch message the row was drawn as are kept with the row's
+      // identity, so a read of the transcript draws the row as the live view drew it once the
+      // session's own claim and the router's record of the row are gone.
+      deps.noteRow?.({
+        at,
+        uuid,
+        visible,
+        ...(claimedCard !== undefined && { card: true }),
+        ...(drawnAs !== undefined && { dispatchMessageId: drawnAs }),
+      })
     }
   }
 

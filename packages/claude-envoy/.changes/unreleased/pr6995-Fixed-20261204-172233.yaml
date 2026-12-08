@@ -29,6 +29,10 @@ body: |-
     Legion pane, live and after a restart. The ID comes from the card's delivery, never from its
     words. The row shows the words the person sent, so the live view places the stored message
     where the session took it, and it does not wait.
+    Such a row, and every other message the Send router identified, keeps its Dispatch ID and its
+    words in the earlier turns a view loads and after a restart, also in a long session that has
+    taken so many newer messages that the session no longer holds its own record of the row. A row
+    the live view drew before this change keeps its ID only while the session holds that record.
     Rows Claude Code writes itself show under Claude Code with their words: the interrupt row a
     stop writes, such as `[Request interrupted by user]`, the output of a person's `!` command,
     and a slash command's output. A person's `!` command shows as the line they typed. The output

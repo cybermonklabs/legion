@@ -851,9 +851,10 @@ short gets no page, and the plugin says why on its standard error.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
-timestamps, stream step IDs, visibility flags and whether a row is an Envoy card this session
-wrote, so a resumed session can match rows it showed before the restart. It contains no
-conversation text, provider request IDs or model inputs.
+timestamps, stream step IDs, visibility flags, whether a row is an Envoy card this session
+wrote, and the ID of the Dispatch message a row was drawn as, so a resumed session, and a page of
+earlier turns past the rows the session's own records still hold, can match rows it showed before.
+It contains no conversation text, provider request IDs or model inputs.
 The plugin only writes this file while the matching native transcript exists. Creating a
 transcript reader (for example, the next time a session starts with live view enabled) removes
 these index files when their matching transcripts are gone. If the plugin cannot read a project
