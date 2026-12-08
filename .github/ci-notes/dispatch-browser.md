@@ -65,6 +65,11 @@ budget cancels the job. So the `if: always()` and `if: failure()` upload steps s
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
 A job budget is the backstop above the sum of its step budgets, so it never fires first.
 
+The alone job currently uses provisional first-combined-run bounds of 9 minutes for its
+browser step and 25 minutes for the job.
+[Its budget section](#the-alone-jobs-measured-steps-and-its-budget) records the retained
+maxima and the full-lane measurement needed to finalize them.
+
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
 verdict on the runner. Its 11 minutes, the maximum plus 15 per cent, cut a leg of run 44985914477
@@ -1094,15 +1099,17 @@ leg's whole browser step and whole job, in seconds:
   chromium-bus     145946546109              20   117
 
 A later whole-step maximum was 251 s in run 47635989948.
-The current maximum is chromium-alone's successful 261 s whole browser step in run
-47650410195 (job 146094873897). All four alone legs succeeded, but other jobs failed, so the
-run as a whole did not pass. The rule gives 261 x 1.15 = 300.15 s, which must round up to
-6 minutes. The measurement includes every clock spec that leg ran, background-read-budget
-among them, so it replaces the 141 s maximum above rather than adding to it.
-That leg did not run `inbox-dismissed-timing`, and no reading here includes it.
+Before `inbox-dismissed-timing` joined the selection, the whole-step maximum was
+chromium-alone's successful 261 s whole browser step in run 47650410195 (job 146094873897).
+All four alone legs succeeded, but other jobs failed, so the run as a whole did not pass.
+The rule gave 261 x 1.15 = 300.15 s, rounded up to the former 6-minute limit.
+The measurement includes every clock spec that leg ran, background-read-budget among them,
+so it replaces the 141 s maximum above rather than adding to it.
+That leg did not run `inbox-dismissed-timing`, so its 261 s is not a maximum for the current
+combined selection.
 
-The job's budget is the rule's sum, each step without a budget counted at the larger of its
-maximum over run 47604994284's four legs and the maximum the 408 s above counts it at. Four steps
+For steps without a budget, the retained sum counts each step at the larger of its maximum
+over run 47604994284's four legs and the maximum the 408 s above counts it at. Four steps
 raise that sum: actions/checkout from 9 to 28 s (chromium-alone), bun install --frozen-lockfile
 from 9 to 15 s and Stop containers from 1 to 2 s (both chromium-bus), and the contracts build,
 "Build contracts for dispatch e2e", which the 408 s left out, at 1 s. The 1 s the 408 s holds
@@ -1112,10 +1119,26 @@ Initialize containers 43 s (counted at the busy-hour pull's 355 s), ./.github/ac
 3 s (20), the PostgreSQL reading 2 s (3), the three uploads 2, 2 and 1 s, still three steps
 (2 + 2 + 1), What the run left behind 0 s, the two post-run steps 1 s each, and Complete job
 0 s (1). The two first downloads took 5 s and 3 s at most, inside their 2 minutes, and neither
-second attempt ran. So the steps without a budget sum to 408 + 19 + 6 + 1 + 1 = 435 s, and the
-job's budget is the browser step (360 s), the four bounded artifact attempts (120 s each) and
-those retained 435 s: 1,275 s, or 21 min 15 s, rounded up to 22 minutes. The browser step's budget still
-fires first.
+second attempt ran. So the steps without a budget sum to 408 + 19 + 6 + 1 + 1 = 435 s.
+With the former 6-minute browser-step budget, the job's sum was 360 + 4 x 120 + 435 =
+1,275 s, or 21 min 15 s, rounded up to 22 minutes.
+
+The current browser-step limit is a provisional first-combined-run bound of 9 minutes,
+and the job limit is a provisional first-combined-run bound of 25 minutes.
+The job counts the browser step (540 s), four bounded artifact attempts (120 s each) and
+the retained 435 s: 540 + 4 x 120 + 435 = 1,455 s, or 24 min 15 s, rounded up to 25 minutes.
+The browser step's budget still fires first.
+
+After one complete full-lane run of `chromium-alone`, `firefox-alone`, `webkit-alone`
+and `chromium-bus`, use the largest complete whole-browser-step duration across those four
+legs, plus 15 per cent, rounded up to the next whole minute with a two-minute floor.
+Finalize the job limit by summing its step budgets and every unbudgeted step's measured
+maximum, retaining valid larger earlier maxima, then rounding up to whole minutes.
+A timeout or failed assertion is not a complete measurement.
+
+A complete local six-spec Chromium run recorded 31 rows in 381714.56 ms.
+It did not run the CI wrapper or all four legs, so it is not a complete CI measurement
+and does not establish an eight-minute final limit.
 
 ## The bus leg, chromium-bus
 
@@ -1174,9 +1197,11 @@ box's row, a walk of the writing list's box with a question back and an answer, 
 each for the first two and 30 to 60 s for the third was the expectation, with natsd's start of
 well under a second added to the stack's. Its first full-lane run, 47604994284, took less: the
 jobs API's time for the browser step of `alone (chromium-bus)`, which passed, was 20 s, and for
-the job 117 s. The leg takes the 6 minutes of the browser step and the 22 of the job that the
-job's head derives over all four legs. Either way it is well under one shard leg, whose browser
-step took a median 428 s over the legs its budget was read from.
+the job 117 s. The leg shares the provisional first-combined-run bounds of 9 minutes for
+the browser step and 25 minutes for the job that
+[the job's budget section](#the-alone-jobs-measured-steps-and-its-budget) derives.
+Its measured step was well under one shard leg, whose browser step took a median 428 s
+over the legs its budget was read from.
 
 ## What the alone job downloads in place of a Go build
 
@@ -1253,11 +1278,14 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 6`, follows the whole-step maximum of 261 s from
-chromium-alone in run 47650410195 (job 146094873897), which includes every clock spec that leg
-ran, e2e/background-read-budget.e2e.ts among them, and not e2e/inbox-dismissed-timing.e2e.ts.
-[The job's budget](#the-alone-jobs-measured-steps-and-its-budget) derives the limit and records
-the earlier readings.
+The step's `timeout-minutes: 9` is a provisional first-combined-run bound, not a measured
+final limit. The historical whole-step maximum of 261 s from chromium-alone in run
+47650410195 (job 146094873897) includes every clock spec that leg ran,
+e2e/background-read-budget.e2e.ts among them, and not e2e/inbox-dismissed-timing.e2e.ts.
+It does not measure the current combined selection.
+[The job's budget section](#the-alone-jobs-measured-steps-and-its-budget) records the earlier
+readings, the provisional arithmetic and the complete four-leg full-lane measurement
+needed to finalize both limits under the budget rule.
 
 ## Why the alone job's blob upload is always
 
