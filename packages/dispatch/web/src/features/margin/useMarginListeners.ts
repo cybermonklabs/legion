@@ -7,6 +7,7 @@ import { scrollMarginTo, useCardHold } from "./useCardHold";
 import type { MarginTab } from "./useMarginItems";
 
 interface UseMarginListenersOptions {
+  addressActs: RefObject<AbortController | undefined>;
   /** The composer on the open document, if the margin shows one: each one published - a new one,
    *  the open one brought back for a selection-bar action that had to wait (`turnedAway`), or a
    *  held one the reader came back to - is shown. */
@@ -31,6 +32,7 @@ interface UseMarginListenersOptions {
 }
 
 export function useMarginListeners({
+  addressActs,
   composer,
   focus,
   margin,
@@ -86,6 +88,7 @@ export function useMarginListeners({
   // landing for it: an item an issue's address names as a node of the outline is focused there
   // by the page, and a hold here would scroll the reader off that entry onto the margin's copy.
   useCardHold({
+    addressActs,
     card: routeItemBesideDocument ? routeCard : undefined,
     composerOpen,
     margin,

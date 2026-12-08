@@ -38,6 +38,7 @@ import {
   ReportEmptyLayoutButton,
   SameCommentLink,
   SelectedItemLabel,
+  specArtifact,
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
@@ -354,6 +355,87 @@ test("a link to a card beside its document opens Details on it, and a link to a 
     scrollTo.mockRestore();
   }
 });
+
+// Holds each address's comments until after the optional reader act, then reads the resulting
+// disclosure and focus; see the module doc of `components/focus-place.ts`.
+for (const site of ["Details", "phone review sheet"] as const) {
+  for (const acted of [false, true]) {
+    test(`a late card ${acted ? "after the reader's first act leaves" : "before any reader act opens"} ${site}${acted ? " closed and preserves the focus" : ""}`, async () => {
+      const phone = site === "phone review sheet";
+      const user = userEvent.setup();
+      const artifact = { ...specArtifact, issue_key: null, primary: false };
+      const item = phone ? { ...comment, issue_key: null } : comment;
+      const read = Promise.withResolvers<Comment[]>();
+      const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+      const listArtifactComments = spyOn(api, "listArtifactComments").mockImplementation(
+        () => read.promise
+      );
+      const client = landingClient([]);
+      client.removeQueries({ queryKey: ["comments", issue.key] });
+      client.setQueryData(["artifact-ref", `${artifact.project}/${artifact.slug}`], artifact);
+      client.setQueryData(["artifact", artifact.id, "asks"], []);
+      const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
+      const scrollTo = stubScrollTo();
+      const restoreRects = stubRects(() => 900);
+      const path = phone
+        ? `/projects/${artifact.project}/documents/${artifact.slug}?comment=${item.id}`
+        : markedCommentPath(item.id);
+      const content = (
+        <>
+          <button type="button">Outside the margin</button>
+          <SelectedItemLabel />
+          <Margin />
+        </>
+      );
+      const view = render(
+        <MemoryRouter initialEntries={[path]}>
+          <QueryClientProvider client={client}>
+            <MarginProvider>{phone ? content : <Details fills>{content}</Details>}</MarginProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      try {
+        await waitFor(() => expect(phone ? listArtifactComments : listComments).toHaveBeenCalled());
+        const sheet = screen.getByTestId("margin-sheet");
+        if (phone) expect(sheet).toHaveAttribute("data-expanded", "true");
+        expect(screen.queryByTestId(`margin-comment-${item.id}`)).toBeNull();
+        const outside = screen.getByRole("button", { name: "Outside the margin" });
+        if (acted) {
+          if (phone) {
+            await user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+            expect(sheet).toHaveAttribute("data-expanded", "false");
+          }
+          await user.click(outside);
+          expect(document.activeElement).toBe(outside);
+        }
+        scrollTo.mockClear();
+        await act(async () => read.resolve([item]));
+        await screen.findByTestId(`margin-comment-${item.id}`);
+        await waitFor(() =>
+          expect(screen.getByLabelText("Selected margin item").textContent).toBe(item.id)
+        );
+        await marginSettled();
+        if (phone) {
+          expect(sheet).toHaveAttribute("data-expanded", acted ? "false" : "true");
+        } else {
+          expect(screen.getByTestId("desktop-margin-shell").hasAttribute("hidden")).toBe(acted);
+        }
+        if (acted) {
+          expect(document.activeElement, "the late card took the reader's focus").toBe(outside);
+          expect(scrollTo, "the late card scrolled the margin").not.toHaveBeenCalled();
+        }
+      } finally {
+        read.resolve([item]);
+        view.unmount();
+        restoreRects();
+        restoreViewport();
+        scrollTo.mockRestore();
+        listComments.mockRestore();
+        listArtifactComments.mockRestore();
+      }
+    });
+  }
+}
 
 // R14: on a phone Details is a sheet over the whole page, so a link followed inside
 // it closes the sheet. The page draws its panels into the drawer through a portal, outside the

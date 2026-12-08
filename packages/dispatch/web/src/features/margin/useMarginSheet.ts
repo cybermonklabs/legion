@@ -1,6 +1,6 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import type { WriteBounds } from "../../api/client";
@@ -75,7 +75,9 @@ function focusedItemFor(
  * `Margin.tsx` unchanged - `MarginProvider` owns the shared state above the router, this owns
  * what the sheet on screen does with it.
  */
-export function useMarginSheet(): MarginSheetModel {
+export function useMarginSheet(
+  addressActs: RefObject<AbortController | undefined>
+): MarginSheetModel {
   const {
     blockFilterId,
     blockPlacements,
@@ -345,11 +347,15 @@ export function useMarginSheet(): MarginSheetModel {
     }
   }, [ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
+  // Distinguishes a card the reader picked from this navigation's address mark; see the module
+  // doc of `components/focus-place.ts`.
+  const pickedRoute = useRef<string | undefined>(undefined);
   // `openPhoneThread`: a mark click or card tap opens the thread in the phone's dialog; a
   // route-driven selection (a comment or ask deep link) only highlights the card — on a phone
   // the link's destination is the Conversation turn, which a modal dialog would cover.
   const selectMarginItem = useCallback(
     (id: string, openPhoneThread = true) => {
+      if (openPhoneThread) pickedRoute.current = routeItemKey;
       selectItem(id);
       const thread = threadsByKey.get(id);
       if (thread === undefined) {
@@ -374,7 +380,7 @@ export function useMarginSheet(): MarginSheetModel {
       }
       setExpandedThreadKey(thread.key);
     },
-    [owner, ownerId, selectItem, threadsByKey]
+    [owner, ownerId, routeItemKey, selectItem, threadsByKey]
   );
   const onToggleThread = useCallback(
     (key: string) => {
@@ -536,15 +542,14 @@ export function useMarginSheet(): MarginSheetModel {
       turnedAway: false,
     };
   }, [documentCompose, heldRequest, owner, turnedAway]);
-  // A project-document item link has nowhere else to land, so the compact sheet opens on it.
-  // An issue's comment or ask deep link lands on its Conversation turn; the margin selects the
-  // card without covering that turn with the sheet.
+  // Opens the document address's compact sheet through the margin's address watch; see the
+  // module doc of `components/focus-place.ts`.
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
-    if (documentItemId !== undefined) {
+    if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
       openCompactSheet();
     }
-  }, [documentItemId, openCompactSheet]);
+  }, [addressActs, documentItemId, openCompactSheet]);
   useEffect(() => {
     if (blockFilterId === undefined) {
       return;
@@ -601,12 +606,17 @@ export function useMarginSheet(): MarginSheetModel {
       selectedBlockFocus.current = undefined;
       return;
     }
-    if (selectedBlockFocus.current === blockId) {
+    if (
+      (selectedItemId === routeItemId &&
+        pickedRoute.current !== routeItemKey &&
+        addressActs.current?.signal.aborted === true) ||
+      selectedBlockFocus.current === blockId
+    ) {
       return;
     }
     selectedBlockFocus.current = blockId;
     focusBlock(blockId);
-  }, [focusBlock, marginItems, selectedItemId]);
+  }, [addressActs, focusBlock, marginItems, routeItemId, routeItemKey, selectedItemId]);
   const onSelectCard = useCallback(
     (id: string) => {
       selectMarginItem(id);
@@ -620,13 +630,8 @@ export function useMarginSheet(): MarginSheetModel {
   );
   const focus = focusedItemFor(marginItems, focusRequest);
 
-  // A document item URL is often the first page the reader loads. Its thread arrives after the
-  // route effect's first pass, so apply that selection once the margin has the item, and bring
-  // the quote the link names into the document's viewport the way a fragment link would - on a
-  // phone, where the margin is a sheet over the document, and on a desktop, where the quote can
-  // be thousands of pixels below the fold. Once, per link: the URL keeps naming its item for as
-  // long as the reader stays on the page, and re-applying it would take the selection back off
-  // whatever card they went on to click.
+  // Applies the address's card once it is read, and brings its mark into view through the
+  // address watch; see the module doc of `components/focus-place.ts`.
   const appliedRouteItem = useRef<string | undefined>(undefined);
   const focusedRouteMark = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -639,14 +644,13 @@ export function useMarginSheet(): MarginSheetModel {
     if (item === undefined) {
       return;
     }
-    // The selection is applied once per link; the quote is still brought into view the first
-    // time the open document can be asked, which is often a later pass than this one.
-    // An item that is a node of the new page's outline is marked and no more
-    // (`routeItemBesideDocument`).
+    // Marks a late card without expanding it once the address watch has ended; see the module
+    // doc of `components/focus-place.ts`.
     if (appliedRouteItem.current !== routeItemKey) {
       appliedRouteItem.current = routeItemKey;
-      if (routeItemBesideDocument) selectMarginItem(routeItemId, false);
-      else selectItem(routeItemId);
+      if (routeItemBesideDocument && addressActs.current?.signal.aborted !== true) {
+        selectMarginItem(routeItemId, false);
+      } else selectItem(routeItemId);
     }
     const markId = marginItemMarkId(item);
     // Only once the open document has reported that mark. `focusMark` is a one-shot scroll into
@@ -655,6 +659,7 @@ export function useMarginSheet(): MarginSheetModel {
     // sees the quote. A published placement is the document saying the span is rendered.
     if (
       !routeItemBesideDocument ||
+      addressActs.current?.signal.aborted === true ||
       markId === undefined ||
       !markPlacements.has(markId) ||
       focusedRouteMark.current === `${routeItemKey}:${markId}` ||
@@ -665,6 +670,7 @@ export function useMarginSheet(): MarginSheetModel {
     focusedRouteMark.current = `${routeItemKey}:${markId}`;
     documentBridge.focusMark(markId);
   }, [
+    addressActs,
     documentBridge,
     marginItems,
     markPlacements,
@@ -674,10 +680,8 @@ export function useMarginSheet(): MarginSheetModel {
     selectItem,
     selectMarginItem,
   ]);
-  // The address's landing on a card beside its document, one per navigation, once the margin
-  // holds that card: the card is what a reader who followed the link asked to see, so a closed
-  // Details opens for it (`Margin.tsx`), as it does for a compose and a picked card. An item that
-  // is a node of the new page's outline lands on that node instead and opens nothing.
+  // Reports the address's card to Details once the margin holds it; see the module doc of
+  // `components/focus-place.ts`.
   const landedCard =
     routeItemBesideDocument &&
     routeItemKey !== undefined &&
@@ -686,6 +690,7 @@ export function useMarginSheet(): MarginSheetModel {
       : undefined;
 
   useMarginListeners({
+    addressActs,
     composer: shownComposer,
     focus,
     margin: marginRef,
@@ -697,7 +702,7 @@ export function useMarginSheet(): MarginSheetModel {
     placementsPublished,
     routeItemBesideDocument,
     routeItemId,
-    routeItemKey,
+    routeItemKey: landedCard,
     setHoveredItemId,
     setTab,
     // Below `xl` the margin's scrollport is laid out only while the compact sheet is expanded;
@@ -769,7 +774,7 @@ export function useMarginSheet(): MarginSheetModel {
       hoveredItemId,
       hoveredMarkId,
       landedCard,
-      routeMarkedItemId: routeItemBesideDocument ? undefined : routeItemId,
+      routeMarkedItemId: pickedRoute.current === routeItemKey ? undefined : routeItemId,
       selectedItemId: displayedSelectedItemId,
       showResolved,
     },

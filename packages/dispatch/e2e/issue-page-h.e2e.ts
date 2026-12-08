@@ -10,6 +10,7 @@ import {
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   MARGIN_SECTION_ORDER,
   PROPERTY_LABELS,
@@ -86,10 +87,14 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { withIssuePage } from "./issue-page-option";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { safariPress } from "./safari-press";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
+import { asUser } from "./users";
 
 /**
  * Details' properties and pins: the rows of the three sections and their controls, the one Add
@@ -2609,4 +2614,91 @@ test("an Unpin in Details' Pinned that another device takes away, with no press 
       );
     }
   );
+});
+
+// @webkit: Exercises "Delayed margin disclosures" in README.md's Playwright configuration.
+// Holds Details' comments through a Close and a Tab, then reads the closed drawer and focus;
+// see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seeds an anchored comment, holds its read through a reader act, then waits for the load to settle.
+test("a marked card that reaches Details after the reader's first act leaves Details closed and preserves the focus @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: ":::requirement{#r1}\nThe list merges routes by last activity.\n:::\n",
+    title: "A card that lands late",
+  });
+  const comment = await createComment(key, {
+    anchor: { artifact: "spec", quote: "merges routes by last activity" },
+    body: "A card beside the spec's words.",
+  });
+  const alice = await asUser(browser, "alice");
+  const released = Promise.withResolvers<void>();
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const traffic = watchApiRequests(page);
+    const commentsRead = `/api/v1/issues/${key}/comments`;
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === commentsRead,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    await gotoIssue(page, `${presetPath(key, "spec")}?mark=${comment.id}`);
+    await expect.poll(() => held, { message: "the comments read was not held" }).toBeGreaterThan(0);
+    await expect(marginShell(page)).toHaveAttribute("aria-label", CONTROL_LABELS.details);
+    await nextFrames(page);
+    const initiallyOpen = await settledValue("Details while its comments read is held", () =>
+      marginShell(page).isVisible()
+    );
+    if (initiallyOpen) await closeDetails(page);
+    await expect(marginShell(page), "the reader left Details open").toBeHidden();
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    const placed = page.getByRole("link", { exact: true, name: "Dispatch" });
+    await expect(placed, "Tab did not reach the rail's Dispatch link").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    const answered = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === commentsRead && response.request().method() === "GET"
+    );
+    released.resolve();
+    const response = await answered;
+    expect(response.ok(), `the comments read answered ${response.status()}`).toBe(true);
+    const comments: unknown = await response.json();
+    if (Array.isArray(comments)) {
+      expect(comments).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: comment.id })])
+      );
+    } else {
+      expect(comments).toEqual(
+        expect.objectContaining({
+          threads: expect.arrayContaining([
+            expect.objectContaining({ comment: expect.objectContaining({ id: comment.id }) }),
+          ]),
+        })
+      );
+    }
+    await expectLoadSettled(traffic);
+    await nextFrames(page);
+    await expect(placed, "the late card took the reader's focus").toBeFocused();
+    await expect(marginShell(page), "the late card reopened Details").toBeHidden();
+    await nextFrames(page);
+    await expect(placed, "the late card took the focus a frame later").toBeFocused();
+    expect(await offsets(), "the late card scrolled the page").toEqual(before);
+  } finally {
+    released.resolve();
+    await alice.close();
+  }
 });

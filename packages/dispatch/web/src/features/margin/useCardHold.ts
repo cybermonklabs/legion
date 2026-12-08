@@ -214,6 +214,7 @@ function keepCardInView(
 }
 
 interface CardHold {
+  addressActs?: RefObject<AbortController | undefined>;
   /** Whether the margin is showing a composer the reader opened. */
   composerOpen: boolean;
   /** The card to hold, and the request that named it: a new key re-arms the hold. */
@@ -234,6 +235,7 @@ interface CardHold {
  * landed again. Only a new card key starts a new hold.
  */
 export function useCardHold({
+  addressActs,
   composerOpen,
   card,
   margin,
@@ -262,8 +264,21 @@ export function useCardHold({
       released.current = key;
       return;
     }
+    // Starts an address's card hold only while its watch is live; see the module doc of
+    // `components/focus-place.ts`.
+    if (addressActs?.current?.signal.aborted === true) return;
     return keepCardInView(margin, itemId, placed, () => {
       released.current = key;
     });
-  }, [composerOpen, isCompactViewport, itemId, key, margin, placed, sheetExpanded, tab]);
+  }, [
+    addressActs,
+    composerOpen,
+    isCompactViewport,
+    itemId,
+    key,
+    margin,
+    placed,
+    sheetExpanded,
+    tab,
+  ]);
 }

@@ -119,9 +119,8 @@ export interface MarginSheetModel {
      *  margin holds that card (`useMarginSheet.ts`); undefined while the address names none. In
      *  the new issue page's Details, a closed drawer opens for it (`Margin.tsx`). */
     landedCard: string | undefined;
-    /** The item the address names where it is a node of the new issue page's outline rather
-     *  than a card beside an open document: marked, as the address's own landing, and never the
-     *  reader's pick, so it opens no Details (`Margin.tsx`). Undefined on every other page. */
+    /** The item marked by the address, distinguished from a reader's pick by `Margin.tsx`;
+     *  see the module doc of `components/focus-place.ts`. */
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;

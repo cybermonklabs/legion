@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -13,6 +14,7 @@ import {
   railText,
 } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
+import { abortOnReaderAct } from "../issue-page/reader-acts";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -30,6 +32,7 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
+  addressActs?: RefObject<AbortController | undefined>;
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
@@ -37,12 +40,22 @@ export interface MarginProps {
 }
 
 export function Margin({
+  addressActs: given,
   collapsed,
   onCollapsedChange,
   onWidthChange,
   width,
 }: MarginProps): ReactNode {
-  const model = useMarginSheet();
+  const { key } = useLocation();
+  const own = useRef<AbortController | undefined>(undefined);
+  const addressActs = given ?? own;
+  useLayoutEffect(() => {
+    if (given !== undefined) return;
+    const acts = abortOnReaderAct();
+    own.current = acts;
+    return () => acts.abort();
+  }, [given, key]);
+  const model = useMarginSheet(addressActs);
   const {
     columnShown,
     drawer,
@@ -70,14 +83,8 @@ export function Margin({
     if (shownCompose !== undefined && railShown) onCollapsedChange?.(false);
     if (shownCompose !== undefined && drawer !== undefined && !drawer.open) drawer.setOpen(true);
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
-  // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
-  // a thread - is drawn in the margin, so a closed drawer opens for it as it does for a compose:
-  // the card is what the reader asked to see. So is the card an address lands on beside its
-  // document (`?mark=`, or an item at a pinned version), on the load that follows the link as on
-  // a move: the drawer opens once per navigation, the first time the margin holds that card, and
-  // a reader who closes it again keeps it closed. An address that names a node of the issue's
-  // outline marks that item and is no pick: it lands on the node, and Details stays as it was
-  // (R20). Every other page has no drawer, and nothing here runs there.
+  // Opens Details for a picked card or an address's first card while its watch is live; see the
+  // module doc of `components/focus-place.ts`.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
@@ -86,11 +93,14 @@ export function Margin({
   useEffect(() => {
     const picked =
       pickedCard !== handledCard.current && pickedCard !== undefined && pickedCard !== routeMarked;
-    const landed = landedCard !== handledLanding.current && landedCard !== undefined;
+    const landed =
+      landedCard !== handledLanding.current &&
+      landedCard !== undefined &&
+      addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
     handledLanding.current = landedCard;
     if ((picked || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
-  }, [drawer, landedCard, pickedCard, routeMarked]);
+  }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (
