@@ -92,6 +92,7 @@ LICENSE        quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
 CODEOWNERS     quality-class=config
+BUILD.bazel    quality-class=config
 
 # Single files that their kind does not name.
 tests/models/reads.txt                             quality-class=generated
