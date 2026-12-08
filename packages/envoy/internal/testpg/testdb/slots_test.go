@@ -43,6 +43,10 @@ type slotsOrders struct {
 	Hold                     bool   // once it took, hold the slots until its stdin ends
 	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsIn on Dir
 	Umask                    int    // where nonzero, the umask the child sets before its take
+	SwapRoot                 string // where nonempty, open <SwapRoot>/<SwapID> via shareSlotDir, swap it for a symlink, then takeSlotsInFD
+	SwapID                   string
+	SwapAside                string
+	SwapTarget               string
 }
 
 var (
@@ -52,9 +56,11 @@ var (
 	slotsError = regexp.MustCompile(`(?m)^testdb-slots-child: error: (.*)$`)
 	// slotsLockedAfterError lists the slot files a lock is held on once the take answered an error.
 	slotsLockedAfterError = regexp.MustCompile(`(?m)^testdb-slots-child: locked after the error: (.*)$`)
-	waitingLine           = regexp.MustCompile(`(?m)^testdb: waiting for (\d+) of (\d+) test connection slots on (\S+) in (\S+); (.*)$`)
-	tookLine              = regexp.MustCompile(`(?m)^testdb: took (\d+) of (\d+) test connection slots on (\S+) after ([^;\s]+)((?:; .*)?)$`)
-	copyLine              = regexp.MustCompile(`(?m)^testdb: a copy of pid (\d+), which holds slots on (\S+): taking none$`)
+	// slotsHolderLine reports one holder read through slotHolders in a child.
+	slotsHolderLine = regexp.MustCompile(`(?m)^testdb-slots-child: holder pid=(\d+) slots=(\d+)$`)
+	waitingLine     = regexp.MustCompile(`(?m)^testdb: waiting for (\d+) of (\d+) test connection slots on (\S+) in (\S+); (.*)$`)
+	tookLine        = regexp.MustCompile(`(?m)^testdb: took (\d+) of (\d+) test connection slots on (\S+) after ([^;\s]+)((?:; .*)?)$`)
+	copyLine        = regexp.MustCompile(`(?m)^testdb: a copy of pid (\d+), which holds slots on (\S+): taking none$`)
 )
 
 // TestSlotsChild is the child process the slot rows run, and returns at once in any other run. It
@@ -74,9 +80,32 @@ func TestSlotsChild(t *testing.T) {
 	}
 	var slots Slots
 	var err error
-	if orders.Server {
+	switch {
+	case orders.SwapRoot != "":
+		dirFD, dir, openErr := shareSlotDir(orders.SwapRoot, orders.SwapID)
+		if openErr != nil {
+			t.Fatalf("shareSlotDir: %v", openErr)
+		}
+		defer unix.Close(dirFD)
+		if err := os.Rename(dir, orders.SwapAside); err != nil {
+			t.Fatalf("rename %s to %s: %v", dir, orders.SwapAside, err)
+		}
+		if err := os.Symlink(orders.SwapTarget, dir); err != nil {
+			t.Fatalf("symlink %s -> %s: %v", dir, orders.SwapTarget, err)
+		}
+		slots, err = takeSlotsInFD(dirFD, dir, slotsServer, orders.Count, need{tests: orders.Tests, processes: orders.Processes, fewest: orders.Fewest}, os.Stderr)
+		if err == nil {
+			holders, holdersErr := slotHolders(dirFD, dir)
+			if holdersErr != nil {
+				t.Fatalf("slotHolders: %v", holdersErr)
+			}
+			for _, h := range holders {
+				fmt.Printf("testdb-slots-child: holder pid=%d slots=%d\n", h.pid, h.slots)
+			}
+		}
+	case orders.Server:
 		slots, err = TakeSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
-	} else {
+	default:
 		slots, err = takeSlotsIn(orders.Dir, slotsServer, orders.Count, need{tests: orders.Tests, processes: orders.Processes, fewest: orders.Fewest}, os.Stderr)
 	}
 	if err != nil {
@@ -557,10 +586,10 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 
 // TakeSlots makes both levels of the slot directory, dispatch-test-slots and its
 // <system_identifier>, at mode 1777 as /tmp is, and the gate and the slot files at 0666, whatever
-// the umask, so every account on the machine shares the one budget: under umask 077 the child's
-// directories are 1777 and its files 0666, and a dispatch-test-slots this account made at 0755
-// beforehand the take sets to 1777. It follows no symlink: a slot-0 that is a symlink fails the
-// take, which leaves the symlink's target as it was. Control: the take that made the directory
+// the umask, so every account sharing that slot directory can share the budget: under umask 077
+// the child's directories are 1777 and its files 0666, and a dispatch-test-slots this account made
+// at 0755 beforehand the take sets to 1777. It follows no symlink: a slot-0 that is a symlink
+// fails the take, which leaves the symlink's target as it was. Control: the take that made the directory
 // with os.MkdirAll(dir, 0o755) and opened its files at 0o644 through symlinks leaves, under umask
 // 077, directories at 0700 and files at 0600, the 0755 directory at 0755, and takes slot-0 through
 // the symlink, writing its pid and name into the target.
@@ -661,6 +690,422 @@ func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T
 		}
 		if string(got) != content {
 			t.Errorf("the symlink's target reads %q after the take, want %q as it was", got, content)
+		}
+	})
+}
+
+// shareSlotDir refuses symlinks at both directory levels (<root> and <root>/<id>) without touching
+// the outside target's mode or contents, and once <root>/<id> is open, takeSlotsInFD and
+// slotHolders stay anchored to that descriptor even if <root>/<id> is swapped for a symlink before
+// any gate or slot file is opened.
+func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T) {
+	t.Parallel()
+
+	var serverID string
+	if admin := os.Getenv("DISPATCH_TEST_DATABASE_URL"); admin != "" {
+		ctx := testwait.Context(t)
+		conn, err := pgx.Connect(ctx, WithConnectDeadline(t, admin))
+		if err != nil {
+			t.Fatalf("connect to read server system_identifier: %v", err)
+		}
+		if err := conn.QueryRow(ctx, "select system_identifier::text from pg_control_system()").Scan(&serverID); err != nil {
+			_ = conn.Close(context.Background())
+			t.Fatalf("read server system_identifier: %v", err)
+		}
+		_ = conn.Close(context.Background())
+	}
+
+	makePrivateDir := func(t *testing.T) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "outside-dir")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	makePrivateFile := func(t *testing.T, body string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "outside-file")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	assertDirUnchanged := func(t *testing.T, dir string) {
+		t.Helper()
+		info, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := info.Mode(), os.ModeDir|0o700; got != want {
+			t.Errorf("%s mode is %v, want %v", dir, got, want)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("%s has entries %v, want empty", dir, entries)
+		}
+	}
+
+	assertFileUnchanged := func(t *testing.T, path, wantBody string) {
+		t.Helper()
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := info.Mode(), os.FileMode(0o600); got != want {
+			t.Errorf("%s mode is %v, want %v", path, got, want)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != wantBody {
+			t.Errorf("%s content is %q, want %q", path, got, wantBody)
+		}
+	}
+
+	t.Run("symlink at root to outside 0700 dir", func(t *testing.T) {
+		outside := makePrivateDir(t)
+		root := filepath.Join(t.TempDir(), "slots-root")
+		if err := os.Symlink(outside, root); err != nil {
+			t.Fatal(err)
+		}
+		fd, _, err := shareSlotDir(root, "server-1")
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+		if err == nil || !strings.Contains(err.Error(), root) {
+			t.Fatalf("shareSlotDir(%q) = %v, want error naming %q", root, err, root)
+		}
+		assertDirUnchanged(t, outside)
+		if serverID != "" {
+			child := startSlotsChild(t, slotsOrders{Server: true}, nil, SlotsDirEnv+"="+root)
+			if err := child.wait(t, "the child's exit"); err == nil {
+				t.Fatalf("TakeSlots exited 0 with root symlink %s:\n%s", root, child.Output.String())
+			}
+			if failure := slotsError.FindStringSubmatch(child.Output.String()); failure == nil || !strings.Contains(failure[1], root) {
+				t.Errorf("TakeSlots printed no error naming %s:\n%s", root, child.Output.String())
+			}
+			assertDirUnchanged(t, outside)
+		}
+	})
+
+	t.Run("symlink at id to outside 0600 file", func(t *testing.T) {
+		const body = "outside secret\n"
+		outside := makePrivateFile(t, body)
+		root := filepath.Join(t.TempDir(), "slots-root")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		leaf := filepath.Join(root, "server-1")
+		if err := os.Symlink(outside, leaf); err != nil {
+			t.Fatal(err)
+		}
+		fd, _, err := shareSlotDir(root, "server-1")
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+		if err == nil || !strings.Contains(err.Error(), leaf) {
+			t.Fatalf("shareSlotDir(%q, server-1) = %v, want error naming %q", root, err, leaf)
+		}
+		assertFileUnchanged(t, outside, body)
+		if serverID != "" {
+			serverLeaf := filepath.Join(root, serverID)
+			if err := os.Symlink(outside, serverLeaf); err != nil {
+				t.Fatal(err)
+			}
+			child := startSlotsChild(t, slotsOrders{Server: true}, nil, SlotsDirEnv+"="+root)
+			if err := child.wait(t, "the child's exit"); err == nil {
+				t.Fatalf("TakeSlots exited 0 with id symlink %s:\n%s", serverLeaf, child.Output.String())
+			}
+			if failure := slotsError.FindStringSubmatch(child.Output.String()); failure == nil || !strings.Contains(failure[1], serverLeaf) {
+				t.Errorf("TakeSlots printed no error naming %s:\n%s", serverLeaf, child.Output.String())
+			}
+			assertFileUnchanged(t, outside, body)
+		}
+	})
+
+	t.Run("symlink at id to outside 0700 dir", func(t *testing.T) {
+		outside := makePrivateDir(t)
+		root := filepath.Join(t.TempDir(), "slots-root")
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		leaf := filepath.Join(root, "server-1")
+		if err := os.Symlink(outside, leaf); err != nil {
+			t.Fatal(err)
+		}
+		fd, _, err := shareSlotDir(root, "server-1")
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+		if err == nil || !strings.Contains(err.Error(), leaf) {
+			t.Fatalf("shareSlotDir(%q, server-1) = %v, want error naming %q", root, err, leaf)
+		}
+		assertDirUnchanged(t, outside)
+		if serverID != "" {
+			serverLeaf := filepath.Join(root, serverID)
+			if err := os.Symlink(outside, serverLeaf); err != nil {
+				t.Fatal(err)
+			}
+			child := startSlotsChild(t, slotsOrders{Server: true}, nil, SlotsDirEnv+"="+root)
+			if err := child.wait(t, "the child's exit"); err == nil {
+				t.Fatalf("TakeSlots exited 0 with id symlink %s:\n%s", serverLeaf, child.Output.String())
+			}
+			if failure := slotsError.FindStringSubmatch(child.Output.String()); failure == nil || !strings.Contains(failure[1], serverLeaf) {
+				t.Errorf("TakeSlots printed no error naming %s:\n%s", serverLeaf, child.Output.String())
+			}
+			assertDirUnchanged(t, outside)
+		}
+	})
+
+	t.Run("post-open directory swap stays anchored to original directory", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "slots-root")
+		moved := filepath.Join(t.TempDir(), "real-dir")
+		outside := makePrivateDir(t)
+		child := startSlotsChild(t, slotsOrders{
+			SwapRoot:   root,
+			SwapID:     "server-1",
+			SwapAside:  moved,
+			SwapTarget: outside,
+			Count:      2,
+			Tests:      1,
+		}, nil)
+		result := child.await(t, slotsResult, "the swapped child's take")
+		if err := child.wait(t, "the swapped child's exit"); err != nil {
+			t.Fatalf("the swapped child failed (%v):\n%s", err, child.Output.String())
+		}
+		if got, want := result[1:3], []string{"2", "2"}; !slices.Equal(got, want) {
+			t.Fatalf("the swapped child took %q, want %q:\n%s", got, want, child.Output.String())
+		}
+		holderMatch := slotsHolderLine.FindStringSubmatch(child.Output.String())
+		if holderMatch == nil || holderMatch[1] != strconv.Itoa(child.Cmd.Process.Pid) || holderMatch[2] != "2" {
+			t.Errorf("slotHolders through open dirFD reported %v, want pid=%d slots=2:\n%s",
+				holderMatch, child.Cmd.Process.Pid, child.Output.String())
+		}
+		assertDirUnchanged(t, outside)
+		for _, name := range []string{"gate", "slot-0", "slot-1"} {
+			path := filepath.Join(moved, name)
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatalf("expected %s in original directory %s: %v", name, moved, err)
+			}
+			if got, want := info.Mode(), os.FileMode(0o666); got != want {
+				t.Errorf("%s mode is %v, want %v", path, got, want)
+			}
+			if strings.HasPrefix(name, "slot-") {
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := ownerOf(child.Cmd.Process.Pid); string(body) != want {
+					t.Errorf("%s reads %q, want %q", path, body, want)
+				}
+			}
+		}
+	})
+}
+
+// openSharedAt opens an existing regular file without O_CREAT first (so Linux's
+// fs.protected_regular allows opening another account's file in a sticky 1777 directory), creates
+// missing files with O_CREAT|O_EXCL, retries plain open on an EEXIST creation race, and refuses a
+// symlink with ELOOP without touching its target.
+func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T) {
+	t.Parallel()
+
+	openTestDir := func(t *testing.T) (string, int) {
+		t.Helper()
+		dir := t.TempDir()
+		fd, _, err := openDirNoFollow(unix.AT_FDCWD, dir, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unix.Close(fd) })
+		return dir, fd
+	}
+
+	t.Run("existing regular file opens without O_CREAT under fs.protected_regular", func(t *testing.T) {
+		dir, dirFD := openTestDir(t)
+		path := filepath.Join(dir, "slot-0")
+		const body = "existing holder\n"
+		if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		var calls []int
+		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
+			calls = append(calls, flags)
+			if flags&unix.O_CREAT != 0 && flags&unix.O_EXCL == 0 {
+				if info, err := os.Lstat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() {
+					return -1, unix.EACCES
+				}
+			}
+			return openat(dfd, name, flags, mode)
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		if err != nil {
+			t.Fatalf("openSharedAtWith existing regular file: %v", err)
+		}
+		defer file.Close()
+		if len(calls) != 1 {
+			t.Fatalf("openat called %d times, want 1", len(calls))
+		}
+		if calls[0]&unix.O_CREAT != 0 {
+			t.Errorf("first openat call set O_CREAT (flags=%#x), want no O_CREAT", calls[0])
+		}
+		if calls[0]&unix.O_NOFOLLOW == 0 {
+			t.Errorf("first openat call omitted O_NOFOLLOW (flags=%#x)", calls[0])
+		}
+		got, err := io.ReadAll(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != body {
+			t.Errorf("opened file reads %q, want %q", got, body)
+		}
+	})
+
+	t.Run("missing file gets ENOENT then creates with O_CREAT|O_EXCL at 0666", func(t *testing.T) {
+		dir, dirFD := openTestDir(t)
+		path := filepath.Join(dir, "slot-0")
+		type call struct {
+			flags int
+			err   error
+		}
+		var calls []call
+		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
+			fd, err := openat(dfd, name, flags, mode)
+			calls = append(calls, call{flags: flags, err: err})
+			return fd, err
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		if err != nil {
+			t.Fatalf("openSharedAtWith missing file: %v", err)
+		}
+		defer file.Close()
+		if len(calls) != 2 {
+			t.Fatalf("openat called %d times, want 2: %+v", len(calls), calls)
+		}
+		if calls[0].flags&unix.O_CREAT != 0 || calls[0].flags&unix.O_NOFOLLOW == 0 || !errors.Is(calls[0].err, unix.ENOENT) {
+			t.Errorf("call 1 = (flags=%#x, err=%v), want no O_CREAT, O_NOFOLLOW, ENOENT", calls[0].flags, calls[0].err)
+		}
+		const wantCreate = unix.O_CREAT | unix.O_EXCL | unix.O_NOFOLLOW
+		if calls[1].flags&wantCreate != wantCreate || calls[1].err != nil {
+			t.Errorf("call 2 = (flags=%#x, err=%v), want O_CREAT|O_EXCL|O_NOFOLLOW, nil", calls[1].flags, calls[1].err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := info.Mode(), os.FileMode(0o666); got != want {
+			t.Errorf("created file mode is %v, want %v", got, want)
+		}
+	})
+
+	t.Run("concurrent creator race gets EEXIST then retries plain open", func(t *testing.T) {
+		dir, dirFD := openTestDir(t)
+		path := filepath.Join(dir, "slot-0")
+		const raced = "raced\n"
+		type call struct {
+			flags int
+			err   error
+		}
+		var calls []call
+		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
+			if len(calls) == 1 {
+				if err := os.WriteFile(path, []byte(raced), 0o666); err != nil {
+					t.Fatalf("plant raced file: %v", err)
+				}
+				if err := os.Chmod(path, 0o666); err != nil {
+					t.Fatalf("chmod raced file: %v", err)
+				}
+			}
+			fd, err := openat(dfd, name, flags, mode)
+			calls = append(calls, call{flags: flags, err: err})
+			return fd, err
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		if err != nil {
+			t.Fatalf("openSharedAtWith raced create: %v", err)
+		}
+		defer file.Close()
+		if len(calls) != 3 {
+			t.Fatalf("openat called %d times, want 3: %+v", len(calls), calls)
+		}
+		if calls[0].flags&unix.O_CREAT != 0 || !errors.Is(calls[0].err, unix.ENOENT) {
+			t.Errorf("call 1 = (flags=%#x, err=%v), want no O_CREAT, ENOENT", calls[0].flags, calls[0].err)
+		}
+		const wantCreate = unix.O_CREAT | unix.O_EXCL | unix.O_NOFOLLOW
+		if calls[1].flags&wantCreate != wantCreate || !errors.Is(calls[1].err, unix.EEXIST) {
+			t.Errorf("call 2 = (flags=%#x, err=%v), want O_CREAT|O_EXCL|O_NOFOLLOW, EEXIST", calls[1].flags, calls[1].err)
+		}
+		if calls[2].flags&unix.O_CREAT != 0 || calls[2].flags&unix.O_NOFOLLOW == 0 || calls[2].err != nil {
+			t.Errorf("call 3 = (flags=%#x, err=%v), want no O_CREAT, O_NOFOLLOW, nil", calls[2].flags, calls[2].err)
+		}
+		got, err := io.ReadAll(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != raced {
+			t.Errorf("opened file reads %q, want %q", got, raced)
+		}
+	})
+
+	t.Run("symlink at leaf fails with ELOOP and leaves target untouched", func(t *testing.T) {
+		dir, dirFD := openTestDir(t)
+		target := filepath.Join(t.TempDir(), "outside-target")
+		const body = "private target\n"
+		if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(target, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "slot-0")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
+			calls++
+			return openat(dfd, name, flags, mode)
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", link, wrapped)
+		if file != nil {
+			_ = file.Close()
+		}
+		if !errors.Is(err, unix.ELOOP) || !strings.Contains(err.Error(), link) {
+			t.Fatalf("openSharedAtWith symlink = %v, want ELOOP naming %q", err, link)
+		}
+		if calls != 1 {
+			t.Errorf("openat called %d times on symlink, want 1", calls)
+		}
+		info, err := os.Lstat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := info.Mode(), os.FileMode(0o600); got != want {
+			t.Errorf("target mode is %v, want %v", got, want)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != body {
+			t.Errorf("target content is %q, want %q", got, body)
 		}
 	})
 }

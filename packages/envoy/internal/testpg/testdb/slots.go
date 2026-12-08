@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -54,9 +55,11 @@ const (
 )
 
 const (
-	// sharedDirMode is the mode of both levels of the slot directory, /tmp's: every account makes
-	// files there, and only a file's owner removes or renames it.
-	sharedDirMode = 0o777 | os.ModeSticky
+	// sharedDirUnixMode is the POSIX mode of both levels of the slot directory, /tmp's (01777):
+	// every account makes files there, and only a file's owner removes or renames it. It uses
+	// unix.S_ISVTX rather than os.ModeSticky (0x100000), which is a Go FileMode bit and must not
+	// be passed to unix.Mkdirat or unix.Fchmod.
+	sharedDirUnixMode uint32 = 0o777 | unix.S_ISVTX
 	// sharedFileMode is the mode of the gate and of each slot file: every account opens them to
 	// write.
 	sharedFileMode os.FileMode = 0o666
@@ -93,13 +96,13 @@ var heldSlots []*os.File
 // defaults before calling it. It is called once per process, from TestMain before m.Run; a second
 // call answers the first's result.
 //
-// Every test binary on a machine shares its server's budget: the slot count, the server's
-// connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot files in one
-// directory per server, <budget root>/<system_identifier>, each held by a flock of the binary
-// that took it. SlotsDirEnv sets the root, defaulting to os.TempDir()/dispatch-test-slots.
-// Both levels of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set
-// so after they are made whatever the umask, so every account on the machine shares the one
-// budget; the take follows no symlink there (shareDir, openShared).
+// Test binaries sharing one Postgres server and one slot directory share one budget: the slot
+// count, the server's connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot
+// files in <slot directory>/<system_identifier>, each held by a flock of the binary that took it.
+// SlotsDirEnv sets the slot directory, defaulting to os.TempDir()/dispatch-test-slots. Both levels
+// of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set so after they
+// are made whatever the umask, so every account sharing that slot directory can share the budget;
+// the take follows no symlink there (shareSlotDir, openSharedAt).
 // A binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
 // command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
 // takeSlotsIn takes them, waits while the budget is spent, and lowers -test.parallel and the
@@ -167,51 +170,127 @@ func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	if shared == "" {
 		shared = filepath.Join(os.TempDir(), "dispatch-test-slots")
 	}
-	dir := filepath.Join(shared, id)
-	for _, level := range []string{shared, dir} {
-		if err := shareDir(level); err != nil {
-			return Slots{}, err
-		}
-	}
-	return takeSlotsIn(dir, server.Host, count, need{tests: tests, processes: processes, fewest: fewest}, os.Stderr)
-}
-
-// shareDir makes dir, one level of the slot directory, where it is missing, and sets its mode to
-// sharedDirMode whatever the umask, so every account on the machine shares the one budget. It
-// answers an error naming dir where dir is a symlink or not a directory, and where its mode is
-// another that this account cannot change: another account's binary made it so, and removing it
-// lets the next binary make it again.
-func shareDir(dir string) error {
-	if err := os.Mkdir(dir, sharedDirMode); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("testdb: make the directory of the test connection slots: %w", err)
-	}
-	info, err := os.Lstat(dir)
+	dirFD, dir, err := shareSlotDir(shared, id)
 	if err != nil {
-		return fmt.Errorf("testdb: read the directory of the test connection slots: %w", err)
+		return Slots{}, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("testdb: %s, a directory of the test connection slots, is a symlink, which the take does not follow", dir)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("testdb: %s, a directory of the test connection slots, is not a directory", dir)
-	}
-	if mode := info.Mode() & (os.ModePerm | os.ModeSticky); mode != sharedDirMode {
-		if err := os.Chmod(dir, sharedDirMode); err != nil {
-			return fmt.Errorf("testdb: %s, a directory of the test connection slots, is mode %s, not %s, and this account cannot change it (%w): "+
-				"another account's test binary made it so, and this account cannot share its slots; removing it lets the next test binary make it again",
-				dir, octal(mode), octal(sharedDirMode), err)
-		}
-	}
-	return nil
+	defer unix.Close(dirFD)
+	return takeSlotsInFD(dirFD, dir, server.Host, count, need{tests: tests, processes: processes, fewest: fewest}, os.Stderr)
 }
 
-// octal is mode's permission bits and sticky bit as chmod writes them: 1777 for /tmp's.
-func octal(mode os.FileMode) string {
-	bits := uint32(mode.Perm())
-	if mode&os.ModeSticky != 0 {
-		bits |= 0o1000
+// openat is unix.Openat, asked again when a signal interrupted it, as os.OpenFile asks.
+func openat(dirfd int, name string, flags int, mode uint32) (int, error) {
+	for {
+		fd, err := unix.Openat(dirfd, name, flags, mode)
+		if !errors.Is(err, unix.EINTR) {
+			return fd, err
+		}
 	}
-	return fmt.Sprintf("%04o", bits)
+}
+
+// mkdirat is unix.Mkdirat, asked again when a signal interrupted it, as openat asks.
+func mkdirat(dirfd int, name string, mode uint32) error {
+	for {
+		err := unix.Mkdirat(dirfd, name, mode)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+// fstat is unix.Fstat, asked again when a signal interrupted it, as openat asks.
+func fstat(fd int, stat *unix.Stat_t) error {
+	for {
+		err := unix.Fstat(fd, stat)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+// fchmod is unix.Fchmod, asked again when a signal interrupted it, as openat asks.
+func fchmod(fd int, mode uint32) error {
+	for {
+		err := unix.Fchmod(fd, mode)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+// openDirNoFollow opens name under parentFD (unix.AT_FDCWD for a path) without following a
+// symlink, and verifies via fstat on the open descriptor that it is a directory. path is name as
+// errors print it.
+//
+// O_DIRECTORY is deliberately omitted (see packages/daemon/internal/workspace/created.go, openJJ):
+// under gVisor, openat with O_DIRECTORY|O_NOFOLLOW follows a symlink to a directory, whereas
+// O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC answers ELOOP on both gVisor and Linux, and
+// fstat on the open descriptor then confirms S_IFDIR. O_NONBLOCK prevents waiting on a FIFO and
+// O_NOCTTY prevents taking a controlling terminal.
+func openDirNoFollow(parentFD int, name, path string) (int, unix.Stat_t, error) {
+	fd, err := openat(parentFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return -1, unix.Stat_t{}, fmt.Errorf("testdb: %s, a directory of the test connection slots, is a symlink, which the take does not follow: %w", path, err)
+		}
+		if errors.Is(err, unix.ENXIO) {
+			return -1, unix.Stat_t{}, fmt.Errorf("testdb: %s, a directory of the test connection slots, is not a directory: %w", path, err)
+		}
+		return -1, unix.Stat_t{}, fmt.Errorf("testdb: open the directory of the test connection slots: %w", &fs.PathError{Op: "open", Path: path, Err: err})
+	}
+	var stat unix.Stat_t
+	if err := fstat(fd, &stat); err != nil {
+		_ = unix.Close(fd)
+		return -1, unix.Stat_t{}, fmt.Errorf("testdb: read the directory of the test connection slots: %w", &fs.PathError{Op: "fstat", Path: path, Err: err})
+	}
+	if uint32(stat.Mode)&unix.S_IFMT != unix.S_IFDIR {
+		_ = unix.Close(fd)
+		return -1, unix.Stat_t{}, fmt.Errorf("testdb: %s, a directory of the test connection slots, is not a directory", path)
+	}
+	return fd, stat, nil
+}
+
+// shareDirAt makes name under parentFD (unix.AT_FDCWD for a path), where it is missing, opens it
+// without following symlinks, and sets its mode to sharedDirUnixMode through fchmod on the open
+// descriptor whatever the umask, so every account sharing the slot directory can share the budget.
+// It answers the open directory descriptor, or an error naming path where path is a symlink or not
+// a directory, or where its mode is another that this account cannot change.
+func shareDirAt(parentFD int, name, path string) (int, error) {
+	if err := mkdirat(parentFD, name, sharedDirUnixMode); err != nil && !errors.Is(err, unix.EEXIST) {
+		return -1, fmt.Errorf("testdb: make the directory of the test connection slots: %w", &fs.PathError{Op: "mkdir", Path: path, Err: err})
+	}
+	fd, stat, err := openDirNoFollow(parentFD, name, path)
+	if err != nil {
+		return -1, err
+	}
+	if mode := uint32(stat.Mode) & 0o7777; mode != sharedDirUnixMode {
+		if err := fchmod(fd, sharedDirUnixMode); err != nil {
+			_ = unix.Close(fd)
+			return -1, fmt.Errorf("testdb: %s, a directory of the test connection slots, is mode %04o, not %04o, and this account cannot change it (%w): "+
+				"another account's test binary made it so, and this account cannot share its slots; removing it lets the next test binary make it again",
+				path, mode, sharedDirUnixMode, err)
+		}
+	}
+	return fd, nil
+}
+
+// shareSlotDir opens both levels of the slot directory, <shared> and <shared>/<id>, creating each
+// where missing and setting each to mode 1777 on its open descriptor without following symlinks.
+// <id> is opened relative to <shared>'s descriptor, which is then closed; the caller owns and
+// closes the returned descriptor for <shared>/<id>.
+func shareSlotDir(shared, id string) (int, string, error) {
+	shared = filepath.Clean(shared)
+	rootFD, err := shareDirAt(unix.AT_FDCWD, shared, shared)
+	if err != nil {
+		return -1, "", err
+	}
+	defer unix.Close(rootFD)
+	dir := filepath.Join(shared, id)
+	dirFD, err := shareDirAt(rootFD, id, dir)
+	if err != nil {
+		return -1, "", err
+	}
+	return dirFD, dir, nil
 }
 
 // testsAtWork is the binary's tests at work at once: -test.parallel's value where the command
@@ -334,8 +413,20 @@ func (n need) slots() int { return n.tests + 1 + n.processes }
 // At the bound it frees what it took and answers InHelper's error and who holds the slots. It
 // answers any other failure, of a file or a lock, with an error naming it.
 func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, error) {
+	dirFD, _, err := openDirNoFollow(unix.AT_FDCWD, dir, dir)
+	if err != nil {
+		return Slots{}, err
+	}
+	defer unix.Close(dirFD)
+	return takeSlotsInFD(dirFD, dir, server, count, n, w)
+}
+
+// takeSlotsInFD is takeSlotsIn anchored to the already-open slot directory descriptor dirFD, so
+// every read, open, and lock of gate and slot files resolves relative to dirFD rather than
+// re-traversing dir by path.
+func takeSlotsInFD(dirFD int, dir, server string, count int, n need, w io.Writer) (Slots, error) {
 	started := time.Now()
-	holders, err := slotHolders(dir)
+	holders, err := slotHolders(dirFD, dir)
 	if err != nil {
 		return Slots{}, err
 	}
@@ -344,7 +435,7 @@ func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, err
 		return Slots{Of: count, Tests: n.tests, Processes: n.processes, Copy: true, Dir: dir}, nil
 	}
 	k := min(n.slots(), count)
-	take, err := openTake(dir, count, k)
+	take, err := openTake(dirFD, dir, count, k)
 	if err != nil {
 		return Slots{}, err
 	}
@@ -395,6 +486,7 @@ func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, err
 // take is one binary's take of slots in progress: dir's gate, whether it holds it, each slot file
 // it has opened, and which of count's slots it holds and how many, until it holds k.
 type take struct {
+	dirFD    int
 	dir      string
 	count, k int
 	gate     *os.File
@@ -408,9 +500,9 @@ type take struct {
 	owner []byte // what the take writes into each file it locks: "<pid> <name>\n" (openTake)
 }
 
-// openTake opens dir's gate (openShared) for a take of k of count slots.
-func openTake(dir string, count, k int) (*take, error) {
-	gate, err := openShared(filepath.Join(dir, "gate"))
+// openTake opens dirFD's gate (openSharedAt) for a take of k of count slots.
+func openTake(dirFD int, dir string, count, k int) (*take, error) {
+	gate, err := openSharedAt(dirFD, "gate", filepath.Join(dir, "gate"))
 	if err != nil {
 		return nil, fmt.Errorf("testdb: open the gate of the test connection slots: %w", err)
 	}
@@ -419,7 +511,7 @@ func openTake(dir string, count, k int) (*take, error) {
 	// it counts, for .github/scripts/testcontainers_links.py, as starting its own test binary, and
 	// so would forbid testcontainers to every package whose tests import this one.
 	owner := fmt.Sprintf("%d %s\n", os.Getpid(), filepath.Base(flag.CommandLine.Name()))
-	return &take{dir: dir, count: count, k: k, gate: gate, files: make([]*os.File, count), has: make([]bool, count), owner: []byte(owner)}, nil
+	return &take{dirFD: dirFD, dir: dir, count: count, k: k, gate: gate, files: make([]*os.File, count), has: make([]bool, count), owner: []byte(owner)}, nil
 }
 
 // try is one try of the take: it locks the gate where it does not hold it yet, then each free
@@ -440,7 +532,8 @@ func (t *take) try() (bool, error) {
 			continue
 		}
 		if t.files[i] == nil {
-			slot, err := openShared(filepath.Join(t.dir, "slot-"+strconv.Itoa(i)))
+			name := "slot-" + strconv.Itoa(i)
+			slot, err := openSharedAt(t.dirFD, name, filepath.Join(t.dir, name))
 			if err != nil {
 				return false, fmt.Errorf("testdb: open a test connection slot: %w", err)
 			}
@@ -462,37 +555,78 @@ func (t *take) try() (bool, error) {
 	return t.held == t.k, nil
 }
 
-// openShared opens the gate or a slot file at path to read and write, made where it is missing,
-// and sets its mode to sharedFileMode whatever the umask. It follows no symlink (O_NOFOLLOW): every
-// account makes files in the slot directory, so a symlink there may be another account's, and the
-// take truncates and writes each file it locks (own). It answers an error naming the file where
-// its mode is another that this account cannot change: another account made it so.
-func openShared(path string) (*os.File, error) {
-	// Both calls mask sharedFileMode, which holds no execute bit already, because testexec's
-	// fork-lock check (withoutExecuteBit, modeOf) proves a mode has none only from literals and
-	// masks, never from a named constant.
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, sharedFileMode&^0o111)
-	if err != nil {
-		return nil, err
+// openatFunc matches openat, so tests can wrap the real openat syscall without package globals.
+type openatFunc func(dirfd int, name string, flags int, mode uint32) (int, error)
+
+// openSharedAt opens the gate or a slot file named name under the open slot directory dirFD to
+// read and write, creating it where missing, and sets its mode to sharedFileMode through fchmod on
+// the open descriptor whatever the umask. path is name as errors print it.
+//
+// It opens an existing file without O_CREAT first, creating with O_CREAT|O_EXCL only on ENOENT
+// and retrying the plain open on EEXIST: under Linux's fs.protected_regular in a sticky 1777
+// directory, opening another account's existing file with O_CREAT fails with EACCES, whereas
+// opening it without O_CREAT succeeds. It follows no symlink (O_NOFOLLOW), verifies via fstat that
+// the opened descriptor is a regular file, and answers an error naming path where its mode is
+// another that this account cannot change.
+func openSharedAt(dirFD int, name, path string) (*os.File, error) {
+	return openSharedAtWith(dirFD, name, path, openat)
+}
+
+// openSharedAtWith is openSharedAt using openFn to perform each openat call.
+func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File, error) {
+	const (
+		baseFlags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY | unix.O_CLOEXEC
+		attempts  = 8
+	)
+	fd := -1
+	var lastErr error
+	for range attempts {
+		var err error
+		fd, err = openFn(dirFD, name, baseFlags, 0)
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		if !errors.Is(err, unix.ENOENT) {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+		}
+		fd, err = openFn(dirFD, name, baseFlags|unix.O_CREAT|unix.O_EXCL, uint32(sharedFileMode&^0o111))
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		if errors.Is(err, unix.EEXIST) {
+			lastErr = err
+			continue
+		}
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
-	info, err := file.Stat()
-	if err != nil {
-		file.Close()
-		return nil, err
+	if lastErr != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: lastErr}
 	}
-	if mode := info.Mode().Perm(); mode != sharedFileMode {
-		if err := file.Chmod(sharedFileMode &^ 0o111); err != nil {
-			file.Close()
-			return nil, fmt.Errorf("%s is mode %s, not %s, and this account cannot change it (%w): another account made it so", path, octal(mode), octal(sharedFileMode), err)
+	var stat unix.Stat_t
+	if err := fstat(fd, &stat); err != nil {
+		_ = unix.Close(fd)
+		return nil, &fs.PathError{Op: "fstat", Path: path, Err: err}
+	}
+	if uint32(stat.Mode)&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if mode := uint32(stat.Mode) & 0o7777; mode != uint32(sharedFileMode&^0o111) {
+		if err := fchmod(fd, uint32(sharedFileMode&^0o111)); err != nil {
+			_ = unix.Close(fd)
+			return nil, fmt.Errorf("%s is mode %04o, not %04o, and this account cannot change it (%w): another account made it so",
+				path, mode, uint32(sharedFileMode&^0o111), err)
 		}
 	}
-	return file, nil
+	return os.NewFile(uintptr(fd), path), nil
 }
 
 // waitingOn is who holds the slots the take waits for (heldBy), and the gate's holder where the
 // take does not hold the gate and the holder's line in it reads.
 func (t *take) waitingOn() string {
-	text := heldBy(t.dir)
+	text := heldBy(t.dirFD, t.dir)
 	if !t.gated {
 		if pid, name, ok := readOwner(t.gate); ok {
 			text += fmt.Sprintf("; the gate held by pid %d (%s)", pid, name)
@@ -583,12 +717,20 @@ type holder struct {
 	slots int
 }
 
-// slotHolders is the binaries that hold slot files of dir right now, in pid order. A file's holder
-// is the pid its content names, where a LOCK_EX|LOCK_NB flock on a new descriptor of the file
-// fails because a lock is held on it; a file no lock is held on is held by nobody, whatever it
-// names, so a binary that ended, or a process that has since been given its pid, holds nothing.
-func slotHolders(dir string) ([]holder, error) {
-	entries, err := os.ReadDir(dir)
+// slotHolders is the binaries that hold slot files of dirFD right now, in pid order. It reads the
+// directory through a fresh descriptor opened via "." relative to dirFD rather than re-traversing
+// dir by path. A file's holder is the pid its content names, where a LOCK_EX|LOCK_NB flock on a
+// new descriptor of the file fails because a lock is held on it; a file no lock is held on is held
+// by nobody, whatever it names, so a binary that ended, or a process that has since been given its
+// pid, holds nothing.
+func slotHolders(dirFD int, dir string) ([]holder, error) {
+	fd, err := openat(dirFD, ".", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("testdb: read the test connection slots: %w", &fs.PathError{Op: "open", Path: dir, Err: err})
+	}
+	file := os.NewFile(uintptr(fd), dir)
+	entries, err := file.ReadDir(-1)
+	_ = file.Close()
 	if err != nil {
 		return nil, fmt.Errorf("testdb: read the test connection slots: %w", err)
 	}
@@ -597,7 +739,7 @@ func slotHolders(dir string) ([]holder, error) {
 		if !strings.HasPrefix(entry.Name(), "slot-") {
 			continue
 		}
-		pid, name, ok := lockedBy(filepath.Join(dir, entry.Name()))
+		pid, name, ok := lockedBy(dirFD, entry.Name())
 		if !ok {
 			continue
 		}
@@ -612,14 +754,21 @@ func slotHolders(dir string) ([]holder, error) {
 	return holders, nil
 }
 
-// lockedBy is the pid and name the slot file at path names, where a lock is held on it right now;
-// it follows no symlink, as openShared does not. A probe lock that it takes, on a file no lock is
-// held on, it releases and closes at once.
-func lockedBy(path string) (int, string, bool) {
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+// lockedBy is the pid and name the slot file named name under dirFD names, where a lock is held on
+// it right now; it opens relative to dirFD without following symlinks and requires a regular file,
+// as openSharedAt does. A probe lock that it takes, on a file no lock is held on, it releases and
+// closes at once.
+func lockedBy(dirFD int, name string) (int, string, bool) {
+	fd, err := openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return 0, "", false
 	}
+	var stat unix.Stat_t
+	if err := fstat(fd, &stat); err != nil || uint32(stat.Mode)&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return 0, "", false
+	}
+	file := os.NewFile(uintptr(fd), name)
 	defer file.Close()
 	locked, err := tryLock(file)
 	if err != nil {
@@ -632,10 +781,10 @@ func lockedBy(path string) (int, string, bool) {
 	return readOwner(file)
 }
 
-// heldBy says who holds dir's slots right now (slotHolders), by pid in pid order:
+// heldBy says who holds dirFD's slots right now (slotHolders), by pid in pid order:
 // "held by pid <p> (<name>) x<slots>, …", or "held by nobody yet".
-func heldBy(dir string) string {
-	holders, err := slotHolders(dir)
+func heldBy(dirFD int, dir string) string {
+	holders, err := slotHolders(dirFD, dir)
 	if err != nil {
 		return err.Error()
 	}
