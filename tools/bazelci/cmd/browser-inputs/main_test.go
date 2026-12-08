@@ -132,6 +132,216 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
+func TestBuildInputs(t *testing.T) {
+	contents := map[string]string{
+		"runtime.deb": "runtime", "build.deb": "compiler dependencies",
+		"postgresql-server-dev-18_1_amd64.deb": "server headers",
+		"pg_textsearch-commit.tar.gz":          "extension source",
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/key" {
+			fmt.Fprint(w, "the PGDG key")
+		} else if body, ok := contents[strings.TrimPrefix(r.URL.Path, "/")]; ok {
+			fmt.Fprint(w, body)
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	header := testArchive(server.URL+"/postgresql-server-dev-18_1_amd64.deb", "postgresql-server-dev-18_1_amd64.deb", contents["postgresql-server-dev-18_1_amd64.deb"])
+	source := testArchive(server.URL+"/pg_textsearch-commit.tar.gz", "pg_textsearch-commit.tar.gz", contents["pg_textsearch-commit.tar.gz"])
+	source.Architecture = "all"
+	lock := packageLock{
+		Architecture:     "amd64",
+		Packages:         []archive{testArchive(server.URL+"/runtime.deb", "runtime.deb", contents["runtime.deb"])},
+		BuildPackages:    []archive{testArchive(server.URL+"/build.deb", "build.deb", contents["build.deb"])},
+		ServerDevPackage: &header,
+		SourceArchives:   []archive{source},
+	}
+	for _, mode := range []string{"prepare", "stage"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			args := append([]string{mode}, testInputs(t, root, server.URL, lock.Packages)...)
+			data, err := json.Marshal(lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, args[2], string(data))
+			if mode == "stage" {
+				for filename, body := range contents {
+					writeTestFile(t, filepath.Join(root, "archives", filename), body)
+				}
+				writeTestFile(t, filepath.Join(root, "key.asc"), "the PGDG key")
+				args = append(args, "--debs-dir", filepath.Join(root, "archives"), "--pgdg-key", filepath.Join(root, "key.asc"))
+			}
+			runTestCommand(t, args, 0)
+			var runtime, build strings.Builder
+			for _, input := range lock.inputs() {
+				assertFile(t, filepath.Join(root, "out", input.path), contents[input.Filename])
+				manifest := &build
+				if strings.HasPrefix(input.path, "debs/") {
+					manifest = &runtime
+				}
+				fmt.Fprintf(manifest, "%s  %s\n", input.SHA256, input.path)
+			}
+			assertFile(t, filepath.Join(root, "out/manifest.sha256"), runtime.String())
+			assertFile(t, filepath.Join(root, "out/build-manifest.sha256"), build.String())
+		})
+	}
+	for _, directory := range []string{"build-debs", "headers-deb", "sources"} {
+		t.Run("stale/"+directory, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, directory, "stale"), "unverified")
+			if err := stageInputs("stage", lock, keyPin{}, "", "", root); err == nil {
+				t.Fatal("accepted a stale build input")
+			}
+		})
+	}
+	for _, input := range lock.inputs()[1:] {
+		t.Run("corrupt/"+input.path, func(t *testing.T) {
+			root := t.TempDir()
+			for filename, body := range contents {
+				writeTestFile(t, filepath.Join(root, "archives", filename), body)
+			}
+			writeTestFile(t, filepath.Join(root, "archives", input.Filename), "corrupt")
+			writeTestFile(t, filepath.Join(root, "out/build-manifest.sha256"), "old manifest")
+			if err := stageInputs("stage", lock, keyPin{}, filepath.Join(root, "archives"), "", filepath.Join(root, "out")); err == nil {
+				t.Fatal("accepted a corrupt build input")
+			}
+			for _, manifest := range []string{"manifest.sha256", "build-manifest.sha256"} {
+				if _, err := os.Stat(filepath.Join(root, "out", manifest)); !os.IsNotExist(err) {
+					t.Fatalf("failed staging retained %s: %v", manifest, err)
+				}
+			}
+		})
+	}
+}
+
+// The PostgreSQL image's lock installs no runtime package and holds only its compile's inputs.
+// A compiler archive's locked filename keeps its epoch's %3a, and Apt reads a digest-named copy.
+func TestBuildOnlyInputs(t *testing.T) {
+	contents := map[string]string{
+		"libcrypt-dev_1%3a4.4.33-2_amd64.deb":  "compiler dependency",
+		"postgresql-server-dev-18_1_amd64.deb": "server headers",
+		"pg_textsearch-commit.tar.gz":          "extension source",
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/compiler":
+			fmt.Fprint(w, contents["libcrypt-dev_1%3a4.4.33-2_amd64.deb"])
+		case "/headers":
+			fmt.Fprint(w, contents["postgresql-server-dev-18_1_amd64.deb"])
+		case "/source":
+			fmt.Fprint(w, contents["pg_textsearch-commit.tar.gz"])
+		case "/key":
+			fmt.Fprint(w, "the PGDG key")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	compiler := testArchive(server.URL+"/compiler", "libcrypt-dev_1%3a4.4.33-2_amd64.deb", contents["libcrypt-dev_1%3a4.4.33-2_amd64.deb"])
+	header := testArchive(server.URL+"/headers", "postgresql-server-dev-18_1_amd64.deb", contents["postgresql-server-dev-18_1_amd64.deb"])
+	source := testArchive(server.URL+"/source", "pg_textsearch-commit.tar.gz", contents["pg_textsearch-commit.tar.gz"])
+	source.Architecture = "all"
+	lock := packageLock{
+		Architecture:     "amd64",
+		Packages:         []archive{},
+		BuildPackages:    []archive{compiler},
+		ServerDevPackage: &header,
+		SourceArchives:   []archive{source},
+	}
+	installed := "build-debs/0-" + compiler.SHA256 + ".deb"
+	manifest := fmt.Sprintf("%s  %s\n%s  headers-deb/%s\n%s  sources/%s\n",
+		compiler.SHA256, installed, header.SHA256, header.Filename, source.SHA256, source.Filename)
+	for _, mode := range []string{"prepare", "stage"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			args := append([]string{mode}, testInputs(t, root, server.URL, nil)...)
+			data, err := json.Marshal(lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, args[2], string(data))
+			if mode == "stage" {
+				for filename, body := range contents {
+					writeTestFile(t, filepath.Join(root, "archives", filename), body)
+				}
+				writeTestFile(t, filepath.Join(root, "key.asc"), "the PGDG key")
+				args = append(args, "--debs-dir", filepath.Join(root, "archives"), "--pgdg-key", filepath.Join(root, "key.asc"))
+			}
+			runTestCommand(t, args, 0)
+			assertFile(t, filepath.Join(root, "out", installed), contents[compiler.Filename])
+			for directory, want := range map[string]int{"debs": 0, "build-debs": 1} {
+				entries, err := os.ReadDir(filepath.Join(root, "out", directory))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != want {
+					t.Fatalf("%s holds %d archives, want %d", directory, len(entries), want)
+				}
+			}
+			assertFile(t, filepath.Join(root, "out/manifest.sha256"), "")
+			assertFile(t, filepath.Join(root, "out/build-manifest.sha256"), manifest)
+		})
+	}
+	t.Run("no archive", func(t *testing.T) {
+		root := t.TempDir()
+		runTestCommand(t, append([]string{"prepare"}, testInputs(t, root, server.URL, nil)...), 1)
+		if _, err := os.Stat(filepath.Join(root, "out/manifest.sha256")); !os.IsNotExist(err) {
+			t.Fatalf("a lock with no archive wrote a manifest: %v", err)
+		}
+	})
+}
+
+func TestReadInputsBuildValidation(t *testing.T) {
+	for _, field := range []string{"build_packages", "server_dev_package", "source_archives"} {
+		for _, invalid := range []string{"filename", "architecture", "size", "sha256", "urls"} {
+			t.Run(field+"/"+invalid, func(t *testing.T) {
+				root := t.TempDir()
+				pkg := testArchive("https://example.invalid/input", "build.deb", "build input")
+				if field == "source_archives" {
+					pkg.Filename, pkg.Architecture = "source.tar.gz", "all"
+				}
+				switch invalid {
+				case "filename":
+					pkg.Filename = "../" + pkg.Filename
+				case "architecture":
+					pkg.Architecture = "arm64"
+				case "size":
+					pkg.Size = 0
+				case "sha256":
+					pkg.SHA256 = "not a checksum"
+				case "urls":
+					pkg.URLs = nil
+				}
+				args := testInputs(t, root, "https://example.invalid", []archive{
+					testArchive("https://example.invalid/runtime", "runtime.deb", "runtime"),
+				})
+				lock := packageLock{Architecture: "amd64", Packages: []archive{
+					testArchive("https://example.invalid/runtime", "runtime.deb", "runtime"),
+				}}
+				switch field {
+				case "build_packages":
+					lock.BuildPackages = []archive{pkg}
+				case "server_dev_package":
+					lock.ServerDevPackage = &pkg
+				case "source_archives":
+					lock.SourceArchives = []archive{pkg}
+				}
+				data, err := json.Marshal(lock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, args[1], string(data))
+				if _, _, err := readInputs(args[1], args[3]); err == nil {
+					t.Fatal("readInputs accepted an invalid build input")
+				}
+			})
+		}
+	}
+}
+
 func TestPrepareFallbackOnHTTP503(t *testing.T) {
 	var first, second atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

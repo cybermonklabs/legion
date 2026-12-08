@@ -674,3 +674,12 @@ e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-publi
 that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
 holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
 T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
+These two files and `e2e/__tests__/outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
+This includes the absent-target runs.
+`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
+Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
+Up to eight concurrent runs may share the host, so the need is eight times that peak.
+The file rounds that product up to a power-of-two number of MiB.
+The comment above each file's `memoryRoot` call gives its peak and its need.
+The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
+It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

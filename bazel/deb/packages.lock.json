@@ -63,6 +63,14 @@
           "sha256": "6ea44b99e9fec7453638ea598f4cc9adc228f3de250700a523a9c716326f5a03"
         },
         {
+          "name": "postgresql-18-pg-textsearch",
+          "version": "1.5.1-3.pgdg24.04+2",
+          "urls": [
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04+2_amd64.deb"
+          ],
+          "sha256": "5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33"
+        },
+        {
           "name": "liburing2",
           "version": "2.5-1build1",
           "urls": [
@@ -115,6 +123,14 @@
             "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04+1_arm64.deb"
           ],
           "sha256": "4b5e5e332135fa2296e93fbbb4f11eb5f4c1d0acda6fd71c9c2b3918d02744ed"
+        },
+        {
+          "name": "postgresql-18-pg-textsearch",
+          "version": "1.5.1-3.pgdg24.04+2",
+          "urls": [
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04+2_arm64.deb"
+          ],
+          "sha256": "fa496ced2eba67df681580621035fd42ccc4a97dec7706cf385e98d080e6f014"
         },
         {
           "name": "liburing2",

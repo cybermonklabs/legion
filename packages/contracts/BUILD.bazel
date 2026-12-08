@@ -101,6 +101,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
     ],
@@ -156,6 +157,7 @@ filegroup(
 filegroup(
     name = "reads_pi_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",

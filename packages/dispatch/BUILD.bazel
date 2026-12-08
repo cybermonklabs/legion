@@ -647,7 +647,34 @@ step_test(
     tools = _E2E_RUNNER_TOOLS,
 )
 
-# The visual leg (the full lane): the dashboard against its baselines, the stack on the runner and
+# The fast ask-card suite uses the same prebuilt stack as the embedder suite.
+# Its reports live in this target's undeclared outputs, not the shared checkout.
+step_test(
+    name = "e2e_ask_card",
+    timeout = "moderate",
+    command = ["../../.github/scripts/dispatch-browser-target.sh"] + _E2E_PLACE + [
+        "bun",
+        "run",
+        "e2e:ask-card:run",
+        "--",
+        "--reporter=list,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts",
+        "--output",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/test-results",
+    ],
+    data = [
+        ":e2e-bin/dispatch",
+        ":e2e_dashboard",
+        ":e2e_data",
+    ],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = _E2E_RUNNER_TOOLS,
+)
+
+# The visual leg: the dashboard against its baselines, the stack on the runner and
 # Playwright in the pinned Playwright image (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",

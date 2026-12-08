@@ -20,11 +20,6 @@ go_test(
     srcs = [
         "one_collection_test.go",
         "request_test.go",
-        "storesteps_test.go",
-    ],
-    data = [
-        "//.github/scripts:dispatch-browser-shard-suite.sh",  # keep
-        "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
     ],
     embed = [":tests3"],
     # Its tests start SeaweedFS containers through testcontainers.

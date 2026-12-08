@@ -65,6 +65,20 @@ TOOLS = {
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "patch": struct(path = ["@patch//:patch"]),
+    "pgvector_textsearch_inputs_amd64": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@pgvector_textsearch_deb_archives_amd64//:root"},
+    ),
+    "pgvector_textsearch_inputs_arm64": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@pgvector_textsearch_deb_archives_arm64//:root"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),
     "quint": struct(path = ["@quint//:quint"], dirs = {"QUINT_HOME": "@quint_evaluator//:root"}),

@@ -97,6 +97,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheCl
 github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
+github.com/sjawhar/envoy/internal/dispatch/api TestExpertPressRoutesOnSeededCorpus is a measurement on a disposable clone of the expert-press seed that DISPATCH_EXPERT_PRESS_DATABASE_URL names (cmd/dispatch/README.md, Expert press corpus, says how to run it), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
 github.com/sjawhar/envoy/internal/dispatch/api TestGrowsLinearlyRejectsQuadraticFinalRungHelper is a subprocess helper, which its parent test starts with GROWS_LINEARLY_SLOW_FIRST set

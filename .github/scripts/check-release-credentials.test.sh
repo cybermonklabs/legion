@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for check-release-credentials.sh: credentialed release, candidate-promotion and browser
-# publication jobs execute no dependency code, use only allowed actions and restore no cache.
+# Tests for check-release-credentials.sh: credentialed release, Dispatch grant backfill,
+# candidate-promotion and browser publication jobs execute no dependency code, use only allowed
+# actions and restore no cache.
 # The deploy key belongs only to a step running push-tag or push-pin.
 # A job that runs dependency code holds no credential, packages: write among them, and ends in the
 # no-credential tripwire. Every checkout persists no credential and precedes release-push.sh.
@@ -13,7 +14,7 @@
 # These cases exercise both acceptance and refusal.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py module it imports symlinked into it, the four workflows written green and
+# the shell_commands.py module it imports symlinked into it, five workflows written green and
 # a copy of the real browser image publisher, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
@@ -28,7 +29,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its module linked in, the four green workflows
+# fixture <name>: a tree with the script and its module linked in, five green workflows
 # written and the real browser image publisher copied in. Echoes its root.
 fixture() {
   local root="$work/$1"
@@ -85,8 +86,9 @@ LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
 BROWSER_PUBLISH=.github/workflows/browser-image-publish.yaml
+BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 
-# write_green <workflows dir>: the four workflows in a shape every rule passes, not a copy of the
+# write_green <workflows dir>: the five workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
 # install-changie, `release-push.sh fold-notes`, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
@@ -99,7 +101,10 @@ BROWSER_PUBLISH=.github/workflows/browser-image-publish.yaml
 # on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
 # group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
 # package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
-# the `release` Environment and scans the notes without running dependency code.
+# the `release` Environment and scans the notes without running dependency code. The backfill: a
+# render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
+# (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
+# add-asset`) whose `if:` calls `always()` and tests render's result.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
 # `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
@@ -414,6 +419,61 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v1" assets/*.tar.gz
 YAML
+  cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
+name: Backfill the Dispatch grant
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.list.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: list
+        run: echo "count=1" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Render the document
+        run: cd packages/envoy && go run ./cmd/dispatch-grant "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: dispatch-grants
+          path: ${{ runner.temp }}/grants/
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+  upload:
+    needs: render
+    if: always() && needs.render.result == 'success' && needs.render.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: dispatch-grants
+          path: ${{ runner.temp }}/grants
+      - name: Put each document on its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download legion-envoy-v1.0.0 --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
+YAML
   cat > "$dir/image-candidate.yaml" <<'YAML'
 name: Image Candidate
 on:
@@ -466,21 +526,35 @@ add_push_tag_step() {
   add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n'
 }
 
-echo "case: the four workflows in a shape every rule passes, and the real browser image publisher"
+echo "case: five workflows in a shape every rule passes, and the real browser image publisher"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+check "says what it covered" \
+  "$(contains "$out" 'check-release-credentials: 9 credentialed job(s) and 4 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the browser image publisher's push job installs crane"
-# The push job copies the build's OCI archive with skopeo, which the runner image carries and
-# which runs no dependency code. ./.github/actions/install-crane is dependency code
-# (DEPENDENCY_USES), so a push job that installs crane beside its registry login is refused.
+# The push job uses the runner's skopeo, never a dependency-code install beside its login.
 root=$(fixture publish-push-crane)
 mutate "$root/$BROWSER_PUBLISH" $'      - uses: docker/login-action@' $'      - uses: ./.github/actions/install-crane\n      - uses: docker/login-action@'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the push job and the crane install" \
   "$(contains "$out" "^::error::$BROWSER_PUBLISH:[0-9]*: job 'push' .*'./.github/actions/install-crane'")"
+
+echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
+root=$(fixture backfill-upload-go)
+mutate "$root/$BACKFILL" $'      - name: Put each document on its release\n' $'      - name: Render again\n        run: cd packages/envoy && go run ./cmd/dispatch-grant\n      - name: Put each document on its release\n'
+run_check "$root"
+check "an upload job that runs go: exits 1" "$(is "$status" 1)"
+check "names the job, the step and the command at the step's line" \
+  "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^      - name: Render again$'): job 'upload' holds a credential, but step 'Render again' runs 'go'")"
+root=$(fixture backfill-render-write)
+mutate "$root/$BACKFILL" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: write\n'
+run_check "$root"
+check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
+check "names the job and the scope at its permissions" \
+  "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^    permissions:$'): job 'render' runs dependency code (step .*), but holds 'contents: write'")"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)

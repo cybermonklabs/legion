@@ -23,9 +23,9 @@ deb_package: the packages of one entry of packages.lock.json for the host's mach
   root/<path> itself, the compiled program a caller that refuses a script wrapper
   (scripts/e2e/stage1-skeleton.sh's tmux) runs.
 
-deb_archives: the original .debs of a package closure for an offline image build, under archives/.
-  Only amd64 hosts fetch the browser image's amd64 closure; other hosts get the same targets and
-  an empty archive directory, so whole-tree analysis never fetches packages they cannot install.
+deb_archives: original installation and source archives for an offline image build, under archives/.
+  Hosts fetch only a lock for their own architecture; other hosts get the same targets and an
+  empty archive directory, so whole-tree analysis never fetches packages they cannot install.
 """
 
 load("//bazel/tools:repositories.bzl", "host_machine")
@@ -109,18 +109,22 @@ deb_package = repository_rule(
 )
 
 def _deb_archives_impl(rctx):
+    machine = host_machine(rctx, "deb_archives")
     lock = json.decode(rctx.read(rctx.attr.lock))
     architecture = lock["architecture"]
     filenames = {}
     pending = []
-    for pkg in lock["packages"]:
+    packages = lock["packages"] + lock.get("build_packages", []) + lock.get("source_archives", [])
+    if lock.get("server_dev_package"):
+        packages = packages + [lock["server_dev_package"]]
+    for pkg in packages:
         if pkg["architecture"] not in [architecture, "all"]:
             fail("deb_archives: %s has architecture %s, not %s or all" % (pkg["filename"], pkg["architecture"], architecture))
         filename = pkg["filename"]
-        if "/" in filename or "\\" in filename or "\n" in filename or not filename.endswith(".deb") or filename in filenames:
+        if "/" in filename or "\\" in filename or "\n" in filename or not (filename.endswith(".deb") or filename.endswith(".tar.gz")) or filename in filenames:
             fail("deb_archives: invalid or duplicate filename %s" % filename)
         filenames[filename] = True
-        if rctx.os.arch in ["amd64", "x86_64"]:
+        if machine == architecture:
             pending.append(rctx.download(
                 url = pkg["urls"],
                 output = "archives/" + filename,
@@ -134,7 +138,7 @@ def _deb_archives_impl(rctx):
 
 filegroup(
     name = "files",
-    srcs = glob(["archives/*.deb"], allow_empty = True),
+    srcs = glob(["archives/*.deb", "archives/*.tar.gz"], allow_empty = True),
 )
 
 filegroup(

@@ -8,8 +8,10 @@ Each `# why:` line of `.github/workflows/dispatch-browser.yaml` names the sectio
 Every browser row of the Dispatch suite runs in a Bazel test target of `packages/dispatch/BUILD.bazel`, and no job step runs a row, starts a store or installs a tool for it.
 The full lane's targets are the shard legs `e2e_full_shard_1` to `_<n>`, as many as `packages/dispatch/BUILD.bazel#_SHARDS` says (#where-the-leg-count-is-written-and-how-it-was-chosen), the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
 `ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run (`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`).
+The fast `dispatch-browser-pr/ask-card` set also requests `e2e_ask_card` on every run, in the existing `browser-embedder` configuration.
+It uses that configuration's pinned Postgres image and connection limit, the same prebuilt stack and runner tools, and target-local reports.
 The remote cache decides which requested targets run: the x86-64 shard entries hold the shard legs, the `browser` matrix holds only the requested browser entries (all four for the full suite, only `embedder` for an ordinary pull request), and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci.md#the-browser-report-job`).
-`.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, requests the full lane's targets every night with the same configuration flags, rather than the ordinary pull request's fast embedder subset (#the-nightly-full-lane).
+`.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, requests the full lane's targets and the fast ask-card target every night with the same configuration flags.
 The pull-request lane and the references lane have no targets, since the full lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6).
 Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, and no target runs them: `packages/dispatch/web/src/__tests__/reference-lane.ts` reads them for the tests that hold the pull-request lane's `@pr` budget and the references lane's spec files.
 
@@ -47,7 +49,7 @@ Where a leg runs:
   In the image the leg's stacks take PostgreSQL 18 with pgvector from the image's own binaries (`DISPATCH_E2E_PG_BIN`) and a shard leg's file store is the image's `weed`, since a process in the container reaches no Docker daemon to run their images.
   The container takes the runner's four CPUs and all but a gigabyte of its 16 GB, which a leg had in the `container:` job that ran it before, and the wrapper removes it however the test ends, since a container whose `docker run` client Bazel's timeout kills keeps running.
 
-- The multiprocess, embedder and visual legs run on the runner, and each stack's Postgres is a `docker run` of `DISPATCH_E2E_PG_IMAGE` (`e2e/harness-postgres.ts`).
+- The multiprocess, embedder, ask-card and visual legs run on the runner, and each stack's Postgres is a `docker run` of `DISPATCH_E2E_PG_IMAGE` (`e2e/harness-postgres.ts`).
   They hold the Chromium of the pinned `@playwright/test` (`bazel/playwright`, the `chromium` tool of `bazel/tools/defs.bzl`), the pinned Bun with `@bun_deps`' install placed in the checkout, the Go SDK and PostgreSQL's `psql`, which the seed runs (`e2e/psql.ts`).
   The visual leg runs its Playwright in the pinned Playwright image (`e2e/visual-run.sh`), whose own comments say why.
 
@@ -76,7 +78,7 @@ The nightly's leg jobs upload their kept test logs as `<job>-kept-<leg>-<attempt
 Both preserve:
 
 - `playwright-report.json`, Playwright's JSON report of the leg, which the cache's upload reads: a browser target's configuration retries a failed row once on CI, so a leg whose row failed and passed exits 0 and Bazel records a pass, and the report is where the retry shows, as a failure of the target's digest (dispatch://INFRA-7803, R5).
-  The shard, alone, embedder, visual and cross-build legs name the `json` reporter beside the ones they run; the multiprocess leg's three runs write blob reports, and `playwright merge-reports --reporter=json` joins them into the one file, since a JSON reporter of each run would write that file over the run before.
+  The shard, alone, embedder, ask-card, visual and cross-build legs name the `json` reporter beside the ones they run; the multiprocess leg's three runs write blob reports, and `playwright merge-reports --reporter=json` joins them into the one file, since a JSON reporter of each run would write that file over the run before.
 
 - `blob-report/`, the shard and alone legs' blob report, which the report of the run merges (#the-report-of-a-runs-browser-targets).
 
@@ -144,7 +146,6 @@ The wait script runs its `prepare` once the S3 port answers and before the first
 Every request to the store has a bound, and every wait ends by its seconds: each request goes through the script's `s3`, under curl's `--max-time` of 10 s, where the store answered every request of CI run 44425048628's four shard legs within 0.29 s.
 The S3 port's wait has 2 minutes: over 77 starts the port opened 16.0 to 23.0 s after the master's start but once, 66.2 s (run 44755108072's shard 1), and 66.2 s plus 15 per cent rounds up to 2 minutes, which is also the rule's floor.
 The suite's 3 minutes hold that wait and the 24 s the script takes once the store answers.
-`packages/envoy/internal/tests3/storesteps_test.go` holds the suite's two store lines to their timeouts and to running as statements of their own under `set -euo pipefail`, the wait script to `set -eu` and to running the prepare and the check of one-collection.sh each as a line of its own, and the S3 port's wait to the Go tests' bound for the same start.
 
 ## Why the file store is checked again after the browser step
 

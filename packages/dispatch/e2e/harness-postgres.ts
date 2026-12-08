@@ -7,8 +7,8 @@
  *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
  *    CI target that runs the suite on the runner rather than in the browser image - the `visual`,
- *    `multiprocess` and `embedder` jobs of `.github/workflows/dispatch-browser.yaml` and the
- *    two-build browser targets (the configuration `x86-64-two-builds-browser` of
+ *    `multiprocess`, `embedder` and `ask-card` jobs of `.github/workflows/dispatch-browser.yaml`
+ *    and the two-build browser targets (the configuration `x86-64-two-builds-browser` of
  *    `.github/ci/configurations.json`, which passes the digest as a fixed `--test_env`) - since
  *    the binaries of an image a job does not run in are no route for it.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
@@ -62,18 +62,16 @@ export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
 const databaseName = "dispatch_e2e";
 /** packages/envoy, the Go module `connectionsArgs` runs in. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
-/** `go` with these prints `testlimits.ServerConnections`
+/** `go` with these prints `testlimits.FullSizeServerConnections`
  *  (packages/envoy/internal/dispatch/testlimits): the connections a Dispatch test server must
- *  allow beyond its superuser reserve. */
+ *  allow beyond its superuser reserve for every Dispatch process to run production's pool sizes. */
 const connectionsArgs = ["run", "./internal/dispatch/store/cmd/connections"];
 /** Postgres's default `superuser_reserved_connections`. The harness does not set it, so each
  *  stack's server keeps this many slots for superusers, and the suite's connections get none. */
 const superuserReserved = 3;
-/** A stack's connection limit: `testlimits.ServerConnections` plus `superuserReserved`. It comes
- *  from the Go code, so the harness holds no count of a Dispatch process's pool. A server that
- *  allows fewer does not fail where the size is wrong. It fails later, as a 53300 refusal inside
- *  a room, a lease or a socket, and nothing in that failure names the cause. The first stack
- *  that starts reads it, once per run.
+/** A stack's connection limit: `testlimits.FullSizeServerConnections` plus `superuserReserved`.
+ *  It comes from the Go code, so the harness holds no count of a Dispatch process's pool. The
+ *  first stack that starts reads it, once per run.
  *
  *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI configuration that runs the
  *  browser targets sets it as a fixed `--test_env` of `.github/ci/configurations.json`
@@ -123,7 +121,11 @@ function positiveWholeNumber(text: string): number | undefined {
  *  its run can use. What each costs if the database were real is on its own line. Measured in an
  *  issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves the reset's
  *  own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that this
- *  pod's two cores were not short of, and the runner's four are. */
+ *  pod's two cores were not short of, and the runner's four are.
+ *
+ *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
+ *  postgresql.conf.sample. A shared_preload_libraries override must include it; without an
+ *  override, Postgres without pg_textsearch (older workers or laptops) still starts. */
 const settings = [
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the

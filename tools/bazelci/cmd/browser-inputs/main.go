@@ -1,6 +1,8 @@
-// Command browser-inputs prepares verified, original Debian archives and the PGDG key for
-// the browser image's named Docker build context. Downloads happen in prepare, before Docker;
-// stage verifies Bazel's downloaded inputs and dereferences their runfiles symlinks.
+// Command browser-inputs prepares verified, original Debian archives, source archives and the
+// PGDG key for an image's named Docker build context: the browser image's, and each
+// architecture's offline compile of the pgvector-textsearch image. Downloads happen in prepare,
+// before Docker; stage verifies Bazel's downloaded inputs and dereferences their runfiles
+// symlinks.
 package main
 
 import (
@@ -34,8 +36,40 @@ type archive struct {
 }
 
 type packageLock struct {
-	Architecture string    `json:"architecture"`
-	Packages     []archive `json:"packages"`
+	Architecture     string    `json:"architecture"`
+	Packages         []archive `json:"packages"`
+	BuildPackages    []archive `json:"build_packages"`
+	ServerDevPackage *archive  `json:"server_dev_package"`
+	SourceArchives   []archive `json:"source_archives"`
+}
+
+type stagedArchive struct {
+	archive
+	path string
+}
+
+func (lock packageLock) inputs() []stagedArchive {
+	count := len(lock.Packages) + len(lock.BuildPackages) + len(lock.SourceArchives)
+	if lock.ServerDevPackage != nil {
+		count++
+	}
+	inputs := make([]stagedArchive, 0, count)
+	// Apt decodes the file URIs of the archives it installs, so neither debs/ nor build-debs/
+	// holds a locked filename's URI escape (an epoch's %3a). The lock index keeps entries with
+	// identical bytes distinct. dpkg-deb and tar read headers-deb/ and sources/ by plain path.
+	for index, pkg := range lock.Packages {
+		inputs = append(inputs, stagedArchive{pkg, fmt.Sprintf("debs/%d-%s.deb", index, pkg.SHA256)})
+	}
+	for index, pkg := range lock.BuildPackages {
+		inputs = append(inputs, stagedArchive{pkg, fmt.Sprintf("build-debs/%d-%s.deb", index, pkg.SHA256)})
+	}
+	if pkg := lock.ServerDevPackage; pkg != nil {
+		inputs = append(inputs, stagedArchive{*pkg, "headers-deb/" + pkg.Filename})
+	}
+	for _, source := range lock.SourceArchives {
+		inputs = append(inputs, stagedArchive{source, "sources/" + source.Filename})
+	}
+	return inputs
 }
 
 type keyPin struct {
@@ -93,13 +127,20 @@ func readInputs(lockPath, toolsPath string) (packageLock, keyPin, error) {
 	if err := json.Unmarshal(data, &lock); err != nil {
 		return lock, keyPin{}, fmt.Errorf("%s: %w", lockPath, err)
 	}
-	if lock.Architecture == "" || len(lock.Packages) == 0 {
-		return lock, keyPin{}, fmt.Errorf("%s: missing architecture or packages", lockPath)
+	// A lock may install nothing at runtime when it holds build inputs: the PostgreSQL image's
+	// base already carries its server, and its lock holds only the compile's archives.
+	inputs := lock.inputs()
+	if lock.Architecture == "" || len(inputs) == 0 {
+		return lock, keyPin{}, fmt.Errorf("%s: missing architecture, or no runtime package or build input", lockPath)
 	}
-	seen := make(map[string]bool, len(lock.Packages))
-	for _, pkg := range lock.Packages {
+	seen := make(map[string]bool, len(inputs))
+	for _, pkg := range inputs {
+		suffix := ".deb"
+		if strings.HasPrefix(pkg.path, "sources/") {
+			suffix = ".tar.gz"
+		}
 		if pkg.Filename == "" || filepath.Base(pkg.Filename) != pkg.Filename ||
-			strings.ContainsAny(pkg.Filename, "\\\r\n") || !strings.HasSuffix(pkg.Filename, ".deb") || seen[pkg.Filename] {
+			strings.ContainsAny(pkg.Filename, "\\\r\n") || !strings.HasSuffix(pkg.Filename, suffix) || seen[pkg.Filename] {
 			return lock, keyPin{}, fmt.Errorf("%s: invalid or duplicate archive filename %q", lockPath, pkg.Filename)
 		}
 		seen[pkg.Filename] = true
@@ -126,55 +167,63 @@ func readInputs(lockPath, toolsPath string) (packageLock, keyPin, error) {
 }
 
 func stageInputs(mode string, lock packageLock, key keyPin, debsDir, pgdgKey, out string) error {
-	target := filepath.Join(out, "debs")
-	if err := os.MkdirAll(target, 0755); err != nil {
-		return err
+	inputs := lock.inputs()
+	expected := make(map[string]bool, len(inputs))
+	for _, input := range inputs {
+		expected[input.path] = true
 	}
-	filenames := make([]string, len(lock.Packages))
-	expected := make(map[string]bool, len(lock.Packages))
-	for index, pkg := range lock.Packages {
-		// Apt decodes local file URIs. Keep URI escapes out of staged names, and
-		// distinguish lock entries even when their archive digests are identical.
-		filenames[index] = fmt.Sprintf("%d-%s.deb", index, pkg.SHA256)
-		expected[filenames[index]] = true
-	}
-	entries, err := os.ReadDir(target)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !expected[entry.Name()] || entry.IsDir() {
-			return fmt.Errorf("%s contains stale input %q not in the package lock; use a clean output directory", target, entry.Name())
+	for _, directory := range []string{"debs", "build-debs", "headers-deb", "sources"} {
+		target := filepath.Join(out, directory)
+		if err := os.MkdirAll(target, 0755); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !expected[directory+"/"+entry.Name()] || entry.IsDir() {
+				return fmt.Errorf("%s contains stale input %q not in the package lock; use a clean output directory", target, entry.Name())
+			}
 		}
 	}
-	// A failed refresh must not leave the previous manifest advertising complete inputs.
-	if err := os.Remove(filepath.Join(out, "manifest.sha256")); err != nil && !os.IsNotExist(err) {
-		return err
+	// A failed refresh must not advertise complete inputs from the previous run.
+	for _, manifest := range []string{"manifest.sha256", "build-manifest.sha256"} {
+		if err := os.Remove(filepath.Join(out, manifest)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	if mode == "prepare" {
-		if err := prepareInputs(lock, key, filenames, out); err != nil {
+		if err := prepareInputs(inputs, key, out); err != nil {
 			return err
 		}
 	} else {
 		buffer := make([]byte, 32*1024)
-		for index, pkg := range lock.Packages {
-			if err := stageFile(filepath.Join(debsDir, pkg.Filename), filepath.Join(target, filenames[index]), pkg.SHA256, pkg.Size, buffer); err != nil {
-				return fmt.Errorf("%s: %w", pkg.Filename, err)
+		for _, input := range inputs {
+			if err := stageFile(filepath.Join(debsDir, input.Filename), filepath.Join(out, input.path), input.SHA256, input.Size, buffer); err != nil {
+				return fmt.Errorf("%s: %w", input.Filename, err)
 			}
 		}
 		if err := stageFile(pgdgKey, filepath.Join(out, "apt.postgresql.org.asc"), key.SHA256, -1, buffer); err != nil {
 			return fmt.Errorf("pgdg-key: %w", err)
 		}
 	}
-	// Downloads can finish in any order; the manifest always follows the lock.
-	var manifest strings.Builder
-	for index, pkg := range lock.Packages {
-		fmt.Fprintf(&manifest, "%s  debs/%s\n", pkg.SHA256, filenames[index])
+	// Downloads finish in any order; each manifest follows the lock.
+	var runtime, build strings.Builder
+	for _, input := range inputs {
+		manifest := &build
+		if strings.HasPrefix(input.path, "debs/") {
+			manifest = &runtime
+		}
+		fmt.Fprintf(manifest, "%s  %s\n", input.SHA256, input.path)
 	}
-	return os.WriteFile(filepath.Join(out, "manifest.sha256"), []byte(manifest.String()), 0644)
+	if err := os.WriteFile(filepath.Join(out, "build-manifest.sha256"), []byte(build.String()), 0644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, "manifest.sha256"), []byte(runtime.String()), 0644)
 }
 
-func prepareInputs(lock packageLock, key keyPin, filenames []string, out string) error {
+func prepareInputs(inputs []stagedArchive, key keyPin, out string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	client := &http.Client{
@@ -200,9 +249,10 @@ func prepareInputs(lock packageLock, key keyPin, filenames []string, out string)
 			for index := range jobs {
 				pkg := keyArchive
 				destination, name := "", "pgdg-key"
-				if index < len(lock.Packages) {
-					pkg = lock.Packages[index]
-					destination, name = filepath.Join(out, "debs", filenames[index]), pkg.Filename
+				if index < len(inputs) {
+					input := inputs[index]
+					pkg = input.archive
+					destination, name = filepath.Join(out, input.path), pkg.Filename
 				} else {
 					destination = filepath.Join(out, pkg.Filename)
 				}
@@ -218,7 +268,7 @@ func prepareInputs(lock packageLock, key keyPin, filenames []string, out string)
 		}()
 	}
 send:
-	for index := 0; index <= len(lock.Packages); index++ {
+	for index := 0; index <= len(inputs); index++ {
 		select {
 		case jobs <- index:
 		case <-ctx.Done():

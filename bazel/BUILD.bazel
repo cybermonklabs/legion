@@ -4,6 +4,7 @@ load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "har
 exports_files(
     [
         "bazel_patterns.py",
+        "cache-fill.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -26,7 +27,9 @@ harness_test(
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:test-lib.sh",
-    ] + glob(["testdata/coverage-list/**"]),
+    ] + glob([
+        "testdata/coverage-list/**",
+    ]),
 )
 
 # Job test: bazel/cache-fill.sh's platforms and repository verbs over a fixture

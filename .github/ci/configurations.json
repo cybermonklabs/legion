@@ -39,6 +39,10 @@
           "patterns": ["//.github/ci/jobs:ci-images_steps"]
         },
         {
+          "from": "pgvector-textsearch-image/arm64",
+          "patterns": ["//:pgvector_textsearch_image_arm64"]
+        },
+        {
           "from": "claude-envoy/claude-envoy",
           "patterns": [
             "//packages/claude-envoy:lint",
@@ -992,6 +996,10 @@
         {
           "from": "browser-image/browser-image",
           "patterns": ["//:browser_image", "//.github/ci/jobs:browser-image_steps"]
+        },
+        {
+          "from": "pgvector-textsearch-image/amd64",
+          "patterns": ["//:pgvector_textsearch_image_amd64"]
         }
       ]
     },
@@ -1259,7 +1267,7 @@
       "command": "test",
       "flags": [
         "--test_timeout=1800",
-        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012"
       ],
       "pattern_sets": [
@@ -1360,7 +1368,7 @@
       "browser_job": "embedder",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
         "--test_env=LC_ALL=C.UTF-8",
         "--test_env=LANG=C.UTF-8"
@@ -1379,6 +1387,10 @@
             "//.github/ci/jobs:dispatch-browser-pr_steps",
             "//packages/dispatch:e2e_embedder"
           ]
+        },
+        {
+          "from": "dispatch-browser-pr/ask-card",
+          "patterns": ["//packages/dispatch:e2e_ask_card"]
         }
       ]
     },
@@ -1389,7 +1401,7 @@
       "browser_job": "multiprocess",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
         "--test_env=LC_ALL=C.UTF-8",
         "--test_env=LANG=C.UTF-8"

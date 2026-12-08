@@ -297,13 +297,23 @@ go_fuzz_corpus(
 # run through runners that put the libraries the runner image lacks first on the library path.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 
-# The browser image installs these original archives offline, running their maintainer scripts.
-# Only amd64 hosts fetch its linux/amd64 closure; other hosts analyse an empty archive target.
+# Image builds install these original archives offline, running their maintainer scripts.
+# A host fetches only the locks for its own architecture.
 deb_archives = use_repo_rule("//bazel/deb:repositories.bzl", "deb_archives")
 
 deb_archives(
     name = "browser_deb_archives",
     lock = "//:.github/docker/browser-packages.lock.json",
+)
+
+deb_archives(
+    name = "pgvector_textsearch_deb_archives_amd64",
+    lock = "//:.github/pgvector-textsearch/packages-amd64.lock.json",
+)
+
+deb_archives(
+    name = "pgvector_textsearch_deb_archives_arm64",
+    lock = "//:.github/pgvector-textsearch/packages-arm64.lock.json",
 )
 
 deb_package(

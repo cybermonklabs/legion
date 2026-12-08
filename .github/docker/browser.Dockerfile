@@ -24,16 +24,51 @@
 # seaweedfs-3.97-bb05d66d of .github/ci-images.yaml. Its /usr/bin/weed is a static ELF,
 # so it needs nothing else copied with it.
 #
+# PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, preloaded by each cluster's sample.
+#
+# Both installation stages verify the prepared PGDG key against its pinned digest.
+ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+
 # A named stage, and never `COPY --from=<a registry reference>`:
 # .github/scripts/check-ci-images.sh reads a FROM argument and does not read a COPY --from, so
 # the second form would take this digest past the gate that holds every CI image to a row of
 # .github/ci-images.yaml.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e AS weed
 
+# Build against extracted server headers without installing their LLVM/Clang dependencies.
+# Only the extension's installed files and license enter the final image.
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f AS textsearch-build
+ARG PGDG_KEY_SHA256
+ARG DEBIAN_FRONTEND=noninteractive
+ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
+WORKDIR /src/pg_textsearch
+RUN --network=none --mount=type=bind,from=browser_inputs,source=.,target=/tmp/browser-inputs \
+    set -eux; \
+    cd /tmp/browser-inputs; \
+    sha256sum --check --strict manifest.sha256; \
+    sha256sum --check --strict build-manifest.sha256; \
+    printf '%s  %s\n' "$PGDG_KEY_SHA256" apt.postgresql.org.asc | sha256sum --check --strict; \
+    printf '%s  %s\n' 445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0 \
+      "sources/pg_textsearch-${PG_TEXTSEARCH_COMMIT}.tar.gz" | sha256sum --check --strict; \
+    install -d /etc/postgresql-common /tmp/empty-lists/partial /tmp/pg-headers; \
+    echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf; \
+    apt-get install -y --no-install-recommends \
+      -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+      -o Dir::State::Lists=/tmp/empty-lists \
+      /tmp/browser-inputs/debs/*.deb /tmp/browser-inputs/build-debs/*.deb; \
+    dpkg-deb --extract headers-deb/postgresql-server-dev-18_*.deb /tmp/pg-headers; \
+    tar -xzf "sources/pg_textsearch-${PG_TEXTSEARCH_COMMIT}.tar.gz" \
+      -C /src/pg_textsearch --strip-components=1; \
+    cd /src/pg_textsearch; \
+    make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+      includedir_server=/tmp/pg-headers/usr/include/postgresql/18/server; \
+    make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+      includedir_server=/tmp/pg-headers/usr/include/postgresql/18/server install DESTDIR=/install
+
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18 and pgvector, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
+LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18, pgvector and pg_textsearch 1.5.1, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
 
 # What the base image already carries, read from its own config history and then from the built
 # image rather than guessed: node 26 and npm (NODE_VERSION=26, not 24), yarn, curl, wget, gpg,
@@ -53,6 +88,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 # PostgreSQL 18 and its matching vector extension come from PGDG, since Ubuntu noble carries 16.
 # browser-packages.lock.json pins the complete package closure for this base on linux/amd64.
+# pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
 # The SHA-256 of PGDG's armored signing key, checked before it is installed from the prepared
 # inputs. A rotated or re-exported key fails rather than being trusted as served.
@@ -61,7 +97,7 @@ ARG PG_MAJOR=18
 # browser_pgdg_key and browser-inputs read the row to prepare the key.
 # This ARG independently checks those bytes inside the build; the recipe also hashes the row.
 # Native input keys decide candidate execution, and only main publishes changed recipes.
-ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+ARG PGDG_KEY_SHA256
 # The uid GitHub's ubuntu-24.04 runner runs as, which owns $GITHUB_WORKSPACE and its bind mounts.
 # dispatch-browser-target.sh uses docker run with the runner's uid, not a container: job.
 # initdb refuses root and a uid with no passwd entry.
@@ -103,6 +139,14 @@ RUN --network=none --mount=type=bind,from=browser_inputs,source=.,target=/tmp/br
 
 # The `weed` of the stage above, in the one place a PATH lookup finds it.
 COPY --from=weed /usr/bin/weed /usr/local/bin/weed
+COPY --from=textsearch-build /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
+COPY --from=textsearch-build /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
+COPY --from=textsearch-build /src/pg_textsearch/LICENSE /usr/share/doc/pg_textsearch/copyright
+
+# initdb copies this sample into each new cluster, including the harness's template.
+RUN set -eu; \
+    sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
+    printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
 
 # initdb and pg_ctl live only in the version directory (the DISPATCH_E2E_PG_BIN the suite
 # names); psql, pg_config and the rest are also reachable through postgresql-common's wrappers
@@ -157,3 +201,30 @@ RUN set -eux; \
     # second-source step, which runs before any browser step, needs it.
     python3 -c 'import yaml; print("python3 yaml", yaml.__version__)'; \
     weed version
+
+# Boot from the sample as the same user as the browser jobs, with no TCP listener.
+RUN set -eu; \
+    pgbin=/usr/lib/postgresql/18/bin; \
+    sharedir=$("$pgbin/pg_config" --sharedir); \
+    grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*$" \
+      "$sharedir/extension/pg_textsearch.control" \
+      || { echo 'pg_textsearch.control: expected default_version 1.5.1' >&2; exit 1; }; \
+    test -f "$("$pgbin/pg_config" --pkglibdir)/pg_textsearch.so"; \
+    grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$sharedir/postgresql.conf.sample"; \
+    test "$(id -u pwuser)" = "$RUNNER_UID"; \
+    scratch=$(mktemp -d /tmp/pg-textsearch.XXXXXXXX); \
+    trap 'runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT; \
+    chown "$RUNNER_UID" "$scratch"; \
+    runuser -u pwuser -- "$pgbin/initdb" -D "$scratch/data"; \
+    runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -l "$scratch/postgres.log" \
+      -o "-c listen_addresses='' -k $scratch" -w start \
+      || { cat "$scratch/postgres.log"; exit 1; }; \
+    loaded=$(runuser -u pwuser -- "$pgbin/psql" -XAt -v ON_ERROR_STOP=1 -h "$scratch" -d postgres \
+      -c 'show shared_preload_libraries'); \
+    test "$loaded" = pg_textsearch \
+      || { echo "shared_preload_libraries: expected pg_textsearch, got '$loaded'" >&2; exit 1; }; \
+    runuser -u pwuser -- "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$scratch" -d postgres \
+      -c 'create extension pg_textsearch'; \
+    runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -m fast -w stop; \
+    rm -rf "$scratch"; \
+    trap - EXIT

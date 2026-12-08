@@ -611,6 +611,7 @@ host_go_harness(
         "packages/envoy",
         "./internal/testnats/hooktest/",
         "./cmd/listener/",
+        "./internal/dispatch/legion/",
     ],
     checkout = True,
     data = [
@@ -618,6 +619,7 @@ host_go_harness(
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -707,6 +709,7 @@ go_srcs(
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )

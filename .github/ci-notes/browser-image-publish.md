@@ -34,12 +34,23 @@ Four workers download the inputs, with at most three retries for transport error
 Requests have a 20-second limit, each file has a one-minute deadline and preparation has a 150-second overall deadline.
 Size or digest mismatches permit neither retries nor URL fallback.
 Both modes reject stale files in the output archive directory and write the manifest in lock order.
-Both modes name each local archive `<zero-based lock index>-<SHA-256>.deb`, so apt's local file-URI decoding cannot reinterpret URI escapes in a locked source filename.
+Both modes name archives in `debs/` and `build-debs/` as `<zero-based lock index>-<SHA-256>.deb`.
+Apt's local file-URI decoding therefore cannot reinterpret URI escapes in a locked source filename.
 The index keeps distinct lock entries separate even when they have identical archive bytes.
 Staging writes directly to these names; the lock metadata, download URLs, Bazel source filenames and original archive bytes stay unchanged.
 The package-lock test holds the recorded base image to the Dockerfile's final `FROM`.
 Both builds pass the prepared directory as the named context `browser_inputs`.
 The Dockerfile verifies the checksums and exact archive set before installing offline with maintainer scripts enabled and `--network=none`.
+The `textsearch-build` stage also consumes `build_packages`, `server_dev_package` and `source_archives` from that lock.
+Preparation stages compiler packages into `build-debs/` under the same Apt-safe naming rule.
+It preserves locked filenames in `headers-deb/` and `sources/`, which `dpkg-deb` and tar read by plain path.
+`build-manifest.sha256` records their checksums.
+Both Docker installation stages run with `--network=none` and the same declared `browser_inputs` mount.
+Only the build stage installs `build-debs/*.deb`.
+It extracts the PostgreSQL 18 server-development archive with `dpkg-deb --extract`, never installs that archive, and builds the pinned pg_textsearch 1.5.1 source with `with_llvm=no` and the extracted server headers.
+This avoids Clang and LLVM dependencies.
+The final stage installs only `debs/*.deb`, copies the extension library, control and SQL files and license, and preloads pg_textsearch in every cluster's sample configuration.
+Its boot probe checks version 1.5.1, the preload setting and `create extension pg_textsearch`.
 Apt must execute its local `file:` acquisitions before dpkg receives the archive paths.
 Do not add `--no-download`: Apt 2.8.3 discards those queued acquisitions and leaves relative cache filenames.
 The empty source configuration, empty lists directory and `--network=none` prevent network fetches.

@@ -101,6 +101,57 @@ Change `--repo_env=LEGION_FETCH_FORCE_ID=<proof arm>` to force the consumers thr
 Use a fresh runner and empty Docker daemon for each actual consumer, including the held-port build; retain the downloaded archive/identity bytes, their digests, Docker load output and the Pulumi/container results.
 The registered CI round owns those Docker and Pulumi executions.
 
+## Native PostgreSQL image candidates
+
+`//:pgvector_textsearch_image_amd64` runs in the existing `x86-64-home` configuration and `//:pgvector_textsearch_image_arm64` in `arm64`.
+Their pattern sets come from `pgvector-textsearch-image`, which is neither a held-back suite nor a full-runs-only set.
+Ordinary pull requests and merge groups therefore request both candidates without adding runner jobs or shard entries.
+Each target keeps the moderate 300-second timeout and passes its explicit native platform to the shared `.github/scripts/browser-image.sh` helper.
+The targets also declare Linux and their respective CPU constraints.
+Their inputs include the complete `.github/pgvector-textsearch` context, `ci-image-build.yaml`, the helper and `ci_images.py`.
+The helper reads that image's registered workflow, BuildKit pin, recipe hash and label, then builds and loads the candidate without publication or layer-cache imports or exports.
+The Dockerfile compiles the pinned pg_textsearch source and checks the installed version, module, sample preload, actual startup, `SHOW shared_preload_libraries`, available version and `CREATE EXTENSION`.
+Those PostgreSQL checks run inside the build; the separate loaded-browser probe remains browser-only.
+The main-only `pgvector-textsearch-publish.yaml` publisher is not this pre-merge check.
+
+Both candidates are runtime fetchers listed without exceptions in `bazel/fetch/targets.json`.
+`step_test` gives each its own fetch-force marker.
+Each architecture's real Bookworm inputs are pinned in `.github/pgvector-textsearch/packages-<architecture>.lock.json`.
+Each lock has an empty runtime list, 63 compiler-transaction packages, the exact server-development archive and the pinned source tarball.
+`deb_archives` retains the original archives and fetches only a lock matching `host_machine`.
+The candidate's architecture-specific tool supplies that archive directory, the shared Go preparer and the required pinned PGDG key.
+The helper runs `browser-inputs stage` to verify and dereference these runfiles before Docker starts.
+The existing publisher runs the same executable's `prepare` mode before its build step.
+The reusable workflow refuses every entry except `push` or `workflow_dispatch` at exactly `refs/heads/main`.
+Its first preparation step checks the event and ref before checkout, and every job checks out `github.sha`, never a pull-request head.
+A refused entry fails preparation, so the dependent build cannot push and publication and attestation cannot run.
+Both routes pass the real-file directory as the named context `pgvector_textsearch_inputs`.
+The Dockerfile verifies SHA-256 checksums and installs original compiler archives with maintainer scripts enabled.
+Apt has no upstream sources or package indexes, and every Docker `RUN` uses `--network=none`.
+There is no Apt update, Git fetch or curl download inside the build.
+The server-development archive must match the base's `PG_VERSION`.
+It is extracted, not installed, and `with_llvm=no` uses its server headers without an LLVM dependency.
+The source commit, base digest, BuildKit pin, runtime checks, publication permissions and existing build and job bounds stay unchanged.
+The launcher's Noble packages do not replace this Bookworm source build.
+
+The recipe hash includes both locks through the complete context, its native platforms, build workflow, preparation Go sources, module and PGDG key row.
+The publisher's path filters cover those preparation inputs.
+The changed recipe does not change the existing output pin.
+Rule 10 reads the registered recipe label on both `linux/amd64` and `linux/arm64`.
+A row passes when both labels match this tree's recipe.
+As for the browser, a recipe edit may instead retain only its single valid base digest while main publishes.
+The check hashes the base's recipe with that commit's own hash rule and the image's registered build workflow, including historical preparation inputs.
+This allowance requires readable, nonempty labels on both platforms, a readable base and a recipe hash that differs from the base's.
+Missing, invalid or duplicate base pins, unchanged recipes, unreadable or missing platform labels and replacement or rollback digests refuse a stale pin.
+Retaining a base digest proves no new build or publication and does not replace either native candidate's full build and startup checks.
+After main publishes, an independent trusted pin update records the new digest.
+Until then, every requested package check with no recipe delta refuses the stale pin.
+
+The separate launcher tool closure is `packages.postgresql` in `bazel/deb/packages.lock.json`.
+Each architecture includes `postgresql-18-pg-textsearch` version `1.5.1-3.pgdg24.04+2` from the PGDG archive.
+The existing `@postgresql` repository extracts it beside the server and pgvector and includes its files in every PostgreSQL executable's runfiles.
+`TOOLS["postgresql"]`, `PGBIN`, the wrappers and the real `legion-testpg` preload and extension checks remain unchanged.
+
 ## The plan places each shard label by its cold seconds
 
 `plan --cold-seconds .github/ci/cold-seconds.tsv` reads the cold Bazel seconds of each (configuration, label): the seconds the label adds to its entry's Bazel commands in a run that reads no cache.

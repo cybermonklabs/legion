@@ -894,5 +894,66 @@
         "https://snapshot.ubuntu.com/ubuntu/20261208T020000Z/pool/main/x/xz-utils/xz-utils_5.6.1+really5.4.5-1ubuntu0.4_amd64.deb"
       ]
     }
+  ],
+  "build_packages": [
+    {
+      "name": "libpq-dev",
+      "version": "19.0-2.pgdg24.04+1",
+      "architecture": "amd64",
+      "filename": "libpq-dev_19.0-2.pgdg24.04+1_amd64.deb",
+      "size": 168324,
+      "sha256": "e13d8c2c8fdbe2bc25860677b8bfd24c8976d0709e9f19011df8a0abc9ff333e",
+      "urls": [
+        "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq-dev_19.0-2.pgdg24.04+1_amd64.deb",
+        "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq-dev_19.0-2.pgdg24.04+1_amd64.deb"
+      ]
+    },
+    {
+      "name": "libssl-dev",
+      "version": "3.0.13-0ubuntu3.18",
+      "architecture": "amd64",
+      "filename": "libssl-dev_3.0.13-0ubuntu3.18_amd64.deb",
+      "size": 2409628,
+      "sha256": "a45c99ce55d665a421ad64762bd9d764c6036e0c88fe8355108522497989e74e",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261208T020000Z/pool/main/o/openssl/libssl-dev_3.0.13-0ubuntu3.18_amd64.deb"
+      ]
+    },
+    {
+      "name": "libssl3t64",
+      "version": "3.0.13-0ubuntu3.18",
+      "architecture": "amd64",
+      "filename": "libssl3t64_3.0.13-0ubuntu3.18_amd64.deb",
+      "size": 1944668,
+      "sha256": "c2c941886904b537c1ce781eb0f6a4ff212c57daa699a1c721863693422049b9",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261208T020000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb"
+      ]
+    }
+  ],
+  "server_dev_package": {
+    "name": "postgresql-server-dev-18",
+    "version": "18.7-1.pgdg24.04+5",
+    "architecture": "amd64",
+    "filename": "postgresql-server-dev-18_18.7-1.pgdg24.04+5_amd64.deb",
+    "size": 1415392,
+    "sha256": "ca4d059f04ff9d9991f5b60e7420993c73d8051d5c5f8814aa205346a7718c4d",
+    "urls": [
+      "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-server-dev-18_18.7-1.pgdg24.04+5_amd64.deb",
+      "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-server-dev-18_18.7-1.pgdg24.04+5_amd64.deb"
+    ]
+  },
+  "source_archives": [
+    {
+      "name": "pg_textsearch",
+      "commit": "fa142d049d08eac45a263f5abc250c8877ae076e",
+      "architecture": "all",
+      "filename": "pg_textsearch-fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz",
+      "size": 2298226,
+      "sha256": "445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0",
+      "urls": [
+        "https://github.com/timescale/pg_textsearch/archive/fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz"
+      ]
+    }
   ]
 }

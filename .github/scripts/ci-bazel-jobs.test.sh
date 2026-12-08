@@ -97,7 +97,7 @@ from pathlib import Path
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, named_labels, path_of  # noqa: E402
+from bazel_patterns import Graph, expression, named_labels, path_of  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])

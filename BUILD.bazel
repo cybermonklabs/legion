@@ -179,6 +179,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
@@ -217,11 +218,10 @@ filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
         # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go every Markdown file of docs/rollbacks, from the directory as it
-        # stands.
+        # way_back_doc_test.go reads the rollback index and its per-section pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+    ] + glob(["docs/rollbacks/**/*.md"]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
@@ -265,6 +265,7 @@ filegroup(
         "docs/testing.md",
     ] + glob([
         "docs/rollbacks/*.md",
+        "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
@@ -467,6 +468,8 @@ exports_files(
         ".github/private-names.toml",
         ".github/workflows/browser-image.yaml",
         ".github/workflows/browser-image-publish.yaml",
+        ".github/workflows/ci-image-build.yaml",
+        ".github/workflows/pgvector-textsearch-publish.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/large-pr-label.yaml",
         ".github/workflows/large-pr-lanes.yaml",
@@ -485,6 +488,21 @@ exports_files(
 # The browser archive repository reads this lock before the image target's timed execution.
 # keep
 exports_files([".github/docker/browser-packages.lock.json"])
+
+# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
+# The cancel-act harness also runs the removal workflow's step.
+# keep
+exports_files(
+    [
+        ".github/merge-group-cancels.cases.json",
+        ".github/workflows/merge-group-removed.yaml",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
+    ],
+)
 
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
 # target), the image targets' context files (.dockerignore, which shapes the root context), and
@@ -566,6 +584,72 @@ step_test(
     tools = ["browser_inputs"],
 )
 
+# Each native candidate executes the complete PostgreSQL Dockerfile, including its actual
+# startup, preload, available-version and CREATE EXTENSION checks. Neither target publishes.
+step_test(
+    name = "pgvector_textsearch_image_amd64",
+    timeout = "moderate",
+    command = [
+        "bash",
+        ".github/scripts/browser-image.sh",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/amd64",
+    ],
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/workflows/ci-image-build.yaml",
+        ":github_pgvector_textsearch",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = ["pgvector_textsearch_inputs_amd64"],
+)
+
+step_test(
+    name = "pgvector_textsearch_image_arm64",
+    timeout = "moderate",
+    command = [
+        "bash",
+        ".github/scripts/browser-image.sh",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/arm64",
+    ],
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/workflows/ci-image-build.yaml",
+        ":github_pgvector_textsearch",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    tools = ["pgvector_textsearch_inputs_arm64"],
+)
+
 # deploy/kubernetes, which the docs site's generator reads whole (//docs/site:build).
 # keep
 filegroup(
@@ -580,6 +664,17 @@ filegroup(
 filegroup(
     name = "github_docker",
     srcs = glob([".github/docker/**"]),
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_pgvector_textsearch",
+    srcs = glob([".github/pgvector-textsearch/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
@@ -818,6 +913,7 @@ filegroup(
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatch-grant:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
@@ -832,6 +928,7 @@ filegroup(
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
+        "//packages/envoy/dispatchwire/live:all_files",
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
@@ -1006,10 +1103,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/modelpace:all_files",
+        "//packages/envoy/internal/dispatch/modeltest:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
@@ -1022,11 +1122,14 @@ filegroup(
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
+        "//packages/envoy/internal/dispatch/processes/processestest:all_files",
+        "//packages/envoy/internal/dispatch/prompttags:all_files",
         "//packages/envoy/internal/dispatch/rank:all_files",
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
+        "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
         "//packages/envoy/internal/dispatch/routes:all_files",
         "//packages/envoy/internal/dispatch/searchorigin:all_files",
@@ -1051,6 +1154,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
+        "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
         "//packages/envoy/internal/docnumbers:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
@@ -1135,6 +1239,8 @@ filegroup(
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
+        "//packages/envoy/mergegroupcancel:all_files",
+        "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",

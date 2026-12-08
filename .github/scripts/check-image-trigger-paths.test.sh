@@ -141,6 +141,61 @@ for input in docker/** .dockerignore .github/workflows/image.yaml; do
 done
 check "and names it" "$(contains "$out" 'does not cover .github/workflows/image.yaml')"
 
+echo "case: two callers pass different build paths to the same workflow"
+root=$(fixture called-build-paths)
+mkdir -p "$root/docker/one" "$root/docker/two"
+for image in one two; do
+  printf 'FROM scratch\nCOPY layer /layer\n' > "$root/docker/$image/Image.Dockerfile"
+  printf '%s\n' "$image" > "$root/docker/$image/layer"
+  cat > "$root/.github/workflows/$image.yaml" <<YAML
+name: Build $image
+on:
+  push:
+    paths:
+      - "docker/$image/**"
+      - ".github/workflows/$image.yaml"
+      - ".github/workflows/image.yaml"
+jobs:
+  publish:
+    uses: ./.github/workflows/image.yaml
+    with:
+      context: docker/$image
+      dockerfile: docker/$image/Image.Dockerfile
+YAML
+done
+cat > "$root/.github/workflows/image.yaml" <<'YAML'
+name: Shared image build
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+YAML
+run_check "$root"
+check "each caller only owes its own input set" "$(is "$status" 0)"
+sed -i 's|"docker/two/\*\*"|"docker/two/Image.Dockerfile"|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller missing a file from its own context fails" "$(is "$status" 1)"
+check "names the second caller's missed source" \
+  "$(contains "$out" '.github/workflows/two.yaml on.push.paths .* does not cover layer .* docker/two/layer is built')"
+sed -i 's|context: docker/two|context: ${{ inputs.context }}|' "$root/.github/workflows/two.yaml"
+run_check "$root"
+check "a caller cannot pass an expression in place of a path" "$(is "$status" 1)"
+check "names the caller and the unreadable input" \
+  "$(contains "$out" '.github/workflows/two.yaml jobs.publish must pass context as a plain repository path')"
+
 echo "case: a negated path filter that drops an input"
 root=$(fixture negated)
 sed -i 's|      - "packages/app/\*\*"|&\n      - "!packages/app/src/**"|' "$root/.github/workflows/image.yaml"
@@ -1008,12 +1063,22 @@ echo "case: a build step's own if: is a gate too, and is allowlisted the same wa
 step_if() {
   local root=$1 expression=$2
   python3 - "$root/.github/workflows/image.yaml" "$expression" <<'PYEOF'
-import sys
+import re, sys
 path, expression = sys.argv[1], sys.argv[2]
 text = open(path).read()
 marker = "      - uses: docker/build-push-action@v6\n"
 replacement = "      - name: Build image\n        uses: docker/build-push-action@v6\n" + f"        if: {expression}\n"
-open(path, "w").write(text.replace(marker, replacement))
+if marker in text:
+    updated = text.replace(marker, replacement, 1)
+else:
+    updated, count = re.subn(
+        r"(      - name: Build image\n        uses: docker/build-push-action@v6\n        if: )[^\n]+\n",
+        lambda m: m.group(1) + expression + "\n",
+        text,
+        count=1,
+    )
+    assert count == 1, f"step_if matched neither initial build step nor existing if: in {path}"
+open(path, "w").write(updated)
 PYEOF
 }
 unchanged="  docker:
@@ -1056,6 +1121,21 @@ check "a call-mode term in the build step's own if: is refused" "$(is "$status" 
 check "  and quotes the term" "$(contains "$out" "step 'Build image' builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
 
 echo "case: package state cannot narrow the image build"
+# pin_gate adds a reviewed gate to a fixture's checker, keyed to its exact workflow and job.
+pin_gate() {
+  local root=$1
+  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
+  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" <<'PYEOF'
+import sys
+source, destination, workflow, job, term = sys.argv[1:6]
+text = open(source).read()
+anchor = "PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [\n"
+entry = f"    ({workflow!r}, {job!r}, {term!r}, 'the argument a reviewer read'),\n"
+assert anchor in text
+open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
+PYEOF
+  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
+}
 published="steps.decide.outputs.publish == 'true'"
 
 root=$(fixture package-state-gate)
@@ -1065,11 +1145,28 @@ run_check "$root"
 check "a gate on what the package already serves is refused" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "is narrowed by \`$published\`")"
 
+root=$(fixture package-state-reviewed)
+gate_probe "$root" "$unchanged"
+step_if "$root" "$published"
+pin_gate "$root" ".github/workflows/image.yaml" docker "$published"
+run_check "$root"
+check "a reviewed gate applies to its exact workflow and job" "$(is "$status" 0)"
+step_if "$root" "$published && vars.PATH_GATE == 'true'"
+run_check "$root"
+check "an extra narrowing term is still refused" "$(is "$status" 1)"
+
+root=$(fixture package-state-wrong-job)
+gate_probe "$root" "$unchanged"
+step_if "$root" "$published"
+pin_gate "$root" ".github/workflows/image.yaml" another "$published"
+run_check "$root"
+check "a reviewed gate cannot excuse another job" "$(is "$status" 1)"
+
 
 echo "case: a file computed into a build's inputs is data, and then read like the context"
-# The live shape: browser-image.yaml's build step writes a `labels:` whose value is the recipe
-# hash its row step computes with .github/scripts/ci_images.py, so that file decides the bytes
-# the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
+# The live shape: ci-image-build.yaml's build leg writes `labels:` using the recipe hash
+# its prepare job computes with .github/scripts/ci_images.py. That file also selects the
+# platforms, while no `COPY` names it and no key of the build step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
 # computed_input <root> <workflow file> <job id> <paths...>: replaces the symlinked checker with a

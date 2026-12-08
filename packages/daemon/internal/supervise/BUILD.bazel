@@ -190,6 +190,7 @@ go_test(
         "sessionloss_test.go",
         "sessionmissing_test.go",
         "sessionrun_test.go",
+        "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
         "stallbackstop_test.go",

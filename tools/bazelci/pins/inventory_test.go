@@ -43,24 +43,25 @@ const browserDockerfilePath = ".github/docker/browser.Dockerfile"
 
 // The browser image checks the apt.postgresql.org key the worker image checks, against the
 // default of its own ARG PGDG_KEY_SHA256, and that default is the pgdg-key row's digest.
+// Stages redeclare the ARG without a default to read the global value; any line with a default
+// sets a value, so exactly one may carry one: the global ARG, holding the row's digest.
 // The recipe hash identifies the image, including its Dockerfile path, context, build workflow
 // and shared build/probe helper. Native input keys decide candidate execution.
 // browser-image-publish.yaml builds and publishes changed recipes on main.
-// Passing the key from the row would leave the recipe hash unchanged.
 func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
 	row, ok := RowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
 	if !ok || row.Fields["digest"] == "" {
 		t.Fatalf("%s holds no pgdg-key row with a digest", CIToolsPath)
 	}
-	var found []Arg
+	var defaults []Arg
 	for _, arg := range DockerfileArgs(readTree(t, browserDockerfilePath)) {
-		if arg.Name == "PGDG_KEY_SHA256" {
-			found = append(found, arg)
+		if arg.Name == "PGDG_KEY_SHA256" && arg.HasDefault {
+			defaults = append(defaults, arg)
 		}
 	}
-	if len(found) != 1 || found[0].Default != row.Fields["digest"] {
-		t.Errorf("%s declares ARG PGDG_KEY_SHA256 as %+v, and the pgdg-key row of %s (line %d) holds the digest %s: write that digest as the one ARG's default",
-			browserDockerfilePath, found, CIToolsPath, row.Line, row.Fields["digest"])
+	if len(defaults) != 1 || !defaults[0].Global || defaults[0].Default != row.Fields["digest"] {
+		t.Errorf("%s gives ARG PGDG_KEY_SHA256 the defaults %+v, and the pgdg-key row of %s (line %d) holds the digest %s: write that digest as the one default, on the global ARG, and redeclare it in a stage without a default",
+			browserDockerfilePath, defaults, CIToolsPath, row.Line, row.Fields["digest"])
 	}
 }
 
