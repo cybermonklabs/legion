@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -457,103 +457,113 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	t.Logf("the fixture: %d cuts, the last at event %d; C's first sweep %+v, its second %+v; B's sweep %+v; %d queries, %d of them sending a statement",
 		len(cuts), last.event, firstSweep, secondSweep, swept, len(queries), r3CountSent(queries))
 
-	// Every statement, on the four databases at once, each on a connection of its own.
+	// Each cut owns its answers and counters. Transactions end before its next database or route.
 	statementsFrom := time.Now()
-	answered := make([][]r3AtCut, len(databases))
-	failures := make([]error, len(databases))
-	var running sync.WaitGroup
-	for index, database := range databases {
-		running.Go(func() {
-			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank)
-		})
-	}
-	running.Wait()
-	for index, err := range failures {
-		if err != nil {
-			t.Fatalf("%s: %v", databases[index].name, err)
+	results := make([]struct {
+		answered                                                   []r3AtCut
+		mismatches, statements, narrowed, latest, routed, requests int
+	}, len(cuts))
+	t.Cleanup(func() {
+		mismatches, statements, narrowed, latest, routed, requests := 0, 0, 0, 0, 0, 0
+		for _, result := range results {
+			mismatches += result.mismatches
+			statements += result.statements
+			narrowed += result.narrowed
+			latest += result.latest
+			routed += result.routed
+			requests += result.requests
 		}
-	}
-	statementsRan := time.Since(statementsFrom)
-
-	// B, C and D against A, cut by cut and query by query.
-	mismatches, statements := 0, 0
+		if mismatches > 10 {
+			t.Errorf("%d answers of B, C and D differed from A's, up to the first ten at each cut above", mismatches)
+		}
+		if narrowed == 0 || latest == 0 {
+			t.Errorf("of the (cut, query) pairs A answered, %d answered an issue version B holds narrowed and %d an issue's whole latest version; want both above zero",
+				narrowed, latest)
+		}
+		t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d non-A route comparisons (%d actual requests); %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
+			statements, len(cuts), routed, requests, narrowed, latest)
+		t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the parallel cuts' statements, comparisons and route requests",
+			time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
+			statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), time.Since(statementsFrom).Round(time.Millisecond))
+	})
 	for index, at := range cuts {
-		whole := answered[0][index]
-		for other := 1; other < len(databases); other++ {
-			got := answered[other][index]
-			switch {
-			case whole.refused != nil:
-				continue
-			case got.refused != nil:
-				mismatches++
-				t.Errorf("at the cut %s, of event %d, %s refused the cut A answers: %v", at.cut, at.event, databases[other].name, got.refused)
-				continue
+		t.Run(fmt.Sprintf("cut_%02d", index), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			result := &results[index]
+			result.answered = make([]r3AtCut, len(databases))
+			for side, database := range databases {
+				answer, err := r3AnswersOn(ctx, database.world.database, at, queries, storedRank)
+				if err != nil {
+					t.Fatalf("%s: %v", database.name, err)
+				}
+				result.answered[side] = answer
 			}
-			for q, query := range queries {
-				if !query.sent {
+
+			// B, C and D against A, query by query, including each database's refusal.
+			whole := result.answered[0]
+			for other := 1; other < len(databases); other++ {
+				got := result.answered[other]
+				switch {
+				case whole.refused != nil:
+					continue
+				case got.refused != nil:
+					result.mismatches++
+					t.Errorf("at the cut %s, of event %d, %s refused the cut A answers: %v", at.cut, at.event, databases[other].name, got.refused)
 					continue
 				}
-				statements++
-				if want, have := whole.answers[q], got.answers[q]; !slices.Equal(have.rows, want.rows) {
-					mismatches++
-					if mismatches <= 10 {
-						t.Errorf("at the cut %s, of event %d, the query %q on %s answered\n%s\nwant A's (%s)\n%s",
-							at.cut, at.event, query.text, databases[other].name, strings.Join(have.rows, "\n"), databases[0].name, strings.Join(want.rows, "\n"))
+				for q, query := range queries {
+					if !query.sent {
+						continue
+					}
+					result.statements++
+					if want, have := whole.answers[q], got.answers[q]; !slices.Equal(have.rows, want.rows) {
+						result.mismatches++
+						if result.mismatches <= 10 {
+							t.Errorf("at the cut %s, of event %d, the query %q on %s answered\n%s\nwant A's (%s)\n%s",
+								at.cut, at.event, query.text, databases[other].name, strings.Join(have.rows, "\n"), databases[0].name, strings.Join(want.rows, "\n"))
+						}
 					}
 				}
 			}
-		}
-	}
-	if mismatches > 10 {
-		t.Errorf("%d answers of B, C and D differed from A's, the first ten above", mismatches)
-	}
 
-	// The pairs answered from a narrowed version and from a whole latest one.
-	narrowed, latest := 0, 0
-	for index, at := range cuts {
-		if answered[0][index].refused != nil {
-			continue
-		}
-		narrowedAt, latestAt := r3IssueVersionsAt(t, b, at.cut)
-		for q, query := range queries {
-			if !query.sent {
-				continue
-			}
-			items := answered[0][index].answers[q].items
-			if slices.ContainsFunc(items, func(item string) bool { return narrowedAt[item] }) {
-				narrowed++
-			}
-			if slices.ContainsFunc(items, func(item string) bool { return latestAt[item] }) {
-				latest++
-			}
-		}
-	}
-	if narrowed == 0 || latest == 0 {
-		t.Errorf("of the (cut, query) pairs A answered, %d answered an issue version B holds narrowed and %d an issue's whole latest version; want both above zero",
-			narrowed, latest)
-	}
-
-	// The route's own request, at the first, the middle and the last cut.
-	routed := 0
-	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
-		at := cuts[index]
-		for _, query := range r3RouteQueries {
-			want := r3RouteAnswer(t, databases[0].world, query, at.cut)
-			for _, database := range databases[1:] {
-				routed++
-				if got := r3RouteAnswer(t, database.world, query, at.cut); !maps.Equal(got, want) {
-					t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
-						at.cut, at.event, query, database.name, got, want)
+			// The pairs answered from a narrowed version and from a whole latest one.
+			if whole.refused == nil {
+				narrowedAt, latestAt := r3IssueVersionsAt(t, b, at.cut)
+				for q, query := range queries {
+					if !query.sent {
+						continue
+					}
+					items := whole.answers[q].items
+					if slices.ContainsFunc(items, func(item string) bool { return narrowedAt[item] }) {
+						result.narrowed++
+					}
+					if slices.ContainsFunc(items, func(item string) bool { return latestAt[item] }) {
+						result.latest++
+					}
 				}
 			}
-		}
+
+			// The route's own request, at the first, the middle and the last cut.
+			for _, selected := range []int{0, len(cuts) / 2, len(cuts) - 1} {
+				if index != selected {
+					continue
+				}
+				for _, query := range r3RouteQueries {
+					result.requests++
+					want := r3RouteAnswer(t, databases[0].world, query, at.cut)
+					for _, database := range databases[1:] {
+						result.routed++
+						result.requests++
+						if got := r3RouteAnswer(t, database.world, query, at.cut); !maps.Equal(got, want) {
+							t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
+								at.cut, at.event, query, database.name, got, want)
+						}
+					}
+				}
+			}
+		})
 	}
-	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
-		statements, len(cuts), routed, narrowed, latest)
-	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
-		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
-		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
-		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
 }
 
 // r3CountSent is how many of queries send a statement.
@@ -670,37 +680,32 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	return queries
 }
 
-// r3AnswersOn answers each query at each cut on database, as the route builds the statement there:
-// the relation at the cut from database's own TextVersionsAt, and searchAsOfQuery for each query's
-// ranksFirstAtACut, bound to the cut (asof.Bind) as the store binds a statement at a cut. With
-// storedRank the statements rank on match_search (r3RankOnStored).
-func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
-	answered := make([]r3AtCut, len(cuts))
-	for index, at := range cuts {
-		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
-		if err != nil {
-			answered[index].refused = err
-			continue
-		}
-		bound := map[bool]string{}
-		for _, ranksFirst := range []bool{true, false} {
-			statement := searchAsOfQuery(versions, ranksFirst, 0)
-			if storedRank {
-				if statement, err = r3RankOnStored(statement); err != nil {
-					return nil, err
-				}
-			}
-			if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
-				return nil, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
-			}
-		}
-		answers, err := r3AnswersAt(ctx, database, bound, queries)
-		if err != nil {
-			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
-		}
-		answered[index].answers = answers
+// r3AnswersOn answers every query at one cut on database, as the route builds the statement there:
+// the relation from database's own TextVersionsAt, and searchAsOfQuery for each query's
+// ranksFirstAtACut, bound to the cut (asof.Bind). A refusal is a result, not a read error.
+// With storedRank the statements rank on match_search (r3RankOnStored).
+func r3AnswersOn(ctx context.Context, database *store.Store, at r3Cut, queries []r3Query, storedRank bool) (r3AtCut, error) {
+	versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+	if err != nil {
+		return r3AtCut{refused: err}, nil
 	}
-	return answered, nil
+	bound := map[bool]string{}
+	for _, ranksFirst := range []bool{true, false} {
+		statement := searchAsOfQuery(versions, ranksFirst, 0)
+		if storedRank {
+			if statement, err = r3RankOnStored(statement); err != nil {
+				return r3AtCut{}, err
+			}
+		}
+		if bound[ranksFirst], err = asof.Bind(statement, at.cut); err != nil {
+			return r3AtCut{}, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
+		}
+	}
+	answers, err := r3AnswersAt(ctx, database, bound, queries)
+	if err != nil {
+		return r3AtCut{}, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
+	}
+	return r3AtCut{answers: answers}, nil
 }
 
 // r3Statements names the two statements of a cut (r3AnswersAt), by the ranksFirst each is built
@@ -719,8 +724,8 @@ var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_
 // prepared once on the transaction's connection and runs under its generic plan
 // (searchGenericPlanSetting), planned once for all the cut's queries, and both are deallocated
 // before the next cut, so a connection keeps no plan of a cut it has passed. An answer does not
-// depend on the plan, and the four databases run under the same one. A cut costs its settings'
-// round trips and its two prepares once, and each statement one.
+// depend on the plan, and the four databases run under the same one. The unchanged queries
+// are sent in one checked batch, after the settings and prepares, and all results close first.
 func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]*statementAnswer, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -738,29 +743,41 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		}
 		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
+	batch := &pgx.Batch{}
+	for _, query := range queries {
+		if query.sent {
+			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
+		}
+	}
+	results := tx.SendBatch(ctx, batch)
 	answers := make([]*statementAnswer, len(queries))
+	var readErr error
 	for index, query := range queries {
 		if !query.sent {
 			continue
 		}
-		rows, err := tx.Query(ctx, r3Statements[query.ranksFirst], query.arguments...)
+		rows, err := results.Query()
 		if err != nil {
-			return nil, fmt.Errorf("the query %q: %w", query.text, err)
+			readErr = errors.Join(readErr, fmt.Errorf("the query %q: %w", query.text, err))
+			continue
 		}
 		answer := &statementAnswer{rows: []string{}}
 		for rows.Next() {
 			if err := answer.read(rows); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("the query %q: read a row: %w", query.text, err)
+				readErr = errors.Join(readErr, fmt.Errorf("the query %q: read a row: %w", query.text, err))
+				break
 			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("the query %q: %w", query.text, err)
+			readErr = errors.Join(readErr, fmt.Errorf("the query %q: %w", query.text, err))
 		}
 		answers[index] = answer
 	}
-	return answers, nil
+	if err := results.Close(); err != nil {
+		readErr = errors.Join(readErr, fmt.Errorf("close the cut's query batch: %w", err))
+	}
+	return answers, readErr
 }
 
 // r3RankOnStored is statement with each keyword arm's match ranked on the vector its row stores

@@ -565,11 +565,19 @@ func (b cutBulk) keys() []string {
 func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		t.Fatalf("begin the bulk write of %s: %v", b.project, err)
 	}
 	defer tx.Rollback(ctx)
+	// The immediate exclusive-lock markers stay enabled. Recompute the complete append-only
+	// bulk after its source writes instead of once for every inserted issue at commit.
+	projectionTriggers := []string{"issues_priority_members_insert", "issues_issue_resolved_insert"}
+	for _, trigger := range projectionTriggers {
+		if _, err := tx.Exec(ctx, "alter table public.issues disable trigger "+trigger); err != nil {
+			t.Fatalf("disable %s for the bulk write: %v", trigger, err)
+		}
+	}
 	// bulkStatement is one statement of the write with its arguments.
 	type bulkStatement struct {
 		text      string
@@ -597,6 +605,18 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("write %d issues of %s from %d: %v\n%s", b.count, b.project, b.first, err, statement.text)
+		}
+	}
+	keys := b.keys()
+	if _, err := tx.Exec(ctx, "select public.priority_members_recompute($1::text[], NULL, false)", keys); err != nil {
+		t.Fatalf("recompute the bulk's priority memberships: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "select public.issue_resolved_recompute($1::text[], false)", keys); err != nil {
+		t.Fatalf("recompute the bulk's resolved issues: %v", err)
+	}
+	for _, trigger := range projectionTriggers {
+		if _, err := tx.Exec(ctx, "alter table public.issues enable trigger "+trigger); err != nil {
+			t.Fatalf("enable %s after the bulk write: %v", trigger, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
