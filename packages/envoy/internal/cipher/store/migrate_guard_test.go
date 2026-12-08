@@ -61,7 +61,12 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 // (pgmigratetest.CheckTouchedTablesAgainstLocks).
 func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
 	ctx := context.Background()
-	s := emptySchemaStore(t)
+	s := preparedMigrationStore(t).store
+	// The lock census applies SQL directly, so initialize the runner-owned version table before
+	// it reaches the rights migration, which requires the complete application object set.
+	if _, err := s.migrateTransactional(ctx, nil); err != nil {
+		t.Fatalf("prepare the version table for the migration lock census: %v", err)
+	}
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -516,15 +521,14 @@ type schemaMigration struct {
 	done chan error
 }
 
-// migrateAFreshSchema creates a fresh schema in databaseURL's database, opens a store whose
-// search_path is that schema, and starts its Migrate in a goroutine. The store is closed when t
-// ends; the close waits for the migration to return. The store's URL is databaseURL with its
-// search_path and application_name pairs set (testdb.DatabaseURL), every other pair kept byte for
-// byte.
+// migrateAFreshSchema creates a fresh administrator-owned schema in databaseURL's database and
+// starts the transactional runner on a synthetic migration set there. The synthetic set needs
+// the same database-wide migration lock but contains no application rights migration. The Store
+// is administrator-only and closes when t ends; its URL keeps every unrelated query pair.
 func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	t.Helper()
 	schema := "broker_fresh_migration_" + randomSuffix(t)
-	adminExec(t, databaseURL, "create schema "+schema)
+	adminExec(t, databaseURL, "create schema "+pgx.Identifier{schema}.Sanitize())
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
@@ -538,7 +542,10 @@ func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	}
 	t.Cleanup(s.Close)
 	migration := schemaMigration{databaseURL: databaseURL, schema: schema, done: make(chan error, 1)}
-	go func() { migration.done <- s.Migrate(context.Background()) }()
+	set := fstest.MapFS{
+		"migrations/0001_probe.up.sql": {Data: []byte("create table migration_lock_probe (id integer)")},
+	}
+	go func() { migration.done <- s.migrate(context.Background(), set) }()
 	return migration
 }
 
@@ -707,35 +714,23 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 	}
 }
 
-// emptySchemaStore opens a store on a schema created empty in a database of the test's own on the
-// BROKER_TEST_DATABASE_URL server (testdb.DatabaseOn, which drops the database when t ends), with
-// params, extra connection parameters as raw query pairs, key=value (e.g. "pool_max_conns=4"),
-// each replacing any pair of its key the server's URL holds. A test that migrates a set of its own
-// needs an empty schema: a broker test's database, a copy of the migrated template
-// (storetest.URL), already records the broker's real versions, which would pass over the test
-// set's numbers as applied. The schema is the URL's search_path, a connection option, as
-// storetest.URL sets it for every broker test. The database is the test's own because migrate
-// holds the broker's migration lock (lockAndPin's pg_advisory_xact_lock(8330001)) to the end of
-// each of its transactions, and an advisory lock's key is database-wide: in a database other tests
-// migrated in, a row that makes migrate wait out a lock timeout would hold every other migration
-// there behind it for that long (TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration).
+// emptySchemaStore opens an administrator Store on an empty schema in a database of the test's
+// own. It is for synthetic runner sets and historical numbered SQL, which do not run the rights
+// migration; shipped-set tests use preparedMigrationStore instead. The schema is made through a
+// separate administrator connection before the Store opens. Params are raw query pairs, and the
+// startup search_path survives the runner's session resets. Each database is separate because a
+// migration's advisory lock is database-wide.
 func emptySchemaStore(t *testing.T, params ...string) *Store {
 	t.Helper()
 	const schema = "broker_migrate_test"
 	databaseURL := testdb.DatabaseOn(t, testServerURL(t), "", "broker_migrate_test", append([]string{"search_path=" + schema}, params...)...)
 	ctx := context.Background()
+	adminExec(t, databaseURL, "create schema "+pgx.Identifier{schema}.Sanitize())
 	s, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open the test schema: %v", err)
 	}
-	t.Cleanup(s.Pool.Close)
-	// Postgres takes a search_path naming a schema that does not exist yet, and finds the schema
-	// once it is made, so the schema is made over the store's own pool. A connection of its own
-	// (adminExec) would send params' pool settings, such as pool_max_conns, which only a pool reads,
-	// to the server as settings, and the server refuses them.
-	if _, err := s.Pool.Exec(ctx, "create schema "+schema); err != nil {
-		t.Fatalf("create schema %s: %v", schema, err)
-	}
+	t.Cleanup(s.Close)
 	return s
 }
 
@@ -750,10 +745,16 @@ func randomSuffix(t *testing.T) string {
 	return hex.EncodeToString(suffix[:])
 }
 
+// adminExec runs fixture setup through an explicit administrator URL. Parse pool configuration
+// first so pgxpool-only URL parameters are not sent to PostgreSQL as session settings.
 func adminExec(t *testing.T, databaseURL, statement string) {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal("the administrator URL does not parse")
+	}
+	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to the test's database: %v", err)
 	}

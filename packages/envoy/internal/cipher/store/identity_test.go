@@ -23,10 +23,11 @@ func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
 // that table's shape with this runner and does not run main's). The check is the one
 // `envoy-broker versions` runs, on the store's own pool.
 func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
-	s := emptySchemaStore(t)
+	migration := preparedMigrationStore(t)
+	s := migration.store
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load the shipped set: %v", err)
 	}
-	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, s.Pool, s.Migrate, s.CheckVersions, len(migrations))
+	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, s.Pool, migration.MigrateAll, s.CheckVersions, len(migrations))
 }

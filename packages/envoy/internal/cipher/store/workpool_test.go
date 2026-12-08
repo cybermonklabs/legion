@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,10 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// emptyServingStore keeps pool-only tests on a restricted LOGIN even though they need no tables.
+// The role fixture owns setup; URL parameters configure only the Store under test.
+func emptyServingStore(t *testing.T, params ...string) *Store {
+	t.Helper()
+	fixture := preparedFixture(t)
+	server, err := url.Parse(fixture.login(t, "serving_login"))
+	if err != nil {
+		t.Fatal("the serving fixture URL does not parse")
+	}
+	raw := testdb.DatabaseURL(*server, strings.TrimPrefix(server.Path, "/"), params...)
+	s, err := Open(t.Context(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
 func TestWorkPoolReusesFourConnectionsAndKeepsRequestCapacity(t *testing.T) {
 	ctx := context.Background()
-	s := emptySchemaStore(t, "pool_max_conns=6", "pool_min_conns=6", "pool_min_idle_conns=6")
-	t.Cleanup(s.Close)
+	s := emptyServingStore(t, "pool_max_conns=6", "pool_min_conns=6", "pool_min_idle_conns=6")
 	work, err := s.WorkPool(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -96,8 +114,7 @@ func TestWorkPoolReusesFourConnectionsAndKeepsRequestCapacity(t *testing.T) {
 }
 
 func TestWorkPoolKeepsTheURLIdleTransactionOverride(t *testing.T) {
-	s := emptySchemaStore(t, "idle_in_transaction_session_timeout=91s")
-	t.Cleanup(s.Close)
+	s := emptyServingStore(t, "idle_in_transaction_session_timeout=91s")
 	pool, err := s.WorkPool(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +137,7 @@ func TestWorkPoolKeepsTheURLIdleTransactionOverride(t *testing.T) {
 func TestWorkPoolSignsEachNewConnectionWithItsOwnToken(t *testing.T) {
 	ctx := context.Background()
 	const firstToken = "work-pool-token"
-	role, adminURL, databaseURL := passwordRole(t, firstToken)
+	role, adminURL, databaseURL := passwordRole(t, firstToken, false)
 	minter := &fakeMinter{token: firstToken}
 	s, err := Open(ctx, databaseURL, WithTokenMinter(minter.mint))
 	if err != nil {
@@ -256,7 +273,7 @@ type workPoolRedialReplacement struct {
 // necessary; CI's password-authenticated server must run this assertion.
 func TestWorkPoolCannotConnectWithoutItsMintedToken(t *testing.T) {
 	ctx := context.Background()
-	role, _, databaseURL := passwordRole(t, "work-pool-auth-token")
+	role, _, databaseURL := passwordRole(t, "work-pool-auth-token", false)
 	if s, err := Open(ctx, databaseURL); err == nil {
 		s.Close()
 		testdb.SkipOutsideCI(t, "the test server trusts role %s with no password, so it cannot prove token authentication", role)
@@ -316,7 +333,8 @@ func TestWorkPoolConnectionFailureNeverUsesTheRequestPool(t *testing.T) {
 	fail := errors.New("work sign-in refused")
 	// Open a request connection first, then make only new connections fail.
 	var refuse atomic.Bool
-	s, err := Open(ctx, testDatabaseURL(t), func(config *pgxpool.Config) {
+	fixture := preparedFixture(t)
+	s, err := Open(ctx, fixture.login(t, "serving_login"), func(config *pgxpool.Config) {
 		config.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
 			if refuse.Load() {
 				return fail

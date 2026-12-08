@@ -14,20 +14,21 @@ import (
 
 // TestTheAuditTableRefusesEveryChangeToItsRows: migration 0054's trigger holds audit to appends.
 // Every UPDATE, DELETE and TRUNCATE of it is refused with SQLSTATE 23514, a statement that matches
-// no row included, from the broker's own login, which owns the table, and from a role granted every
-// right on it, which the trigger does not ask about. The row the test appended reads as it was
+// no row included, from an administrator and from a role granted every right on it, which the
+// trigger does not ask about. The row the test appended reads as it was
 // written after every refusal, and an INSERT and a SELECT still pass for both.
 //
 // Control, in the test: with the trigger dropped, every one of those statements passes, so it is
 // the trigger that refuses them.
 func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 	st := storetest.Open(t)
+	admin := storetest.AdminPool(t, st.Pool)
 	ctx := t.Context()
 	schema := pgx.Identifier{tablesSchema(t, st)}.Sanitize()
 	// One transaction, rolled back at the end, holds the role and every write, so nothing the test
 	// makes outlives it: CREATE ROLE is transactional, and the role is the server's, not the
 	// database's.
-	tx, err := st.Pool.Begin(ctx)
+	tx, err := admin.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 		`update audit set actor = 'changed' where false`,
 		`delete from audit where false`,
 	}
-	// attempt runs statement as role ("none" is the broker's own login) in a savepoint it rolls
+	// attempt runs statement as role ("none" is the administrator) in a savepoint it rolls
 	// back, and answers the statement's error; SET LOCAL ROLE goes with the savepoint.
 	attempt := func(role, statement string) error {
 		t.Helper()
@@ -71,7 +72,7 @@ func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 		_, err = sp.Exec(ctx, statement)
 		return err
 	}
-	for caller, role := range map[string]string{"the broker's own login": "none", "a role granted every right on audit": writer} {
+	for caller, role := range map[string]string{"the administrator": "none", "a role granted every right on audit": writer} {
 		for _, statement := range mutations {
 			var refused *pgconn.PgError
 			if err := attempt(role, statement); !errors.As(err, &refused) || refused.Code != "23514" {

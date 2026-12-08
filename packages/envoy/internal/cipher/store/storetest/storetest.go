@@ -442,9 +442,10 @@ func RepeatableReadByDefault(t testing.TB, st *store.Store) *pgxpool.Pool {
 // dropped a subject holds one live credential whatever its pod, which is what this release
 // ships; a test that drives the per-pod machine login calls this first, so it runs against the
 // schema the next release leaves, which enroll.Service.IssueTokenLoginTx reads for itself.
+// It performs this schema change as administrator, leaving st on its serving login.
 func PerPodLoginSchema(t testing.TB, st *store.Store) {
 	t.Helper()
-	if _, err := st.Pool.Exec(context.Background(), `drop index if exists launcher_credentials_live_subject`); err != nil {
+	if _, err := AdminPool(t, st.Pool).Exec(context.Background(), `drop index if exists launcher_credentials_live_subject`); err != nil {
 		t.Fatalf("drop launcher_credentials_live_subject: %v", err)
 	}
 }
@@ -478,17 +479,6 @@ func Empty(t testing.TB, params ...string) Fixture {
 		t.Fatalf("prepare empty fixture roles: %v", err)
 	}
 	return newFixture(t, "", params...)
-}
-
-// DatabaseURL creates a fresh, UNMIGRATED database on the DatabaseURLEnv server, drops it when t
-// ends, and returns its DSN. URL gives each test a database of its own too, already migrated;
-// DatabaseURL is for a test that needs one nothing has migrated: a LISTEN/NOTIFY test, which reads
-// no table at all, and a test that starts two broker processes against a database neither has
-// migrated yet, which is the race those two processes are there to settle. A caller that wants
-// tables runs store.Migrate on it itself.
-func DatabaseURL(t testing.TB) string {
-	t.Helper()
-	return adminPool(t).DatabaseOn(t, "", "broker_test")
 }
 
 // AdminURL returns explicit administrator capability on an existing fixture.
@@ -758,17 +748,18 @@ func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	return waiting
 }
 
-// Exec is a tamper that runs statements as a writer other than the broker would: $1 is the
-// record id wherever a statement names it, and an update must change exactly one row.
+// Exec tampers as administrator on the broker's database: $1 is the record id wherever a
+// statement names it, and an update must change exactly one row.
 func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID string) {
 	return func(t testing.TB, st *store.Store, recordID string) {
 		t.Helper()
+		admin := AdminPool(t, st.Pool)
 		for _, statement := range statements {
 			var args []any
 			if strings.Contains(statement, "$1") {
 				args = []any{recordID}
 			}
-			tag, err := st.Pool.Exec(context.Background(), statement, args...)
+			tag, err := admin.Exec(context.Background(), statement, args...)
 			if err != nil {
 				t.Fatalf("%s: %v", statement, err)
 			}
@@ -783,7 +774,7 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 // altered signature, under the id its own body hashes to (the append-only trigger refuses updates,
 // not inserts), with an approved event by the record's own approver, and returns the copy's id.
 // Every link of that chain but the requester's signature holds, so only the request object's
-// re-verification can refuse it.
+// re-verification can refuse it. The forged rows are inserted as administrator.
 func ForgeRequestSignature(t testing.TB, st *store.Store, recordID string) string {
 	t.Helper()
 	body, kind := readRecord(t, st, recordID)
@@ -798,14 +789,14 @@ func ForgeRequestSignature(t testing.TB, st *store.Store, recordID string) strin
 	signature[0] ^= 0xff
 	parts[2] = base64.RawURLEncoding.EncodeToString(signature)
 	body.Request = strings.Join(parts, ".")
-	return insertApprovedCopy(t, st, recordID, body, kind)
+	return insertApprovedCopy(t, AdminPool(t, st.Pool), recordID, body, kind)
 }
 
 // CopyAsOtherKind writes a copy of record recordID under the other record kind ('agent_secret'
 // for a 'launcher_credential' record, and the reverse), its body differing only in an expiry one
 // second later so it hashes to an id of its own, with an approved event by the record's own
 // approver, and returns the copy's id. Every link of that chain holds but the kind, so only a
-// chain verifier's scope to its own kind can refuse it.
+// chain verifier's scope to its own kind can refuse it. The copy is inserted as administrator.
 func CopyAsOtherKind(t testing.TB, st *store.Store, recordID string) string {
 	t.Helper()
 	body, kind := readRecord(t, st, recordID)
@@ -814,7 +805,7 @@ func CopyAsOtherKind(t testing.TB, st *store.Store, recordID string) string {
 	if kind == other {
 		other = "launcher_credential"
 	}
-	return insertApprovedCopy(t, st, recordID, body, other)
+	return insertApprovedCopy(t, AdminPool(t, st.Pool), recordID, body, other)
 }
 
 func readRecord(t testing.TB, st *store.Store, recordID string) (record.Body, string) {
@@ -830,18 +821,19 @@ func readRecord(t testing.TB, st *store.Store, recordID string) (record.Body, st
 	return body, kind
 }
 
-// insertApprovedCopy writes body as a record of kind under the id it hashes to, its other columns
-// copied from recordID, with an approved event by the body's approver, and returns the copy's id.
-func insertApprovedCopy(t testing.TB, st *store.Store, recordID string, body record.Body, kind string) string {
+// insertApprovedCopy writes body as a record of kind through the administrator pool, under the id
+// it hashes to, its other columns copied from recordID, with an approved event by the body's
+// approver, and returns the copy's id.
+func insertApprovedCopy(t testing.TB, admin *pgxpool.Pool, recordID string, body record.Body, kind string) string {
 	t.Helper()
 	ctx := context.Background()
 	copyID := body.ID()
-	if _, err := st.Pool.Exec(ctx, `insert into credential_requests (id, body, kind, approver, enrollment_id, code, created_at, expires_at)
+	if _, err := admin.Exec(ctx, `insert into credential_requests (id, body, kind, approver, enrollment_id, code, created_at, expires_at)
 		select $2, $3, $4, approver, enrollment_id, code, created_at, expires_at from credential_requests where id=$1`,
 		recordID, copyID, body.Canonical(), kind); err != nil {
 		t.Fatalf("insert record copy: %v", err)
 	}
-	if _, err := st.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor) values ($1, 'approved', $2, $3)`,
+	if _, err := admin.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor) values ($1, 'approved', $2, $3)`,
 		copyID, body.Approver, record.HumanActor(body.Approver)); err != nil {
 		t.Fatalf("insert record copy's approval: %v", err)
 	}

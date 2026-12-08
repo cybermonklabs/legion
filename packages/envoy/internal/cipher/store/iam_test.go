@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -49,38 +49,21 @@ func (m *fakeMinter) minted() []mintCall {
 	return append([]mintCall(nil), m.calls...)
 }
 
-// passwordRole creates a login role on the BROKER_TEST_DATABASE_URL server whose password is
-// password, and a database of the test's own there (testdb.DatabaseOn) in whose public schema the
-// role may create tables, both dropped when t ends. It returns the role's name, that database's
-// URL as the server's own login (adminURL), and the same URL signing in as the role with no
-// password (databaseURL), as an IAM-form URL does. Postgres asks the role for a password over TCP
-// (the test server's pg_hba), so only a connection that brings one signs in. The role's tables are
-// in a database of their own because a row that makes migrate wait out a lock timeout holds the
-// broker's migration lock, which is database-wide, for all of that wait (emptySchemaStore).
-//
-// The server's login need not be a superuser. One with CREATEROLE is given ADMIN alone on a role
-// it creates (Postgres 16 and later), so it grants the role to itself with INHERIT, which a holder
-// signed in as the login needs to lock a table the role owns. A role spans the server, so a
-// statement that makes, grants or drops one does the same in any of its databases: those run in a
-// first database of the test's own, made empty before the role, never in the one the server's URL
-// names. The role's drop is registered as soon as the role exists, after that first database's
-// drop and before the role's tables' database is created, and cleanups run last registered first:
-// the tables' database's drop runs first and takes what the role owns and was granted there with
-// it, so nothing then holds the role; then the role's drop, over the first database, in which the
-// role owns nothing and was granted nothing; then the first database's drop.
-func passwordRole(t *testing.T, password string) (role, adminURL, databaseURL string) {
+// passwordRole uses the existing password-authenticated role fixture. A serving test gets only
+// cipher_serving membership; a migration test gets the distinct LOGIN that can SET cipher_migrate.
+// It returns the administrator URL separately and removes the LOGIN's password from databaseURL
+// so only the token minter can supply it. Each fixture owns its database and isolated cluster.
+func passwordRole(t *testing.T, password string, migration bool) (role, adminURL, databaseURL string) {
 	t.Helper()
-	raw := testServerURL(t)
-	roleURL := testdb.DatabaseOn(t, raw, "", "broker_iam_role")
-	role = "broker_iam_test_" + randomSuffix(t)
-	adminExec(t, roleURL, "create role "+role+" login password '"+password+"'")
-	t.Cleanup(func() { adminExec(t, roleURL, "drop role if exists "+role) })
-	adminExec(t, roleURL, "grant "+role+" to current_user with inherit true")
-	adminURL = testdb.DatabaseOn(t, raw, "", "broker_iam_test")
-	adminExec(t, adminURL, "grant create on schema public to "+role)
-	parsed, err := url.Parse(adminURL)
+	fixture := preparedFixture(t)
+	role = "serving_login"
+	if migration {
+		role = "migration_login"
+	}
+	adminURL = fixture.dsn
+	changeRolePassword(t, adminURL, role, password)
+	parsed, err := url.Parse(fixture.login(t, role))
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
 	parsed.User = url.User(role)
@@ -90,12 +73,11 @@ func passwordRole(t *testing.T, password string) (role, adminURL, databaseURL st
 // endpointOf is the host:port pgx dials for databaseURL, which RDS signs a token for.
 func endpointOf(t *testing.T, databaseURL string) string {
 	t.Helper()
-	parsed, err := url.Parse(databaseURL)
+	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
-	return net.JoinHostPort(parsed.Hostname(), cmp.Or(parsed.Port(), "5432"))
+	return net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port)))
 }
 
 // TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken pins the IAM sign-in: with a token
@@ -109,7 +91,7 @@ func endpointOf(t *testing.T, databaseURL string) string {
 // on GitHub Actions, where it fails (testdb.SkipOutsideCI).
 func TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken(t *testing.T) {
 	ctx := context.Background()
-	role, _, databaseURL := passwordRole(t, "fake-iam-token-1")
+	role, _, databaseURL := passwordRole(t, "fake-iam-token-1", false)
 	if s, err := Open(ctx, databaseURL); err == nil {
 		s.Pool.Close()
 		testdb.SkipOutsideCI(t, "the test server signed the role %s in with no password (its pg_hba trusts the connection), so it cannot tell a minted token from no password: the test needs a server that asks the role for its password", role)
@@ -162,18 +144,19 @@ func TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken(t *testing.T) {
 // bound was the Store's.
 func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 	ctx := context.Background()
-	role, adminURL, databaseURL := passwordRole(t, "fake-iam-token-1")
+	role, adminURL, databaseURL := passwordRole(t, "fake-iam-token-1", true)
 
 	minter := &fakeMinter{token: "fake-iam-token-1"}
-	s, err := Open(ctx, databaseURL, WithTokenMinter(minter.mint))
+	migration, err := OpenPreparedMigrations(ctx, databaseURL, WithTokenMinter(minter.mint))
 	if err != nil {
 		t.Fatalf("Open with the token minter: %v", err)
 	}
-	t.Cleanup(s.Pool.Close)
+	t.Cleanup(migration.Close)
+	s := migration.store
 	s.locking = pgmigrate.Locking{Timeout: 200 * time.Millisecond}
-	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
-		t.Fatalf("create the held table: %v", err)
-	}
+	// The administrator creates the barrier table under its migration owner; only the runner
+	// performs the ALTER whose lock timeout and fresh-token watch this test measures.
+	adminExec(t, adminURL, "set role cipher_migrate; create table guard_held (id integer)")
 	holder, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatalf("connect the holder: %v", err)
@@ -190,8 +173,8 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 
 	adminExec(t, adminURL, "alter role "+role+" password 'fake-iam-token-2'")
 	minter.set("fake-iam-token-2")
-	if got := len(minter.minted()); got != 1 {
-		t.Fatalf("the minter minted %d tokens before the migration, want 1: the migration must run on the connection that signed in with the token since rotated", got)
+	if got := len(minter.minted()); got != 2 {
+		t.Fatalf("the minter minted %d tokens before the migration, want the preflight and execution sign-ins: the migration must reuse the execution connection signed in before the token rotated", got)
 	}
 
 	err = s.migrate(ctx, fstest.MapFS{
@@ -214,7 +197,7 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 			t.Errorf("migrate error = %q, want it to name %q: the lock watch did not sign in", err, want)
 		}
 	}
-	if got := len(minter.minted()); got < 2 {
-		t.Errorf("the minter minted %d tokens, want the lock watch to have minted its own", got)
+	if got := len(minter.minted()); got < 3 {
+		t.Errorf("the minter minted %d tokens, want the two opener sign-ins and the lock watch's own fresh token", got)
 	}
 }

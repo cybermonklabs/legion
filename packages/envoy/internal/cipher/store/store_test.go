@@ -15,20 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// testServerURL is the URL BROKER_TEST_DATABASE_URL names, skipping t when the variable is unset.
-// A test makes its databases on that server (testDatabaseURL, emptySchemaStore, passwordRole) and
-// runs its own statements, roles' included, only in those, never in the database it names.
+// testServerURL is the administrator URL BROKER_TEST_DATABASE_URL must name.
+// A test creates its databases on that server (testDatabaseURL, emptySchemaStore) and runs its
+// own administrator statements only in those, never in the database the server URL names.
 func testServerURL(t *testing.T) string {
 	t.Helper()
 	url := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
+		t.Fatal("BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return url
 }
 
-// testDatabaseURL is a new empty database on the BROKER_TEST_DATABASE_URL server
-// (testdb.DatabaseOn), dropped when the test ends, skipping t when the variable is unset. Each call
+// testDatabaseURL is an administrator URL for a new empty database on the
+// BROKER_TEST_DATABASE_URL server (testdb.DatabaseOn), dropped when the test ends. Each call
 // makes another database, so a test that needs one database in two places calls it once. Every
 // migration takes the broker's advisory lock, which Postgres holds for the whole database, so a
 // test here migrates in a database of its own rather than in the one the variable names, where the
@@ -38,20 +38,51 @@ func testDatabaseURL(t *testing.T) string {
 	return testdb.DatabaseOn(t, testServerURL(t), "", "broker_store_test")
 }
 
-func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
-	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
+// preparedMigrationStore uses the existing isolated role fixture and the production prepared
+// opener. Its application objects are owned by cipher_migrate, not by the administrator.
+func preparedMigrationStore(t *testing.T) *PreparedMigrations {
+	t.Helper()
+	fixture := preparedFixture(t)
+	migration, err := OpenPreparedMigrations(t.Context(), fixture.login(t, "migration_login"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Pool.Close()
+	t.Cleanup(migration.Close)
+	return migration
+}
+
+// migratedTestStore applies the shipped migrations with migration authority, then opens the
+// ordinary Store under the fixture's restricted serving LOGIN.
+func migratedTestStore(t *testing.T) *Store {
+	t.Helper()
+	fixture := preparedFixture(t)
+	migration, err := OpenPreparedMigrations(t.Context(), fixture.login(t, "migration_login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migration.Close()
+	if err := migration.MigrateAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), fixture.login(t, "serving_login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
+	ctx := context.Background()
+	migration := preparedMigrationStore(t)
+	s := migration.store
 	for range 2 {
-		if err := s.Migrate(ctx); err != nil {
+		if err := migration.MigrateAll(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var n int
-	err = s.Pool.QueryRow(ctx, `select count(*) from information_schema.tables where table_schema='public' and table_name in
+	err := s.Pool.QueryRow(ctx, `select count(*) from information_schema.tables where table_schema='public' and table_name in
 		('launcher_credentials','enrollments','requests','request_secrets','grants','proof_jtis','audit',
 		 'credential_requests','credential_request_events',
 		 'oauth_device_codes','oauth_access_tokens','oauth_refresh_tokens','oauth_dpop_proofs',
@@ -77,14 +108,7 @@ func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
 // the sweeper and lock tests that happen to depend on the real predicate.
 func TestTerminalEventNamesMatchTheDecisionIndex(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Pool.Close()
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	s := migratedTestStore(t)
 	var definition string
 	if err := s.Pool.QueryRow(ctx, `select indexdef from pg_indexes where schemaname='public' and indexname='credential_request_decision'`).
 		Scan(&definition); err != nil {
@@ -107,14 +131,7 @@ func TestTerminalEventNamesMatchTheDecisionIndex(t *testing.T) {
 
 func TestMigrationFiveShapesTheRecordTables(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Pool.Close()
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	s := migratedTestStore(t)
 
 	// The whole test runs inside one transaction that is always rolled back, never committed, so
 	// the fixed record id below can never collide with a leftover row from a prior run against the
@@ -352,9 +369,9 @@ func TestMigrationSevenKeysLiveEnrollmentsBySlot(t *testing.T) {
 	}
 }
 
-// migrationSchema opens a transaction with search_path set to a fresh schema of its own, dropped
-// on rollback, and applies to it every embedded migration before version below, as a broker of
-// that time left the database; apply then applies one more by its file name.
+// migrationSchema opens an administrator transaction with search_path set to a fresh schema of
+// its own, dropped on rollback, and applies every embedded migration before version below, as a
+// broker of that time left the database; apply then applies one more by its file name.
 func migrationSchema(t *testing.T, schema string, below int) (tx pgx.Tx, apply func(file string)) {
 	t.Helper()
 	ctx := context.Background()
@@ -368,10 +385,10 @@ func migrationSchema(t *testing.T, schema string, below int) (tx pgx.Tx, apply f
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	if _, err := tx.Exec(ctx, `create schema `+schema); err != nil {
+	if _, err := tx.Exec(ctx, `create schema `+pgx.Identifier{schema}.Sanitize()); err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `set local search_path to `+schema); err != nil {
+	if _, err := tx.Exec(ctx, `set local search_path to `+pgx.Identifier{schema}.Sanitize()); err != nil {
 		t.Fatalf("set search_path: %v", err)
 	}
 	apply = func(file string) {
