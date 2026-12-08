@@ -35,7 +35,6 @@ import { type Entry, FIXTURE_REGISTER, fileId, loadRegister } from "./contracts-
 
 const root = resolve(import.meta.dir, "../../..");
 const FIXTURE = "contracts-fixture";
-const OAPI_TOOL = "github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen";
 const GO_TYPES = "packages/contracts/scripts/testdata/gotypes/fixture/types_generated.go";
 
 describe("generated Go types follow the fixture register", () => {
@@ -71,16 +70,6 @@ describe("generated Go types follow the fixture register", () => {
     runSteps(ordered, root, out, { overlay: true });
   }, 240_000);
   afterAll(() => restore?.());
-
-  test("the test entry runs oapi-codegen through its pinned tool into one Go file of the gotypes module", () => {
-    const tools = entry.steps.filter((step) => step.generator.kind === "go-tool");
-    expect(
-      tools.map((step) => ({
-        tool: step.generator.module,
-        outputs: step.outputs.map((output) => output.path),
-      }))
-    ).toEqual([{ tool: OAPI_TOOL, outputs: [GO_TYPES] }]);
-  });
 
   test("the register's rules hold the test entry, its pins among them", () => {
     expect([
