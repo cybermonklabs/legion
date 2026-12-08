@@ -8,10 +8,12 @@ import (
 )
 
 // directiveLikeTextFixture is testdata/directive-like-text.json, which the browser editor's
-// writers are held to as well (packages/proof-editor/tests/directive-like-text.test.ts). Each row
-// puts a text in a block - its context's markdown with the word directiveLikeTextPlace read and
-// replaced by the text - and gives the bytes each writer writes for that document, so each
-// language reads the other writer's bytes as well as its own.
+// writers and strict reader are held to as well
+// (packages/proof-editor/tests/directive-like-text.test.ts). Each row puts a text in a block - its
+// context's markdown with the word directiveLikeTextPlace read and replaced by the text - and
+// gives the bytes each writer writes for that document, so each language reads the other writer's
+// bytes as well as its own. Each reading is a markdown and whether a reader refuses it, which
+// both readers answer alike.
 type directiveLikeTextFixture struct {
 	Contexts map[string]string `json:"contexts"`
 	Rows     []struct {
@@ -20,6 +22,24 @@ type directiveLikeTextFixture struct {
 		Browser string `json:"browser"`
 		Go      string `json:"go"`
 	} `json:"rows"`
+	Readings []struct {
+		Markdown string `json:"markdown"`
+		Refused  bool   `json:"refused"`
+	} `json:"readings"`
+}
+
+// readDirectiveLikeTextFixture reads testdata/directive-like-text.json.
+func readDirectiveLikeTextFixture(t *testing.T) directiveLikeTextFixture {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/directive-like-text.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture directiveLikeTextFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	return fixture
 }
 
 // directiveLikeTextPlace is the word of a context's markdown that a row's text replaces.
@@ -35,14 +55,7 @@ const directiveLikeTextPlace = "PLACE"
 // space. Each writer's bytes read back as the document that was written, in this reader.
 func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("testdata/directive-like-text.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture directiveLikeTextFixture
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatal(err)
-	}
+	fixture := readDirectiveLikeTextFixture(t)
 	if len(fixture.Rows) == 0 {
 		t.Fatal("testdata/directive-like-text.json holds no row")
 	}
@@ -74,6 +87,26 @@ func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The readings put a directive-like line under a task item's checkbox, in a quote, in a list, in
+// a footnote, on the checkbox's line or on the next one. Where the checkbox ends its line, the
+// next line continues the paragraph, and the block parser refuses it where it reads as a
+// directive past its containers' prefixes and less than four columns of indentation
+// (unsupportedDirectiveParser), a quote's marker before it or not. Parse refuses each reading the
+// fixture says is refused, and no other.
+func TestDirectiveLikeReadingsAgree(t *testing.T) {
+	t.Parallel()
+	fixture := readDirectiveLikeTextFixture(t)
+	if len(fixture.Readings) == 0 {
+		t.Fatal("testdata/directive-like-text.json holds no reading")
+	}
+	for _, reading := range fixture.Readings {
+		_, err := Parse(reading.Markdown)
+		if refused := err != nil; refused != reading.Refused {
+			t.Errorf("Parse(%q) = %v, want refused %t", reading.Markdown, err, reading.Refused)
+		}
 	}
 }
 

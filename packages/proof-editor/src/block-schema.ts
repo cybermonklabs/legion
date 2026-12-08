@@ -22,6 +22,7 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import { taskContinuationDirectiveLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -562,6 +563,7 @@ function unsupportedDirectiveReason(line: string, directives: number): string | 
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
+  const ancestors: MarkdownNode[] = [];
   const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
@@ -572,9 +574,7 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
         // character is the whole of the text it opens (as before `**b**`): then the start stays at
         // the `[`, whose line opens no directive. Where a space or a tab follows the `]`, the
         // paragraph's first line is the checkbox's, which the document service reads from the
-        // checkbox (pmdoc `paragraphDirectiveReason`), where it opens no directive. Where a line
-        // ending follows it, the first line is the item's next one, which the service reads from
-        // its start, as any later line.
+        // checkbox (pmdoc `paragraphDirectiveReason`), where it opens no directive.
         const readFromCheckbox =
           opensWithCheckbox &&
           start.offset >= 2 &&
@@ -587,6 +587,13 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
           if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
         }
+        // Go also offers the line under a checkbox to block parsers, past container prefixes.
+        if (opensWithCheckbox && !readFromCheckbox) {
+          const line = taskContinuationDirectiveLine(markdown, start.offset, ancestors);
+          const reason =
+            line === undefined ? undefined : unsupportedDirectiveReason(line, directives);
+          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + 1}: ${reason}`);
+        }
       }
     }
     const inner = node.type === "containerDirective" ? directives + 1 : directives;
@@ -595,7 +602,9 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
       typeof node.checked === "boolean"
         ? node.children?.find((child) => child.type === "paragraph")
         : undefined;
+    ancestors.push(node);
     for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
+    ancestors.pop();
   };
   reject(tree, 0);
 }

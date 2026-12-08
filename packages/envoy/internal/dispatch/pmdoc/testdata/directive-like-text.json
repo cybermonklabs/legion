@@ -424,5 +424,235 @@
       "browser": "* [ ] a\n\n  \\:0{x}\n",
       "go": "- [ ] a\n\n  \\:0{x}\n"
     }
+  ],
+  "readings": [
+    {
+      "markdown": "- [ ]\n  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]\n  :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]\n  \u00a0:0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "- [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "- [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>   :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>   \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ]\n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - a\n>   - [ ]\n>     :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - a\n>   - [ ]\n>     \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ]\n> >   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]\n> >   :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]\n> >   \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [x]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>   ::1 answers on port 80\n",
+      "refused": true
+    },
+    {
+      "markdown": "> 1. [ ]\n>    :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ] \n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>       :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n>   \\:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n:0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n> :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   - [ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]\n>     :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": ">\t- [ ]\n>\t  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>\t:0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> -\t[ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> -\t[ ]\n>       :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": ">  - [ ]\n>    :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   - [ ]\n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">    - [ ]\n>       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">    - [ ]\n>          :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> -\n>   [ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - - [ ]\n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - - [ ]\n>         :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "t[^1]\n\n[^1]: - [ ]\n       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]: - [ ]\n>       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]: - [ ]\n>          :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]: - [ ]\n>           :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]:\t- [ ]\n>         :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]:\n>     - [ ]\n>       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> :::callout{}\n> - [ ]\n>   :0{x}\n> :::\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   :::callout{}\n>   - [ ]\n>     :0{x}\n>   :::\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   :::callout{}\n> - [ ]\n>       :0{x}\n>   :::\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   :::callout{}\n> - [ ]\n>         :0{x}\n>   :::\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\r\n>   :0{x}\r\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\r>   :0{x}\r",
+      "refused": false
+    }
   ]
 }

@@ -35,6 +35,10 @@ interface Fixture {
     readonly browser: string;
     readonly go: string;
   }[];
+  readonly readings: readonly {
+    readonly markdown: string;
+    readonly refused: boolean;
+  }[];
 }
 
 const fixture: Fixture = JSON.parse(
@@ -90,8 +94,9 @@ function label({ context, text }: Fixture["rows"][number]): string {
   return `${context} / ${JSON.stringify(text)}`;
 }
 
-test("directive-like-text.json holds rows", () => {
+test("directive-like-text.json holds rows and readings", () => {
   expect(fixture.rows.length).toBeGreaterThan(0);
+  expect(fixture.readings.length).toBeGreaterThan(0);
 });
 
 test("the headless writer writes each row's browser bytes", async () => {
@@ -147,6 +152,24 @@ test("the strict reader reads each writer's bytes back as the document written",
         ? []
         : [`${label(row)}: the ${writer} writer's ${JSON.stringify(markdown)} reads otherwise`];
     });
+  });
+  expect(wrong).toEqual([]);
+});
+
+test("the strict reader agrees with Go on each directive-like reading", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const wrong = fixture.readings.flatMap(({ markdown, refused }, index) => {
+    let taken = true;
+    try {
+      engine.parseMarkdown(markdown);
+    } catch {
+      taken = false;
+    }
+    return taken === !refused
+      ? []
+      : [
+          `reading ${index + 1}, ${JSON.stringify(markdown)}: ${taken ? "taken" : "refused"}, want refused ${refused}`,
+        ];
   });
   expect(wrong).toEqual([]);
 });
