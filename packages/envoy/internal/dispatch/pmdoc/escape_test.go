@@ -57,10 +57,10 @@ func TestRenderEscapesBlockMarkerLinesInsideParagraphs(t *testing.T) {
 func TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
-	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
 	callout := func(children ...*Node) *Node {
-		return &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": "T"}, Children: children}
+		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: children}
 	}
 	after := paragraph(text("After."))
 	for name, doc := range map[string]*Node{
@@ -232,7 +232,7 @@ func TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	heading := func(value string) *Node {
-		return &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{text(value)}}}}
+		return &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text(value)}}}}
 	}
 	item := func(value string) *Node {
 		return &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Children: []*Node{{Type: "list_item", Children: []*Node{
@@ -290,7 +290,7 @@ func flatText(node *Node) string {
 func TestRenderKeepsWhitespaceAtATextblocksEdges(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
-	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	doc := func(block *Node) *Node { return &Node{Type: "doc", Children: []*Node{block}} }
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
 	cell := func(kind, value string) *Node { return &Node{Type: kind, Children: []*Node{paragraph(text(value))}} }
@@ -301,7 +301,7 @@ func TestRenderKeepsWhitespaceAtATextblocksEdges(t *testing.T) {
 		"a leading tab":                 doc(paragraph(text("\tx"))),
 		"a backslash before the last":   doc(paragraph(text("a\\ "))),
 		"after a hard break":            doc(paragraph(text("a"), hardBreak, text(" b"))),
-		"a heading's edges":             doc(&Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{text(" x ")}}),
+		"a heading's edges":             doc(&Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text(" x ")}}),
 		"a table cell's edges": doc(&Node{Type: "table", Children: []*Node{
 			{Type: "table_header_row", Children: []*Node{cell("table_header", "h")}},
 			{Type: "table_row", Children: []*Node{cell("table_cell", " x ")}},
@@ -321,7 +321,7 @@ func TestRenderKeepsWhitespaceAtATextblocksEdges(t *testing.T) {
 			}
 		})
 	}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "https://x.test"}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}
 	for _, test := range []struct {
 		tree *Node
 		want string
@@ -342,7 +342,7 @@ func TestRenderKeepsWhitespaceAtAMarksEdges(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	strong, emphasis, strike := Mark{Type: "strong"}, Mark{Type: "emphasis"}, Mark{Type: "strike_through"}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "https://x.test"}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}
 	paragraph := func(children ...*Node) *Node {
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
 	}
@@ -350,7 +350,7 @@ func TestRenderKeepsWhitespaceAtAMarksEdges(t *testing.T) {
 		"bold text opening with a space":    paragraph(text(" x", strong), text(" tail")),
 		"italic text closing with a space":  paragraph(text("a "), text("x ", emphasis), text(" b")),
 		"struck text with both":             paragraph(text(" x ", strike), text(" tail")),
-		"after a hard break":                paragraph(text("a"), &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}, text(" x", strong)),
+		"after a hard break":                paragraph(text("a"), &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, text(" x", strong)),
 		"nested marks":                      paragraph(text("a "), text(" x", strong, emphasis), text(" b")),
 		"asterisks beside bold's delimiter": paragraph(text("***", strong), text(" tail")),
 		"a backslash and an asterisk":       paragraph(text("a\\*", emphasis), text(" tail")),
@@ -387,8 +387,8 @@ func TestRenderKeepsWhitespaceAtAMarksEdges(t *testing.T) {
 func TestRenderKeepsAsterisksAndUnderscoresThatWouldPair(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
-	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "https://x.test"}}
+	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}
 	paragraph := func(children ...*Node) *Node {
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
 	}
@@ -433,7 +433,7 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	t.Parallel()
 	image := func(alt string) *Node {
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-			{Type: "image", Attrs: Attrs{"src": "https://x.test/i.png", "alt": alt, "title": nil}},
+			{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://x.test/i.png"), Alt: Some(alt), Title: Null[string]()}}},
 			{Type: "text", Text: " after"},
 		}}}}
 	}
@@ -445,13 +445,13 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 				t.Fatalf("Parse(%q) = %v", markdown, err)
 			}
 			first := back.Children[0].Children[0]
-			if got, _ := first.Attrs["alt"].(string); first.Type != "image" || got != alt {
+			if got := attrsOf[ImageAttrs](first.Attrs.Core).Alt.Value(); first.Type != "image" || got != alt {
 				t.Fatalf("Parse(%q) = %s with alt %q, want an image with alt %q", markdown, first.Type, got, alt)
 			}
 		})
 	}
 	img := func(alt string) *Node {
-		return &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": alt, "title": nil}}
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some(alt), Title: Null[string]()}}}
 	}
 	for _, test := range []struct {
 		name, alt string
@@ -459,7 +459,7 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}{
 		{"a list line after a line feed", "a\n- b", func(n *Node) *Node { return &Node{Type: "paragraph", Children: []*Node{n}} }},
 		{"a line feed in a heading", "a\nb", func(n *Node) *Node {
-			return &Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{n}}
+			return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{n}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -472,7 +472,7 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 			var alts []string
 			Walk(back, func(n *Node) bool {
 				if n.Type == "image" {
-					alt, _ := n.Attrs["alt"].(string)
+					alt := attrsOf[ImageAttrs](n.Attrs.Core).Alt.Value()
 					alts = append(alts, alt)
 				}
 				return true
@@ -528,7 +528,7 @@ func TestRenderEscapesSetextUnderlinesInsideParagraphs(t *testing.T) {
 			// The line feed is written as the hard break the browser editor draws it as.
 			want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 				{Type: "text", Text: test.first},
-				{Type: "hardbreak", Attrs: Attrs{"isInline": false}},
+				{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
 				{Type: "text", Text: test.next},
 			}}}}
 			if !back.Equal(want) {
@@ -558,7 +558,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 			name: "heading",
 			doc: &Node{Type: "doc", Children: []*Node{{
 				Type:     "heading",
-				Attrs:    Attrs{"level": 2},
+				Attrs:    Attrs{Core: HeadingAttrs{Level: Some(2.0)}},
 				Children: []*Node{{Type: "text", Text: `C:\`}},
 			}}},
 			want: "## C:\\\n",
@@ -567,7 +567,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 			name: "list item",
 			doc: &Node{Type: "doc", Children: []*Node{{
 				Type:  "bullet_list",
-				Attrs: Attrs{"marker": "-"},
+				Attrs: Attrs{carried: carriedAttrs{"marker": "-"}},
 				Children: []*Node{{
 					Type:     "list_item",
 					Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: `C:\`}}}},
@@ -604,7 +604,7 @@ func TestRenderEscapesBracketsInLinkText(t *testing.T) {
 		`a]b`, `a]`, `]x`, `a](b)`, `[x]: /u`, `[^1]: n`,
 	} {
 		t.Run(text, func(t *testing.T) {
-			link := []Mark{{Type: "link", Attrs: Attrs{"href": "https://x.test"}}}
+			link := []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}}
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 				{Type: "text", Text: text, Marks: link},
 			}}}}
@@ -639,7 +639,7 @@ func TestRenderLeavesPairedBracketsInLinkTextAlone(t *testing.T) {
 		{text: `a[b[c]d]e`, want: "[a[b[c]d]e](https://x.test)\n"},
 	} {
 		t.Run(test.text, func(t *testing.T) {
-			link := []Mark{{Type: "link", Attrs: Attrs{"href": "https://x.test"}}}
+			link := []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}}
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 				{Type: "text", Text: test.text, Marks: link},
 			}}}}
@@ -676,7 +676,7 @@ func TestRenderKeepsBracketsInABareURL(t *testing.T) {
 		url := test.url
 		t.Run(url, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-				{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: Attrs{"href": url}}}},
+				{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}}},
 			}}}}
 			markdown, err := Render(doc)
 			if err != nil {
@@ -690,7 +690,7 @@ func TestRenderKeepsBracketsInABareURL(t *testing.T) {
 				t.Fatalf("Parse(%q) = %v", markdown, err)
 			}
 			first := back.Children[0].Children[0]
-			href, _ := first.Marks[0].Attrs["href"].(string)
+			href := attrsOf[LinkAttrs](first.Marks[0].Attrs.Core).Href.Value()
 			if first.Text != url || href != url {
 				t.Fatalf("Parse(%q) = %q linking %q, want the whole address", markdown, first.Text, href)
 			}
@@ -709,7 +709,7 @@ func TestRenderKeepsMarksAroundTextEndingInABackslash(t *testing.T) {
 		{name: "strong", marks: []Mark{{Type: "strong"}}},
 		{name: "emphasis", marks: []Mark{{Type: "emphasis"}}},
 		{name: "inlineCode", marks: []Mark{{Type: "inlineCode"}}},
-		{name: "link", marks: []Mark{{Type: "link", Attrs: Attrs{"href": "https://x.test"}}}},
+		{name: "link", marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://x.test")}}}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
@@ -823,10 +823,10 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 	}
 	reference := &Node{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "x"},
-		{Type: "footnote_reference", Attrs: Attrs{"label": "n"}},
+		{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}},
 	}}
 	definition := func(child *Node) *Node {
-		return &Node{Type: "footnote_definition", Attrs: Attrs{"label": "n"}, Children: []*Node{child}}
+		return &Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}, Children: []*Node{child}}
 	}
 	for _, test := range []struct {
 		name   string
@@ -992,7 +992,7 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 func TestRenderEscapesBlockFormsWhereTheyOpenABlock(t *testing.T) {
 	t.Parallel()
 	callout := &Node{Type: "callout", Attrs: Attrs{
-		BlockIDAttr: "callout-1", "kind": "note", "title": "Read this",
+		BlockID: Some("callout-1"), Block: BlockValues{"kind": "note", "title": "Read this"},
 	}, Children: []*Node{
 		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "inside"}}},
 		{Type: "paragraph", Children: []*Node{{Type: "text", Text: ":::"}}},

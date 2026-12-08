@@ -1658,6 +1658,8 @@ type issueDetail struct {
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
 	// has it.
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
+	// ApprovalGate lists this issue's document approvals in the order its project gates them.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
 	// to read. An issue with none leaves it out. It comes before the lists below, so a reader that
@@ -1707,13 +1709,13 @@ type issuePullRequest struct {
 // getIssueV2 does not name it, since issueReadV2 carries no pull request
 // (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
 	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
-	referencedByCount: true, pullRequest: true,
+	referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
@@ -1730,13 +1732,14 @@ type issueRead struct {
 	children          []model.IssueChild
 	commentCount      int
 	designGates       []issueDesignGate
+	gatedSteps        []string
 	referencedByCount int
 	pullRequest       *issuePullRequest
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
 // loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
-// issueOpenAsksOf, issueChildrenStatement with scanIssueChildren, issueCommentCountStatement and
+// issueOpenAsksOf, issueChildrenStatementAt with scanIssueChildren, issueCommentCountStatement and
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
 // texts and the attachment's reason for touching no component, which only the dashboard reads.
@@ -1747,8 +1750,7 @@ type issueRead struct {
 // It does not read the pull request either, since pull_request_heads keeps only the present
 // state of each pull request.
 //
-// One statement of the first batch has no sequential loader beside it: the issue's pull request
-// (issuePullRequestStatement), which this read alone answers.
+// The first batch also reads the project's gated steps and the issue's attributed pull request.
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
 	parts, err := s.readIssueParts(ctx, who, key, everyIssueReadPart)
 	if err != nil {
@@ -1758,6 +1760,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ReferencedByCount: parts.referencedByCount,
+		ApprovalGate:      issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
 	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'
@@ -1846,6 +1849,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		first.Queue(issueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueDesignGates(rows)
 			read.designGates = scanned
+			return err
+		})
+	}
+	if parts.approvalGate {
+		first.Queue(issueGatedStepsStatement, key).Query(func(rows pgx.Rows) error {
+			steps, err := scanIssueGatedSteps(rows)
+			read.gatedSteps = steps
 			return err
 		})
 	}
@@ -2198,7 +2208,16 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over
 // its whole subtree (the child itself included, every status): done/total counts and the newest
 // updated_at. The recursive walk uses `union` with parentDepthCap, so it terminates even if a
-// raced reparent ever commits a cycle. scanIssueChildren decodes its rows.
+// raced reparent ever commits a cycle. scanIssueChildren decodes its rows. It is the read at the
+// present: a read at a cut runs issueChildrenStatementAtCut (issueChildrenStatementAt), which
+// reads each walked issue's children from their candidates instead.
+//
+// The walk finds each walked issue's children in a `lateral` fenced with `offset 0`, which keeps
+// every read of issues keyed by issues_parent_key: the fence stops Postgres from flattening the
+// lookup into a join with the work table, so the lookup stays parameterized by `s.key` and the
+// index finds that parent's children directly. Flattened, the lookup read issues with no index
+// condition: in the unanalyzed fixture with `fillfactor = 80` the plan used a hash join over a
+// bitmap index scan of issues that carried no index condition.
 //
 // The walk reads each subtree issue's row already, so it carries that row's status and
 // updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
@@ -2217,13 +2236,18 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
 // reads, so it costs no join at all.
-var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `issues i join subtree s on i.parent_key = s.key`,
+var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
+			join lateral (
+				select key, status, updated_at
+				from issues where parent_key = s.key
+				offset 0
+			) i on true`,
 	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
 // filter on it to an index, so issueChildrenStatement's filters build the state of every issue in
-// the database, once for the children and once for each step of the walk. So each read by
+// the database, once for the children and once for each issue the walk reaches. So each read by
 // parent_key reads the parent's children from their candidates (issueCandidateChildren), and
 // builds the state of those issues alone; the shadow's own parent_key still decides the answer.
 // The walk takes each walked issue's candidates in a lateral keyed by that issue, and the
