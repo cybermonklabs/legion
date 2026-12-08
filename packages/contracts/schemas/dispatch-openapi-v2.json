@@ -13858,6 +13858,151 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/issues/{key}/status-writes": {
+      "post": {
+        "description": "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the caller's own that the write stores on its own issue event, so the caller can tell that event from any other write's. The body is {status, expected_sequence, write_id, actor}, a bearer naming its session in actor. status, expected_sequence and write_id are required: a body without one of them, or whose write_id is no UUID (36 characters, version 1 to 8, the RFC 9562 variant), is 400 STATUS_WRITE_INPUT and writes nothing. The write is fenced: 409 ISSUE_CHANGED when the issue's last event is no longer expected_sequence. The issue.updated (issue.closed for a close) that the write appends carries write_id as it was sent; no other event carries it, not the asks' events of a close or a reopen, which come before the status event, nor the parent's. Dispatch stores a given write_id on at most one event: a write whose write_id an event already carries, on this issue or another, is 409 WRITE_ID_TAKEN and writes no event, and a repeat under the first request's Idempotency-Key is answered that request's stored answer. Answers 200 the issue with advice, as the PATCH does. Every other answer is the PATCH's own for a status write: a status that is none of the statuses is 400 INVALID_STATUS and a blank one 400 INVALID_ISSUE; done on a closed issue is 409 ISSUE_CLOSED; with the parent-status rule on, a status out of line with the parent or the children is 409 PARENT_STATUS_CONFLICT; a parent that moved at every lock attempt is 409 PARENT_CONTENDED; with DISPATCH_LEGION_STATUS_SCOPE on, a status write of a Legion issue from a credential that holds neither person nor legion-status is 403 LEGION_STATUS_SCOPE_REQUIRED, but for the owning architect's; on an issue Legion runs, a close or a reopen from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon is 403 DOCUMENT_WRITER_NOT_ARCHITECT. Closing the issue (status done) withdraws its open asks and releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND.",
+        "operationId": "postApiV2IssuesByKeyStatusWrites",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueStatusWriteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueWithWriteAdvice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ParentStatusConflictBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_ISSUE": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_STATUS": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_CHANGED": 409,
+          "ISSUE_CLOSED": 409,
+          "ISSUE_NOT_FOUND": 404,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LEGION_STATUS_SCOPE_REQUIRED": 403,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PARENT_CONTENDED": 409,
+          "PARENT_STATUS_CONFLICT": 409,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "STATUS_WRITE_INPUT": 400,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401,
+          "WRITE_ID_TAKEN": 409
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/issues/{key}/step-tasks": {
       "get": {
         "description": "The tasks of the issue's workflow and the runs of their steps, one task an item. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes them: needs the ids of the tasks of that plan the task needs ([] for a task that needs none, and null where the plan's node recorded none), and planned each step the plan gives it, its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. Each task's runs come in the order they ran, each attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run holds none. A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
@@ -36365,6 +36510,41 @@
         ],
         "type": "object"
       },
+      "IssueStatusWriteInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_sequence": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "write_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "expected_sequence",
+          "write_id"
+        ],
+        "type": "object"
+      },
       "IssueSummary": {
         "additionalProperties": false,
         "properties": {
@@ -46722,6 +46902,7 @@
       "STATE_INVALID": 400,
       "STATE_STALE": 409,
       "STATUS_CHANGE_INPUT": 400,
+      "STATUS_WRITE_INPUT": 400,
       "STEP_INPUT": 400,
       "STEP_NOT_FOUND": 404,
       "STEP_OTHER_ISSUE": 409,
@@ -46748,7 +46929,8 @@
       "VERSION_NOT_FOUND": 404,
       "VISIBILITY_NOT_ADMITTED": 400,
       "VISIBILITY_WIDER_THAN_PARENT": 400,
-      "WAIT_INPUT": 400
+      "WAIT_INPUT": 400,
+      "WRITE_ID_TAKEN": 409
     }
   }
 }
