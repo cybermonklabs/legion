@@ -75,6 +75,9 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				}
 				reads, err := relation.readsTable(text)
 				if err != nil {
+					if errors.Is(err, errDOStatement) {
+						return program.sendError(call, err.Error())
+					}
 					return program.sendError(call, fmt.Sprintf("a text the PostgreSQL scanner refuses (%v): %q", err, text))
 				}
 				// The walk read the whole text and judged it, so each constant and
@@ -95,7 +98,7 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 		for _, write := range program.driverWrites() {
 			reason := write.reason
 			if reason == "" {
-				reason = reader.driverText(write, table)
+				reason = reader.driverText(write, relation)
 			}
 			if reason != "" {
 				return program.refusalAt(write.function, instructionPosition(write.instruction), reason)
@@ -243,12 +246,10 @@ func instructionPosition(instruction ssa.Instruction) token.Pos {
 	return instruction.Parent().Pos()
 }
 
-// driverText says why the text a store of a driver text field gives it can
-// be SQL that reads table, which pgx sends where the walk lists no
-// statement: a text the walk does not read, or one that holds table's name
-// in any case. It is "" where each text the store can give is read and
-// holds no such name.
-func (r *ssaValueReader) driverText(write driverWrite, table string) string {
+// driverText refuses an unread SQL field, a text that reads the table by
+// the shared relation rule, or a text that rule refuses. Driver fields can
+// reach pgx without a send the walk lists.
+func (r *ssaValueReader) driverText(write driverWrite, relation *tableRelation) string {
 	alternatives, err := r.read(write.value, r.root(write.function))
 	if err != nil {
 		return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text the walk cannot read: " + err.Error()
@@ -258,8 +259,15 @@ func (r *ssaValueReader) driverText(write driverWrite, table string) string {
 		if !known {
 			return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text that reads {" + alternative.data.label + "}: " + alternative.data.reason
 		}
-		if strings.Contains(strings.ToLower(text), strings.ToLower(table)) {
-			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text that holds the name %s: %q", write.field, table, text)
+		reads, err := relation.readsTable(text)
+		if err != nil {
+			if errors.Is(err, errDOStatement) {
+				return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of " + err.Error()
+			}
+			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text the PostgreSQL scanner refuses (%v): %q", write.field, err, text)
+		}
+		if reads {
+			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text that reads %s: %q", write.field, relation.table, text)
 		}
 	}
 	return ""

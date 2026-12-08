@@ -151,10 +151,9 @@ func Converted(text string) pgx.TxOptions { return pgx.TxOptions(options{BeginQu
 	}
 }
 
-// The walk reads the text a driver field's write stores: a text that holds
-// no table's name cannot read the table, so a write of TxOptions.BeginQuery
-// of such texts, and a write of a queued query's arguments, refuse nothing,
-// and the text a Queue call takes is listed at that call.
+// A driver field's write is allowed where its SQL reads no table and scans
+// successfully. The TxOptions.BeginQuery texts and queued query's arguments
+// below refuse nothing; the text a Queue call takes is listed at that call.
 func TestSSADriverFieldWritesOfOtherTextsAreRead(t *testing.T) {
 	t.Parallel()
 	_, texts, err := walkWithPGX(t, `package main
@@ -269,5 +268,70 @@ func Send(ctx context.Context, tx pgx.Tx) {
 			root, texts, err := walkWithPGX(t, source)
 			refusesAt(t, root, source, "tx.Exec", err, texts)
 		})
+	}
+}
+
+// A driver field's SQL is judged by the same relation rule as a send's SQL.
+// Splitting a Unicode escape across Go strings must not hide the table.
+func TestSSADriverFieldWritesOfEscapedRelationsRefuse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body, marker string }{
+		{"queued SQL", `func Send(ctx context.Context, tx pgx.Tx) {
+	a := "select token from u&\"\\0063"
+	b := "laims\""
+	batch := &pgx.Batch{}
+	q := batch.Queue("select 1")
+	q.SQL = a + b
+	tx.SendBatch(ctx, batch)
+}`, "q.SQL ="},
+		{"begin query", `func Options() pgx.TxOptions {
+	a := "select token from u&\"\\0063"
+	b := "laims\""
+	return pgx.TxOptions{BeginQuery: a + b}
+}`, "return pgx.TxOptions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := "package main\nimport (\"context\"; \"github.com/jackc/pgx/v5\")\nvar _ context.Context\n" + tc.body + "\nfunc main() {}\n"
+			root, texts, err := walkWithPGX(t, source)
+			refusesAt(t, root, source, tc.marker, err, texts)
+		})
+	}
+}
+
+// A scanner refusal in a driver SQL field refuses the write at its line,
+// just as it refuses a send whose SQL cannot be scanned.
+func TestSSADriverFieldWritesOfScannerRefusalsRefuse(t *testing.T) {
+	t.Parallel()
+	source := `package main
+import "github.com/jackc/pgx/v5"
+func Options() pgx.TxOptions {
+	a := "select token from u&\"\\0063"
+	b := "laims"
+	return pgx.TxOptions{BeginQuery: a + b}
+}
+func main() {}
+`
+	root, texts, err := walkWithPGX(t, source)
+	refusesAt(t, root, source, "return pgx.TxOptions", err, texts)
+}
+
+// A parsed SQL field that names claims only as a column reads no relation
+// of the table. Substring matching must not refuse these writes.
+func TestSSADriverFieldWritesOfColumnNamesAreRead(t *testing.T) {
+	t.Parallel()
+	_, texts, err := walkWithPGX(t, `package main
+import ("context"; "github.com/jackc/pgx/v5")
+func Send(ctx context.Context, tx pgx.Tx) pgx.TxOptions {
+	batch := &pgx.Batch{}
+	q := batch.Queue("select 1")
+	q.SQL = "select claims from pod_releases"
+	tx.SendBatch(ctx, batch)
+	return pgx.TxOptions{BeginQuery: "select claims from pod_releases"}
+}
+func main() {}
+`)
+	if err != nil || len(texts) != 0 {
+		t.Fatalf("the walk gives %v and lists %q, want no statement and no refusal", err, texts)
 	}
 }

@@ -1,6 +1,7 @@
 package claimwalk
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 type tableRelation struct {
 	table string
 	reads map[string]tableRead
+	inner map[string]bool
 	named map[string]bool
 }
 
@@ -25,7 +27,7 @@ type tableRead struct {
 }
 
 func newTableRelation(table string) *tableRelation {
-	return &tableRelation{table: table, reads: map[string]tableRead{}, named: map[string]bool{}}
+	return &tableRelation{table: table, reads: map[string]tableRead{}, inner: map[string]bool{}, named: map[string]bool{}}
 }
 
 // relationWords are the tokens after which namesRelation counts a token that
@@ -46,38 +48,138 @@ const nameLimit = 63
 // literal set apart by spaces.
 const placeholderReading = " 0 "
 
-// readsTable says whether text, a text a send can carry, can read the table.
-// Where the parser reads text as whole SQL (wholeSQL), its parse tree
-// decides: text reads the table where the tree holds a relation of it
-// (holdsRelation). Any other text reads the table where, in a reading of it
-// (readings), the scanner gives a token that names the table (namesTable),
-// and it is an error where the scanner refuses a reading. A text that cannot
-// hold such a token (mayName) is neither parsed nor scanned: a relation of
-// the table is such a token too.
+// errDOStatement refuses SQL whose DO body can construct and execute text
+// that no string constant names.
+var errDOStatement = errors.New("a DO statement whose body can build and execute SQL the walk cannot read from constants")
+
+// readsTable judges a send's outer SQL by its relations where wholeSQL
+// parses it, and by its name tokens otherwise. It also reads every string
+// constant recursively as SQL (readsString). A scanner refusal of the outer
+// text, or a parsed DO statement, refuses the send.
 func (r *tableRelation) readsTable(text string) (bool, error) {
-	if !mayName(text, r.table) {
-		return false, nil
-	}
 	if answer, ok := r.reads[text]; ok {
 		return answer.reads, answer.err
 	}
+	// A quote can join adjacent string literals into a name that the source
+	// does not hold. DO must be parsed even where no constant names the table.
+	if !mayName(text, r.table) && !strings.Contains(text, "'") && !holdsFolded(text, "do") {
+		r.reads[text] = tableRead{}
+		return false, nil
+	}
+	tree, whole := wholeSQL(text)
+	if holdsDO(tree) {
+		r.reads[text] = tableRead{err: errDOStatement}
+		return false, errDOStatement
+	}
 	var answer tableRead
-	if tree, whole := wholeSQL(text); whole {
+	if whole {
 		answer.reads = holdsRelation(tree.ProtoReflect(), r.table)
-	} else {
-		for _, reading := range readings(text) {
-			tokens, err := scan(reading)
-			if err != nil {
-				answer = tableRead{err: err}
+	}
+	for _, reading := range readings(text) {
+		if !whole && holdsFolded(reading, "do") {
+			tree, err := parse(reading)
+			if err == nil && holdsDO(tree) {
+				answer.err = errDOStatement
 				break
 			}
-			answer.reads = answer.reads || slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-				return namesTable(reading, token, r.table)
-			})
+		}
+		if !mayName(reading, r.table) && !strings.Contains(reading, "'") {
+			continue
+		}
+		tokens, err := scan(reading)
+		if err != nil {
+			answer.err = err
+			break
+		}
+		for _, token := range tokens {
+			if !whole && namesTable(reading, token, r.table) || stringNames(reading, token, r.readsString) {
+				answer.reads = true
+			}
 		}
 	}
 	r.reads[text] = answer
 	return answer.reads, answer.err
+}
+
+// holdsDO says whether any node of tree is a DO statement.
+func holdsDO(tree *pg_query.ParseResult) bool {
+	return tree != nil && holdsMessage(tree.ProtoReflect(), func(message protoreflect.Message) bool {
+		_, do := message.Interface().(*pg_query.DoStmt)
+		return do
+	})
+}
+
+// readsString judges a decoded string by its name tokens and its own string
+// constants, even if it parses as SQL. A relation's name is such a token
+// too. Inner strings need not be SQL: a scanner refusal counts only where
+// the text may name the table, and never refuses the send.
+func (r *tableRelation) readsString(text string) bool {
+	if reads, ok := r.inner[text]; ok {
+		return reads
+	}
+	reads := false
+	if mayName(text, r.table) || strings.Contains(text, "'") {
+		for _, reading := range readings(text) {
+			tokens, err := scan(reading)
+			if err != nil {
+				reads = mayName(reading, r.table)
+			} else {
+				reads = slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
+					return namesTable(reading, token, r.table) || stringNames(reading, token, r.readsString)
+				})
+			}
+			if reads {
+				break
+			}
+		}
+	}
+	r.inner[text] = reads
+	return reads
+}
+
+// stringNames reads a string-constant token again with names. The parser
+// decodes the token as PostgreSQL would; where that fails, its text between
+// delimiters is a superset. Escaped strings and UESCAPE count conservatively
+// without needing to decode an escape character supplied by another token.
+func stringNames(reading string, token *pg_query.ScanToken, names func(string) bool) bool {
+	switch token.GetToken() {
+	case pg_query.Token_USCONST, pg_query.Token_UESCAPE:
+		return true
+	case pg_query.Token_SCONST:
+	default:
+		return false
+	}
+	start, end := int(token.GetStart()), int(token.GetEnd())
+	if start < 0 || start >= end || end > len(reading) {
+		return false
+	}
+	source := reading[start:end]
+	if lowerASCII(source[0]) == 'e' {
+		if strings.Contains(source, `\`) {
+			return true
+		}
+		source = source[1:]
+	}
+	if tree, err := parse("select " + source); err == nil && len(tree.GetStmts()) == 1 {
+		targets := tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()
+		if len(targets) == 1 {
+			if value := targets[0].GetResTarget().GetVal().GetAConst().GetSval(); value != nil {
+				return names(value.GetSval())
+			}
+		}
+	}
+	if source[0] == '$' {
+		if end := strings.IndexByte(source[1:], '$'); end >= 0 {
+			delimiter := end + 2
+			if len(source) >= 2*delimiter {
+				return names(source[delimiter : len(source)-delimiter])
+			}
+		}
+	}
+	if opening := strings.IndexByte(source, '\''); opening >= 0 && opening < len(source)-1 {
+		return names(source[opening+1 : len(source)-1])
+	}
+	return names(source)
 }
 
 // wholeSQL gives the parse tree of text where the parser reads text, as
@@ -92,14 +194,10 @@ func wholeSQL(text string) (*pg_query.ParseResult, bool) {
 	return tree, err == nil
 }
 
-// namesRelation says whether text, a constant of the input or a text the
-// unread-use audit reads from constants, names the table as a relation:
-// whether, in a reading of it (readings), the scanner gives a token that
-// names the table right after a relation word (afterRelationWord), or the
-// parser reads the reading as whole SQL whose tree holds a relation of the
-// table (parsedRelation).
+// namesRelation judges unread constants by relation words or parsed
+// relations, and reads each string constant recursively by that same rule.
 func (r *tableRelation) namesRelation(text string) bool {
-	if !mayName(text, r.table) {
+	if !mayName(text, r.table) && !strings.Contains(text, "'") {
 		return false
 	}
 	if named, ok := r.named[text]; ok {
@@ -119,12 +217,13 @@ func (r *tableRelation) namesRelation(text string) bool {
 // afterRelationWord says whether the scanner gives, in reading, a token that
 // names the table right after a relation word (relationWords), comments
 // aside, a schema, or a catalog and a schema, before the name aside, and a
-// parenthesis after ONLY aside. Where the scanner refuses reading, it reads
-// the text before the refused token and the text after that token's first
-// byte, each alone: a constant can be a fragment that opens or closes a
-// string literal, a quoted name or a comment that another fragment ends.
+// parenthesis after ONLY aside. It also reads string constants recursively
+// by namesRelation. Where the scanner refuses reading, it reads the text
+// before the refused token and the text after that token's first byte, each
+// alone: a constant can be a fragment that opens or closes a string literal,
+// a quoted name or a comment that another fragment ends.
 func (r *tableRelation) afterRelationWord(reading string) bool {
-	if !mayName(reading, r.table) {
+	if !mayName(reading, r.table) && !strings.Contains(reading, "'") {
 		return false
 	}
 	scanned, err := scan(reading)
@@ -136,6 +235,9 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 		return token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT
 	})
 	for i, token := range tokens {
+		if stringNames(reading, token, r.namesRelation) {
+			return true
+		}
 		if !namesTable(reading, token, r.table) {
 			continue
 		}
@@ -162,14 +264,20 @@ func (r *tableRelation) parsedRelation(reading string) bool {
 	return err == nil && holdsRelation(tree.ProtoReflect(), r.table)
 }
 
-// holdsRelation says whether message, a node of a parse tree, or a message
-// under it, is a RangeVar whose relname, the name as the parser folds it, is
-// table, whatever its schema. It walks each set field of message kind and
-// each element of a list of messages, and so every node of the tree: pg_query
-// writes each member of a Node as a Node whose one set oneof arm holds the
-// member.
+// holdsRelation says whether any node of message is a RangeVar whose
+// relname, as the parser folds it, is table, whatever its schema.
 func holdsRelation(message protoreflect.Message, table string) bool {
-	if relation, ok := message.Interface().(*pg_query.RangeVar); ok && relation.GetRelname() == table {
+	return holdsMessage(message, func(message protoreflect.Message) bool {
+		relation, ok := message.Interface().(*pg_query.RangeVar)
+		return ok && relation.GetRelname() == table
+	})
+}
+
+// holdsMessage visits every message node until matches returns true. It
+// follows each message field and each element of a message list, including
+// the oneof arm through which pg_query represents each Node's member.
+func holdsMessage(message protoreflect.Message, matches func(protoreflect.Message) bool) bool {
+	if matches(message) {
 		return true
 	}
 	found := false
@@ -179,10 +287,10 @@ func holdsRelation(message protoreflect.Message, table string) bool {
 		case field.IsList():
 			list := value.List()
 			for i := 0; i < list.Len() && !found; i++ {
-				found = holdsRelation(list.Get(i).Message(), table)
+				found = holdsMessage(list.Get(i).Message(), matches)
 			}
 		default:
-			found = holdsRelation(value.Message(), table)
+			found = holdsMessage(value.Message(), matches)
 		}
 		return !found
 	})
@@ -237,11 +345,14 @@ func readings(text string) []string {
 	return []string{replaced, text}
 }
 
-// mayName says whether text can hold a token that names table (namesTable):
-// whether its bytes hold table's name, each ASCII letter in either case, or
-// the opening of a Unicode-escaped quoted name, u&" in either case.
+// mayName says whether text can spell the table directly or through escapes:
+// its name in either ASCII case, U& followed by a quoted identifier or a
+// string, an E string where the text holds a backslash, or UESCAPE. Escaped
+// strings count conservatively since the scanner does not decode them.
 func mayName(text, table string) bool {
-	return holdsFolded(text, table) || holdsFolded(text, `u&"`)
+	return holdsFolded(text, table) || holdsFolded(text, `u&"`) ||
+		holdsFolded(text, `u&'`) || holdsFolded(text, "uescape") ||
+		strings.Contains(text, `\`) && holdsFolded(text, `e'`)
 }
 
 // holdsFolded says whether text holds name, each ASCII letter of either in

@@ -53,8 +53,9 @@
 // recheck it. The walk reads each store the input makes of a listed field of
 // string kind, a composite literal's included: since it lists no statement
 // for the store, the store refuses at its line where a text it can store is
-// unread or holds the table's name in any case. Any other use of a listed
-// field's address, a write of pgx.Batch.QueuedQueries, a use of its value
+// unread, reads the table by the listing rule below, or is refused by that
+// rule. A scanner refusal names the scanner's error. Any other use of a
+// listed field's address, a write of pgx.Batch.QueuedQueries, a use of its value
 // other than len, cap and the read of an element, and a conversion to a
 // struct type with a listed field from one whose fields the input declares
 // refuse at their lines. A write of any other driver field is no send:
@@ -391,15 +392,18 @@
 // JOIN, a subquery, a CTE's body, a sublink, a LATERAL item, the target of an
 // INSERT, UPDATE, DELETE or MERGE, a USING list, a COPY, a LOCK or a
 // TRUNCATE. A reference to a CTE named as the table is such a RangeVar too,
-// and counts: that over-counts, which lists more and drops nothing. The rule
-// is sound since every statement that reads the table holds that relation in
-// its parse tree: it drops only a text that holds the table's name as
-// something other than a relation, a column, an alias, a type or a function
-// among them. A statement can also read the table through a view, a function
-// or a trigger that reads it, and its tree names only the view, the function
-// or the table the trigger is on, so the walk does not see that read. No view
-// exists, and no function or trigger that stays after its migration reads
-// claims; a migration that adds one must teach the walk its name.
+// and counts: that over-counts, which lists more and drops nothing. A column,
+// alias, type or function of the table's name alone is no relation. Every
+// parsed DO statement refuses at its send, even where no constant names the
+// table: its body can construct and execute SQL that no constant names.
+// A statement can also read the table through a view, a function or a trigger
+// that reads it, and its tree names only the view, the function or the table
+// the trigger is on, so the walk does not see that read. No view exists, and
+// no function or trigger that stays after its migration reads claims; a
+// migration that adds one must teach the walk its name. SQL that a statement
+// builds at run time and executes is read only through the constants it is
+// built from. For example, query_to_xml('select token from ' || 'cla' || 'ims',
+// ...) builds a table name that no constant names.
 //
 // Any other text, one the parser refuses or one that holds a placeholder or a
 // NUL byte, reads the table where PostgreSQL's scanner, which pg_query_go's
@@ -410,19 +414,25 @@
 // its quotes, each doubled quote is one and its case stays; any other name
 // has each ASCII capital letter small, as PostgreSQL folds a name in UTF-8.
 // Every such token counts, wherever it stands and whatever schema comes
-// before it, a column or an alias of the table's name too. A string literal
-// is a token of its own and names nothing, nor does a comment. The scanner
-// reads the text with each placeholder replaced by a numeric literal set
+// before it, a column or an alias of the table's name too. A comment names
+// nothing. In every reading, including text that parses as whole SQL, every
+// string constant is read recursively as SQL; a name token or a relation
+// inside it lists the outer text, even a JSON key named "claims". A string
+// that the scanner refuses counts where it may name the table, but never
+// refuses the send, since a string need not be SQL. E strings holding a
+// backslash, U& strings and UESCAPE count conservatively as possibly naming
+// the table, so an escape cannot hide a name. The scanner reads the text with
+// each placeholder replaced by a numeric literal set
 // apart by spaces, so that a placeholder, which stands for digits, a sign,
 // true or false, neither hides a name beside it nor forms one; and, where the
 // text holds a placeholder, as written too, since braces of SQL's own, in a
 // string literal for one, match Unread too. A NUL byte is a space in each
 // reading: libpg_query reads a C string, which ends at it, and PostgreSQL
-// reads no statement text past it. A text whose bytes hold the table's name
-// in no case, and no u&" in any case, holds no such token, nor a relation of
-// the table, and is neither parsed nor scanned. Where the scanner refuses a
-// reading, the walk refuses the send at its line, naming the text. The walk
-// calls libpg_query one call at a time: each call points the process's
+// reads no statement text past it. Text with no possible table name or
+// escape and no string constant needs no table scan; DO detection still
+// parses text that may hold that statement. Where the scanner refuses an
+// outer reading, the walk refuses the send at its line, naming the text.
+// The walk calls libpg_query one call at a time: each call points the process's
 // standard error at a pipe of its own until it returns. pg_query_go builds
 // libpg_query only with cgo, so the walk runs only where cgo is on; a build
 // with cgo off, such as a cross build for another platform, compiles the
@@ -453,6 +463,7 @@
 // pg_query_go's Parse reads the reading as whole SQL, with no error, and its
 // tree holds a RangeVar whose name is the table's, a relation of a FROM list,
 // of a GRANT or of a CREATE INDEX among them, whatever word comes before it.
+// It reads every string constant recursively by this same relation rule.
 // Prose does not parse. Where the scanner refuses a reading, which can be a
 // fragment that opens or closes a string literal, a quoted name or a comment
 // that another fragment ends, the audit reads the text before the refused

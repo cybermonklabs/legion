@@ -17,12 +17,11 @@ func sendOf(text string) string {
 	return supersetSource("", "func Send(ctx context.Context, tx querier) {\n\ttx.Query(ctx, "+strconv.Quote(text)+")\n}")
 }
 
-// The parser reads each of these texts as whole SQL, and a text reads the
-// table where its tree holds a relation of it, however the name is spelled
-// and whatever comes before it: a schema, quotes, ONLY, TABLE, COPY,
-// TRUNCATE or a comment, so the walk lists each of these sends. A string
-// literal names no relation, and claims_issue is another table, so the walk
-// lists neither of the last two.
+// The parser reads each text as whole SQL. A relation of claims lists the
+// send however the name is spelled and whatever comes before it: a schema,
+// quotes, ONLY, TABLE, COPY, TRUNCATE or a comment. The string literal is read
+// again as SQL and names claims; claims_issue is another table and is not
+// listed.
 func TestSSAListsEachSpellingOfTheTablesRelation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,7 +37,7 @@ func TestSSAListsEachSpellingOfTheTablesRelation(t *testing.T) {
 		{"select token from /* the claims */ claims", true},
 		{"copy claims to stdout", true},
 		{"truncate claims", true},
-		{"select 'claims' from x", false},
+		{"select 'claims' from x", true},
 		{"select token from claims_issue", false},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
@@ -58,8 +57,8 @@ func TestSSAListsEachSpellingOfTheTablesRelation(t *testing.T) {
 	}
 }
 
-// Where the parser reads a text as whole SQL, the text reads the table only
-// where its parse tree holds a relation of it, wherever the relation stands.
+// With no string naming the table, a text that parses as whole SQL reads the
+// table only where its tree holds a relation of it, wherever that stands.
 // An insert into pod_releases and a select from it name claims only as a
 // column, so the walk lists neither; it lists the same insert into claims, a
 // join, a CTE's body, a delete, an update, a sublink, a lock, a truncate and
@@ -227,5 +226,111 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 		if !found {
 			t.Errorf("%s holds no text of %s", path, key)
 		}
+	}
+}
+
+// Every string constant is read again as SQL, regardless of the function
+// that takes it. Inner strings can be SQL fragments or prose; a name in
+// either lists the outer text, while a comment names no table.
+func TestSSAListsSQLInsideStringConstants(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text string
+		listed     bool
+	}{
+		{"query_to_xml", "select query_to_xml('select token from claims', true, false, '')", true},
+		{"table_to_xml", "select table_to_xml('claims'::regclass, true, false, '')", true},
+		{"dollar quoted body", "select $body$ begin delete from claims; end $body$", true},
+		{"escape string", `select query_to_xml(E'select token from claims where state = \'ready\'', true, false, '')`, true},
+		{"nested strings", "select $$select 'claims'$$", true},
+		{"doubled quotes", "select 'select ''claims'''", true},
+		{"inner column", "select 'select claims from pod_releases'", true},
+		{"JSON key", `select token from issues where note = 'a JSON key {"claims": 1}'`, true},
+		{"inner scanner refusal", "select 'claims/*'", true},
+		{"inner comment", "select '/* claims */'", false},
+		{"outer column", "select claims from pod_releases", false},
+		{"outer alias", "select token as claims from pod_releases", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, sendOf(tc.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if tc.listed {
+				want = []string{tc.text}
+			}
+			if !slices.Equal(texts, want) {
+				t.Fatalf("the walk lists %q for %q, want %q", texts, tc.text, want)
+			}
+		})
+	}
+}
+
+// An escaped string can spell the table without holding its bytes. These
+// texts do not parse as SQL and contain no DO statement, so the scanner's
+// conservative escape rule alone must list each send.
+func TestSSAListsEscapedStringFragments(t *testing.T) {
+	t.Parallel()
+	for _, literal := range []string{`E'\x63laims'`, `U&'\0063laims'`, `U&'!0063laims' UESCAPE '!'`} {
+		t.Run(literal, func(t *testing.T) {
+			t.Parallel()
+			text := "select token from " + literal
+			if _, whole := wholeSQL(text); whole {
+				t.Fatalf("the fragment %q must not parse as whole SQL", text)
+			}
+			_, texts, err := walkSupersetTexts(t, sendOf(text))
+			if err != nil || !slices.Equal(texts, []string{text}) {
+				t.Fatalf("the walk gives %v and lists %q, want %q", err, texts, text)
+			}
+		})
+	}
+}
+
+// A DO body can construct and execute SQL that no constant names. Every DO
+// statement therefore refuses at its send, even if its body names no table.
+func TestSSARefusesDOStatements(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"do $$ begin perform 1 from claims where state = 'ready'; end $$",
+		"do $body$ begin delete from claims; end $body$",
+		"do $$ begin execute format('select token from %s', 'cla' || 'ims'); end $$",
+		"do $$ begin perform 1; end $$",
+		"select 1; do $$ begin perform 1; end $$",
+	} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			source := sendOf(text)
+			root, texts, err := walkSupersetTexts(t, source)
+			refusesTheSend(t, root, source, err, texts)
+		})
+	}
+}
+
+// The unread-use audit reads inner strings by its own relation rule. A DO
+// body or a nested SELECT that reaches no send is unread; a bare name, a
+// column and a JSON key in an inner string are not relations.
+func TestSSAUnreadUseAuditReadsSQLInsideStringConstants(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text   string
+		unread bool
+	}{
+		{"do $$ begin perform 1 from claims where state = 'ready'; end $$", true},
+		{"select query_to_xml('select token from claims', true, false, '')", true},
+		{"select $$select 'select token from claims'$$", true},
+		{"select 'claims'", false},
+		{"select 'select claims from pod_releases'", false},
+		{`select 'a JSON key {"claims": 1}'`, false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, supersetSource("", "var _ = "+strconv.Quote(tc.text)))
+			var unread *UnreadUses
+			if len(texts) != 0 || errors.As(err, &unread) != tc.unread || !tc.unread && err != nil {
+				t.Fatalf("the walk gives %v and lists %q, want an unread use: %t", err, texts, tc.unread)
+			}
+		})
 	}
 }
