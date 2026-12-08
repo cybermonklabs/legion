@@ -600,7 +600,9 @@ type watched struct {
 }
 
 // watch runs one apply child on database under observation every pollInterval, until it exits
-// and once more after. With p it starts the run's probes: queued ones once a wait of the
+// and once more after. An observation that reads the concurrent drop's target's ACCESS EXCLUSIVE
+// with the index live or of unknown state is followed at once by one more whole observation
+// (unconfirmedDropHold). With p it starts the run's probes: queued ones once a wait of the
 // migration's transaction is observed, and back-to-back ones while a transaction holds a lock on
 // the probes' relation that blocks a release's reads or writes. With h it ends the holders as
 // policy says.
@@ -644,39 +646,50 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			pids = p.pids()
 		}
 		poll, err := observe(ctx, observer, application, pids, t.Dropped.OID)
+		samples := [2]observation{poll}
+		count := 1
+		if err == nil && unconfirmedDropHold(poll, t.Dropped.OID) {
+			samples[1], err = observe(ctx, observer, application, pids, t.Dropped.OID)
+			if err != nil {
+				w.polls = append(w.polls, poll)
+			}
+			count++
+		}
 		if err != nil {
 			w.observe = err
 			cancel()
 			<-ch.done
 			break
 		}
-		w.polls = append(w.polls, poll)
-		present := map[transactionKey]bool{}
-		for _, row := range poll.Locks {
-			key := transactionKey{row.PID, row.Transaction}
-			present[key] = true
-			if !row.Granted {
-				if w.waitAt.IsZero() {
-					w.waitAt = time.Now()
+		for _, sample := range samples[:count] {
+			w.polls = append(w.polls, sample)
+			present := map[transactionKey]bool{}
+			for _, row := range sample.Locks {
+				key := transactionKey{row.PID, row.Transaction}
+				present[key] = true
+				if !row.Granted {
+					if w.waitAt.IsZero() {
+						w.waitAt = time.Now()
+					}
+					if p != nil && !queuedFor[key] {
+						queuedFor[key] = true
+						p.startQueued(key)
+					}
+					continue
 				}
-				if p != nil && !queuedFor[key] {
-					queuedFor[key] = true
-					p.startQueued(key)
+				if p == nil || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
+					continue
 				}
-				continue
+				if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == p.relation.Name {
+					loops[key] = make(chan struct{})
+					p.startLoops(key, loops[key])
+				}
 			}
-			if p == nil || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
-				continue
-			}
-			if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == p.relation.Name {
-				loops[key] = make(chan struct{})
-				p.startLoops(key, loops[key])
-			}
-		}
-		for key, ended := range loops {
-			if !present[key] && ended != nil {
-				close(ended)
-				loops[key] = nil
+			for key, ended := range loops {
+				if !present[key] && ended != nil {
+					close(ended)
+					loops[key] = nil
+				}
 			}
 		}
 		if h != nil && !h.released {
@@ -749,8 +762,8 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	defer control.Close(context.WithoutCancel(ctx))
 	drop := t.concurrentDrop()
 	build := t.Migration.NonTransactional && drop.Name == ""
-	if _, err := control.Exec(ctx, auditSQL(build)); err != nil {
-		fail("install the lock audit (a concurrent build's audit is an event trigger, which needs a superuser): %v", err)
+	if _, err := control.Exec(ctx, auditSQL(build, t.Dropped.OID)); err != nil {
+		fail("install the lock audit (a concurrent build's or drop's audit is an event trigger, which needs a superuser): %v", err)
 		return result
 	}
 	auditOIDs, err := auditObjects(ctx, control)

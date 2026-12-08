@@ -459,7 +459,7 @@ func TestOnlyTheConcurrentDropsFinalIndexLockKeepsItsOwnName(t *testing.T) {
 					WaitStart: atPointer(0), WaitSeenEnd: atPointer(10),
 					GrantAfter: at(10), GrantBy: at(20), Hold: 800 * time.Millisecond, Source: "polls",
 
-					DropTargetNonblocking: true,
+					DropHoldConfirmed: true,
 				}
 				reduced := []reducedTransaction{{PID: 7, Transaction: "3/19", End: at(810), Committed: true, Locks: []reducedLock{lock}}}
 				named := nameTransactions("index lock", reduced, cat, nil, nil, row.dropped)
@@ -482,7 +482,7 @@ func TestOnlyTheConcurrentDropsFinalIndexLockKeepsItsOwnName(t *testing.T) {
 				attributed := row.relation == "things"
 				if report.EveryPageList.passed() != (!attributed || row.mode != "AccessExclusiveLock") ||
 					report.HoldTimer.passed() != (!attributed || !granted) || report.WriteBound.passed() != !attributed {
-					t.Errorf("granted=%t: every-page pass=%t, hold pass=%t, write pass=%t; only the dead target's final ACCESS EXCLUSIVE may avoid table verdicts",
+					t.Errorf("granted=%t: every-page pass=%t, hold pass=%t, write pass=%t; only the confirmed hold of the target's final ACCESS EXCLUSIVE may avoid table verdicts",
 						granted, report.EveryPageList.passed(), report.HoldTimer.passed(), report.WriteBound.passed())
 				}
 			}
@@ -490,6 +490,12 @@ func TestOnlyTheConcurrentDropsFinalIndexLockKeepsItsOwnName(t *testing.T) {
 	}
 }
 
+// One sample of a hold, its pid and virtual transaction's ACCESS EXCLUSIVE on the drop's target,
+// granted with the index dead or absent in the statement that read it, confirms that whole hold:
+// a live or unknown reading of it before or after read a snapshot older than the dead state's
+// commit. Without a qualifying sample or drop witness the hold is not confirmed; a version commit
+// audit row neither confirms a hold nor vetoes a sample that does. A later transaction's confirmed
+// hold never reaches an earlier transaction's.
 func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 	t.Parallel()
 	const droppedOID = uint32(17001)
@@ -498,19 +504,21 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 		droppedOID: {OID: droppedOID, Name: "dropped_idx", Kind: "i", Parent: thingsOID},
 	}}
 	for _, row := range []struct {
-		name        string
-		states      []dropTargetState
-		audit       bool
-		nonblocking bool
+		name      string
+		states    []dropTargetState
+		audit     bool
+		confirmed bool
 	}{
 		{"dead_only", []dropTargetState{dropTargetDead}, false, true},
 		{"absent_only", []dropTargetState{dropTargetAbsent}, false, true},
 		{"dead_then_absent", []dropTargetState{dropTargetDead, dropTargetAbsent}, false, true},
-		{"live_then_dead", []dropTargetState{dropTargetLive, dropTargetDead}, false, false},
-		{"unknown_then_dead", []dropTargetState{"", dropTargetDead}, false, false},
-		{"dead_then_live", []dropTargetState{dropTargetDead, dropTargetLive}, false, false},
-		{"dead_then_unknown", []dropTargetState{dropTargetDead, ""}, false, false},
-		{"uncorrelated_commit_audit", []dropTargetState{dropTargetDead}, true, false},
+		{"live_only", []dropTargetState{dropTargetLive}, false, false},
+		{"unknown_only", []dropTargetState{""}, false, false},
+		{"live_then_dead", []dropTargetState{dropTargetLive, dropTargetDead}, false, true},
+		{"unknown_then_dead", []dropTargetState{"", dropTargetDead}, false, true},
+		{"dead_then_live", []dropTargetState{dropTargetDead, dropTargetLive}, false, true},
+		{"dead_then_unknown", []dropTargetState{dropTargetDead, ""}, false, true},
+		{"granted_dead_sample_with_version_audit", []dropTargetState{dropTargetDead}, true, true},
 		{"audit_alone_is_unknown", nil, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -531,15 +539,15 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 			}
 			reduced := reduceTimeline(polls, audit, "")
 			lock := lockOf(t, reduced, "3/19", droppedOID, "AccessExclusiveLock")
-			if lock.DropTargetNonblocking != row.nonblocking {
-				t.Errorf("reduced nonblocking=%t for states %v, audit=%t; want %t", lock.DropTargetNonblocking, row.states, row.audit, row.nonblocking)
+			if lock.DropHoldConfirmed != row.confirmed {
+				t.Errorf("reduced confirmed=%t for states %v, audit=%t; want %t", lock.DropHoldConfirmed, row.states, row.audit, row.confirmed)
 			}
 			named := nameTransactions("correlated drop state", reduced, cat, nil, nil, droppedOID)
 			if len(named) != 1 || len(named[0].Locks) != 1 {
 				t.Fatalf("correlated lock evidence = %+v, want one retained lock", named)
 			}
 			wantRelation, wantObject := "things", "dropped_idx"
-			if row.nonblocking {
+			if row.confirmed {
 				wantRelation, wantObject = "dropped_idx", ""
 			}
 			got := named[0].Locks[0]
@@ -552,9 +560,9 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 			j.List = everyPageList{"things": {Relation: "things", Source: "test"}}
 			j.Transactions = named
 			report := judge(j)
-			if report.EveryPageList.passed() != row.nonblocking || report.WriteBound.passed() != row.nonblocking {
+			if report.EveryPageList.passed() != row.confirmed || report.WriteBound.passed() != row.confirmed {
 				t.Errorf("every-page pass=%t, write pass=%t for states %v, audit=%t; want both %t",
-					report.EveryPageList.passed(), report.WriteBound.passed(), row.states, row.audit, row.nonblocking)
+					report.EveryPageList.passed(), report.WriteBound.passed(), row.states, row.audit, row.confirmed)
 			}
 		})
 	}
@@ -578,4 +586,204 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 			t.Errorf("the later dead sample changed an earlier live lock's attribution: %+v", named)
 		}
 	})
+}
+
+// The drop audit confirms exactly the hold it names, its pid's one virtual transaction's granted
+// ACCESS EXCLUSIVE on the drop's exact target, and an observation confirms only the hold it read
+// granted with the index dead or absent. want names each transaction's lock on the target as the
+// rules read it, on the index (dropped_idx) or on its table (things), its other fields unchanged.
+//
+//   - audited_hold_never_read_dead, audited_hold_read_unknown: a hold the audit names is the
+//     index's, though every observation of it read the index live or of unknown state.
+//   - earlier_live_hold_of_another_transaction: a live hold of the same backend's earlier virtual
+//     transaction, beside the audited one, stays on the table.
+//   - audit_of_another_index, audit_of_another_mode, audit_of_another_pid, audit_not_granted and
+//     version_commit_audit_alone: an audit row of another OID, mode or pid, one that was not
+//     granted, or a version commit audit row of that very lock confirms nothing.
+//   - cleared_transaction_sample, cleared_transaction_audit: an observation whose virtual
+//     transaction is empty names no audited hold, and an audit row with an empty one names none;
+//     cleared_transaction_sample_read_absent: such an observation is confirmed by itself alone,
+//     where it read the lock granted with the index absent.
+//   - granted_dead_sample, granted_absent_sample: with no audit row, an observation of the hold
+//     granted with the index dead or absent confirms it; waiting_dead_sample and
+//     waiting_only_dead: an observation of the request still waiting confirms nothing.
+func TestTheDropAuditConfirmsOnlyTheHoldItNames(t *testing.T) {
+	t.Parallel()
+	const droppedOID, otherOID = uint32(17001), uint32(17002)
+	const accessExclusive = "AccessExclusiveLock"
+	cat := catalog{byOID: map[uint32]relationInfo{
+		thingsOID:  {OID: thingsOID, Name: "things", Kind: "r"},
+		droppedOID: {OID: droppedOID, Name: "dropped_idx", Kind: "i", Parent: thingsOID},
+		otherOID:   {OID: otherOID, Name: "other_idx", Kind: "i", Parent: thingsOID},
+	}}
+	// read is what one observation read of pid 7's transaction tx: its ACCESS EXCLUSIVE on the
+	// target, granted or waiting, with the target's state as that statement read it.
+	read := func(tx string, state dropTargetState, granted bool) []lockRow {
+		lock := relationRow(7, tx, droppedOID, accessExclusive, granted)
+		if !granted {
+			lock.WaitStart = atPointer(0)
+		}
+		lock.DropTargetState = state
+		return []lockRow{open(7, tx), lock}
+	}
+	// timeline is one observation of each of reads, 10 ms apart, then one that sees none of them.
+	timeline := func(reads ...[]lockRow) []observation {
+		var polls []observation
+		for i, rows := range reads {
+			polls = append(polls, syntheticPoll(float64(10*i), float64(10*i+1), rows...))
+		}
+		return append(polls, syntheticPoll(float64(10*len(reads)), float64(10*len(reads)+1)))
+	}
+	recorded := func(pid int32, tx string, oid uint32, mode string) []auditRow {
+		return []auditRow{{At: at(5), PID: pid, Transaction: tx, Relation: oid, Mode: mode, Granted: true, LockType: dropHoldAudit, Object: "public.dropped_idx"}}
+	}
+	notGranted := recorded(7, "3/19", droppedOID, accessExclusive)
+	notGranted[0].Granted = false
+	live := read("3/19", dropTargetLive, true)
+	for _, row := range []struct {
+		name  string
+		polls []observation
+		audit []auditRow
+		want  map[string]string
+	}{
+		{"audited_hold_never_read_dead", timeline(live, live), recorded(7, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/19": "dropped_idx"}},
+		{"audited_hold_read_unknown", timeline(read("3/19", "", true)), recorded(7, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/19": "dropped_idx"}},
+		{"earlier_live_hold_of_another_transaction", timeline(read("3/18", dropTargetLive, true), nil, live), recorded(7, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/18": "things", "3/19": "dropped_idx"}},
+		{"audit_of_another_index", timeline(live), recorded(7, "3/19", otherOID, accessExclusive),
+			map[string]string{"3/19": "things"}},
+		{"audit_of_another_mode", timeline(live), recorded(7, "3/19", droppedOID, "ShareUpdateExclusiveLock"),
+			map[string]string{"3/19": "things"}},
+		{"audit_of_another_pid", timeline(live), recorded(8, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/19": "things"}},
+		{"audit_of_another_transaction", timeline(live), recorded(7, "3/20", droppedOID, accessExclusive),
+			map[string]string{"3/19": "things"}},
+		{"audit_not_granted", timeline(live), notGranted,
+			map[string]string{"3/19": "things"}},
+		{"version_commit_audit_alone", timeline(live),
+			[]auditRow{{At: at(5), PID: 7, Transaction: "3/19", Version: 1, Relation: droppedOID, Mode: accessExclusive, Granted: true, LockType: "relation"}},
+			map[string]string{"3/19": "things"}},
+		{"drop_witness_with_version_audit", timeline(live),
+			append(recorded(7, "3/19", droppedOID, accessExclusive),
+				auditRow{At: at(5), PID: 7, Transaction: "3/19", Version: 1, Relation: droppedOID, Mode: accessExclusive, Granted: true, LockType: "relation"}),
+			map[string]string{"3/19": "dropped_idx"}},
+		{"build_audit_alone", timeline(live),
+			[]auditRow{{At: at(5), PID: 7, Transaction: "3/19", Relation: droppedOID, Mode: accessExclusive, Granted: true, LockType: "index target"}},
+			map[string]string{"3/19": "things"}},
+		{"cleared_transaction_sample", timeline(live, read("", dropTargetLive, true)), recorded(7, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/19": "dropped_idx", "": "things"}},
+		{"cleared_transaction_audit", timeline(read("", dropTargetLive, true)), recorded(7, "", droppedOID, accessExclusive),
+			map[string]string{"": "things"}},
+		{"cleared_virtualtransaction_sample", timeline(live, read("3/0", dropTargetLive, true)), recorded(7, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/19": "dropped_idx", "3/0": "things"}},
+		{"cleared_transaction_sample_read_absent", timeline(live, read("", dropTargetAbsent, true)), recorded(7, "3/19", droppedOID, accessExclusive),
+			map[string]string{"3/19": "dropped_idx", "": "dropped_idx"}},
+		{"cleared_virtualtransaction_audit", timeline(read("3/0", dropTargetLive, true)), recorded(7, "3/0", droppedOID, accessExclusive),
+			map[string]string{"3/0": "things"}},
+		{"cleared_samples_cannot_confirm_each_other", timeline(read("", dropTargetLive, true), read("", dropTargetDead, true)), nil,
+			map[string]string{"": "things"}},
+		{"granted_dead_sample", timeline(live, read("3/19", dropTargetDead, true)), nil,
+			map[string]string{"3/19": "dropped_idx"}},
+		{"granted_absent_sample", timeline(read("3/19", dropTargetAbsent, true)), nil,
+			map[string]string{"3/19": "dropped_idx"}},
+		{"waiting_dead_sample", timeline(read("3/19", dropTargetDead, false), live), nil,
+			map[string]string{"3/19": "things"}},
+		{"waiting_only_dead", timeline(read("3/19", dropTargetDead, false), read("3/19", dropTargetAbsent, false)), nil,
+			map[string]string{"3/19": "things"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reduced := reduceTimeline(row.polls, row.audit, "")
+			if len(reduced) != len(row.want) {
+				t.Fatalf("reduced %d transactions, want %d observed transactions; witness and build rows must add none: %+v", len(reduced), len(row.want), reduced)
+			}
+			withoutAudit := reduceTimeline(row.polls, nil, "")
+			named := nameTransactions("drop audit", reduced, cat, nil, nil, droppedOID)
+			local := true
+			for tx, relation := range row.want {
+				physical := lockOf(t, reduced, tx, droppedOID, accessExclusive)
+				baseline := lockOf(t, withoutAudit, tx, droppedOID, accessExclusive)
+				if physical.Granted != baseline.Granted || physical.GrantAfter != baseline.GrantAfter ||
+					physical.GrantBy != baseline.GrantBy || physical.Hold != baseline.Hold || physical.Source != baseline.Source {
+					t.Errorf("audit changed the grant or hold: %+v; without audit %+v", physical, baseline)
+				}
+				if physical.DropHoldConfirmed != (relation == "dropped_idx") {
+					t.Errorf("transaction %q's hold confirmed=%t, want %t", tx, physical.DropHoldConfirmed, relation == "dropped_idx")
+				}
+				wantCommitted := false
+				for _, a := range row.audit {
+					if a.LockType == "relation" && a.PID == 7 && a.Transaction == tx {
+						wantCommitted = true
+					}
+				}
+				if committed := transactionOf(t, reduced, tx).Committed; committed != wantCommitted {
+					t.Errorf("transaction %q committed=%t, want %t from the version commit audit alone", tx, committed, wantCommitted)
+				}
+				object := "dropped_idx"
+				if relation == "dropped_idx" {
+					object = ""
+				} else {
+					local = false
+				}
+				want := observedLock{Relation: relation, Object: object, Mode: physical.Mode, Granted: physical.Granted,
+					WaitStart: physical.WaitStart, WaitSeenEnd: physical.WaitSeenEnd,
+					GrantAfter: physical.GrantAfter, GrantBy: physical.GrantBy, Hold: physical.Hold, Source: physical.Source}
+				var got []observedLock
+				for _, n := range named {
+					if n.PID == 7 && n.Transaction == tx {
+						got = append(got, n.Locks...)
+					}
+				}
+				if len(got) != 1 || got[0] != want {
+					t.Errorf("transaction %q's named locks are %+v; want its target's ACCESS EXCLUSIVE alone, %+v, with all physical evidence intact", tx, got, want)
+				}
+			}
+			j := judgementOf(nil, nil)
+			j.Statements = []pgmigrate.StatementLock{statementOf("drop index concurrently if exists dropped_idx", "things", "ShareUpdateExclusiveLock", pgmigrate.IndexBuildLockTimeout)}
+			j.List = everyPageList{"things": {Relation: "things", Source: "test"}}
+			j.Transactions = named
+			report := judge(j)
+			if report.EveryPageList.passed() != local || report.WriteBound.passed() != local {
+				t.Errorf("every-page pass=%t, write pass=%t; want both %t: a hold left on its table fails them, a confirmed hold on the index alone does not",
+					report.EveryPageList.passed(), report.WriteBound.passed(), local)
+			}
+		})
+	}
+}
+
+// An observation that reads the drop's exact target's ACCESS EXCLUSIVE with the index live or of
+// unknown state, granted or waiting, asks for one more observation at once. A reading of it dead or
+// absent, a lock on another index or in another mode, and any reading with no drop target do not.
+func TestOnlyAnUnconfirmedDropHoldReadingAsksForAnotherObservation(t *testing.T) {
+	t.Parallel()
+	const droppedOID, otherOID = uint32(17001), uint32(17002)
+	lock := func(oid uint32, mode string, granted bool, state dropTargetState) lockRow {
+		row := relationRow(7, "3/19", oid, mode, granted)
+		row.DropTargetState = state
+		return row
+	}
+	for _, row := range []struct {
+		name    string
+		dropped uint32
+		lock    lockRow
+		want    bool
+	}{
+		{"granted_live", droppedOID, lock(droppedOID, "AccessExclusiveLock", true, dropTargetLive), true},
+		{"granted_unknown", droppedOID, lock(droppedOID, "AccessExclusiveLock", true, ""), true},
+		{"waiting_live", droppedOID, lock(droppedOID, "AccessExclusiveLock", false, dropTargetLive), true},
+		{"granted_dead", droppedOID, lock(droppedOID, "AccessExclusiveLock", true, dropTargetDead), false},
+		{"granted_absent", droppedOID, lock(droppedOID, "AccessExclusiveLock", true, dropTargetAbsent), false},
+		{"other_index", droppedOID, lock(otherOID, "AccessExclusiveLock", true, dropTargetLive), false},
+		{"other_mode", droppedOID, lock(droppedOID, "ShareUpdateExclusiveLock", true, ""), false},
+		{"no_drop_target", 0, lock(droppedOID, "AccessExclusiveLock", true, dropTargetLive), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := unconfirmedDropHold(syntheticPoll(0, 1, open(7, "3/19"), row.lock), row.dropped); got != row.want {
+				t.Errorf("unconfirmedDropHold = %t for %+v with drop target %d; want %t", got, row.lock, row.dropped, row.want)
+			}
+		})
+	}
 }

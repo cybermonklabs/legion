@@ -3677,11 +3677,17 @@ The job judges each added migration by four rules and reports five verdicts, sin
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe, whose own `lock_timeout` is 500 ms, times out, also while the migration holds a granted lock until its transaction ends.
 
 The rules read a lock on an index, a TOAST table or an owned sequence as a lock on its table.
-One lock is read on the index instead: a marked concurrent drop's `ACCESS EXCLUSIVE` on its own target index.
-Every observation of that lock must find the index dead (`pg_index.indislive` false) or gone, in the same query that reads the lock.
-That is the drop's last `ACCESS EXCLUSIVE`, on an index that no session can use any more (above).
-A live or unknown state in any observation keeps the lock on the table, and no later dead observation moves it.
-A commit audit record of the lock reads no state, so it also keeps the lock on the table.
+One hold is read on the index instead: a marked concurrent drop's `ACCESS EXCLUSIVE` on its own target index, in one transaction of one backend (its pid and virtual transaction), once that hold is confirmed.
+PostgreSQL commits the index dead (`pg_index.indislive` false) in the drop's second transaction and takes that lock only in its third, so it is the drop's last `ACCESS EXCLUSIVE`, on an index that no session can use any more (above).
+Either of two records confirms the hold.
+The scratch database's drop audit, an event trigger on `sql_drop`, runs inside the drop's last transaction and records that backend and transaction holding the lock on that exact index; it runs before that transaction's commit, so its own time is inside the hold that the job measures.
+Or one observation, a statement whose catalog snapshot precedes its read of `pg_locks`, finds that hold granted with the index dead or gone.
+Once either confirms the hold, the whole hold is read on the index: an observation of it that found the index live read a snapshot taken before the dead state's commit.
+An observation that finds that lock with the index live, or with an unknown state, is followed at once by one more whole observation, never by a catalog query of its own.
+A hold that neither confirms stays on the table, even beside a confirmed hold of another transaction or backend, before it or after it.
+A drop audit record of another index, of another mode or of a lock not granted confirms nothing, and neither does an observation that finds the request still waiting.
+An observation whose virtual transaction is empty names no hold that the drop audit recorded; it is read on the index only where it finds the lock granted with the index dead or gone itself.
+The commit audit's records are kept apart from the drop audit's: none confirms a hold or vetoes a hold that a drop audit record or a granted dead-or-gone observation confirms.
 Every other lock on an index stays on its table: another mode on the target, any lock on another index, and every index lock of a migration that is not a marked concurrent drop.
 
 A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement in the migration, else the runner's five seconds (`pgmigrate.LockTimeout`), or a concurrent build's or drop's five minutes (`pgmigrate.IndexBuildLockTimeout`).

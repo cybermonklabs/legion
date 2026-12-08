@@ -32,8 +32,10 @@ const queryPrefixLength = 256
 // database, its transaction's virtualxid, which marks the transaction as open, and every
 // lock it waits for; and which of probes, the probes' backends, wait for a lock (lockwaittest's
 // predicate, read here for each pid, since a command imports no test support). For the admitted
-// concurrent-drop target alone, its ACCESS EXCLUSIVE rows include the catalog state read in this
-// same observation, never a later lookup used to excuse an earlier lock.
+// concurrent-drop target alone, its ACCESS EXCLUSIVE rows carry the index's catalog state as this
+// statement's snapshot read it, a snapshot taken before the statement reads pg_locks: a granted
+// row read dead or absent confirms its hold, and a live one can be a snapshot taken before the
+// drop committed the index dead (unconfirmedDropHold), never a reading to excuse by a later lookup.
 func observerSQL(application string, probes []int32, droppedOID uint32) string {
 	pids := "'{}'::int[]"
 	if len(probes) > 0 {
@@ -141,13 +143,31 @@ func observe(ctx context.Context, conn *pgx.Conn, application string, probes []i
 	return o, err
 }
 
-// auditTable, auditFunction and indexAuditFunction are the objects installAudit makes in a
-// scenario's database. They are the job's own, so their locks are never the migration's.
+// unconfirmedDropHold says whether o read the admitted concurrent drop's exact target's ACCESS
+// EXCLUSIVE with the index live or of unknown state, a reading that confirms no hold: its
+// statement's snapshot can precede the drop's commit of the dead state that its pg_locks read
+// follows. The watch then sends one more whole observation at once, whose own snapshot can
+// confirm that same hold; it never reads the catalog in a statement of its own.
+func unconfirmedDropHold(o observation, droppedOID uint32) bool {
+	return droppedOID != 0 && slices.ContainsFunc(o.Locks, func(row lockRow) bool {
+		return row.LockType == "relation" && row.Relation == droppedOID && row.Mode == "AccessExclusiveLock" &&
+			row.DropTargetState != dropTargetDead && row.DropTargetState != dropTargetAbsent
+	})
+}
+
+// auditTable, auditFunction, indexAuditFunction and dropAuditFunction are the objects installAudit
+// makes in a scenario's database. They are the job's own, so their locks are never the migration's.
 const (
 	auditTable         = "dispatch_migration_locks_audit"
 	auditFunction      = "dispatch_migration_locks_audit"
 	indexAuditFunction = "dispatch_migration_locks_index_audit"
+	dropAuditFunction  = "dispatch_migration_locks_drop_audit"
 )
+
+// dropHoldAudit is the kind (auditRow.LockType) of a drop audit row: one lock that the admitted
+// concurrent drop's own backend held on its exact target at sql_drop. It records no version, so it
+// is never a commit audit row ("relation"), and a commit audit row is never one.
+const dropHoldAudit = "drop hold"
 
 // auditSQL installs the commit audit: a deferred constraint trigger on the version table whose
 // function, at the commit of each transaction that records a migration, copies that backend's own
@@ -155,7 +175,13 @@ const (
 // read. With index set it installs the event-trigger audit of a concurrent index build too, whose
 // internal transactions record no version: at ddl_command_end of each CREATE INDEX it records the
 // index's table and name (pgmigratetest.auditMigrationLocks reads a build's target the same way).
-func auditSQL(index bool) string {
+// With droppedOID, an admitted concurrent drop's existing target, it installs the drop audit: at
+// sql_drop, which fires inside the drop's last transaction, it records each lock the drop's own
+// backend holds on that exact index, with its pid and virtual transaction, as a dropHoldAudit row
+// (pgmigratetest.auditMigrationLocks reads a drop's own locks at sql_drop the same way). It runs in
+// the drop's transaction before its commit, so its time lies inside the hold the observations
+// measure.
+func auditSQL(index bool, droppedOID uint32) string {
 	sql := `create table ` + auditTable + ` (at timestamptz not null, pid int not null, transaction text not null,
 		xact_start timestamptz, version bigint, relation oid, mode text, granted boolean, locktype text, object text);
 	create function ` + auditFunction + `() returns trigger language plpgsql as $audit$
@@ -185,10 +211,26 @@ func auditSQL(index bool) string {
 	create event trigger ` + indexAuditFunction + ` on ddl_command_end when tag in ('CREATE INDEX')
 		execute function ` + indexAuditFunction + `();`
 	}
+	if droppedOID != 0 {
+		sql += `
+	create function ` + dropAuditFunction + `() returns event_trigger language plpgsql as $audit$
+	begin
+		insert into ` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
+		select clock_timestamp(), l.pid, coalesce(l.virtualtransaction, ''), l.relation, l.mode, l.granted,
+			'` + dropHoldAudit + `', d.object_identity
+		from pg_event_trigger_dropped_objects() d
+		join pg_locks l on l.locktype = 'relation' and l.relation = d.objid
+			and l.database = (select oid from pg_database where datname = current_database())
+		where d.classid = 'pg_class'::regclass and d.objid = ` + strconv.FormatUint(uint64(droppedOID), 10) + `::oid
+			and l.pid = pg_backend_pid();
+	end $audit$;
+	create event trigger ` + dropAuditFunction + ` on sql_drop when tag in ('DROP INDEX')
+		execute function ` + dropAuditFunction + `();`
+	}
 	return sql
 }
 
-// auditRow is one row the commit audit or the index audit recorded.
+// auditRow is one row the commit audit, the index audit or the drop audit recorded.
 type auditRow struct {
 	At          time.Time  `json:"at"`
 	PID         int32      `json:"pid"`
@@ -231,9 +273,14 @@ type reducedLock struct {
 	Hold        time.Duration
 	Source      string
 
-	// Every observation of this lock must confirm the target dead or absent. A live, unknown
-	// or uncorrelated audit observation keeps the whole lock conservatively table-attributed.
-	DropTargetNonblocking bool
+	// DropHoldConfirmed says this hold, the lock of this pid's one virtual transaction in this
+	// relation and mode, is confirmed: the drop audit recorded it granted (dropHoldAudit), or an
+	// observation saw it granted with the drop's target dead or absent in the statement that read
+	// it. A live or unknown observation of a confirmed hold read a snapshot taken before the dead
+	// state committed. A waiting sample alone confirms nothing, and neither does the version
+	// commit audit. nameTransactions reads this flag only on the admitted drop's exact target's
+	// ACCESS EXCLUSIVE.
+	DropHoldConfirmed bool
 }
 
 // reducedTransaction is one transaction of the runner's backend, by its pid and virtual
@@ -278,22 +325,31 @@ type lockKey struct {
 //     the last observation that saw it waiting, and it keeps its wait.
 //   - a request that waited records pg_locks' waitstart and the end of the first observation that
 //     no longer saw it waiting.
+//   - a hold, one transaction's lock in one relation and mode, is confirmed (DropHoldConfirmed)
+//     by a drop audit row of that pid, virtual transaction, relation and mode, granted, or by an
+//     observation that saw it granted with the drop's target dead or absent. A drop audit row is
+//     neither a lock nor a commit: it adds no transaction, lock or grant, and no commit audit row
+//     confirms a hold. An empty virtual transaction names no hold a drop audit row can confirm.
 //
 // sqlPrefix is the migration file's text, whose send starts its statements.
 func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix string) []reducedTransaction {
 	polls := slices.Clone(observations)
 	slices.SortStableFunc(polls, func(a, b observation) int { return a.Start.Compare(b.Start) })
 	type lockTrack struct {
-		key          lockKey
 		firstGranted int
 		waitStart    *time.Time
 		lastWaiting  int
 		waitSeenEnd  *time.Time
 
-		dropTargetNonblocking bool
+		// sampledDead says an observation saw this lock granted with the drop's target dead or
+		// absent in the statement that read it.
+		sampledDead bool
+
+		// A cleared virtual transaction cannot correlate samples into a hold. Every sample in
+		// such a track must qualify on its own; one dead reading cannot excuse another.
+		unconfirmedClearedSample bool
 	}
 	type txTrack struct {
-		key       transactionKey
 		polls     []int
 		fileSent  *time.Time
 		xactStart *time.Time
@@ -326,7 +382,7 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			rows := seen[key]
 			tx := tracks[key]
 			if tx == nil {
-				tx = &txTrack{key: key, ended: -1, locks: map[lockKey]*lockTrack{}}
+				tx = &txTrack{ended: -1, locks: map[lockKey]*lockTrack{}}
 				tracks[key] = tx
 				order = append(order, key)
 			}
@@ -344,12 +400,15 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			for lk, row := range rows {
 				l := tx.locks[lk]
 				if l == nil {
-					l = &lockTrack{key: lk, firstGranted: -1, lastWaiting: -1, dropTargetNonblocking: true}
+					l = &lockTrack{firstGranted: -1, lastWaiting: -1}
 					tx.locks[lk] = l
 					tx.order = append(tx.order, lk)
 				}
-				l.dropTargetNonblocking = l.dropTargetNonblocking &&
-					(row.DropTargetState == dropTargetDead || row.DropTargetState == dropTargetAbsent)
+				sampleConfirms := row.Granted && (row.DropTargetState == dropTargetDead || row.DropTargetState == dropTargetAbsent)
+				l.sampledDead = l.sampledDead || sampleConfirms
+				if (key.transaction == "" || strings.HasSuffix(key.transaction, "/0")) && !sampleConfirms {
+					l.unconfirmedClearedSample = true
+				}
 				if row.Granted {
 					if l.firstGranted < 0 {
 						l.firstGranted = i
@@ -397,15 +456,20 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 		return polls[len(polls)-1].End, false
 	}
 	audited := map[transactionKey][]auditRow{}
+	witnessed := map[transactionKey][]auditRow{}
 	for _, row := range audit {
-		if row.LockType != "relation" {
-			continue
-		}
 		key := transactionKey{row.PID, row.Transaction}
-		if audited[key] == nil && tracks[key] == nil {
-			order = append(order, key)
+		switch row.LockType {
+		case "relation":
+			if audited[key] == nil && tracks[key] == nil {
+				order = append(order, key)
+			}
+			audited[key] = append(audited[key], row)
+		case dropHoldAudit:
+			if row.Transaction != "" && !strings.HasSuffix(row.Transaction, "/0") {
+				witnessed[key] = append(witnessed[key], row)
+			}
 		}
-		audited[key] = append(audited[key], row)
 	}
 	var result []reducedTransaction
 	for _, key := range order {
@@ -456,8 +520,8 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			for _, lk := range tx.order {
 				l := tx.locks[lk]
 				reduced := reducedLock{Relation: lk.relation, LockType: lk.locktype, Mode: lk.mode, WaitStart: l.waitStart, WaitSeenEnd: l.waitSeenEnd, Source: "observations"}
-				reduced.DropTargetNonblocking = l.dropTargetNonblocking && !slices.ContainsFunc(rows, func(row auditRow) bool {
-					return lockKey{row.Relation, row.LockType, row.Mode} == lk
+				reduced.DropHoldConfirmed = (l.sampledDead && !l.unconfirmedClearedSample) || slices.ContainsFunc(witnessed[key], func(row auditRow) bool {
+					return row.Granted && lockKey{row.Relation, "relation", row.Mode} == lk
 				})
 				if l.firstGranted >= 0 {
 					reduced.Granted = true
@@ -507,9 +571,10 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 // audit objects (audit), and the runner's bookkeeping, its locks on its version table, though never
 // a mode the migration's own statements request there (requestsVersionTable), which stays the
 // migration's. Only the admitted concurrent drop's own final ACCESS EXCLUSIVE stays named by its
-// index, and only when every observation of that lock confirms the index dead or absent. A later
-// dead sample never excuses an earlier live or unknown sample. All other locks keep their table
-// attribution.
+// index, and only in a hold the reducer confirmed (reducedLock.DropHoldConfirmed): one that the
+// drop audit recorded by its pid and virtual transaction, or that one observation saw granted with
+// the index dead or absent. Every other hold of that lock, another transaction's beside it among
+// them, and all other locks keep their table attribution.
 func nameTransactions(run string, reduced []reducedTransaction, cat catalog, audit map[uint32]bool, requestsVersionTable map[string]bool, droppedOID uint32) []observedTransaction {
 	var named []observedTransaction
 	for _, r := range reduced {
@@ -533,7 +598,7 @@ func nameTransactions(run string, reduced []reducedTransaction, cat catalog, aud
 				continue
 			}
 			self := cat.byOID[l.Relation]
-			if l.Relation == droppedOID && self.Kind == "i" && l.Mode == "AccessExclusiveLock" && l.DropTargetNonblocking {
+			if l.Relation == droppedOID && self.Kind == "i" && l.Mode == "AccessExclusiveLock" && l.DropHoldConfirmed {
 				owner = self
 			}
 			if owner.Name == versionTable && !requestsVersionTable[l.Mode] {
