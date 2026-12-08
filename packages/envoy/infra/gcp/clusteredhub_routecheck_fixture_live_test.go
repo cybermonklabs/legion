@@ -139,22 +139,24 @@ func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServ
 	})
 }
 
-// startStagedHub retries an initial bind conflict with fresh route ports and environments.
-// It stops every process from the failed attempt before prepare builds the next fixture.
+// startStagedHub starts the staged hub (startFirstTime).
+// Each attempt calls prepare to reserve new route ports and rebuild every server's environment.
+// It starts the servers in order and waits for the successful attempt's mesh.
 func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 	t.Helper()
 	var h *stagedHub
-	err := testport.RetryAddressInUse(func() error {
+	startFirstTime(t, "the staged hub", func() ([]*cmdtest.Process, error) {
 		h = prepare()
+		started := make([]*cmdtest.Process, 0, len(h.servers))
 		for _, s := range h.servers {
-			if err := h.tryStart(t, s); err != nil {
-				h.stop(t)
-				return err
+			err := h.tryStart(t, s)
+			started = append(started, s.proc)
+			if err != nil {
+				return started, err
 			}
 		}
-		return nil
+		return started, nil
 	})
-	require.NoError(t, err, "start the staged hub")
 	h.awaitMesh(t)
 	return h
 }
@@ -184,17 +186,6 @@ func prepareStagedHub(t *testing.T, renders map[string]*clusteredHubRender, nats
 	return h
 }
 
-// stop kills every process this fixture started and waits until each has exited.
-func (h *stagedHub) stop(t *testing.T) {
-	t.Helper()
-	for _, s := range h.servers {
-		if s.proc != nil {
-			_ = s.proc.Cmd.Process.Kill()
-			s.proc.WaitExit(t, "the failed initial fixture start")
-		}
-	}
-}
-
 // writeConf writes the stage's nats.conf, and auth.conf, into s's directory as its own
 // (writeRouteServerConf), and, at env, with the chart's route URLs, which name the pods by their
 // headless Service, replaced by the three servers' route ports.
@@ -209,16 +200,18 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-// start runs s on its arguments and route variables, in UTC, the zone of the hub's nats image.
-// It records the start to the second, as the API server does.
-// It stamps output from the process's start, as the container runtime does.
-// It reads the client and monitoring ports after the bind. No caller needs their old values after a restart.
+// start starts s once and fails the test if startup fails.
+// Deliberate restarts keep the route endpoint.
+// The recorded start uses UTC with one-second precision, as the API server reports it.
+// Output timestamps follow the container runtime's convention.
+// The client and monitoring ports come from the process's bind notices.
 func (h *stagedHub) start(t *testing.T, s *stagedServer) {
 	t.Helper()
 	require.NoError(t, h.tryStart(t, s))
 }
 
-// tryStart makes one start attempt. Only initial fixture setup may retry its bind failure.
+// tryStart starts s once and sets s.proc even if startup fails.
+// Only initial fixture setup retries a bind failure (startStagedHub).
 func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
@@ -494,22 +487,17 @@ func startPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) 
 	return p, net.JoinHostPort(host, strconv.Itoa(monitor))
 }
 
-// startRoutePeer retries an initial route bind conflict with a new reservation.
+// startRoutePeer starts command's process on a new reserved route port (startFirstTime).
 // command must use port 0 for its client and monitoring listeners.
 func startRoutePeer(t *testing.T, name, routeHost string, command func(route int) *exec.Cmd) *cmdtest.Process {
 	t.Helper()
 	var p *cmdtest.Process
-	err := testport.RetryAddressInUse(func() error {
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
 		route := reservePorts(t, 1)[0]
-		p = startLogged(t, name, command(route))
-		if err := awaitReady(p, listeningForRoutesOn(routeHost, route)); err != nil {
-			_ = p.Cmd.Process.Kill()
-			p.WaitExit(t, "the failed initial peer start")
-			return fmt.Errorf("%s did not start: %w\n%s", name, err, p.Output.String())
-		}
-		return nil
+		var err error
+		p, err = startReady(t, name, command(route), listeningForRoutesOn(routeHost, route))
+		return []*cmdtest.Process{p}, err
 	})
-	require.NoError(t, err, "start the route peer")
 	return p
 }
 

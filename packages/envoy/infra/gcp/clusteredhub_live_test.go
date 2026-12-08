@@ -506,21 +506,64 @@ func routeRemotesAt(host string, monitor int) (map[string]bool, error) {
 // routeRemotes is routeRemotesAt at the server's own host, where it listens alone.
 func (s *hubServer) routeRemotes() (map[string]bool, error) { return routeRemotesAt(s.host, s.monitor) }
 
-// start starts the server and waits until it listens on all three of its ports (its last bind is
-// the route port's); the test kills it by its PID when it ends if it is still running. A restart
-// binds the same address and three ports, as a restarted pod keeps its address: the clients' urls
-// and each exporter's scrape target name them. Reservations exclude conflicting port-0 binds.
-// An explicit SO_REUSEADDR contender can still cause a bind failure (reservePorts).
+// start starts the server once.
+// Deliberate restarts call start and keep all three endpoints.
+// The clients and exporters continue to use those endpoints.
+// Reservations exclude conflicting port-0 binds.
+// Another program can still take a reserved endpoint with an explicit SO_REUSEADDR bind (reservePorts).
 func (s *hubServer) start(t *testing.T) {
+	t.Helper()
+	require.NoError(t, s.tryStart(t))
+}
+
+// tryStart starts the server once and waits for its route listener, which binds last.
+// It sets s.proc even if startup fails.
+// Test cleanup kills the process if it still runs.
+func (s *hubServer) tryStart(t *testing.T) error {
 	t.Helper()
 	cmd := exec.Command(s.binary, s.commandArgs()...)
 	cmd.Env = append(os.Environ(), s.env...)
-	s.proc = startReady(t, s.name, cmd, func(p *cmdtest.Process) error {
+	var err error
+	s.proc, err = startReady(t, s.name, cmd, func(p *cmdtest.Process) error {
 		if !strings.Contains(p.Output.String(), "Listening for route connections on "+net.JoinHostPort(s.host, strconv.Itoa(s.route))) {
 			return errors.New("not listening yet")
 		}
 		return nil
 	})
+	return err
+}
+
+// startHubServers starts the servers that build returns (startFirstTime).
+// Each attempt reserves three new ports at host for each of n servers.
+// build receives those ports and returns the servers in start order.
+// The result contains only the successful attempt's servers.
+func startHubServers(t *testing.T, what, host string, n int, build func(ports []int) []*hubServer) []*hubServer {
+	t.Helper()
+	var servers []*hubServer
+	startFirstTime(t, what, func() ([]*cmdtest.Process, error) {
+		servers = build(reservePortsOn(t, host, 3*n))
+		started := make([]*cmdtest.Process, 0, len(servers))
+		for _, s := range servers {
+			err := s.tryStart(t)
+			started = append(started, s.proc)
+			if err != nil {
+				return started, err
+			}
+		}
+		return started, nil
+	})
+	return servers
+}
+
+// newHubCluster builds three peered servers from r's rendered configuration and nine ports at host.
+func (r *clusteredHubRender) newHubCluster(t *testing.T, natsServer, host string, ports []int) []*hubServer {
+	t.Helper()
+	servers := make([]*hubServer, 3)
+	for i := range servers {
+		servers[i] = r.newHubServer(t, fmt.Sprintf("%s-%d", r.release, i), natsServer, r.natsConf, host, ports[3*i:3*i+3])
+		servers[i].peers = servers
+	}
+	return servers
 }
 
 // startLogged starts cmd as cmdtest.Start does, and logs its output when the test fails.
@@ -565,9 +608,10 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 // The core live tests can start testpg containers beside this fixture.
 // testpg requests Docker's default wildcard publication (internal/testpg/testpg.go, containerURL).
 // A successful reservation alone is therefore no proof that the later server bind will succeed.
-// Initial staged hubs and route peers retry address-in-use failures at most three times.
-// A staged hub replaces every route reservation and peer environment before the next attempt.
-// An intentional restart keeps its route endpoint and fails on a bind conflict.
+// A first start of a fixture makes at most three attempts (startFirstTime).
+// An attempt that fails with "address already in use" stops each process that it started.
+// The next attempt takes new ports and builds its arguments, environment and scrape targets again.
+// A deliberate restart keeps its endpoints and makes one attempt.
 //
 // The second rule holds only while net.ipv4.ip_autobind_reuse is 0, its default: at 1, a bind to
 // port 0 that finds no free port searches again with relax true and may share a reservation's port
@@ -703,11 +747,12 @@ func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
 	return syscall.Bind(fd, addr)
 }
 
-// reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address.
-// Each reservation remains bound on host until the test ends, as reservePorts describes.
-// Port-0 binds with conflicting addresses exclude these ports when ip_autobind_reuse=0.
-// Another specific address can receive the same number. An explicit SO_REUSEADDR bind can
-// still take the endpoint before the intended server, so use port 0 where no fixed port is needed.
+// reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address. Each reservation
+// stays bound on host until the test ends, as reservePorts describes. When ip_autobind_reuse is 0,
+// a port-0 bind on a conflicting address does not get these ports. Another specific address can
+// get the same number. An explicit SO_REUSEADDR bind of another program can still take the
+// endpoint before the intended server. A first start then makes a new attempt on new ports
+// (startFirstTime). Use port 0 where no caller needs a fixed port.
 func reservePortsOn(t *testing.T, host string, n int) []int {
 	t.Helper()
 	requireNoAutobindReuse(t)
@@ -763,15 +808,42 @@ func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 	t.Logf("reserved %s: binds without SO_REUSEADDR refused there and on 0.0.0.0, a dial refused, and a Go listener bound it twice", address)
 }
 
-// startReady starts cmd as startLogged does and waits up to 30 s for ready to return nil, failing
-// the test with the process's output when it exits or the 30 s pass first.
-func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) *cmdtest.Process {
+// startReady starts cmd as startLogged does and waits up to 30 s for ready to return nil. It
+// returns the process, also when the start fails. The error holds the process's output when the
+// process exits or the 30 s pass first.
+func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) (*cmdtest.Process, error) {
 	t.Helper()
 	p := startLogged(t, name, cmd)
 	if err := awaitReady(p, ready); err != nil {
-		t.Fatalf("%s did not start: %v\n%s", name, err, p.Output.String())
+		return p, fmt.Errorf("%s did not start: %w\n%s", name, err, p.Output.String())
 	}
-	return p
+	return p, nil
+}
+
+// startFirstTime starts a fixture in at most three attempts.
+// attempt must reserve new ports and rebuild all arguments, environment values, and scrape targets.
+// It returns every process it started, including a process whose startup failed.
+// On failure, startFirstTime kills all returned processes and waits for every exit.
+// Only an "address already in use" error permits another attempt (testport.RetryAddressInUse).
+//
+// Success leaves the caller's values from the successful attempt.
+// Exhaustion or another error fails the test with every attempt's error.
+// Deliberate restarts must not call this helper because they must keep their endpoints.
+func startFirstTime(t *testing.T, what string, attempt func() ([]*cmdtest.Process, error)) {
+	t.Helper()
+	err := testport.RetryAddressInUse(func() error {
+		started, err := attempt()
+		if err != nil {
+			for _, p := range started {
+				_ = p.Cmd.Process.Kill()
+			}
+			for _, p := range started {
+				p.WaitExit(t, "the kill of a failed first start of "+what)
+			}
+		}
+		return err
+	})
+	require.NoError(t, err, "the first start of %s", what)
 }
 
 // awaitReady waits up to 30 s for ready to return nil while p runs, and returns ready's last error
@@ -1107,6 +1179,72 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 	return got
 }
 
+// A first start must recover when another listener takes a reserved port (startHubServers).
+// The test holds the first server's monitoring port before the first attempt starts.
+// That server fails with "address already in use" before its other listeners bind.
+// The next attempt waits for the failed process to exit and reserves nine new ports.
+// Its three servers must form one mesh.
+// The failed process's output must identify the occupied endpoint.
+func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	natsServer := installTools(t, t.TempDir(), liveTool{natsServerTool, "nats-server"})[0]
+	host := testport.LoopbackIP().String()
+	var attempts [][]*hubServer
+	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
+		next := r.newHubCluster(t, natsServer, host, ports)
+		if len(attempts) == 0 {
+			// Fail the first bind so unrelated bind races cannot hide the injected conflict.
+			taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(next[0].monitor)))
+			require.NoError(t, err, "another listener binds the reserved monitoring port")
+			t.Cleanup(func() { _ = taken.Close() })
+		} else {
+			for _, s := range attempts[len(attempts)-1] {
+				if s.proc == nil {
+					continue
+				}
+				select {
+				case <-s.proc.Exited:
+				default:
+					t.Fatalf("%s of attempt %d still runs", s.name, len(attempts))
+				}
+			}
+		}
+		attempts = append(attempts, next)
+		return next
+	})
+	require.GreaterOrEqual(t, len(attempts), 2, "the taken monitoring port forced a new attempt")
+	require.LessOrEqual(t, len(attempts), 3, "the first start keeps its bound of three attempts")
+	failed := attempts[0]
+	require.NotNil(t, failed[0].proc, "the failed attempt started its first server")
+	require.Contains(t, failed[0].proc.Output.String(), "address already in use",
+		"control: the first attempt could not bind its monitoring port")
+	require.Contains(t, failed[0].proc.Output.String(), net.JoinHostPort(host, strconv.Itoa(failed[0].monitor)),
+		"control: the first attempt names the occupied endpoint")
+	old := map[int]bool{}
+	for _, s := range failed {
+		old[s.client], old[s.monitor], old[s.route] = true, true, true
+	}
+	for _, s := range servers {
+		for _, port := range []int{s.client, s.monitor, s.route} {
+			require.False(t, old[port], "%s binds port %d of the failed attempt", s.name, port)
+		}
+	}
+	within(t, 60*time.Second, "the three servers of the new attempt form one mesh", func() error {
+		for _, s := range servers {
+			remotes, err := s.routeRemotes()
+			if err != nil {
+				return err
+			}
+			if len(remotes) != 2 || remotes[s.name] {
+				return fmt.Errorf("%s routes to %v", s.name, remotes)
+			}
+		}
+		return nil
+	})
+	t.Logf("the first start took %d attempts; the last one started on new ports", len(attempts))
+}
+
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
 // v2.15.1 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
 // JetStream meta leader and serve the hub's users; a stream at three copies keeps every
@@ -1125,18 +1263,15 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		liveTool{exporterTool, "prometheus-nats-exporter"})
 	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
 
-	// The three servers listen at one loopback address of the test's own, and their nine ports are
-	// each reserved there for the whole test, so a server binds its three at its first start and at
-	// each restart; the exporters' ports are reserved apart from these.
+	// All three servers use one test-local loopback address.
+	// Each attempt reserves nine ports and rebuilds the servers and their peer URLs.
+	// The successful attempt keeps its ports for deliberate restarts.
+	// Exporters reserve separate ports.
 	host := testport.LoopbackIP().String()
-	serverPorts := reservePortsOn(t, host, 9)
-	servers := make([]*hubServer, 3)
-	for i := range servers {
-		servers[i] = r.newHubServer(t, fmt.Sprintf("%s-%d", r.release, i), natsServer, r.natsConf, host, serverPorts[3*i:3*i+3])
-		servers[i].peers = servers
-	}
+	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
+		return r.newHubCluster(t, natsServer, host, ports)
+	})
 	for _, s := range servers {
-		s.start(t)
 		t.Logf("%s: nats-server %s", s.name, strings.Join(s.commandArgs(), " "))
 	}
 	urls := make([]string, len(servers))
@@ -1514,17 +1649,22 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 
 	// (c) The exporter, with the chart's arguments, against each server.
 	exporterArgs := stringList(t, r.container(t, "prom-exporter")["args"])
-	exporterPorts := reservePorts(t, len(servers))
+	exporterPorts := make([]int, len(servers))
 	for i, s := range servers {
-		// The chart's arguments with the exporter's port, -port=7777, and the monitoring port of
-		// http://localhost:8222/, both fixed by the pod, replaced by this server's, at its address.
-		args := podArgs(t, exporterArgs, map[string]string{
-			"-port=7777":     fmt.Sprintf("-port=%d", exporterPorts[i]),
-			"localhost:8222": net.JoinHostPort(s.host, strconv.Itoa(s.monitor)),
-		})
-		startReady(t, s.name+" exporter", exec.Command(exporter, args...), func(*cmdtest.Process) error {
-			_, err := scrape(exporterPorts[i])
-			return err
+		var args []string
+		startFirstTime(t, s.name+" exporter", func() ([]*cmdtest.Process, error) {
+			exporterPorts[i] = reservePorts(t, 1)[0]
+			// The chart's arguments with the exporter's port, -port=7777, and the monitoring port of
+			// http://localhost:8222/, both fixed by the pod, replaced by this server's, at its address.
+			args = podArgs(t, exporterArgs, map[string]string{
+				"-port=7777":     fmt.Sprintf("-port=%d", exporterPorts[i]),
+				"localhost:8222": net.JoinHostPort(s.host, strconv.Itoa(s.monitor)),
+			})
+			p, err := startReady(t, s.name+" exporter", exec.Command(exporter, args...), func(*cmdtest.Process) error {
+				_, err := scrape(exporterPorts[i])
+				return err
+			})
+			return []*cmdtest.Process{p}, err
 		})
 		t.Logf("%s: prometheus-nats-exporter %s", s.name, strings.Join(args, " "))
 	}

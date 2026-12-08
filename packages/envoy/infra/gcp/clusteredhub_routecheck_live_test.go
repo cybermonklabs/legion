@@ -86,12 +86,13 @@ import (
 // rows pay it at the same time instead of one after another. What keeps one row from another:
 // its servers and its peers' client and monitoring listeners are at loopback addresses of their
 // own (testport.LoopbackIP), on ports each process binds with port 0. The fixture reads their
-// actual ports after the bind, including after a restart. Peers name route ports before the start,
-// so those ports stay reserved. An initial route bind conflict replaces the whole fixture,
-// with new route ports and environments. Setup makes at most three attempts.
-// Intentional restarts keep their route endpoint and make one attempt.
-// Each reading uses the row's own /routez, /varz and output.
-// The renders, installed nats-server and password are read-only.
+// actual ports after the bind, also after a restart. Peers name route ports before the start, so
+// those ports stay reserved. The first start of a hub or of a peer makes at most three attempts
+// (startFirstTime). An attempt that fails with "address already in use" stops each process that it
+// started. The next attempt takes new route ports and builds every environment again. A
+// deliberate restart keeps its route endpoint and makes one attempt. Each reading uses the row's
+// own /routez, /varz and output. The renders, the installed nats-server and the password are
+// read-only.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	t.Parallel()
 	keys := newLiveHubKeys(t)
