@@ -124,7 +124,7 @@ func (d *databases) create(ctx context.Context, name, template string) error {
 		return fmt.Errorf("create the database %s: %w", name, err)
 	}
 	d.made = append(d.made, name)
-	if _, err := d.admin.Exec(ctx, testdb.WithoutJIT(quoted)); err != nil {
+	if _, err := d.admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		return fmt.Errorf("turn JIT off on the database %s: %w", name, err)
 	}
 	return nil
