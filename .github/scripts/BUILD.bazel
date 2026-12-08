@@ -25,8 +25,8 @@ _WORKFLOW_CHECK_MODULES = [
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step
-# "Read the job's start off the real Runner.Worker" runs that case with --runner-worker.
+# it alone. Its case that reads the real Runner.Worker runs where GITHUB_ACTIONS is true; job test
+# runs the whole harness by path.
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
@@ -1219,7 +1219,7 @@ exports_files(
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
-        # The test job's step runs its real Runner.Worker case on the step's shell.
+        # Job test's step runs this whole harness by path, its real Runner.Worker case included.
         "gh-read.test.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",

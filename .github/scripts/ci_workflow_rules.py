@@ -617,8 +617,9 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
     call's paths. A save that serves no call is refused beside each call no save serves, or beside
     every call when each is served, for its key and for its paths, as a save is beside a workflow's
     restore whose key it is not. A call no save serves is refused on its own where no such save is
-    left to name it. A call whose key or paths still read an input (INPUT_READ) is refused, since
-    this check cannot say which entry it asks for, and no save is held to it."""
+    left to name it. A call of a family a fill workflow saves whose key or paths still read an
+    input (INPUT_READ) is refused, since this check cannot say which entry it asks for, and no save
+    is held to it; the calls of a family no fill workflow saves are not read here."""
     for family, found in calls.items():
         filled = [(where, job_id, key, given) for where, job_id, saved, key, given in saves if saved == family]
         if not filled:

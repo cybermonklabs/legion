@@ -38,7 +38,7 @@ build:ci --verbose_failures
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
 # so a run that would change it found a lock its change did not update.
 build:ci --lockfile_mode=error
-# CI runs each reached test once in each run: no result is read back from a cache.
+# `--config=ci` runs each reached test once: no result is read back from a cache.
 test:ci --nocache_test_results
 # A failing test's whole log is printed, and not only kept in test.log:
 # --test_output=errors prints the log of each test that failed and of no other, and the default

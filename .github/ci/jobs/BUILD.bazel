@@ -483,10 +483,7 @@ job_steps_test(
 )
 
 # daemon-go: .github/workflows/ci-job-daemon-go.yaml. Its step "Stamp HEAD's contract entries in
-# main's merge order" runs scripts/daemon-contract-order.sh. No step of the job runs
-# bazel/go/contract-order-status.sh, the status command of a manual stamped run of
-# //packages/daemon/internal/api:api_merge_order_test, which runs that script too; this target
-# holds it, so job-steps.sh checks that it passes bash -n.
+# main's merge order" runs scripts/daemon-contract-order.sh.
 job_steps_test(
     name = "daemon-go_steps",
     data = [
@@ -498,7 +495,6 @@ job_steps_test(
         ":action_pull_test_images",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
-        "//bazel/go:contract-order-status.sh",
         "//packages/daemon:docker/legion-testpg",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",

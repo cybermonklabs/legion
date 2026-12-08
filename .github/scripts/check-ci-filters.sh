@@ -212,7 +212,14 @@
 #      directory whose family no actions/cache/save of a workflow or of a composite action of
 #      .github/actions writes (a save that names its restore's cache-primary-key writes that
 #      restore's family; one whose family cannot be read is named in the refusal, which then says
-#      that no save it can read writes the family). The fill workflows fill
+#      that no save it can read writes the family). Each call of a composite action of
+#      .github/actions that restores a family ci.yaml's run reads and a fill workflow saves, in
+#      ci.yaml's run or in any other workflow, is held on its own, by the key and the paths its own
+#      inputs make (the value its with: gives an input, else the input's default): a save serves a
+#      call when the save's key is the call's, or the call's followed by `-${{ github.sha }}`, and
+#      must name that call's paths; a call whose key or paths still read an input is refused, since
+#      no save can be held to it; and so are a call no save serves and a save that serves no call.
+#      The fill workflows fill
 #      the entries ci.yaml restores, and a key or a path that drifts apart makes every restore
 #      miss silently: nothing fails, every job just rebuilds from nothing what the fill already
 #      built. A save is matched to a restore by

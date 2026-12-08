@@ -260,13 +260,7 @@ tools_only() {
 echo "case: tools-only Go changes are excluded before listing or running Bazel"
 sha=$(pull 7 tools_only)
 dir=$(checkout tools-only "$sha")
-FAKE_GAZELLE_STATUS=3 run_check "$dir" tools-only
-check "it exits 0 even when Bazel would fail" "$(is "$status" 0)"
-check "it calls no Bazel" "$(is "$calls" '')"
-FAKE_GAZELLE_STATUS=3 run_check "$dir" tools-only-list --list
-check "--list exits 0" "$(is "$status" 0)"
-check "and lists no package" "$(is "$out" '')"
-check "--list calls no Bazel" "$(is "$calls" '')"
+check_excluded "$dir" tools-only
 
 infra_only() {
   mkdir -p packages/envoy/infra/probe
@@ -276,13 +270,7 @@ infra_only() {
 echo "case: infra-only Go changes are excluded before listing or running Bazel"
 sha=$(pull 8 infra_only)
 dir=$(checkout infra-only "$sha")
-FAKE_GAZELLE_STATUS=3 run_check "$dir" infra-only
-check "it exits 0 even when Bazel would fail" "$(is "$status" 0)"
-check "it calls no Bazel" "$(is "$calls" '')"
-FAKE_GAZELLE_STATUS=3 run_check "$dir" infra-only-list --list
-check "--list exits 0" "$(is "$status" 0)"
-check "and lists no package" "$(is "$out" '')"
-check "--list calls no Bazel" "$(is "$calls" '')"
+check_excluded "$dir" infra-only
 
 nearby_names() {
   mkdir -p toolsx packages/envoy/infrax
