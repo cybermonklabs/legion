@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/normalize"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specresults"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/normalize"
 )
 
 // The CI-results runs these tests list: scheduled runs of ci-results.yaml on main of the harness's

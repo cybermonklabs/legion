@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 )
 
 // testClaim is the claim the default resolver hands out for testToken.

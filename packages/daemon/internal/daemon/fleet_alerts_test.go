@@ -5,12 +5,12 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fleetalert"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fleetalert"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 // Loading the writer suppresses only the open lines of its own project.

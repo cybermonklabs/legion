@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/fixtureenv"
-	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
 )
 
 // clearEnvoyEnvironment unsets, for the rest of the test, every ENVOY_ variable the test process

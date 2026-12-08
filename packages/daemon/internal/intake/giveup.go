@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 const (
@@ -193,6 +193,9 @@ type consumerRun struct {
 	names        *issueNames
 	remade       *remadeFailures
 	dropped      *droppedSettlements
+	// timing is the bounded sample of live consumer handlings. Replays and direct test deliveries
+	// have none, and do not enter that sample.
+	timing *consumerSample
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with

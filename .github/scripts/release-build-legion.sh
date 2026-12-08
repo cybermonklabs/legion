@@ -61,7 +61,7 @@ for_target() {
 }
 
 release_ldflags() {
-  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=$5"
 }
 
 go_build() {
