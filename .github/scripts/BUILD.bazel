@@ -595,8 +595,11 @@ harness_test(
     src = "go-tagged-tests.test.sh",
     data = [
         "go-tagged-tests.sh",
+        "go_build_tags.py",
         "test-lib.sh",
+        "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",
+        "//packages/envoy/scripts:forced-order.sh",
     ],
 )
 
@@ -1146,7 +1149,6 @@ harness_test(
         ":all_files",
         "//:.github/ci-notes/README.md",
         "//:dispatch_spec",
-        "//:github_workflows",
         "//.github/actions:tree",
     ],
 )
