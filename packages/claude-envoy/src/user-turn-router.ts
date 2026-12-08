@@ -560,6 +560,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     guardWrite: GuardPersonWrite | undefined,
     written?: () => Promise<void>,
   ): Promise<PersonWriteOutcome> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
+     *  the attempt (`savedSendOutcome`), which the answer from Dispatch this frame acts on may
+     *  predate: the Send's native write, whether Dispatch holds its write receipt or not, or this
+     *  session's hold of the Send an earlier frame of the attempt handed it, the row it still
+     *  waits for (`expectRow`). Where one stands, it starts the handoff, with no second write, and
+     *  answers "written" for a Send whose write receipt is still to be posted once the attempt is
+     *  free again, and "taken" for the rest. Undefined where none stands. */
+    const settleSaved = (): "written" | "taken" | undefined => {
+      const saved = savedSendOutcome({
+        written: state.nativeWritten(key),
+        confirmed: state.receiptConfirmed(key),
+        held: awaited.some((row) => row.key === key),
+      })
+      if (saved === undefined) return undefined
+      startHandoff()
+      return saved === "written" ? saved : "taken"
+    }
+    // A saved outcome settles the frame before the picture load, whose pictures it would hand
+    // nobody. A Stop's withdrawal settles nothing here: the bridge queue's guard (`guardWrite`),
+    // or else the write's own read (`begin`), answers it.
+    const early = await actOnAttempt(key, () =>
+      state.withdrawal(key) === undefined ? settleSaved() : undefined,
+    )
+    if (early === "written") await written?.()
+    if (early !== undefined) return "taken"
     const pictures = await withDeliveredPictures(
       turn.body,
       pictureAddresses(turn.body),
@@ -567,19 +593,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       false,
       shownPictures,
     )
-    const key = handledAttemptKey(delivery.id, delivery.attempt)
     const blocks = claudeContentBlocks(pictures.content)
-    /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads each
-     *  outcome this session saved for the attempt (`savedSendOutcome`), since the answer from
-     *  Dispatch this frame acts on may predate each of them: a Stop's withdrawal, which keeps the
-     *  Send unwritten; the Send's native write, whether Dispatch holds its write receipt or not;
-     *  and this session's hold of the Send an earlier frame of the attempt handed it, the row it
-     *  still waits for (`expectRow`). The mod writes one Envoy event id once, so only this read
-     *  keeps a frame under another event id from writing the Send again. A Send written or held
-     *  settles as taken, with no second write, and a written one gets its write receipt posted
-     *  once the attempt is free again. The write's answer is awaited once the attempt is free
-     *  again too, since the session takes the message in its own time and nothing may wait on the
-     *  attempt for that. */
+    /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads this
+     *  session's record of a Stop's withdrawal (`state.withdrawal`), which keeps the Send
+     *  unwritten, then each outcome saved for the attempt while the pictures loaded
+     *  (`settleSaved`). The mod writes one Envoy event id once, so only these reads keep a frame
+     *  under another event id from writing the Send again. The write's answer is awaited once the
+     *  attempt is free again, since the session takes the message in its own time and nothing may
+     *  wait on the attempt for that. */
     const begin = async <T>(
       start: (expected: AwaitedRow) => Promise<T>,
     ): Promise<
@@ -587,16 +608,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     > => {
       const started = await actOnAttempt(key, () => {
         const withdrawal = state.withdrawal(key)
-        const saved = savedSendOutcome({
-          withdrawn: withdrawal !== undefined,
-          written: state.nativeWritten(key),
-          confirmed: state.receiptConfirmed(key),
-          held: awaited.some((row) => row.key === key),
-        })
-        // A withdrawal comes first among the saved outcomes (`savedSendOutcome`).
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
+        const saved = settleSaved()
+        if (saved !== undefined) return saved
         startHandoff()
-        if (saved !== undefined) return saved === "written" ? saved : "taken"
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs.
         const expected = expectRow(turn.body, turn.messageId, key, written)

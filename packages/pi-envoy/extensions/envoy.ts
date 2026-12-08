@@ -60,6 +60,7 @@ import {
   type DeliveryReplyTarget,
   type DispatchDelivery,
   inboundTimestamp,
+  messageReplyTarget,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -190,6 +191,7 @@ import {
   acceptUserTurn,
   actOnAttempt,
   isUserTurnCandidate,
+  type SavedSendOutcome,
   savedSendOutcome,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn";
@@ -3255,8 +3257,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   /** Every reply and read names the addressed session, even if the host moved while the frame
    *  waited to be handed over. Only an untargeted card uses the current session.
-   *  Before a person's Send reaches Oh My Pi, its owner reads the saved withdrawal, pending
-   *  native write, confirmed outcome and Oh My Pi's hold of the Send (`savedSendOutcome`).
+   *  Before a person's Send reaches Oh My Pi, its owner reads the Stop's withdrawal, then the
+   *  pending native write, confirmed outcome and Oh My Pi's hold of the Send (`savedSendOutcome`).
    *  Dispatch's answer may predate any of them, so a frame with a saved outcome hands nothing
    *  over. A written Send settles as taken and flushes its receipt; a confirmed one needs no post. */
   const handDelivery = async (
@@ -3593,24 +3595,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             attempt: accepted.delivery.attempt,
           };
           const key = handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt);
-          // Read the same saved outcomes before the picture load and again at the handoff:
-          // Dispatch's answer may predate a withdrawal, write, confirmation or host hold. The
-          // early read settles only a written or confirmed Send, and not one whose input a Stop
-          // cancelled, which the Stop settles or releases, as the handoff's read orders them.
-          const savedOutcome = () =>
-            savedSendOutcome({
-              withdrawn: nativeWrites.withdrawn(address),
-              written: nativeWrites.written(address),
-              confirmed: nativeWrites.confirmed(address),
-              held: unwritten.holdsTurn(turn.messageId, accepted.delivery.attempt),
-            });
-          const saved = await actOnAttempt(key, () =>
-            input?.cancellation.signal.aborted ? undefined : savedOutcome()
-          );
-          if (saved === "written" || saved === "confirmed") {
+          // A Stop's withdrawal comes first, as Oh My Pi's own read, then the outcomes the shared
+          // rule reads (`savedSendOutcome`).
+          const savedOutcome = (): "withdrawn" | SavedSendOutcome | undefined =>
+            nativeWrites.withdrawn(address)
+              ? "withdrawn"
+              : savedSendOutcome({
+                  written: nativeWrites.written(address),
+                  confirmed: nativeWrites.confirmed(address),
+                  held: unwritten.holdsTurn(turn.messageId, accepted.delivery.attempt),
+                });
+          // A frame with a saved outcome settles as taken, with no second handoff; a saved write
+          // still pending gets its receipt flushed.
+          const settleSaved = async (saved: "withdrawn" | SavedSendOutcome): Promise<void> => {
             owner.waitingHandoffs.delete(held);
             if (saved === "written") flushReceipts();
             await taken();
+          };
+          // Read the same saved outcomes before the picture load and again at the handoff:
+          // Dispatch's answer may predate a withdrawal, write, confirmation or host hold. The
+          // early read settles any of them, but not for an input a Stop cancelled, which the Stop
+          // settles or releases, as the handoff's read orders them.
+          const saved = await actOnAttempt(key, () =>
+            input?.cancellation.signal.aborted ? undefined : savedOutcome()
+          );
+          if (saved !== undefined) {
+            await settleSaved(saved);
             return;
           }
           // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
@@ -3635,12 +3645,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const sendUserInput = pi.sendUserInput;
-          // The handoff reads every saved outcome under the attempt's owner (`savedSendOutcome`):
-          // a Stop's withdrawal, a native write whose receipt is pending or confirmed, and the
-          // Send an earlier frame of this attempt handed Oh My Pi that it still holds unwritten.
-          // Dispatch's answer may predate any of them. A saved write or hold settles this frame as
-          // taken, without a second handoff; a saved write still pending gets its receipt flushed.
-          // The Stop settles or releases a cancelled input's claim. A closed relay returns the frame.
+          // The handoff reads every saved outcome again under the attempt's owner, since one may
+          // have been saved while the pictures loaded: a Stop's withdrawal, a native write whose
+          // receipt is pending or confirmed, and the Send an earlier frame of this attempt handed
+          // Oh My Pi that it still holds unwritten. A saved outcome settles this frame
+          // (`settleSaved`). The Stop settles or releases a cancelled input's claim. A closed relay
+          // returns the frame.
           const handed = await actOnAttempt(key, () => {
             const saved = savedOutcome();
             if (saved === "withdrawn") return saved;
@@ -3725,19 +3735,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             return "handed" as const;
           });
-          if (handed === "written") flushReceipts();
-          if (
-            handed === "withdrawn" ||
-            handed === "written" ||
-            handed === "confirmed" ||
-            handed === "held"
-          )
-            await taken();
-          else if (handed === "gone") {
+          if (handed === "gone") {
             if (commandKey !== undefined) returnPendingCommand(owner, commandKey);
             returnSend?.();
             goBack();
-          }
+          } else if (handed !== "handed" && handed !== "cancelled") await settleSaved(handed);
         }
       }
     });
@@ -5006,12 +5008,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const named = turn.stop?.withdrawn ?? [];
           const at = named.indexOf(messageID);
           if (at !== -1) named.splice(at, 1);
-          answerWithdrawnSend(turn.session, {
-            resource: "message",
-            id: messageID,
-            attempt: handed.address.attempt,
-            replyFields: {},
-          });
+          answerWithdrawnSend(
+            turn.session,
+            messageReplyTarget({ id: messageID, attempt: handed.address.attempt })
+          );
         }
         if (input !== undefined) {
           const owner = relay?.sessionID === turn.session ? relay : undefined;

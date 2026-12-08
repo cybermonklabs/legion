@@ -143,8 +143,9 @@ export interface UserTurnWithdrawals {
   now(): number;
   /** When the answer of the Stop that withdrew the attempt `key` names is owed to Dispatch
    *  (`stopAnswerOwed`). Undefined while no answer is owed: for an attempt no Stop withdrew, once
-   *  a recovery answer showed Dispatch holding the attempt's outcome, or for a withdrawal whose
-   *  answer is a refusal the host posts itself. */
+   *  a recovery answer showed Dispatch holding the attempt's outcome, or for a bridge's
+   *  withdrawal, whose reason is not "" and which the host answers itself with a refusal naming
+   *  that reason. */
   stopAnswerDue(key: string): StopAnswerDue | undefined;
   /** Posts on the attempt the Stop's error reply, which says a Stop withdrew the Send before it
    *  reached the session, and resolves once Dispatch holds it, a post Dispatch made and gave no
@@ -162,10 +163,10 @@ function isWithdrawn(withdrawals: UserTurnWithdrawals | undefined, key: string):
 
 /** What a host saved of one attempt of a person's Send, which each handoff of the Send to the host
  *  reads as its action on the attempt (`actOnAttempt`), right before it would hand the Send over:
- *  the answer from Dispatch that the handoff acts on may predate each of them. */
+ *  the answer from Dispatch that the handoff acts on may predate each of them. A Stop's withdrawal
+ *  is none of them: a host with a Stop reads its own record of it first, in that same action, and
+ *  answers it in its own way. */
 export interface SavedSendFacts {
-  /** A Stop withdrew the Send (`UserTurnWithdrawals.withdrawn`). */
-  readonly withdrawn: boolean;
   /** The host wrote the Send, and Dispatch does not hold its write receipt yet. */
   readonly written: boolean;
   /** Dispatch holds the attempt's outcome: the Send's write receipt, a reply or a host failure. */
@@ -178,13 +179,13 @@ export interface SavedSendFacts {
 export type SavedSendOutcome = keyof SavedSendFacts;
 
 /** The saved outcome of an attempt (`facts`) that keeps its handoff from handing the Send to the
- *  host, or undefined when none stands and the handoff hands the Send over. A withdrawn Send
- *  settles as withdrawn. A written one settles as taken: the host posts its write receipt where
- *  Dispatch does not hold it yet (`written`), and posts nothing where it does (`confirmed`). A Send
- *  the host holds settles as taken too: the earlier frame's handoff is the one that writes it.
- *  Every host's handoff applies this one rule, so a person's Send reaches its host once. */
+ *  host, or undefined when none stands and the handoff hands the Send over. A written Send
+ *  settles as taken: the host posts its write receipt where Dispatch does not hold it yet
+ *  (`written`), and posts nothing where it does (`confirmed`). A Send the host holds settles as
+ *  taken too: the earlier frame's handoff is the one that writes it. Every host's handoff applies
+ *  this one rule, a host with a Stop after its own read of the Stop's withdrawal, so a person's
+ *  Send reaches its host once. */
 export function savedSendOutcome(facts: SavedSendFacts): SavedSendOutcome | undefined {
-  if (facts.withdrawn) return "withdrawn";
   if (facts.written) return "written";
   if (facts.confirmed) return "confirmed";
   if (facts.held) return "held";

@@ -2397,6 +2397,91 @@ for (const writtenFirst of [true, false] as const) {
   })
 }
 
+// As in the rows above, a second frame of a Send the mod took as a prompt recovers its attempt,
+// and Dispatch answers it accepted and unwritten, an answer it computed before the first frame's
+// write receipt reached it. The Send embeds a picture, which Dispatch could not serve to the first
+// frame, so the session was shown no picture of it. The session still holds the Send unwritten, or
+// Claude Code wrote it and Dispatch holds its write receipt: either way the second frame hands the
+// session nothing, so it settles before it reads the picture.
+for (const saved of ["held", "confirmed"] as const) {
+  test(`a second frame whose stale answer meets a Send the session ${saved === "held" ? "holds unwritten" : "wrote and Dispatch confirmed"} settles with no picture read`, async () => {
+    const key = `${MESSAGE}#1`
+    const body = `What colour is this picture? ![blue](${PICTURE})`
+    const recovered = Promise.withResolvers<void>()
+    const requests: string[] = []
+    const stored = { ...accepted(body), write_receipt: "pending" }
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: mod.link,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => {
+            requests.push("accept")
+            return stored
+          },
+          recoverMessageDelivery: async () => {
+            requests.push("recover")
+            await recovered.promise
+            return stored
+          },
+          confirmMessageDeliveryWritten: async () => {
+            requests.push("written")
+            return { ...stored, write_receipt: "written" }
+          },
+          // The picture at `PICTURE`, as `servesPicture` serves it, but for the first read.
+          getAgentArtifact: async () => {
+            requests.push("picture")
+            if (requests.filter((request) => request === "picture").length === 1) {
+              throw new Error("Dispatch could not read the upload")
+            }
+            return {
+              id: "pic-1",
+              name: "blue.png",
+              kind: "image",
+              versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+            }
+          },
+          fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+        }) as unknown as DispatchClient,
+    })
+    /** Claude Code writes the prompt's row, the text without the picture's markdown, which
+     *  records the Send's native write. */
+    const writePrompt = () =>
+      session.observe({
+        kind: "append",
+        uuid: "row-picture",
+        door: "prompt",
+        origin: { kind: "user" },
+        message: {
+          type: "user",
+          content: [{ type: "text", text: "What colour is this picture? " }],
+        },
+      })
+    expect(await session.router.route(frame(personSends(body)))).toBe(true)
+    expect(requests).toEqual(["accept", "picture"])
+    const again = session.router.route(frame(personSends(body, { eventId: "evt-again" })))
+    try {
+      await until("the second frame's recovery to reach Dispatch", () =>
+        requests.includes("recover"),
+      )
+      if (saved === "confirmed") {
+        writePrompt()
+        await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
+      }
+    } finally {
+      recovered.resolve()
+    }
+    expect(await again).toBe(true)
+    if (saved === "held") {
+      writePrompt()
+      await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
+    }
+    expect(mod.madeOf("session.message")).toHaveLength(1)
+    expect(requests).toEqual(["accept", "picture", "recover", "written"])
+  })
+}
+
 // A Stop that comes while a Send's accept is still open withdraws it at once: its answer names the
 // Send, the withdrawal is in the session's record on disk, and the frame settles, all while the
 // accept's answer is still held. Whatever the accept then answers, Dispatch's 200 or an answer

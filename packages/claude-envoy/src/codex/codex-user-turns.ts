@@ -159,7 +159,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     key: string,
   ): Promise<void> | undefined => {
     const saved = savedSendOutcome({
-      withdrawn: false,
       written: accepted.receipt === "unwritten" && hostWrote(key),
       confirmed: state.receiptConfirmed(key),
       held: false,

@@ -2511,87 +2511,92 @@ describe("the live view's stop", () => {
 
   // As in the row above, the Stop cannot write the withdrawal's record, and its own error reply
   // fails too: Dispatch refuses the reply's first post and stores nothing of it. The withdrawal's
-  // answer is owed all the same while the process lives. Once the disk takes the record again, a
-  // later heartbeat posts the Stop's error reply, where Dispatch answers the attempt accepted and
-  // unsettled; once Dispatch holds that reply, no later heartbeat posts it again.
-  test("a Stop whose record of its withdrawal of a Send from Oh My Pi's queue and whose error reply both fail posts that error reply once from a later heartbeat of the live process", async () => {
-    const slug = "handled-attempt-queued-unrecorded-unanswered";
-    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
-    const host = createQueuedInputHost();
-    let replies = () => 0;
-    const session = await bootStop(slug, {
-      ...host,
-      accept: () => ({ accepted: true, writeReceipt: "pending" }),
-      dispatch: (url, init) => {
-        if (!url.pathname.endsWith("/recover")) return undefined;
-        // Dispatch settles the attempt from the first reply it stores.
-        return keyedLayer(
-          () =>
-            Response.json({
-              ...storedAttempt(1, "steer"),
-              accepted_as: "user_turn",
-              body: DIRECT_MESSAGE_BODY,
-              write_receipt: "pending",
-              ...(replies() > 0 ? { answered: true } : {}),
-            }),
-          { judged: () => true }
-        )(url, init);
-      },
-    });
-    replies = () => session.replies.length;
-    const record = sendRecord();
-    const dispatchFetch = rowFetch();
-    let replyPosts = 0;
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.pathname.endsWith("/reply")) replyPosts += 1;
-      // Dispatch refuses the first post of the Stop's error reply, and stores nothing of it.
-      if (url.pathname.endsWith("/reply") && replyPosts === 1) {
-        return Response.json(
-          { code: "INVALID_REPLY", error: "the reply was not stored" },
-          {
-            status: 400,
-            headers: {
-              "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
-            },
-          }
-        );
-      }
-      return dispatchFetch(input, init);
-    });
-    /** Waits until no action holds the Send's attempt: each reply posted on it and each recovery
-     *  of it is one action on the attempt's owner, so every one queued before this has ended. */
-    const attemptFree = () => actOnAttempt(key, () => undefined);
-    await watch();
-    await session.emit("agent_start");
-    const turn = running();
-    session.agent.push(directDispatchEnvelope("steer", slug));
-    await session.delivered(1);
-    await settle();
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
-    // A file cannot be renamed over a directory, so no record of the Send can be written there.
-    rmSync(record);
-    mkdirSync(join(record, "blocked"), { recursive: true });
-    await interrupt(turn, "stop-reply");
-    await session.emit("agent_end");
-    expect(answers("stop-reply")).toEqual([stopped]);
-    expect(host.queued).toEqual([]);
-    // The failed post of the Stop's error reply has ended.
-    await attemptFree();
-    expect(replyPosts).toBeGreaterThan(0);
-    // The disk takes the record again, and a later heartbeat comes.
-    rmSync(record, { recursive: true });
-    await session.heartbeat();
-    await attemptFree();
-    expect(session.replies).toEqual([stopWithdrewReply]);
-    await session.heartbeat();
-    await attemptFree();
-    expect(session.replies).toEqual([stopWithdrewReply]);
-    expect(session.inputs).toHaveLength(1);
-    expect(host.queued).toEqual([]);
-    expect(session.fixture.userMessages).toEqual([]);
-    expect(session.fixture.deliveries).toEqual([]);
-  });
+  // answer is owed all the same while the process lives, whether the disk takes the record again
+  // or still refuses it: a later heartbeat posts the Stop's error reply, where Dispatch answers
+  // the attempt accepted and unsettled; once Dispatch holds that reply, no later heartbeat posts
+  // it again.
+  test.each(["takes the record again", "still refuses the record"] as const)(
+    "a Stop whose record of its withdrawal of a Send from Oh My Pi's queue and whose error reply both fail posts that error reply once from a later heartbeat of the live process while the disk %s",
+    async (disk) => {
+      const slug = "handled-attempt-queued-unrecorded-unanswered";
+      const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+      const host = createQueuedInputHost();
+      let replies = () => 0;
+      const session = await bootStop(slug, {
+        ...host,
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          // Dispatch settles the attempt from the first reply it stores.
+          return keyedLayer(
+            () =>
+              Response.json({
+                ...storedAttempt(1, "steer"),
+                accepted_as: "user_turn",
+                body: DIRECT_MESSAGE_BODY,
+                write_receipt: "pending",
+                ...(replies() > 0 ? { answered: true } : {}),
+              }),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      replies = () => session.replies.length;
+      const record = sendRecord();
+      const dispatchFetch = rowFetch();
+      let replyPosts = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const url = new URL(input.toString());
+        if (url.pathname.endsWith("/reply")) replyPosts += 1;
+        // Dispatch refuses the first post of the Stop's error reply, and stores nothing of it.
+        if (url.pathname.endsWith("/reply") && replyPosts === 1) {
+          return Response.json(
+            { code: "INVALID_REPLY", error: "the reply was not stored" },
+            {
+              status: 400,
+              headers: {
+                "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+              },
+            }
+          );
+        }
+        return dispatchFetch(input, init);
+      });
+      /** Waits until no action holds the Send's attempt: each reply posted on it and each
+       *  recovery of it is one action on the attempt's owner, so every one queued before this has
+       *  ended. */
+      const attemptFree = () => actOnAttempt(key, () => undefined);
+      await watch();
+      await session.emit("agent_start");
+      const turn = running();
+      session.agent.push(directDispatchEnvelope("steer", slug));
+      await session.delivered(1);
+      await settle();
+      expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+      // A file cannot be renamed over a directory, so no record of the Send can be written there.
+      rmSync(record);
+      mkdirSync(join(record, "blocked"), { recursive: true });
+      await interrupt(turn, "stop-reply");
+      await session.emit("agent_end");
+      expect(answers("stop-reply")).toEqual([stopped]);
+      expect(host.queued).toEqual([]);
+      // The failed post of the Stop's error reply has ended.
+      await attemptFree();
+      expect(replyPosts).toBeGreaterThan(0);
+      // The disk takes the record again, or still refuses it, and a later heartbeat comes.
+      if (disk === "takes the record again") rmSync(record, { recursive: true });
+      await session.heartbeat();
+      await attemptFree();
+      expect(session.replies).toEqual([stopWithdrewReply]);
+      await session.heartbeat();
+      await attemptFree();
+      expect(session.replies).toEqual([stopWithdrewReply]);
+      expect(session.inputs).toHaveLength(1);
+      expect(host.queued).toEqual([]);
+      expect(session.fixture.userMessages).toEqual([]);
+      expect(session.fixture.deliveries).toEqual([]);
+    }
+  );
 
   // As in the row above, the Stop cannot write the withdrawal's record, but its own error reply
   // posts: Dispatch holds that reply, so the withdrawal's answer is owed no more. Once the disk

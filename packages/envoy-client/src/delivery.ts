@@ -143,28 +143,35 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
-/** The delivery of attempt `attempt` of the Dispatch message `id`: its reply posts to the
- *  message's reply route with no field beyond the actor and the attempt `postDeliveryReply` sends.
- *  A frame's message delivery and a delivery a recovery rebuilds from Dispatch's answer are both
- *  this one. */
-export function messageDelivery(
-  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
-): DispatchDelivery {
-  return {
-    resource: "message",
-    ...message,
-    replyPath: dispatchReplyPath("message", message.id),
-    replyFields: {},
-  };
-}
-
 /** What a reply to a delivery reads of it (`postDeliveryReply`): the item and attempt it answers,
  *  and the fields its reply carries. A caller that holds no delivery, only the attempt it
- *  answers, builds this and nothing more. */
+ *  answers, builds this and nothing more: a message's with `messageReplyTarget`. */
 export type DeliveryReplyTarget = Pick<
   DispatchDelivery,
   "resource" | "id" | "attempt" | "replyFields"
 >;
+
+/** The reply target of attempt `attempt` of the Dispatch message `id`, whose reply carries no
+ *  field beyond the actor and the attempt `postDeliveryReply` sends. Every message delivery is
+ *  built from it (`messageDelivery`). */
+export function messageReplyTarget(
+  message: Pick<DispatchDelivery, "id" | "attempt">
+): DeliveryReplyTarget {
+  return { resource: "message", id: message.id, attempt: message.attempt, replyFields: {} };
+}
+
+/** The delivery of attempt `attempt` of the Dispatch message `id`: its reply posts to the
+ *  message's reply route with the reply target of the attempt (`messageReplyTarget`). A frame's
+ *  message delivery and a delivery a recovery rebuilds from Dispatch's answer are both this one. */
+export function messageDelivery(
+  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
+): DispatchDelivery {
+  return {
+    ...message,
+    ...messageReplyTarget(message),
+    replyPath: dispatchReplyPath("message", message.id),
+  };
+}
 
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the

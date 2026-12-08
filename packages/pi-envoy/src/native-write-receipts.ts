@@ -453,7 +453,17 @@ export class NativeWriteReceipts {
 
   private async send(receipt: Receipt): Promise<void> {
     if (!this.options.outcomeSaved(receipt.address)) return;
-    if (receipt.dirty) this.persist(receipt);
+    if (receipt.dirty) {
+      try {
+        this.persist(receipt);
+      } catch (error) {
+        // A withdrawal whose record the disk refuses still owes Dispatch the Stop's error reply
+        // (`withdrawHanded`): the failed write is a warning, the recovery below answers it, and
+        // the next flush writes the record again.
+        if (!stopAnswerOwed(receipt.stopAnswerDue, Date.now())) throw error;
+        this.options.warn(error);
+      }
+    }
     if (stopAnswerOwed(receipt.stopAnswerDue, Date.now())) {
       await this.recoverWithdrawal(receipt);
       return;
