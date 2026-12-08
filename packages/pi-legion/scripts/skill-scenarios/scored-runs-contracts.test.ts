@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
   AnsweredWriteLine,
   DispatchReadLine,
@@ -11,6 +10,7 @@ import {
   ReplayWriteLine,
 } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
   CellLine,
   type ClausePass,

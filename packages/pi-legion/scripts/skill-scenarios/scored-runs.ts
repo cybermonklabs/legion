@@ -104,8 +104,8 @@ import {
   reachOf,
   readJson,
   requiredRunFile,
-  textOf,
   type Transcript,
+  textOf,
   transcriptFiles,
   transcriptsOf,
 } from "./run-files";
