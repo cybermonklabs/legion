@@ -2299,20 +2299,21 @@ projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's issuer (th
 `serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
 `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`, and `ENVOY_OIDC_ACCOUNTS` and
 `ENVOY_DISPATCH_PRINCIPAL` both `system:serviceaccount:<namespace>:<hostname>`, so that branch
-admits the app's account alone, and a send's role mark (the role a message for a `role:` route is
-sent for) is taken from that account alone. The app pod mounts that token, minted by the kubelet
-for the listener's URL with `expirationSeconds: 3600` and rewritten before it expires, read-only at
-`/var/run/secrets/envoy-listener/token`, which `ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads
-at every listener call. The component also generates a shared bearer, keeps it in the Secret
-`<hostname>-listener`, and gives it to the listener as `ENVOY_API_TOKEN` and to `envoy-dispatch`
-as `ENVOY_TOKEN`, which Dispatch presents only on a call with no role mark that the listener refused
-`401` on the account token twice: a listener of the release before this one verifies no account
-token, and the app does not wait for the listener's rollout (in the SOCKS5 mode the listener waits
-for the front door, which the app must come back without), so while both roll a new app pod can
-reach an old listener pod, and such a call is made again on the shared token rather than refused. A
-send for a `role:` route is never made on it: one an old listener refuses fails its attempt, which
-the delivery records. The listener runs as machine `<hostname>`, so the hub's user for this deployment
-sets `dispatchMachineId` to the component's `hostname`, or, with `natsAudience`, the broker's two
+admits the app's account alone, and every send's source `dispatch` and a send's role mark (the
+role a message for a `role:` route is sent for) are taken from that account alone. The app pod
+mounts that token, minted by the kubelet for the listener's URL with `expirationSeconds: 3600` and
+rewritten before it expires, read-only at `/var/run/secrets/envoy-listener/token`, which
+`ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads at every listener call. The component also
+generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and gives it to the
+listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
+only on a read or an unsubscribe that the listener refused `401` on the account token twice: a
+listener of the release before this one verifies no account token, and the app does not wait for
+the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
+must come back without), so while both roll a new app pod can reach an old listener pod, and such
+a call is made again on the shared token rather than refused. No send is ever made on it: one an
+old listener refuses fails its attempt, which the delivery records. The listener runs as machine
+`<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
+`hostname`, or, with `natsAudience`, the broker's two
 `dispatch/<hostname>/*` entries name it ([Inputs](#inputs-1)). Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. With `natsAudience` each mounts in its place the projected token of its own
@@ -4839,7 +4840,16 @@ user, so the deny covers that caller too, except on the two listeners whose user
 lane: the listener beside `envoy-dispatch`, which shares Dispatch's user, and the webhook listener.
 No grant can refuse that caller there, so the route refuses a topic under `notifications.dispatch.`
 or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
-nothing.
+nothing. No grant reads an envelope's `source` either, and a session shows a message under source
+`dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
+every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
+a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
+`source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
+alone, answering every other caller `403` naming `source`. A Dispatch whose own listener names no
+`ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or
+`ENVOY_ACCOUNT_GOOGLE_AUDIENCE`), therefore sends no direct message through the listener's send
+route. A message to a session that no store of the listener knows still goes, since Dispatch
+publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
 The deny alone does not stop a session on a shared host user from posing as Dispatch or as
 GitHub. The base entries keep the stream's create and update,
