@@ -5,7 +5,8 @@ name: CI job envoy-go
 # whole `if:` that decides whether these steps run.
 # Each ordinary sub-job tests its unit's presence in `bazel_units`, which skips a unit the tool
 # reached no target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
-# The fixed-name check-state job is selected the same way, then runs its complete proof unit.
+# The fixed-name check-state job carries no `if:`: the caller's selection alone runs it, and it
+# runs its complete proof unit.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -999,7 +1000,6 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own
   envoy-go-check-states:
     name: envoy-go (check states)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['check-states'] != null
     runs-on: ubuntu-24.04-arm
     # The unit step's -timeout must fire before the runner cancels the job: about 2 minutes of
     # setup, then the unit step's own timeout-minutes of 10 (--test_timeout=300 and an allowance of

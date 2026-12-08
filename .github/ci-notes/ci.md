@@ -87,6 +87,7 @@ A sub-job whose unit may be absent while its caller runs tests the unit's presen
 `bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
 its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
 as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
+A fixed-name proof job is the one exception: it tests no unit's presence, and runs wherever its caller runs (below).
 Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
 and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
@@ -109,7 +110,15 @@ file is part of the browser image's recipe, so an edit to it moves the hash
 .github/ci-images.yaml pins, and with no `changes` the artifact alone decides.
 
 Fixed-name proof jobs opt into `whole-unit: 'true'` on `.github/actions/bazel-test`.
-The graph still selects the job; once selected, it runs every declared proof target in every required mode on one leg per unit.
+The graph selects such a job only at its caller's level.
+The caller's `if:` reads the changes job's output for the whole job, with any lane and fail-open terms that caller has.
+The proof job itself carries no `if:`.
+So it runs wherever its caller runs, whether or not the answer lists a unit of its own.
+A check's `ci_check` reads the job's check run under one name at every head.
+That includes a head whose own change reaches none of the job's proof targets.
+A skipped run at such a head proves nothing.
+Each job's note says why: [ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own) and [ci-job-envoy-go.md](ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own).
+Once the job runs, it runs every declared proof target in every required mode on one leg per unit.
 Whole-unit mode skips the artifact download and ignores `changes`, reached files and saved list-only selections.
 It reads the unit's declared patterns through `bazel/bazel-select.sh units`, writes the same `whole` format and expands it through `leg`.
 A missing unit or an empty expansion fails, including in list-only mode.
