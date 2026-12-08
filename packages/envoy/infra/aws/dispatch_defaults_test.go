@@ -450,6 +450,10 @@ func TestDispatchRefusals(t *testing.T) {
 			*a = *listenerDispatchArgs()
 			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "https", SecurityGroupId: pulumi.String("sg-x"), Port: 8443}}
 		}},
+		// The provider reads back each secret value it writes, which only a reader may.
+		{"administrators without deployers", "secretDeployers", func(a *envoyaws.DispatchArgs) {
+			a.SecretAdministrators = []string{"arn:aws:iam::000000000000:role/example-admin"}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := minimalDispatchArgs()
