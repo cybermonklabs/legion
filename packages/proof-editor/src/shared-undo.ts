@@ -621,32 +621,32 @@ export function dispatchListKey(view: EditorView, tr: Transaction): void {
 
 const batchMarker = new PluginKey("sharedUndoBatch");
 
-// y-prosemirror reads addToHistory from only the last transaction in a batch. An appended
-// non-history write must not hide the local edit that caused it. This no-step marker changes
-// Yjs's capture decision without adding a ProseMirror history step.
+// y-prosemirror records a batch in the shared history by the addToHistory of its last
+// transaction. Its view update also writes, with the next batch, a derived write it could not
+// write when it was made, such as the heading id Milkdown sets while ySync applies a change of
+// its own. A no-step marker at the end of the batch sets that decision without adding a
+// ProseMirror history step. After a local edit whose appended writes say addToHistory: false, it
+// records the batch, so those writes do not hide the edit. After a batch that made no edit and
+// ends in no change, such as a caret move, it records nothing, so the derived write it carries is
+// no step and leaves the Redo stack as it was. Each transaction before the marker keeps its own
+// meta: Milkdown's `syncListOrderPlugin`, which comes before this plugin, numbers a list on a
+// caret move only where no transaction of the batch says `addToHistory: false`.
 export const sharedUndoBatchPlugin = $prose(
   () =>
     new Plugin({
       key: batchMarker,
-      filterTransaction(tr) {
-        // ySync can flush pending derived heading IDs on a selection-only view update.
-        // Keep that write out of history without hiding a real edit's final batch marker.
-        if (!tr.docChanged && !tr.getMeta(batchMarker)) tr.setMeta("addToHistory", false);
-        return true;
-      },
       appendTransaction(transactions, _oldState, state) {
         const last = transactions.at(-1);
-        if (!last || last.getMeta(batchMarker) || last.getMeta("addToHistory") !== false) return;
-        const root = last.getMeta("appendedTransaction") as Transaction | undefined;
-        if (
-          !root?.docChanged ||
-          root.getMeta("addToHistory") === false ||
-          root.getMeta(ySyncPluginKey) !== undefined ||
-          isHistoryTransaction(root)
-        ) {
-          return;
+        if (!last || last.getMeta(batchMarker)) return;
+        const root: Transaction = last.getMeta("appendedTransaction") ?? last;
+        if (root.getMeta(ySyncPluginKey) !== undefined) return;
+        const edit =
+          root.docChanged && root.getMeta("addToHistory") !== false && !isHistoryTransaction(root);
+        if (last.getMeta("addToHistory") === false) {
+          return edit ? state.tr.setMeta(batchMarker, true) : undefined;
         }
-        return state.tr.setMeta(batchMarker, true);
+        if (edit || last.docChanged) return;
+        return state.tr.setMeta(batchMarker, true).setMeta("addToHistory", false);
       },
     })
 );

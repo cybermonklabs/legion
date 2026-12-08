@@ -682,3 +682,59 @@ test("U19: a list key while the first batches build is a shared step of its own,
     }
   );
 });
+
+/** Each list item's number and list type, in document order. */
+function itemNumbers(doc: Node): string[] {
+  const numbers: string[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "list_item") numbers.push(`${node.attrs.label} ${node.attrs.listType}`);
+  });
+  return numbers;
+}
+
+test("U20: a caret move numbers a numbered list in the editors and the shared document, as no step and no change of its markdown", async () => {
+  await withTwoEditors(
+    "## Acceptance\n\n1. The migration ships.\n2. The error rate stays flat.",
+    (room) => {
+      const { alice, aliceDoc, aliceHandle, bob, bobDoc, bobHandle, server, sync } = room;
+      const manager = managerOf(alice);
+      const shared = (doc: Y.Doc) =>
+        itemNumbers(alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)));
+      const markdown = aliceHandle.getMarkdown();
+      // The room's document holds the items unnumbered, as the headless engine wrote them.
+      const unnumbered = ["• bullet", "• bullet"];
+      expect(itemNumbers(alice.state.doc)).toEqual(unnumbered);
+      for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(unnumbered);
+      // A caret move as an arrow key makes it: a selection alone, with no meta.
+      const moveCaretTo = (words: string) => {
+        let at = -1;
+        alice.state.doc.descendants((node, pos) => {
+          if (node.isTextblock && node.textContent === words) at = pos + 1;
+        });
+        alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
+      };
+      moveCaretTo("The error rate stays flat.");
+      const numbered = ["1. ordered", "2. ordered"];
+      expect(itemNumbers(alice.state.doc)).toEqual(numbered);
+      expect(shared(aliceDoc)).toEqual(numbered);
+      expect(manager.undoStack).toHaveLength(0);
+      sync();
+      expect(itemNumbers(bob.state.doc)).toEqual(numbered);
+      for (const doc of [bobDoc, server]) expect(shared(doc)).toEqual(numbered);
+      for (const handle of [aliceHandle, bobHandle]) expect(handle.getMarkdown()).toBe(markdown);
+      // The next typing is one step, whose Undo leaves the numbers, and a caret move takes no Redo.
+      typeText(alice, "X");
+      expect(manager.undoStack).toHaveLength(1);
+      expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
+      sync();
+      expectText(room, "Acceptance", "The migration ships.The error rate stays flat.");
+      for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(numbered);
+      moveCaretTo("The migration ships.");
+      expect(manager.redoStack).toHaveLength(1);
+      expect(pressKey(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
+      sync();
+      expectText(room, "Acceptance", "The migration ships.XThe error rate stays flat.");
+    },
+    SHARED_UNDO
+  );
+});

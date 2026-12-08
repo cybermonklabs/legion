@@ -45,6 +45,7 @@ Each move is one undo step.
 Mod+Z undoes your own document edits without undoing another reader's changes.
 Mod+Shift+Z redoes them.
 Undo and Redo also work while the document's remaining blocks load.
+Moving the caret adds no Undo step and preserves Redo, including when the editor updates list numbering.
 In an issue-page row editor, a move or a drop that would change anything outside the row's block does nothing, and Undo stays inside that block.
 Undo and Redo there follow that editor's own history alone, and do nothing once it has nothing left to undo or redo.
 So an Undo of a move in a row editor can lose words another reader typed in the moved item after the move.
