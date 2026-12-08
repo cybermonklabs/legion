@@ -3042,6 +3042,65 @@ test("a placing after the press counts as where the held statement stands", asyn
   }
 });
 
+// Open case 2b of dispatch://INFRA-6968's design part 3.3: another session's write puts a
+// statement before the first of the group of statements with no parent, and then a run of another
+// decision before the run of the statement the reader has the focus on. That statement is not
+// drawn again: it is the same element, and it keeps the focus. Keyed by its first statement, the
+// group was drawn whole again, and a run's statements, drawn as a list of their own, were drawn
+// again where a run came before theirs; either way the focus fell to the page's body.
+test("a statement or a run written before the focused statement's leaves the statement's element and its focus", async () => {
+  const decisions = [decisionNode("d1"), decisionNode("d2")];
+  const { read, reread, view } = drawBody(
+    issueTree([statement("r1"), statement("r2"), statement("r3"), ...decisions]),
+    [
+      decision({
+        block_id: "d1",
+        kind: "agent",
+        links: [shaped(statementRef("r2")), shaped(statementRef("r3"))],
+      }),
+      decision({ block_id: "d2", kind: "agent", links: [shaped(statementRef("rx"))] }),
+    ]
+  );
+  try {
+    const held = rowOf(view, "spec#b-r2");
+    act(() => held.focus());
+    expect(document.activeElement).toBe(held);
+    // Each write as the case names it, and the statements the tree holds once it has landed.
+    const writes: readonly (readonly [string, readonly string[]])[] = [
+      ["a statement before the group's first", ["r0", "r1", "r2", "r3"]],
+      ["a run of another decision before the statement's run", ["r0", "r1", "rx", "r2", "r3"]],
+    ];
+    for (const [written, blocks] of writes) {
+      await act(async () =>
+        reread(issueTree([...blocks.map((block) => statement(block)), ...decisions]))
+      );
+      expect(drawnStatementIds(view), `${written} is not drawn where it was written`).toEqual(
+        blocks.map((block) => `spec#b-${block}`)
+      );
+      expect(
+        view.container.querySelectorAll("[data-spec-group]:not([data-parent-id])").length,
+        `${written} is not drawn in the one group of statements with no parent`
+      ).toBe(1);
+      expect(rowOf(view, "spec#b-r2"), `${written} drew the focused statement again`).toBe(held);
+      expect(document.activeElement, `${written} took the focus off the statement`).toBe(held);
+    }
+    // The decisions whose lines each statement draws: the second write's statement heads a run of
+    // its own decision, between the statements no decision shaped and the focused statement's run.
+    const linesUnder = (block: string) => {
+      const row = rowOf(view, `spec#b-${block}`);
+      const lines = row.querySelectorAll<HTMLElement>("[data-decision-line]");
+      return [...lines].map((line) => line.dataset.decisionLine);
+    };
+    expect(
+      ["r0", "r1", "rx", "r2"].map(linesUnder),
+      "the statements are not drawn in three runs, the second write's between the other two"
+    ).toEqual([[], [], ["spec#b-d2"], ["spec#b-d1"]]);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
 /** How many times each of the reads the body draws from has been asked for. */
 function askedOf(read: Reads): Record<string, number> {
   return {

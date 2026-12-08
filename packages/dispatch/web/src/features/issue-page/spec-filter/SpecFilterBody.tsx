@@ -997,6 +997,7 @@ function SpecBody({
       tabStop: tabStop === node.id,
     };
   };
+  const drawnGroupKeys = groupKeys(drawnStatements.groups);
   const drawnBody = (
     <div className="mt-3.5 mb-[120px] flex w-full min-w-0 flex-col" data-spec-body="">
       {/* Each line of the reads that stand failed, in the page's words, as every view drawn in
@@ -1168,7 +1169,7 @@ function SpecBody({
         role="tree"
         tabIndex={-1}
       >
-        {drawnStatements.groups.map((group) => (
+        {drawnStatements.groups.map((group, at) => (
           <Group
             drawStatement={(statement, head, first) => (
               <Statement
@@ -1194,7 +1195,7 @@ function SpecBody({
               />
             )}
             group={group}
-            key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
+            key={drawnGroupKeys[at]}
           />
         ))}
         {drawnStatements.others.map((node) => (
@@ -1261,6 +1262,26 @@ function firstStatements({ groups, others }: SpecReading, count: number): SpecRe
     cut.push(whole ? group : { ...group, runs });
   }
   return { groups: cut, others: others.slice(0, Math.max(left, 0)) };
+}
+
+/**
+ * The key of each of `groups`, in their order: a group under a parent is keyed by the parent's
+ * id, and a group of the statements with no parent by how many such groups stand before it. No
+ * key is read from a group's statements, so a statement put before a group's first - another
+ * session's write before the spec's first statement, which the coverage read orders first
+ * (`tree-drafts.ts`'s `addRequirements`) - keeps the group's key, and no statement that stays
+ * in it is drawn again. Keyed by its first statement, the group was drawn whole again, the
+ * statement that held the focus with it: the focus fell to the page's body, and the statement's
+ * new element brought itself on screen, thousands of pixels off (open case 2b of
+ * dispatch://INFRA-6968's design part 3.3).
+ */
+function groupKeys(groups: readonly SpecGroup[]): readonly string[] {
+  let unparented = -1;
+  return groups.map((group) => {
+    if (group.parent !== undefined) return group.parent.id;
+    unparented += 1;
+    return `none:${unparented}`;
+  });
 }
 
 /** The place among the body's rows of the statement under which the decision `id` has a line, or
@@ -1467,7 +1488,9 @@ function dotted(parts: readonly LinePart[]): ReactNode {
 /** The statements under one parent: that parent's own line as the group's heading, then each
  *  statement, with the decision the model heads it with (`SpecRun.decision`), the first of the
  *  group drawn with no line above it. A group after another stands under a line of its own, so
- *  one line parts every two statements. */
+ *  one line parts every two statements. The statements of every run are one list, each keyed by
+ *  its node (`drawStatement`), so a statement that another run comes to hold - a run written
+ *  before its own - is not drawn again. */
 function Group({
   drawStatement,
   group,
@@ -1487,7 +1510,7 @@ function Group({
       role="presentation"
     >
       {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
-      {group.runs.map((run, at) =>
+      {group.runs.flatMap((run, at) =>
         run.statements.map((statement, place) =>
           drawStatement(statement, run.decision, at === 0 && place === 0)
         )
