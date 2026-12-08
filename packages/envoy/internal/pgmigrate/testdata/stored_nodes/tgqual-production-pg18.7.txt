@@ -1,6 +1,6 @@
 # graph_tuples' stored trigger guards on production's PostgreSQL 18.7 (x86_64, UTF8)
 
-These two SELECT statements ran read-only on production's database on 2026-12-08 (planner-production-stored-guards-md v1): no write and no setting of their own.
+These two SELECT statements ran read-only on production's database on 2026-12-08: no write and no setting of their own.
 The output below is psql's, unchanged.
 
 ```sql

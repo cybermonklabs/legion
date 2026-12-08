@@ -18,7 +18,7 @@ import (
 // server (PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5), standard_conforming_strings on), each in a
 // transaction rolled back, on temporary tables and functions (tgqual-collations-pg18.7.sql is the
 // script of collations); production is graph_tuples' three question triggers as production's
-// database stores them, read by two read-only SELECT statements (planner-production-stored-guards-md v1).
+// database stores them, read by two read-only SELECT statements.
 var storedCaptureFiles = map[string]string{
 	"main":       "tgqual-main-pg18.7.txt",
 	"arrays":     "tgqual-arrays-pg18.7.txt",
