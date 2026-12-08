@@ -10,11 +10,9 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // A priority description loads through `setMarkdown`, which keeps a short row as written until an
-// edit of its table. Each paste uses a fresh description and the same clipboard, with literal
-// expected cell grids. Each description holds the table and, after it, the full table the six cells
-// `1` to `6` are copied from, which no paste changes. Go's parse pads a short row, so the fixture
-// table, whose documents Go and the browser must read alike, holds none: the short table is a
-// document of `testdata/corpus-display`, which holds the shapes no writer stores.
+// edit of its table. Go's parse pads a short row, so the fixture table, whose documents Go and the
+// browser must read alike, holds none: the short table is a document of `testdata/corpus-display`,
+// which holds the shapes no writer stores.
 const SHORT = readFileSync(
   new URL(
     "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/table-short-row-then-full-table.md",
@@ -30,14 +28,12 @@ const FULL_ROWS = [
   ["5", "6"],
 ];
 
-/** The number of cells `editor` draws in each row of its tables, all tables' rows in order. */
 function cellsPerRow(editor: Locator): Promise<number[]> {
   return editor
     .locator("tr")
     .evaluateAll((rows) => rows.map((row) => row.querySelectorAll("th, td").length));
 }
 
-/** Each table `editor` draws, as its rows of cells' text. */
 function drawnTables(editor: Locator): Promise<string[][][]> {
   return editor
     .locator("table")
@@ -50,13 +46,10 @@ function drawnTables(editor: Locator): Promise<string[][][]> {
     );
 }
 
-/** The description of the priority `id` the server stores. */
 async function storedDescription(id: string): Promise<string> {
   return (await listPriorities()).priorities?.find((row) => row.id === id)?.description ?? "";
 }
 
-/** What the page's clipboard holds: each type's bytes as text, and the text of each cell of its
- *  HTML. */
 function clipboardOf(page: Page) {
   return page.evaluate(async () => {
     const [item] = await navigator.clipboard.read();
@@ -69,8 +62,6 @@ function clipboardOf(page: Page) {
   });
 }
 
-/** Drags the mouse, in steps, from the middle of the cell of `editor` holding `from` to the middle
- *  of the cell holding `to`, as a reader drags across a table. */
 async function dragAcrossCells(page: Page, editor: Locator, from: string, to: string) {
   const middle = async (text: string) => {
     const cell = editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
@@ -163,7 +154,6 @@ for (const { first, name, target } of [
         .poll(async () => engineTables(await storedDescription(unrepaired.id)))
         .toEqual(written);
 
-      // The same clipboard, its bytes unchanged since the copy, pasted into the repaired table.
       await page.goto(`/priorities/${repaired.id}`);
       await expect
         .poll(() => cellsPerRow(editor), "the editor does not draw the repaired table")

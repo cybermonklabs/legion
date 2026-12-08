@@ -1,7 +1,6 @@
 /**
- * One Undo of a word typed inside a block puts the caret where the typing started, with shared
- * Undo as with local Undo, and with the authored tracker on as with it off. The authored tracker
- * marks each keystroke in a transaction of its own appended to the keystroke's.
+ * The authored tracker marks each keystroke in a transaction of its own appended to the
+ * keystroke's.
  */
 
 import { expect, test } from "bun:test";

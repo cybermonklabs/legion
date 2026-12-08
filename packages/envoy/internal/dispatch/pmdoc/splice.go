@@ -27,7 +27,6 @@ type CutRows struct {
 	start, end, header *Node
 }
 
-// holds reports whether rows records row.
 func (rows CutRows) holds(row *Node) bool {
 	return row == rows.start || row == rows.end || row == rows.header
 }
@@ -42,8 +41,6 @@ func keepRow(row **Node, node, out *Node) {
 	}
 }
 
-// shortenedRow is out, a row a splice built from original, where it holds fewer cells than
-// original held, and nil otherwise.
 func shortenedRow(original, out *Node) *Node {
 	if out != nil && len(out.Children) < len(original.Children) {
 		return out
