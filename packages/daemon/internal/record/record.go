@@ -155,6 +155,10 @@ type Issue struct {
 	LingerUntil     *time.Time
 	Hold            *Hold
 	LastDispatchSeq int64
+	// RunPermit is the persisted permission of this run, read through Continues.
+	// Only GrantRunPermit and the first slot grant create it. PutIssue ignores the
+	// copy's permit and ends the stored one on a new generation or workflow exit.
+	RunPermit *RunPermit
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
 	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
 	HandedOver bool
@@ -3495,6 +3499,11 @@ type Store interface {
 	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
 	// issue keeps it.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
+	// GrantRunPermit grants permission for the current generation without replacing
+	// an existing permission or its attribution; it reports whether it wrote one.
+	GrantRunPermit(ctx context.Context, tx pgx.Tx, issue string, permit RunPermit) (bool, error)
+	// ClearRunPermit ends the named generation's permission, leaving a later run's.
+	ClearRunPermit(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
