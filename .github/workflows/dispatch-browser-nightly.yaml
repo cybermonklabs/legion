@@ -1,14 +1,12 @@
 name: Dispatch browser nightly
 
-# Two jobs on a schedule: the full browser lane, which main-only holds to main, and the
-# re-record of the stubbed layer's recordings. ci.yaml calls neither this file nor the workflow
-# it calls: it requests the full lane's targets in every run, and the remote cache decides
-# which run (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router). The
-# pull-request lane and the references lane have no targets (the plan of dispatch://INFRA-7803,
-# departure 6). This run runs the full lane's six shard legs, four alone legs, multiprocess,
-# embedder and visual legs on main's tip every night with no cache
-# (.github/workflows/dispatch-browser.yaml, which holds every step). The re-record job's own
-# head, below, says what it guards and why it is here rather than in a file of its own.
+# A scheduled run starts the full browser lane and re-records the stubbed layer's recordings.
+# main-only holds the full lane to main. ci.yaml runs browser targets in its own jobs when its
+# plan requests them, and the remote cache decides which requested targets execute
+# (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router).
+# This nightly calls .github/workflows/dispatch-browser.yaml on main's tip.
+# The re-record job's own head, below, says what it guards and why it is here rather than in a
+# file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger

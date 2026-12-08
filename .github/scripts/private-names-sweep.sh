@@ -33,11 +33,12 @@
 #
 # It passes over a pull request from a fork, whose head the workflow skips (it posts no
 # `private-names` there), a draft, which `ready_for_review` starts the workflow for, one in the merge
-# queue, which a change of base would take out of it, and one on a `legion/<KEY>` branch, the one
-# shape of branch a Legion daemon tracks (`packages/daemon/internal/claim/branch.go#BranchIssue`),
-# whose review decision is not APPROVED: a new check run on such a head wakes or messages that
-# issue's Legion roles, and the pull request takes the check at the push that answers its
-# review. An approved one is moved all the same: main keeps an approval across pushes
+# queue, which a change of base would take out of it, and one whose review decision is not APPROVED
+# on a branch a Legion daemon tracks (`packages/daemon/internal/claim/branch.go#BranchIssue`,
+# TRACKED below): an issue's own, `legion/<KEY>`, or a task's, `legion/<KEY>.<slug>` at the first
+# give of its slug and `legion/<KEY>.<slug>.<give>` at a later one. A new check run on such a head
+# wakes or messages that issue's Legion roles, and the pull request takes the check at the push that
+# answers its review. An approved one is moved all the same: main keeps an approval across pushes
 # (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its head
 # before the merge. A tracked pull request approved after a sweep, with no push since the workflow
 # merged, takes the check from the next run of the sweep, which moves only heads still without
@@ -133,7 +134,14 @@ if [ -n "$keep" ] && ! [[ $keep =~ ^[0-9]+$ ]]; then
 fi
 CHECK=private-names
 ACTIONS_APP=15368
-TRACKED='^legion/[A-Z][A-Z0-9]*-[0-9]+$'
+# TRACKED: a branch a Legion daemon tracks (`packages/daemon/internal/claim/branch.go#BranchTask`):
+# legion/ and an issue key (`packages/daemon/internal/claim/token.go#issueKey`), then for a task a
+# dot and its slug, then for a later give of that slug a dot and the give, 2 or more with no leading
+# zero. Its second group is the slug, and a branch whose slug is one of NOT_SLUGS is no task's:
+# those are the words of a slug's shape that no slug may be
+# (`packages/daemon/internal/claim/branch.go#notSlugs`).
+TRACKED='^legion/[A-Z][A-Z0-9]*-[0-9]+(\.([a-z0-9][a-z0-9-]{0,39})(\.([2-9]|[1-9][0-9]+))?)?$'
+NOT_SLUGS='^(lock|removing|join)$'
 SUITES=50
 PAGE=10
 RETRIES=3
@@ -277,9 +285,10 @@ read_pull() {
 # the pull request over, or to nothing: changed (not open into main, or a head other than [head]),
 # fork, draft, queued, tracked (on a tracked branch, not approved) or carried.
 classify() {
+  local LC_ALL=C # BranchTask's issue key and task slug use ASCII ranges, in every caller's locale.
   IFS=$'\t' read -r number sha origin state branch decision oid runs queue pr_state base <<< "$1"
   why='' on_tracked=no
-  if [[ $branch =~ $TRACKED ]]; then
+  if [[ $branch =~ $TRACKED ]] && ! [[ ${BASH_REMATCH[2]} =~ $NOT_SLUGS ]]; then
     on_tracked=yes
   fi
   if [ "$pr_state" != OPEN ] || [ "$base" != main ] || [ "$sha" != "${2:-$sha}" ]; then
@@ -491,7 +500,7 @@ if [ "$temp_made" = yes ] && ! drop_temp_base; then
 fi
 if [ "$dry_run" = yes ]; then did="would move to the temporary base and back"; else did="moved to the temporary base and back"; fi
 summary="$listed open pull requests into main listed: $forks from forks, $drafts drafts, $queued in the merge queue and"
-summary+=" $tracked not yet approved on a legion/<KEY> branch a Legion daemon tracks passed over, $carried already carry a"
+summary+=" $tracked not yet approved on a branch a Legion daemon tracks passed over, $carried already carry a"
 summary+=" $CHECK check run, $changed changed since the listing, $swept $did, $approved of them approved on a tracked branch"
 if [ ${#failed[@]} -gt 0 ]; then
   summary+=", ${#failed[@]} could not be moved (${failed[*]})"

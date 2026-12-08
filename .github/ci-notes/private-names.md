@@ -148,8 +148,9 @@ skips a change of the base alone and posts no `pr-title`; but while that run is 
 the repair helper would defer at it and never reach an older row behind it. So the sweep runs the
 edit job's repair helper on the head first, after its read just before the change away (the
 section on why the edit job holds `actions: write`), for an old failed or cancelled row with a
-newer text edit. It passes over a pull request on a `legion/<KEY>`
-branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
+newer text edit. It passes over a pull request on a branch a Legion daemon tracks until it is
+approved: an issue's own, `legion/<KEY>`, or a task's, `legion/<KEY>.<slug>` at the first give of
+its slug and `legion/<KEY>.<slug>.<give>` at a later one. A new check run on such a head wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push that
 answers its review. An approved one is moved all the same: main keeps an approval across
 pushes (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its

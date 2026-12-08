@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for `private-names-sweep.sh`: of the open pull requests into main, it moves each
 # same-repository, ready one that is not in the merge queue, whose head's Actions check suites hold
-# no `private-names` check run and that is on no `legion/<KEY>` branch or is approved, to a
+# no `private-names` check run and that is on no branch a Legion daemon tracks or is approved, to a
 # temporary base it makes at main's tip and back to main, sending the base alone, after reading it
 # again; it passes over a fork's, a draft's, a queued one, a daemon-tracked one not yet approved,
 # one that carries the check and one that changed since the listing; it sets a base back even
@@ -273,7 +273,11 @@ events() {
 }
 
 # bases <dir> <number>: the bases #<number> was given, in order, on one line.
-bases() { paste -sd ' ' - < "$1/bases.$2" 2> /dev/null || true; }
+bases() {
+  if [ -f "$1/bases.$2" ]; then
+    paste -sd ' ' - < "$1/bases.$2"
+  fi
+}
 
 echo "case: a sweep of two pages moves the ready same-repository heads no daemon tracks, or approved, with no private-names run, and only those"
 dir=$(stub mixed)
@@ -310,7 +314,7 @@ done
 check "deletes the temporary base, last" \
   "$(is "$(cat "$dir/deleted" 2> /dev/null):$(grep -v '^sleep' "$dir/calls" | tail -n 1)" "$temp:api --method DELETE repos/acme/widgets/git/refs/heads/$temp")"
 check "counts what it did with each" \
-  "$(contains "$out" '^private-names-sweep: 10 open pull requests into main listed: 1 from forks, 1 drafts, 0 in the merge queue and 2 not yet approved on a legion/<KEY> branch a Legion daemon tracks passed over, 1 already carry a private-names check run, 0 changed since the listing, 5 moved to the temporary base and back, 1 of them approved on a tracked branch; of their pr-title.yaml rows 0 repaired, 5 needed no repair, 0 were still running$')"
+  "$(contains "$out" '^private-names-sweep: 10 open pull requests into main listed: 1 from forks, 1 drafts, 0 in the merge queue and 2 not yet approved on a branch a Legion daemon tracks passed over, 1 already carry a private-names check run, 0 changed since the listing, 5 moved to the temporary base and back, 1 of them approved on a tracked branch; of their pr-title.yaml rows 0 repaired, 5 needed no repair, 0 were still running$')"
 
 echo "case: --dry-run names what it would move and changes nothing"
 dir=$(stub dry-run)
@@ -320,6 +324,61 @@ check "exits 0" "$(is "$status" 0)"
 check "names the pull request it would move" "$(contains "$out" "^private-names-sweep: would move #1 to $temp and back ")"
 check "makes no REST call, no change and no helper call" "$(is "$(grep -c -v '^api graphql' "$dir/calls" || true)" 0)"
 check "counts it as would move" "$(contains "$out" ' 1 would move to the temporary base and back, 0 of them approved on a tracked branch$')"
+
+echo "case: a task's branch, at the first give of its slug or a later one, is tracked as an issue's own is: passed over until approved"
+dir=$(stub task-branches)
+slug40=$(printf 'x%.0s' {1..40})
+page "$dir" first 8 "" \
+  "$(pr 1 same false 0 legion/ACME-7.text-workflows '' CHANGES_REQUESTED)" \
+  "$(pr 2 same false 0 legion/ACME-7.text-workflows.2 '' CHANGES_REQUESTED)" \
+  "$(pr 3 same false 0 legion/ACME-3.9)" \
+  "$(pr 4 same false 0 "legion/ACME-4.$slug40" '' REVIEW_REQUIRED)" \
+  "$(pr 5 same false 0 legion/ACME-5.lock-free.10)" \
+  "$(pr 6 same false 0 legion/ACME-6.text-workflows '' APPROVED)" \
+  "$(pr 7 same false 0 legion/ACME-9.text-workflows.2 '' APPROVED)" \
+  "$(pr 8 same false 0 legion/ACME-8.text-workflows.2 '' APPROVED)"
+pr 8 same false 0 legion/ACME-8.text-workflows.2 '' CHANGES_REQUESTED > "$dir/pr.8"
+run_sweep "$dir"
+check "exits 0" "$(is "$status" 0)"
+check "a task's branch at the first give of its slug, changes requested: no read, no repair and no change of base" \
+  "$(is "$(events "$dir" 1):$(bases "$dir" 1)" ":")"
+check "a task's branch at the second give of its slug, changes requested: no read, no repair and no change of base" \
+  "$(is "$(events "$dir" 2):$(bases "$dir" 2)" ":")"
+check "a one-character slug, a 40-character slug, and a slug that only starts with a reserved word at give 10: each passed over unchanged" \
+  "$(is "$(events "$dir" 3)$(bases "$dir" 3):$(events "$dir" 4)$(bases "$dir" 4):$(events "$dir" 5)$(bases "$dir" 5)" "::")"
+for number in 6 7; do
+  check "an approved task's branch (#$number): read again, the helper on its head, then moved to the temporary base and back to main" \
+    "$(is "$(events "$dir" "$number"):$(bases "$dir" "$number")" "read repair away back:$temp main")"
+done
+check "a task's branch approved at the listing and not at its read before the change: passed over there, with no repair and no change of base" \
+  "$(is "$(events "$dir" 8):$(bases "$dir" 8):$(contains "$out" '^private-names-sweep: passed over #8 at its read before the change: tracked ')" "read::true")"
+check "counts the unapproved ones as tracked, and the moved ones as approved on a tracked branch" \
+  "$(contains "$out" '^private-names-sweep: 8 open pull requests into main listed: 0 from forks, 0 drafts, 0 in the merge queue and 6 not yet approved on a branch a Legion daemon tracks passed over, 0 already carry a private-names check run, 0 changed since the listing, 2 moved to the temporary base and back, 2 of them approved on a tracked branch;')"
+dir=$(stub task-branches-dry-run)
+cp "$work/task-branches/page.first" "$dir/page.first"
+run_sweep "$dir" --dry-run
+check "--dry-run would move the approved ones alone, and counts them as approved on a tracked branch" \
+  "$(is "$(contains "$out" 'would move #[1-5] '):$(contains "$out" ' 5 not yet approved on a branch a Legion daemon tracks passed over, .* 3 would move to the temporary base and back, 3 of them approved on a tracked branch$')" false:true)"
+
+echo "case: a branch of any other shape is no daemon's: moved though not approved"
+dir=$(stub untracked-branches)
+untracked=(legion/ACME-1.removing legion/ACME-2.join legion/ACME-3.lock.2 legion/ACME-4.join.2
+  "legion/ACME-5.${slug40}x" legion/ACME-6.-text legion/ACME-7.Text legion/ACME-8.text_workflows
+  legion/ACME-9.text-workflows.1 legion/ACME-10.text-workflows.02 legion/ACME-11.text-workflows.2.3
+  legion/ACME-12.text-workflows/x legion/acme-13.text-workflows legion/ACME.text-workflows)
+nodes=()
+for ((i = 0; i < ${#untracked[@]}; i++)); do
+  nodes+=("$(pr $((i + 1)) same false 0 "${untracked[i]}" '' CHANGES_REQUESTED)")
+done
+page "$dir" first ${#untracked[@]} "" "${nodes[@]}"
+run_sweep "$dir"
+check "exits 0" "$(is "$status" 0)"
+for ((i = 0; i < ${#untracked[@]}; i++)); do
+  check "${untracked[i]}, changes requested: read again, the helper on its head, then moved to the temporary base and back to main" \
+    "$(is "$(events "$dir" $((i + 1))):$(bases "$dir" $((i + 1)))" "read repair away back:$temp main")"
+done
+check "counts none as tracked" \
+  "$(contains "$out" " 0 not yet approved on a branch a Legion daemon tracks passed over, .* ${#untracked[@]} moved to the temporary base and back, 0 of them approved on a tracked branch;")"
 
 echo "case: a page that fails with a resource limit or a server error is asked again"
 dir=$(stub list-retried)
