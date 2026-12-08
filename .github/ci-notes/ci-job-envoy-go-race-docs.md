@@ -25,17 +25,14 @@ with this job's Postgres service, its memory sampler, its cleanup detector and i
 Three legs, from the measured times: each models 444 s, and the longest test's 491.6 s is the
 floor of the leg that holds it. A fourth leg would move nothing.
 
-The groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`, one group per leg, and
-the rules they keep are in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
+The native groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
+Each of the three static legs asks `.github/scripts/go_legs.py` for its anchored `-run` pattern.
+The helper lists the current package's tests with `go test -list . -race`, rejects duplicate membership,
+and assigns a test no group names to one group with a warning, so later additions still run.
+Prepared `test_groups.bzl` and Bazel targets remain available, but do not select or execute this job.
 
-Two things this lane needs that the daemon's did not:
-
-- its step runs the go command under `.github/scripts/race_memory.py`, so the leg's packages and
-  `-run` reach it through `xargs env GODEBUG=… RACE_MEM_LIMIT_KB=… …`: `xargs` runs a program and
-  not a shell, and `env` is what carries the two variables the step sets.
-- the sampler reads the `-json` stream and writes its `Output` fields back out, so a run of this
-  lane is not a `-json` stream a rebalance can read as one.
-  `.github/scripts/go_legs_groups.py` reads such a run from its verbose lines instead
-  (`--- PASS: <test> (<seconds>s)` and `=== PAUSE <test>`), which carry each test's own seconds
-  and its pause.
+Each leg pipes that pattern and package through `xargs -r` to `.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m`.
+`set -o pipefail` preserves a failed listing, `GODEBUG=checkfinalizers=1` enables the cleanup detector,
+and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
+The native JSON events are uploaded even on failure.
+The caller retains the existing draft, event and lane-label rules without a graph-reach prerequisite.

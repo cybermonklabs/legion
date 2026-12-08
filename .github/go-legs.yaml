@@ -1,7 +1,7 @@
-# The packages each leg of a Go job runs. A job that runs in legs runs one copy of itself per leg,
-# at the same time, each over the packages its leg lists here, with the same flags (-race, -skip,
-# -timeout) in every leg; ci-ok reads every leg through the result of the ci.yaml job that calls
-# the legs' file (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# Native package and test-group assignments retained for envoy-go's five unit legs and the
+# document service's three race legs. Other jobs' entries document the original partition that
+# go_legs.py validates; their current execution is declared in their workflows.
+# ci-ok reads every native leg through the caller's result.
 #
 # Each package of a module is in exactly one place here: one leg of one job, or `elsewhere`, a
 # job that runs it outside these legs. A package too long for one leg is in several legs of one
@@ -11,18 +11,11 @@
 # with why, and is then in the legs of exactly those two jobs, once in each. Every module names
 # under `unlisted` its plain job, whose last leg runs each package `go list ./...` prints and no
 # place here names, with a warning in every leg, so a pull request that adds a package and no line
-# here neither fails the merge group nor runs the package nowhere; list every package all the same,
-# in the same change that adds it (docs/testing.md), and a package under a tree of envoy's race lane
-# must be listed in its race leg, which ci_job_reads.py's hold_envoy_legs holds.
-# .github/scripts/go_legs.py, which each leg's go test step runs, holds all of that before the
-# leg's tests run; which readings are errors that stop a leg and which are warnings it works
-# through is written in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
-# (a package in no place or two, the legs and the matrix, `unlisted`) and
-# #why-internaldaemons-tests-run-in-three-legs (the groups of a split package's tests). A leg sees
-# only its own job, so .github/scripts/ci_job_reads.py's hold_daemon_legs and hold_envoy_legs,
-# which the changes job imports, hold each module's job keys to the jobs whose legs run
-# (daemon-go and daemon-go-race; envoy-go and envoy-go-race) beside `elsewhere`, `unlisted` and
-# envoy's `twice`, and `unlisted` to the plain job; with both, none runs in no job.
+# here neither fails the merge group nor runs the package nowhere.
+# .github/scripts/go_legs.py rejects duplicate placement and mismatched native matrix sizes
+# before running tests. It lists the current tests of a split package under the native build
+# flags, rejects duplicate group membership, and assigns unlisted tests with a warning.
+# Prepared Bazel declarations and test_groups.bzl remain independent of these native assignments.
 #
 # The legs are balanced from measured times: a leg takes as long as its longest package, or as
 # its packages' sum over the runner's four cores when that is longer, and go test starts its
@@ -50,7 +43,7 @@ packages/daemon:
   # took 407.4 s beside the other Postgres packages and a median 274 s beside three, with the small
   # packages and the steps that run no leg's packages (the race-impossible tests, the forced-order
   # tests and the Stage 1 proof), and the step that runs internal/ompsessions' left-setting test by
-  # name, which ci_job_reads.py holds to this leg. Leg 3 is the rest, with the stamped shape gate,
+  # name. Leg 3 was the rest, with the stamped shape gate,
   # which runs internal/api's two shape tests in the leg that runs that package; internal/workspace the
   # longest, about 874 s of package time over four cores. Its times are not the four groups' above:
   # they are the medians of the last ten green merge groups that ran these legs (2026-11-25
@@ -172,9 +165,8 @@ packages/daemon:
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
       - internal/testenvoy                      # 8 s
-  # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
-  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
-  # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
+  # Original daemon race partition: five packages, with internal/daemon split into three
+  # test groups. This table is retained for native partition validation, not execution selection.
   # one leg of it alone was the job's time; the four others are leg 4, whose time is
   # internal/launcher's.
   daemon-go-race:
@@ -198,8 +190,8 @@ packages/envoy:
   # envoy-go (.github/workflows/ci-job-envoy-go.yaml, job envoy-go-legs): plain, through
   # packages/envoy/scripts/database-skips.sh, which counts the skips of the broker's packages among
   # a leg's packages; every package of the module but the race lane's, the text checks, the
-  # integration suite and envoy-go-build's. The legs are by area, so a change to one area's code
-  # runs that area's legs (legs 1-2 the broker, 3-4 Dispatch, 5 the rest); each leg lists its
+  # integration suite and envoy-go-build's. Every native call runs all five legs:
+  # legs 1-2 the broker, 3-4 Dispatch, 5 the rest. Each leg lists its
   # longest package first. The times beside the packages are each package's `Elapsed` in throwaway
   # run 45676312472 (2026-11-25, main at 7102278681e2), which ran these legs, each on an
   # ubuntu-24.04-arm runner of its own with this job's setup (unit legs 1-5: jobs 139424681543,
@@ -357,6 +349,7 @@ packages/envoy:
       - internal/dispatch/rank
       - internal/dispatch/text
       - dispatchbody
+      - dispatchwire/live
       - internal/dispatch/config
       - internal/dispatch/githubreads
       - internal/dispatch/cipher
@@ -400,6 +393,7 @@ packages/envoy:
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/nettimeout
       - legiontasks
@@ -505,6 +499,8 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - mergegroupcancel
+      - mergegroupcancel/mergegroupcanceltest
       - httpoutage
       - natsconn
       - natsurl
@@ -515,8 +511,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
-  # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
-  # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
+  # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/cmd/listener.yaml, modelled 442 s a group): alone in one leg
@@ -588,8 +583,7 @@ packages/envoy:
   # The NATS auth service runs in a plain leg and a race leg: its hold rows read the broker's hold
   # row from Postgres and skip without it, and the plain leg's database-skips.sh counts those skips,
   # where the race leg's go test counts none. The test NATS servers run in both as well: their
-  # reload tests fail only under the detector, and envoy-go-natslive's natslive step takes its -run
-  # from the plain leg's untagged run of the package (ci_job_reads.py's ENVOY_RACE_AND_PLAIN).
+  # reload tests fail only under the detector, while the natslive unit runs the tagged rows.
   twice:
     internal/cipher/natscallout: the plain leg counts its hold rows' skips, the race leg runs it under the detector
     internal/testnats: the natslive step's -run leans on the plain leg's untagged run, the race leg runs its reload tests under the detector
