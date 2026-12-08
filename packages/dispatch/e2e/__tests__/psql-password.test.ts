@@ -246,9 +246,11 @@ test.skipIf(process.platform !== "linux")(
       ].join("\n"),
       { mode: 0o755 }
     );
+    const real = realTools.env;
+    if (real === null) throw new Error("this host has no env on PATH that is no mise shim");
     writeFileSync(
       join(work, "bin", "env"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >>${shellQuote(join(work, "env-args"))}\nexec ${shellQuote(String(Bun.which("env")))} "$@"\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >>${shellQuote(join(work, "env-args"))}\nexec ${shellQuote(real)} "$@"\n`,
       { mode: 0o755 }
     );
     const url = "postgres://tester:not-a-secret%40broker@127.0.0.1:5999/dispatch_broker";
