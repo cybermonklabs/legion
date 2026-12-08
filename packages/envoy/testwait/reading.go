@@ -168,6 +168,9 @@ func (d *describer) value(v reflect.Value) {
 	case reflect.Struct:
 		d.text("{")
 		for i := range v.NumField() {
+			if d.cut {
+				return
+			}
 			if i > 0 {
 				d.text(" ")
 			}
