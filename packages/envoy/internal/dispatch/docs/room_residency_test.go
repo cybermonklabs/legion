@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A room that only ever receives valid writes is never refused and never loses one while readers,
@@ -854,13 +854,19 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				}
 				written <- ledger.Commit(ctx)
 			}()
-			select {
-			case <-committed:
-			case err := <-written:
-				t.Fatalf("the write finished (%v) without publishing through the room", err)
-			case <-time.After(10 * time.Second):
-				t.Fatal("the write's publish never reached the room")
-			}
+			testwait.Until(t, "the write's publish never reached the room", func() (string, bool) {
+				select {
+				case err := <-written:
+					t.Fatalf("the write finished (%v) without publishing through the room", err)
+				default:
+				}
+				select {
+				case <-committed:
+					return "the publish reached its observer", true
+				default:
+					return "the publish has not reached its observer", false
+				}
+			})
 			live := service.srv.GetDoc(artifactID)
 			// What the service's closes rely on: ygo itself refuses to close a room the publish
 			// is inside.
@@ -868,32 +874,41 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				letGo()
 				t.Fatalf("ygo's CloseRoom of the room the publish is inside answered %v, want %v", err, ygws.ErrRoomInUse)
 			}
+			retried := make(chan struct{}, 1)
+			beforeClose := service.srv.beforeClose
+			attempts := 0
+			service.srv.beforeClose = func(room string) {
+				beforeClose(room)
+				if room == artifactID {
+					attempts++
+					if attempts == 2 {
+						retried <- struct{}{}
+					}
+				}
+			}
 			closed := make(chan error, 1)
 			go func() { closed <- test.close(service, artifactID) }()
 			if test.closes {
-				select {
-				case err := <-closed:
-					letGo()
-					t.Fatalf("the close returned (%v) while the publish was inside the room", err)
-				case <-time.After(200 * time.Millisecond):
-				}
+				testwait.Until(t, "the close to retry the room still held by the publish", func() (string, bool) {
+					select {
+					case err := <-closed:
+						t.Fatalf("the close returned (%v) while the publish was inside the room", err)
+					default:
+					}
+					select {
+					case <-retried:
+						return "the close retried its refused room", true
+					default:
+						return "the close has not retried its refused room", false
+					}
+				})
 			}
 			letGo()
-			select {
-			case err := <-written:
-				if err != nil {
-					t.Fatalf("write: %v", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the committed write's publish never returned once it was let go")
+			if err := testwait.Receive(t, "the committed write's publish never returned once it was let go", written); err != nil {
+				t.Fatalf("write: %v", err)
 			}
-			select {
-			case err := <-closed:
-				if err != nil {
-					t.Fatalf("close the room: %v", err)
-				}
-			case <-time.After(ShutdownDrainBudget + 15*time.Second):
-				t.Fatal("the close never returned once the publish had left the room")
+			if err := testwait.Receive(t, "the close never returned once the publish had left the room", closed); err != nil {
+				t.Fatalf("close the room: %v", err)
 			}
 			if test.closes && service.srv.GetDoc(artifactID) == live {
 				t.Fatal("the close returned with the room the publish was inside still resident")
@@ -1062,20 +1077,15 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					}
 					committed <- ledger.Commit(ctx)
 				}()
-				select {
-				case err := <-committed:
-					committing = false
-					if err != nil {
-						t.Errorf("trial %d: commit: %v", trial, err)
-					}
-				case <-time.After(10 * time.Second):
+				if parked, named := parkedCommitTrial(); named && parked == trial {
+					testwait.SetUpDone(t)
+				}
+				commitErr, waitErr := testwait.ReceiveInHelper(t.Name(), fmt.Sprintf("trial %d never returned from its commit once its issue closed as it published", trial), committed)
+				if waitErr != nil {
+					t.Log(waitErr)
 					hungTrial = trial
-					// A hang guard, not a measurement of anything: the commit that did not
-					// return still owns this trial's transaction, so give it ten more seconds
-					// to take the transaction back when it arrives late. They remove nothing
-					// for a commit that never arrives: that one keeps the transaction and the
-					// connection under it for good, which is why that connection is not one of
-					// the pool's.
+					// Diagnostic grace only: the failed trial still leaves a live commit's
+					// transaction alone unless its completion actually arrives.
 					select {
 					case <-committed:
 						committing = false
@@ -1090,6 +1100,10 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					case <-time.After(10 * time.Second):
 					}
 					return false
+				}
+				committing = false
+				if commitErr != nil {
+					t.Errorf("trial %d: commit: %v", trial, commitErr)
 				}
 				if err := <-closed; err != nil {
 					t.Fatalf("trial %d: close the issue: %v", trial, err)
@@ -1158,59 +1172,20 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	if _, parked := parkedCommitTrial(); parked {
 		t.Skip("the child process runs the case, not this test")
 	}
-	// The child reports at the end of the parked trial's own guard, thirty seconds of it (the
-	// commit's ten, ten more for a late commit, ten for the close), with its storetest look for
-	// the server's template, which this process's TestMain already found or made, and its
-	// database clone before that, and storetest's drop of that clone
-	// after it: the parked commit's connection is still open on the clone, so the plain drop is
-	// answered 55006 and tried again for dropWindow, 15 s, before the drop is forced
-	// (storetest's dropDatabase), and Main waits for that drop before the binary exits
-	// (storetest.Run). Both measurements take it in, with a template migration of the child's own
-	// besides, which it no longer makes: 54.56 s in this package's issue pod
-	// under -race and six busy loops on two CPUs, 47.75 s plain. The deadline is three times
-	// that worst measurement, so a slow runner cannot turn a reporting child into this row's red,
-	// and it is minutes below the deadline of any run that holds this package (the -timeout
-	// envoy-go-race-docs gives it), so a child
-	// that truly wedges ends in this row's own failure rather than in the parent run's panic.
+	// Setup runs under the shared deadline. The parked trial then takes its give-up as a
+	// logical step (SetUpDone), so the child's timeout is only a hang guard. Its 180 s guard
+	// exceeds the old child's measured 54.56 s including setup and teardown under -race.
 	const childDeadline = 180 * time.Second
-	// -test.timeout arms only around the tests (testing.go, M.Run's startAlarm and stopAlarm), so
-	// the deadline above watches none of what the child does after them: storetest.Run's wait for
-	// the clone's drop, which the test's cleanup started, up to its bound
-	// (testdb.TeardownDeadline: testdb.TeardownGrace, 30 s, past the child's -timeout, counted
-	// from the start of its tests), its listing of the server's templates under that bound, then
-	// the leak report. A child stuck
-	// in one of those would hold this row until the run that holds this package reached its own
-	// deadline, which is the end this row exists to prevent, so the child is bounded from here too.
-	// The margin over childDeadline is what that teardown is worth: the 15 s the plain drop is
-	// retried for and the forced drop behind it, which a
-	// minute covers with room to spare; Run's own bound, 30 s past childDeadline and its read of
-	// what the drops wait on, ends inside it too, while leaving this row minutes inside the
-	// shortest run that holds the package.
-	const childTeardown = time.Minute
-	killing, cancelKilling := context.WithTimeout(context.Background(), childDeadline+childTeardown)
-	defer cancelKilling()
-	command := exec.CommandContext(killing, os.Args[0],
-		"-test.run=^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$",
-		"-test.timeout="+childDeadline.String())
-	command.Env = append(os.Environ(), parkedCommitEnv+"=0")
-	// Killing the child closes its end of the pipe CombinedOutput reads, so Wait returns. A
-	// process the child started would keep that pipe open after the kill, and WaitDelay bounds
-	// that case: ten seconds after the kill, Wait closes the pipe itself and returns what was
-	// read.
-	command.WaitDelay = 10 * time.Second
 	started := time.Now()
-	output, err := command.CombinedOutput()
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], childDeadline,
+		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", parkedCommitEnv+"=0")
+	output := stdout + stderr
 	took := time.Since(started).Round(time.Millisecond)
-	if killing.Err() != nil {
-		t.Fatalf("the child outlived its own %v deadline and was killed %v in, so it wedged past the end of its tests, where -test.timeout no longer watches it:\n%s", childDeadline, took, output)
-	}
 	if err == nil {
 		t.Fatalf("the case passed in %v with trial 0's commit parked, so the park reached no trial:\n%s", took, output)
 	}
-	// This row is the only run of the committing flag's early return in the release and of a
-	// close cancelled while it waits on the owner lock, so a race in either is reported here or
-	// nowhere: the child fails for its parked commit either way, and the checks below, which ask
-	// only why it failed, would pass straight over the race.
+	// A parked commit fails either way, so require that no ownership or cancellation race
+	// supplied an additional failure.
 	if strings.Contains(string(output), "WARNING: DATA RACE") {
 		t.Fatalf("the child reported a data race in %v:\n%s", took, output)
 	}

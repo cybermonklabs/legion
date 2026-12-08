@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Opening a document socket is what every browser tab does on every load and every reconnect, and
@@ -275,11 +276,7 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	}
 
 	cold := dialSocketAsync(t, server.URL, artifactID)
-	select {
-	case <-rendered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the first cold socket never rendered the document it read, so nothing here is tested")
-	}
+	testwait.Receive(t, "the first cold socket never rendered the document it read, so nothing here is tested", rendered)
 
 	admitSocket(t, server.URL, artifactID, "the socket whose load makes the room resident")
 	releaseOvertaken()
@@ -336,11 +333,7 @@ func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	// The room's answer to the peer's sync step 1 says its load is done, as the first frame does
 	// for any socket here: the load is what reads the issue the close left (admittedIssueRead),
 	// and the scope the room grants is what it recorded (authorizeSchemaVersion).
-	select {
-	case <-peer.Answers:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the socket never received the document from the room it loaded")
-	}
+	testwait.Receive(t, "the socket never received the document from the room it loaded", peer.Answers)
 	scope, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), roomWait(t))
 	if err != nil || scope != "readonly" {
 		t.Fatalf("the socket whose issue closed while it loaded is authenticated %q (%v), want readonly", scope, err)
@@ -579,11 +572,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	}
 	closed := make(chan error, 1)
 	go func() { closed <- service.srv.CloseRoom(artifactID, true) }()
-	select {
-	case <-unloading:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the first room never reached its unload, so nothing here is tested")
-	}
+	testwait.Receive(t, "the first room never reached its unload, so nothing here is tested", unloading)
 
 	// A cold socket reads and renders the document while the room is out of ygo's map, and holds
 	// there, before its offer.
@@ -601,11 +590,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 		<-release
 	}
 	cold := dialSocketAsync(t, server.URL, artifactID)
-	select {
-	case <-rendered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the held cold socket never rendered the document, so nothing here is tested")
-	}
+	testwait.Receive(t, "the held cold socket never rendered the document, so nothing here is tested", rendered)
 
 	// Another socket loads the room afresh, then the first room's unload is let go.
 	admitSocket(t, server.URL, artifactID, "the socket that loads the second room")

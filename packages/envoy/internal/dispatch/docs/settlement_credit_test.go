@@ -468,13 +468,19 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	select {
-	case <-browser.Answers:
-	case <-browser.Ended:
-		t.Fatalf("%s's connection closed before the room sent the document", login)
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the room did not send %s the document within roomWait", login)
-	}
+	testwait.Until(t, "the room did not send "+login+" the document", func() (string, bool) {
+		select {
+		case <-browser.Ended:
+			t.Fatalf("%s's connection closed before the room sent the document", login)
+		default:
+		}
+		select {
+		case <-browser.Answers:
+			return "the browser received the document", true
+		default:
+			return "the browser has no document answer", false
+		}
+	})
 	return browser
 }
 
@@ -492,11 +498,7 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
 	defer unsubscribe()
-	select {
-	case <-recorded:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room did not record the browser's edit within roomWait")
-	}
+	testwait.Receive(t, "the room did not record the browser's edit", recorded)
 }
 
 // sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
