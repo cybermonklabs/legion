@@ -591,6 +591,23 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		memory, strconv.Itoa(workers)); err != nil {
 		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
+	// These HNSW builds prepare the synthetic corpus, not the searches under test, and can
+	// outlast the role's default on a busy machine. Three use CREATE INDEX CONCURRENTLY, so
+	// the transaction-local fixture helper cannot wrap them. Restore this connection's
+	// bound before release, including when a build fails; the searches keep the role default.
+	before := storetest.StatementTimeoutIn(t, conn, "before the synthetic vector index builds")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(cleanup, `select set_config('statement_timeout', $1, false)`,
+			strconv.FormatInt(before.Milliseconds(), 10)); err != nil {
+			t.Errorf("restore statement_timeout after the synthetic vector index builds: %v", err)
+			_ = conn.Conn().Close(cleanup)
+		}
+	}()
+	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
+	}
 	var steps []string
 	for _, index := range asOfSyntheticVectorIndexes {
 		var present bool
