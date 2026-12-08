@@ -277,13 +277,22 @@ func AllocateNewIssue(ctx context.Context, tx pgx.Tx, held Held, parent string, 
 	return key, err
 }
 
+// belowParentStatement puts a child right after the lowest-ranked open (not done) issue of its
+// parent's subtree in the project, else right after the parent, and before the issue that
+// followed that place. The walk goes through done issues, so an open issue under a done one
+// still anchors; only the anchor skips them. No issue already ranked moves.
+//
+// Keep this read to one statement: it runs inside create's xid window, which
+// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
 const belowParentStatement = `
-		with recursive under (key, project_key, rank) as (
-			select key, project_key, rank from issues where parent_key = $1
+		with recursive under (key, project_key, status, rank) as (
+			select key, project_key, status, rank from issues where parent_key = $1
 			union
-			select i.key, i.project_key, i.rank from issues i join under u on i.parent_key = u.key
+			select i.key, i.project_key, i.status, i.rank from issues i join under u on i.parent_key = u.key
 		), anchor (rank) as materialized (
-			select coalesce((select max(u.rank) from under u where u.project_key = $2), p.rank)
+			select coalesce((
+				select max(u.rank) from under u where u.project_key = $2 and u.status <> 'done'
+			), p.rank)
 			from issues p
 			where p.key = $1 and p.project_key = $2
 		)
