@@ -33,6 +33,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(eagerBuiltChildEnv) != "" {
 		os.Exit(RunEagerBuilt(func() int {
 			eagerBuildsBeforeRun = eagerBuilds.Load()
+			eagerDoneBeforeRun = eagerBuildsDone.Load()
 			return m.Run()
 		}, eagerBuilt))
 	}
@@ -40,21 +41,27 @@ func TestMain(m *testing.M) {
 }
 
 // eagerBuiltChildEnv makes TestMain run RunEagerBuilt of eagerBuilt in place of Main, in a copy of
-// this test binary that TestRunEagerBuiltMakesItsTemplateBeforeTheTests starts.
+// this test binary that TestRunLeavesOpensTemplateAndDropsTheBinarysOwn starts.
 const eagerBuiltChildEnv = "STORETEST_EAGER_BUILT_CHILD"
 
-// eagerBuilds counts the runs of eagerBuilt's Build, and eagerBuildsBeforeRun is that count as
-// RunEagerBuilt called run.
+// eagerBuilds counts the calls of eagerBuilt's Build, and eagerBuildsDone counts those whose SQL
+// completed successfully. TestMain samples both as RunEagerBuilt calls run, before m.Run.
 var (
 	eagerBuilds          atomic.Int64
 	eagerBuildsBeforeRun int64
+	eagerBuildsDone      atomic.Int64
+	eagerDoneBeforeRun   int64
 )
 
 // eagerBuilt is the Built a copy's TestMain names to RunEagerBuilt: a copy of the row set's
 // template (Open's in the copy) whose Build writes one row into storetest_row_set.
 var eagerBuilt = Built{Key: "storetest eager Built", Build: func(ctx context.Context, databaseURL string) error {
 	eagerBuilds.Add(1)
-	return execOnBuild(ctx, databaseURL, "insert into storetest_row_set values (true)")
+	if err := execOnBuild(ctx, databaseURL, "insert into storetest_row_set values (true)"); err != nil {
+		return err
+	}
+	eagerBuildsDone.Add(1)
+	return nil
 }}
 
 // execOnBuild runs statements, in order, on a connection of its own to the template databaseURL
@@ -146,16 +153,19 @@ func TestABuiltThatSetsBothFromAndFromEmptyFails(t *testing.T) {
 	}
 }
 
-// TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild is the copy's test of
-// TestRunEagerBuiltMakesItsTemplateBeforeTheTests: eagerBuilt's Build had run once when
+// TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild is the eager-Built test in
+// TestRunLeavesOpensTemplateAndDropsTheBinarysOwn's copy: eagerBuilt's Build completed once when
 // RunEagerBuilt called run, and OpenBuilt clones what it wrote without running it again. It runs
 // only in a copy that row starts.
 func TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild(t *testing.T) {
 	if os.Getenv(eagerBuiltChildEnv) == "" {
-		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunEagerBuiltMakesItsTemplateBeforeTheTests")
+		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunLeavesOpensTemplateAndDropsTheBinarysOwn")
 	}
 	if eagerBuildsBeforeRun != 1 {
 		t.Fatalf("eagerBuilt's Build had run %d times when RunEagerBuilt called run; want 1", eagerBuildsBeforeRun)
+	}
+	if eagerDoneBeforeRun != 1 {
+		t.Fatalf("eagerBuilt's Build had completed its SQL %d times when RunEagerBuilt called run; want 1", eagerDoneBeforeRun)
 	}
 	clone := OpenBuilt(t, eagerBuilt)
 	var rows int
@@ -165,39 +175,6 @@ func TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild(t *testing.T) {
 	if got := eagerBuilds.Load(); got != 1 {
 		t.Fatalf("eagerBuilt's Build ran %d times once OpenBuilt returned; want the 1 RunEagerBuilt ran", got)
 	}
-}
-
-// TestRunEagerBuiltMakesItsTemplateBeforeTheTests: RunEagerBuilt makes each Built its TestMain
-// names before run, so no test pays for it, and drops it after. A copy whose TestMain is
-// RunEagerBuilt of eagerBuilt, over a set of the row's own, must write its line that it made
-// eagerBuilt's template before its first === RUN, its test must pass (the Build ran before run and
-// OpenBuilt cloned the template without running it again), and the template its clone line names
-// must be gone once the copy has exited.
-func TestRunEagerBuiltMakesItsTemplateBeforeTheTests(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	child := startRowChild(t, admin, "of the row", rowSet(s, rowDigest(t), ""), []string{"-test.run=^TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild$", "-test.v"}, eagerBuiltChildEnv+"=1")
-	if err := child.wait(t); err != nil {
-		t.Fatalf("the copy failed: %v\n%s", err, child.report())
-	}
-	output := child.output.String()
-	if !strings.Contains(output, "--- PASS: TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild (") {
-		t.Fatalf("the copy's test did not pass\n%s", child.report())
-	}
-	madeAt := strings.Index(output, fmt.Sprintf("storetest: template %q made in ", eagerBuilt.Key))
-	runAt := strings.Index(output, "=== RUN")
-	if madeAt < 0 || runAt < 0 || madeAt > runAt {
-		t.Fatalf("the copy wrote no line that it made %q before its first === RUN: its test paid for the template\n%s", eagerBuilt.Key, child.report())
-	}
-	clones := cloneLines(output)
-	if len(clones) != 1 || !strings.HasPrefix(clones[0].template, "dispatch_template_") {
-		t.Fatalf("the copy's clone lines are %+v; want one, of a template of the binary's own, dispatch_template_…\n%s", clones, child.report())
-	}
-	if databaseExists(t, admin, clones[0].template) {
-		t.Fatalf("eagerBuilt's template %s is still on the server after the copy exited: Run did not drop it\n%s", clones[0].template, child.report())
-	}
-	t.Logf("the copy made eagerBuilt's template %s before its first test, which cloned it, and dropped it at its end", clones[0].template)
 }
 
 // rowOpenSet is STORETEST_OPEN_SET's object: the scheme a row's templates take (Prefix, BuildClass,
