@@ -208,17 +208,17 @@ func (s rollBackStore) recordID(place string) string {
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert names it, and no newer-key index answers it.
 // The following list is the schema's higher-stamp inventory, not a way-back execution sequence.
-// This fixture omits those ways back; the operator runs release claims, pod-resume claim and
-// step suspension first, before production check of each merge, claim launch failure times,
-// release holds, claim start, cap prompt and the older releases. Sixteen higher-stamped migrations
-// are recorded here too, in stamp order:
+// This fixture omits those ways back. The operator first runs process lifetime, then release
+// claims, pod-resume claim and step suspension, before production check of each merge, claim launch
+// failure times, release holds, claim start, cap prompt and the older releases. Seventeen
+// higher-stamped migrations above phase_step_key are recorded here too, in stamp order:
 // 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
 // 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims, 20261204000100_task_held,
 // 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
 // 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
 // 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending and
-// 20261207001429_production_check_of_each_merge.
+// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
+// 20261207001429_production_check_of_each_merge and 20261207224058_claim_process_lifetime.
 // The index of pod releases has no way back and stays. wayBack leaves the other ways back out.
 // The production check of each merge's touches production_checks and queued check_bound rows,
 // which the tests do not seed.
@@ -230,7 +230,7 @@ func (s rollBackStore) recordID(place string) string {
 // version row. The tree run's writes step_run_witness back as 20261117004117_step_starts wrote it,
 // and the rest of what it writes back no test here reads; left out, the witness the step records'
 // way back keeps and the one the roll forward reads are both the tree run's step_run_witness,
-// since the roll forward applies only the two migrations these ways back re-arm. The other nine
+// since the roll forward applies only the two migrations these ways back re-arm. The other ten
 // touch only plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases,
 // queued supervise starts and claim_agent_from_steps, which 20261203110224_claim_session_agent
 // creates over step_starts and plan_steps and whose way back drops it. None of rollBackStore's

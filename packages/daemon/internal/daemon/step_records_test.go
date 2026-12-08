@@ -256,20 +256,21 @@ var stepRecordsSeven = []stepWant{
 // A rollback of this release and its roll forward, through the whole daemon and the store it
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
-// count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest release first, as the guide gives them (docs/kubernetes.md), whatever their stamps: the
-// three that mark a release's claims by their tokens, key a pod resume by its claim and mark a
-// claim's step suspension first of all (rollBackClaimTokens), since their releases reached main
-// after every other this rollback undoes; then the production check of each merge's, the claim
-// launch failure times' (rollBackClaimLaunchFailureTimes), the release holds'
+// count of starts of each step that ran. With the daemon stopped, this fixture runs selected
+// operator ways back in the guide's relative order (docs/kubernetes.md), whatever their stamps:
+// the three that mark a release's claims by their tokens, key a pod resume by its claim and mark a
+// claim's step suspension (rollBackClaimTokens), then the production check of each merge's, the
+// claim launch failure times' (rollBackClaimLaunchFailureTimes), the release holds'
 // (rollBackReleaseCyberPolicyHolds), the starting time's (rollBackClaimStartingSince), the stacked
 // merge snapshots' and the tree run's (rollBackStackedSnapshotsAndTreeRun), the delivery branch's
 // (rollBackDeliveryBranch), the waited starts' and the step wait's (rollBackStepWaits), the held
 // task's (rollBackHeldTask), the claim session agent's (rollBackClaimSessionAgent), then the key of
 // a phases row by its step's (rollBackStepKey), then the roll forward's as its header carries it
 // (internal/textcheck holds it to docs/kubernetes.md). Every outbox row and every count stands
-// after the last two as it stood before them. The test runs no way back of the cap prompt, which
-// comes after the starting time's.
+// after the last two as it stood before them. The rig's store records
+// 20261207224058_claim_process_lifetime, but this test omits its way back, the first operational
+// step, and the cap prompt's, which follows the starting time's. Lifetime stays recorded and is
+// not reapplied at the roll forward.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes, once this release's reads of the walk's rows are done, newest first
 // (rollBackOwnersPlans), the outbox kinds' way back, which writes the outbox's kind check again in
@@ -318,24 +319,25 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest release first, as the guide gives them (docs/kubernetes.md): first
-	// the three that mark a release's claims by their tokens, key a pod resume by its claim and mark
-	// a claim's step suspension (rollBackClaimTokens); then the production check of each merge's,
-	// which restores one check per issue and strips openedAt from the bound rows it keeps; then the
-	// claim launch failure times', which strips readmission and pacing keys and drops its claims,
-	// issues and plan_tasks columns; then the release holds', which deletes its version row alone;
-	// then the starting time's, which drops claims.starting_since, which nothing below reads; then
-	// the stacked merge snapshots', which deletes only its version row, then the tree run's, which
-	// writes step_run_witness back as the step records' release wrote it, so the witness the step
-	// records' way back keeps below is that release's; then the delivery branch's, which takes
-	// branch off each queued start and drops a column of pending_task_deliveries, then the step
-	// wait's two, which drop columns of plan_tasks alone, which nothing below reads, then the held
-	// task's, which takes planTask off each queued start, then the claim session agent's, which takes
-	// the key agent off each queued supervise row and drops claims.session_agent and
+	// The selected ways back run in the guide's relative order (docs/kubernetes.md): first among
+	// these steps are the three that mark a release's claims by their tokens, key a pod resume by
+	// its claim and mark a claim's step suspension (rollBackClaimTokens), then the production check
+	// of each merge's, which restores one check per issue and strips openedAt from the bound rows
+	// it keeps; then the claim launch failure times', which strips readmission and pacing keys and
+	// drops its claims, issues and plan_tasks columns; then the release holds', which deletes its
+	// version row alone; then the starting time's, which drops claims.starting_since, which nothing
+	// below reads; then the stacked merge snapshots', which deletes only its version row, then the
+	// tree run's, which writes step_run_witness back as the step records' release wrote it, so the
+	// witness the step records' way back keeps below is that release's; then the delivery branch's,
+	// which takes branch off each queued start and drops a column of pending_task_deliveries, then
+	// the step wait's two, which drop columns of plan_tasks alone, which nothing below reads, then
+	// the held task's, which takes planTask off each queued start, then the claim session agent's,
+	// which takes the key agent off each queued supervise row and drops claims.session_agent and
 	// claim_agent_from_steps, which nothing below reads before the roll forward adds them again. None
 	// touches a phases row, a count of starts or a step record. The outbox that the two ways back
-	// after them must leave as they find it is read after them all. The cap prompt's way back, after
-	// the starting time's, is not run here.
+	// after them must leave as they find it is read after them all. This fixture omits
+	// 20261207224058_claim_process_lifetime's way back, the first operational step, even though
+	// its store records it. It also omits the cap prompt's way back, after the starting time's.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
@@ -499,11 +501,12 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 }
 
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
-// their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
-// runs them with the daemon stopped, in that order and before every other way back of the
-// rollback, since their releases reached main after every other release it undoes, whatever their
-// stamps (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release
-// suspends claims', in the header of the migration whose name ends
+// their tokens, key a pod resume by its claim and mark a claim's step suspension, in that order.
+// They are first among this fixture's selected ways back, with the daemon stopped. A full operator
+// rollback of a store that recorded 20261207224058_claim_process_lifetime runs its way back before
+// these three if the destination release lacks it. This fixture omits that step
+// (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/). The release
+// suspends claims' way back is in the header of the migration whose name ends
 // _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
 // tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
 // whose name ends _pod_resume_claim.up.sql, which keys an open resume by its role again and drops

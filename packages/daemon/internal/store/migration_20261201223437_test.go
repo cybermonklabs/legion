@@ -355,13 +355,15 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty-three migrations stand
+// the rows the release before cannot decode and keeps every other. Twenty-four migrations stand
 // above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge, so it holds all of them, and a rollback to a
-// release before this one runs their ways back first, as the guide orders them: the three whose
-// releases reached main last first of all, 20261203182606_release_suspends_claims, then
-// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
-// (runTheClaimTokenWaysBack), then the production check of each merge's,
+// 20261207001429_production_check_of_each_merge, so it holds twenty-three of them. It excludes
+// 20261207224058_claim_process_lifetime, which lies above that bound. A full operator rollback
+// of a store that recorded lifetime runs its way back first if the destination release lacks it.
+// This fixture runs only the ways back of the migrations it holds, in the guide's relative order:
+// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
+// 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
+// production check of each merge's,
 // 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
 // starts and notices and drops its columns of claims, issues and plan_tasks,
 // 20261205174728_release_cyber_policy_holds', which deletes only its version row,
@@ -485,9 +487,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, seventeen of them above the outbox kinds, and seeded
-	// runs the ways back of fourteen of those first, newest release first, as the guide orders
-	// them: the three whose releases reached main last first of all,
+	// The store holds every migration, eighteen of them above the outbox kinds, and seeded
+	// runs fourteen of those ways back first, preserving the guide's relative order among
+	// these selected steps:
 	// 20261203182606_release_suspends_claims', 20261203182604_pod_resume_claim's and
 	// 20261203131223_step_suspension_and_delivery_agent's (runTheClaimTokenWaysBack), then
 	// 20261205212853_claim_launch_failure_times', which takes its keys off
@@ -501,8 +503,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	// queued supervise starts and drop their columns of plan_tasks and pending_task_deliveries,
 	// 20261203110224_claim_session_agent's, which drops claims.session_agent and its function, and
 	// 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again. Seeded
-	// runs neither the production check of each merge's, which touches only its own version
-	// row, production_checks and queued check_bound rows, nor 20261204085751_cap_prompt's, and
+	// skips 20261207224058_claim_process_lifetime's way back, the guide's first step, the
+	// production check of each merge's, which touches only its own version row, production_checks
+	// and queued check_bound rows, and 20261204085751_cap_prompt's.
 	// 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
 	// with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
@@ -593,7 +596,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the twenty-three above it,
+// version recorded. The migrations it lacks are this one and the twenty-four above it,
 // merged_new_work, task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base,
 // the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
 // 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
@@ -604,8 +607,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // time's 20261205154717_claim_starting_since, the release holds'
 // 20261205174728_release_cyber_policy_holds, the claim launch failure times'
 // 20261205212853_claim_launch_failure_times, the stranded report's index
-// 20261205224500_pod_releases_issue_suspending and the production check of each merge's
-// 20261207001429_production_check_of_each_merge, with any later one, and the upgrade applies them
+// 20261205224500_pod_releases_issue_suspending, the production check of each merge's
+// 20261207001429_production_check_of_each_merge and the process lifetime's
+// 20261207224058_claim_process_lifetime, with any later one, and the upgrade applies them
 // in version order, as a fresh database does. A database of every migration below
 // 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
