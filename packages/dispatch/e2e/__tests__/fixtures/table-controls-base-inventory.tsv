@@ -1,9 +1,10 @@
 # The checks table-controls.stub.e2e.ts's rows k-one-row, k-bar and k-no-growth run in the
-# stub and stub-phone projects at cybermonklabs/legion 5f38fc74b966fd82f7a4f125c4661574a24e112e,
+# stub and stub-phone projects at cybermonklabs/legion 50dd8299199091f54a5d714b1222d6d88d530593,
 # read from that commit's packages/dispatch/e2e/table-controls.stub.e2e.ts (blob
-# 2118e661f1dc3112c361ae6bccfb4df7223b134b) and packages/dispatch/e2e/table-controls.ts (blob
-# fe5b3d1149a074551c7f279d89c5cdb22ed31a21), each branch of their code followed by hand.
-# k-one-row: expectSingleControlRow over every page at every width; then expectOneBarOn over them
+# b9e9b0755236f22e8b0f31d164ebebc8c79ff701) and packages/dispatch/e2e/table-controls.ts (blob
+# 22848d1d96d259cabc85816fbfb687f3196e86b2), each branch of their code followed by hand.
+# k-one-row: expectSingleControlRow over every page at every width, which on the Inbox off a
+# phone also checks its census against two probes (probedStrays); then expectOneBarOn over them
 # again, the phone's Inbox left out; then the drawer's header-line step, and off a phone the Inbox's.
 # k-no-growth: expectUnmovedFirstRow over every page at every width, each narrowed by its own
 # narrowing; then expectNoGrowth over them again, which narrows the priority page by its Unclaimed
@@ -27,6 +28,10 @@ check	k-one-row	stub	Inbox	1440x900	no narrowing on	the control row has a height
 check	k-one-row	stub	Inbox	1440x900	no narrowing on	one header line
 check	k-one-row	stub	Inbox	1440x900	no narrowing on	the header line holds a search box
 check	k-one-row	stub	Inbox	1440x900	no narrowing on	no stray control outside the control row
+check	k-one-row	stub	Inbox	1440x900	no narrowing on	an open question's card is drawn
+check	k-one-row	stub	Inbox	1440x900	no narrowing on	the census's probes stand between the header line and the first row
+check	k-one-row	stub	Inbox	1440x900	no narrowing on	the census's two probes are drawn
+check	k-one-row	stub	Inbox	1440x900	no narrowing on	the census names the probe outside the card alone
 check	k-one-row	stub	Inbox drawer	1440x900	no narrowing on	one control row
 check	k-one-row	stub	Inbox drawer	1440x900	no narrowing on	the control row has a height
 check	k-one-row	stub	Inbox drawer	1440x900	no narrowing on	one header line
@@ -55,6 +60,10 @@ check	k-one-row	stub	Inbox	1280x800	no narrowing on	the control row has a height
 check	k-one-row	stub	Inbox	1280x800	no narrowing on	one header line
 check	k-one-row	stub	Inbox	1280x800	no narrowing on	the header line holds a search box
 check	k-one-row	stub	Inbox	1280x800	no narrowing on	no stray control outside the control row
+check	k-one-row	stub	Inbox	1280x800	no narrowing on	an open question's card is drawn
+check	k-one-row	stub	Inbox	1280x800	no narrowing on	the census's probes stand between the header line and the first row
+check	k-one-row	stub	Inbox	1280x800	no narrowing on	the census's two probes are drawn
+check	k-one-row	stub	Inbox	1280x800	no narrowing on	the census names the probe outside the card alone
 check	k-one-row	stub	Inbox drawer	1280x800	no narrowing on	one control row
 check	k-one-row	stub	Inbox drawer	1280x800	no narrowing on	the control row has a height
 check	k-one-row	stub	Inbox drawer	1280x800	no narrowing on	one header line

@@ -116,13 +116,13 @@ const ADDED_SINCE_BASE: readonly Check[] = [];
 
 test("the fixture has the expected digest, each row has a title in both projects, checks and forks have the expected counts, and every CHECKS name is listed or added since", () => {
   const digest = createHash("sha256").update(readFileSync(BASE_INVENTORY_FILE)).digest("hex");
-  expect(digest).toBe("ae3ebae614a352d93fa1406da78975dbc70583a826284cf50bb0fafa3bbab897");
+  expect(digest).toBe("1b13ebd5e3692e203e9b10253cd069c48b93540d96c71685995e174b8e6530a6");
   expect([...base.titles.keys()].sort()).toEqual(
     ["k-bar", "k-no-growth", "k-one-row"].flatMap((row) =>
       ["stub", "stub-phone"].map((project) => rowOf(row, project))
     )
   );
-  expect([base.checks.length, base.forks.length]).toEqual([1891, 169]);
+  expect([base.checks.length, base.forks.length]).toEqual([1899, 169]);
   // Every check a row records is one the base code ran somewhere or one added since, so no name
   // stands unused.
   const listed = new Set<string>([
@@ -217,8 +217,8 @@ test("a head with one check left out of a row's pass fails, naming that check at
  *  project: each, left out alone, is the one problem the comparison names. */
 const FIRST_TRAVERSAL_ONLY: readonly (readonly [CoverageRow, string, CoverageTuple])[] = [
   // k-one-row's first traversal: one control row, its height, the header line's search box, no
-  // stray control above the first row, and the page within the phone's width, which it reads on
-  // the phone's Inbox too.
+  // stray control above the first row, the census naming the probe outside the card alone, and
+  // the page within the phone's width, which it reads on the phone's Inbox too.
   [
     "k-one-row",
     "stub",
@@ -252,6 +252,16 @@ const FIRST_TRAVERSAL_ONLY: readonly (readonly [CoverageRow, string, CoverageTup
       state: "no narrowing on",
       surface: "search bar",
       width: "390x664",
+    },
+  ],
+  [
+    "k-one-row",
+    "stub",
+    {
+      check: "the census names the probe outside the card alone",
+      state: "no narrowing on",
+      surface: "Inbox",
+      width: "1280x800",
     },
   ],
   [

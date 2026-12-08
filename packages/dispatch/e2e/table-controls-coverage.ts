@@ -51,6 +51,10 @@ export const CHECKS = [
   "one header line",
   "the header line holds a search box",
   "no stray control outside the control row",
+  "an open question's card is drawn",
+  "the census's probes stand between the header line and the first row",
+  "the census's two probes are drawn",
+  "the census names the probe outside the card alone",
   "the page fits the phone",
   // One bar of one line.
   "one control bar",

@@ -252,11 +252,67 @@ class Coverage {
   }
 }
 
+/** The census of R1 read against itself on a drawn page: two shared panel triggers at the same
+ *  place between `top` and the top of the list's first row, one inside the open question's card
+ *  the Inbox's reading column draws (`[data-ask-card]`) and one outside it. Each is moved by as
+ *  much as its own box misses that place, whatever box it is laid out in, and both are read to
+ *  stand between the two lines before the census is. Answers what `straysBetween` then names of
+ *  the two. `spot` records each check. */
+async function probedStrays(surface: Surface, top: number, spot: CoverageSpot): Promise<string[]> {
+  const bottom = await topOf(surface.firstRow);
+  const card = surface.root.locator("[data-ask-card]").first();
+  await expect(card, "the Inbox draws no open question's card to probe").toBeVisible();
+  spot.ran("an open question's card is drawn");
+  const at: [number, number] = [
+    Math.floor((top + bottom) / 2),
+    Math.round(await surface.firstRow.evaluate((node) => node.getBoundingClientRect().left)) + 8,
+  ];
+  const place = (host: Locator, name: string) =>
+    host.evaluate(
+      (node, [label, y, x]) => {
+        const probe = document.createElement("button");
+        probe.dataset.control = "panel-trigger";
+        probe.dataset.strayProbe = "";
+        probe.setAttribute("aria-label", label);
+        probe.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:24px;height:8px`;
+        node.append(probe);
+        const box = probe.getBoundingClientRect();
+        probe.style.top = `${y + (y - box.top)}px`;
+        probe.style.left = `${x + (x - box.left)}px`;
+      },
+      [name, ...at] as [string, number, number]
+    );
+  try {
+    await place(card, "probe inside the card");
+    await place(surface.root, "probe outside the card");
+    const placed = await surface.root.evaluate((node) =>
+      [...node.querySelectorAll("[data-stray-probe]")].map((probe) => {
+        const box = probe.getBoundingClientRect();
+        return { name: probe.getAttribute("aria-label") ?? "", top: box.top };
+      })
+    );
+    expect(
+      placed.filter((probe) => probe.top < top || probe.top >= bottom),
+      `the probes stand between ${top}px and ${bottom}px`
+    ).toEqual([]);
+    spot.ran("the census's probes stand between the header line and the first row");
+    expect(placed, "both probes are drawn").toHaveLength(2);
+    spot.ran("the census's two probes are drawn");
+    const named = await straysBetween(surface.root, top, bottom);
+    return named.filter((stray) => stray.includes("probe "));
+  } finally {
+    await surface.root.evaluate((node) => {
+      for (const probe of node.querySelectorAll("[data-stray-probe]")) probe.remove();
+    });
+  }
+}
+
 /** `k-one-row`'s reading of the control row of `surface`, open at `size` with nothing put on it:
  *  exactly one control row, its height above 0, which goes into `measured` for the `control row
  *  heights` attachment; on the Inbox and its drawer exactly one header line, holding a search box;
- *  nothing between the title, or that line, and the first row outside the control row; and on a
- *  phone, a page no wider than its viewport. `spot` records each check. */
+ *  nothing between the title, or that line, and the first row outside the control row; on the
+ *  Inbox off a phone, the census checked against two probes (`probedStrays`); and on a phone, a
+ *  page no wider than its viewport. `spot` records each check. */
 async function expectSingleControlRow(
   page: Page,
   surface: Surface,
@@ -291,18 +347,25 @@ async function expectSingleControlRow(
     ).toHaveCount(1);
     plain.ran("the header line holds a search box");
   }
-  const strays = await straysBetween(
-    surface.root,
-    headed
-      ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
-      : await topOf(surface.head),
-    await topOf(surface.firstRow)
-  );
+  const top = headed
+    ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
+    : await topOf(surface.head);
+  const strays = await straysBetween(surface.root, top, await topOf(surface.firstRow));
   expect(
     strays,
     `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`
   ).toEqual([]);
   plain.ran("no stray control outside the control row");
+  // The census's own control: a panel trigger inside the open question's card the reading
+  // column draws is no stray, and the same trigger at the same place outside the card is one.
+  if (name === "Inbox" && !phone) {
+    const probed = await probedStrays(surface, top, plain);
+    expect(
+      probed.map((stray) => stray.replace(/ at -?\d+px$/, "")),
+      `${where}: the census named ${probed.join("; ") || "no probe"}`
+    ).toEqual(['panel-trigger "probe outside the card"']);
+    plain.ran("the census names the probe outside the card alone");
+  }
   // At the phone's own width the bar must not widen the page.
   if (phone) {
     await assertPageFits(page);
