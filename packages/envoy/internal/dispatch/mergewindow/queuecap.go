@@ -182,14 +182,14 @@ func headKind(h headJudgement) VerdictKind {
 // the same pass: where that layer is freed, it was freed earlier in the pass and took its own
 // place; where it cannot be, the layer above waits for that layer, not for the cap (WaitsForLayer),
 // even behind the head that found too few, and while the line still runs it holds no place and
-// stops no one. Each wait names the queue's length and cap, the pull requests charged first, the
-// places already granted in this pass, and the places its head needs. A wait for the cap counts
-// above it (CapWait.Above) each pull request that waits for the cap before it, and each layer that
-// waits for layers below it that each wait for the cap or
-// are so counted, since that layer takes a place right after them; a layer that waits for a layer
-// below it that cannot be freed in this pass, or that is Not judged, takes no next place and is not
-// counted. With a cap and the queue not read, the queue's length is not known, and every head
-// is Not judged, naming the queue.
+// stops no one. Each wait for the cap names the queue's length and cap, the places taken first
+// and the pull requests that take them, the places given to heads above it in this pass, and the
+// places its head needs. A wait for the cap counts above it (CapWait.Above) each pull request that
+// waits for the cap before it, and each layer that waits for layers below it that each wait for
+// the cap or are so counted, since that layer takes a place right after them; a layer that waits
+// for a layer below it that cannot be freed in this pass, or that is Not judged, takes no next
+// place and is not counted. With a cap and the queue not read, the queue's length is not known,
+// and every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -252,7 +252,8 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		}
 	}
 	length, limit := len(w.s.Queue), w.s.QueueCap
-	free := limit - length - len(taken)
+	initialFree := limit - length - len(taken)
+	free := initialFree
 	switch {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
@@ -312,7 +313,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			stopped = true
 			waiting = w.wait(waiting, heads[c.head], c, CapWait{
 				Length: length, Cap: limit, Above: above, Taken: taken,
-				Given: limit - length - len(taken) - free, Needed: len(c.subjects),
+				Given: initialFree - free, Needed: len(c.subjects),
 			})
 		}
 		above += len(c.subjects)

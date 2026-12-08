@@ -30,9 +30,10 @@ const maxTitleBytes = 255
 // else the first unread fact or give-way names its reason; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
 // and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
-// one. No wait's title names anything that moves as the queue does, so a change to the queue's
-// length, places taken first, places given above, places needed or waits above patches only the
-// summary, never creating a run that wakes a merger.
+// one. No wait's title names anything that moves as the queue does, so while a head's conclusion
+// and title stay the same, a change to any figure of its wait (CapWait) patches only the summary
+// and creates no run that wakes a merger. A change of the pull requests at the head can change
+// both its places needed and its title, and a new title gets a new run.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {

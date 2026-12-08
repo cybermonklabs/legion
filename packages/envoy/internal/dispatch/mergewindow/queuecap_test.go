@@ -159,10 +159,7 @@ func TestQueueCapFreesNoReadyPullRequestWhileTheQueueIsAtItsCap(t *testing.T) {
 	prs := append(queuedPulls(1, 2, 3), pull(10, issueRank(0, "ACME", "A")))
 	v := evaluate(capped(3, inQueue(1, 2, 3), prs...)).Heads
 	requireWait(t, v, 10, 3, 3, 0)
-	_, wait := verdictOf(t, v, 10)
-	if !reflect.DeepEqual(wait.Wait, mergewindow.CapWait{Length: 3, Cap: 3, Needed: 1}) {
-		t.Fatalf("#10 waits on %+v, want the queue's 3 entries at a cap of 3 with none above it", wait.Wait)
-	}
+	requireWaitPlaces(t, v, 10, nil, 0, 1)
 }
 
 // When an entry leaves the queue, the next ready pull request by rank gets a success, and the

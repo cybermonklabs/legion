@@ -48,7 +48,7 @@ A run that started before this release keeps the retro before the merge: its `St
      The summary names the queue's length, the places taken first and each pull request that holds one.
      It names the places given to heads above yours in the pass, and the places your head needs.
      It also names how many pull requests wait above yours.
-     The window updates these figures in place as the queue moves.
+     While the title stays the same, the window updates these figures in place as the queue moves.
      A place frees as an entry lands or leaves, the highest-ranked waiting pull request first.
      `Waiting for #` is a layer below yours in its stack that must enter the merge queue first, since GitHub's queue takes a stack bottom layer first: the title names that layer, and your pull request waits for it, not for the cap.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
