@@ -345,8 +345,6 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		if err != nil {
 			return model.ReferenceChanges{}, err
 		}
-		// PLANTED FAULT R27: a version that owes its document whole sets each mention row null with the roll gate off too, as if a build before the owed row were live.
-		byRow = true
 		writeExcerpts = func(b *store.WriteBatch) {
 			refs.OweExcerpts(b, artifactID, version)
 			if byRow {
