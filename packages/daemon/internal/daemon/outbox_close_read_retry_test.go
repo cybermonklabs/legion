@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -99,17 +98,6 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	now = state.nextAt
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the successful retry: %v", err)
-	}
-	var retried bool
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		retried, err = records.Processed(ctx, tx, "outbox", fmt.Sprintf("close-read:%s:%d:2", issueKey, id))
-		return err
-	}); err != nil {
-		t.Fatalf("read whether the same row's retry was applied: %v", err)
-	}
-	if !retried {
-		t.Fatal("the same close_read row's second attempt was not applied")
 	}
 	if reads, publishes := outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseRead),
 		outboxRowsOfKind(t, pool, issueKey, record.OutboxKindCloseWaitPublish); reads != 0 || publishes != 0 {

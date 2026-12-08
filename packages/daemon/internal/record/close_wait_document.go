@@ -52,8 +52,15 @@ type StoredWait struct {
 	Withdrawn        []WaitWithdrawal `json:"withdrawn,omitempty"`
 	Closed           *time.Time       `json:"closed,omitempty"`
 	// Failed keeps when the first failed read in a row began and the terms only a read gives,
-	// as the read before it left them, each with its since. close-wait.md does not render it.
+	// as the wait before it showed them, each with its since. close-wait.md does not render it.
 	Failed *WaitFailed `json:"failed,omitempty"`
+	// Counted says that a counted read gave the terms only a read gives: one that answered and
+	// began after Entered (CloseWaitOf), whether or not each check's basis names the newest merge.
+	// It holds for the newest read's terms, and for the counted read's terms that the one failed
+	// read after it keeps whole (Failed). A wait stored without it is marked from the newest
+	// stored read before a failed read replaces that read (workflow's markCountedWait).
+	// close-wait.md does not render it.
+	Counted bool `json:"counted,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -140,13 +147,15 @@ type WaitUnapproved struct {
 	Since  time.Time `json:"since"`
 }
 
-// WaitFailed keeps the first failed read's moment and the checks, open children and unapproved
-// set from the read before it, so each term keeps its since across failed reads.
+// WaitFailed keeps the first failed read's moment and the terms only a read gives, as the wait
+// before it showed them: its checks, open children, unapproved set and Unread, so each term keeps
+// its since across failed reads, and the one failed read after a counted read shows them whole.
 type WaitFailed struct {
 	ReadAt       time.Time       `json:"readAt"`
 	Checks       []WaitCheck     `json:"checks,omitempty"`
 	OpenChildren []WaitIssue     `json:"openChildren,omitempty"`
 	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
+	Unread       *WaitUnread     `json:"unread,omitempty"`
 }
 
 // WaitChangeEnd is a next change that ended, and how: merged as its pull request (PullRequest is
