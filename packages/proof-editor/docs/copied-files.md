@@ -228,9 +228,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
 
-72. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+72. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+    In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
+    After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
-73. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
+73. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+
+74. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
 
 ## The two micromark copies
 

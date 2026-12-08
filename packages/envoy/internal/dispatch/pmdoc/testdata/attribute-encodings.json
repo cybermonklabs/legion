@@ -3,7 +3,8 @@
   "base": "1df7a8a205d2fee021c983d5a5c1ba62ce06adec",
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='merge of main dff85414 into legion/INFRA-4345 960af6b2' PMDOC_CAPTURE_ROWS='testdata/corpus/bare-address-after-punctuation.md,testdata/corpus/generated-indented-code-g21-g10436-round6.md,testdata/corpus/generated-indented-code-g21-g11819-round6.md,testdata/corpus/generated-indented-code-g21-g217-round6.md,testdata/corpus/generated-indented-code-g21-g6243-round6.md,testdata/corpus/generated-indented-code-g21-g9745-round6.md,testdata/corpus/html-declarations.md,testdata/corpus/nested-marks.md,bare-address-after-punctuation,generated-indented-code-g21-g10436-round6,generated-indented-code-g21-g11819-round6,generated-indented-code-g21-g217-round6,generated-indented-code-g21-g6243-round6,generated-indented-code-g21-g9745-round6,html-declarations,nested-marks' PMDOC_CAPTURE_REASON='dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -67,10 +68,12 @@
       "input_sha256": "b6ae2aaa1fc32e51c4acd20e9be91d6430f67941b546ade2e43003667b3a2a05",
       "fields": {
         "full_json": "sha256:fabc85436a62ee5160c13f13f16e2a6bfff294805a81e85d9900fbdc2090378f",
-        "markdown": "sha256:2a5a06f7be4d7e80b7cb9891cc98a5c805b46d1e37021ce0199b586ad3eb5800",
+        "markdown": "sha256:50669151a9aad98be50f46fafe42f8db45f756d83d78ff094d0841b9b8910058",
         "token": "sha256:64309b22a711862747cce5eb5efd81cda7278286875659e86823257bd4ab252d",
         "token_block_spans": "sha256:832536e718266aa5e4456855f7ae86794255ea233a41ef832270e0519dc5fa6e"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -683,10 +686,12 @@
       "input_sha256": "d908c0d9fc93d7ff4e536606dfd58a2190505ce69d0c0c7717f8f4aabf4ac948",
       "fields": {
         "full_json": "sha256:bf29674ed23500d331d3c84c5f8c7e92ff55322c207685d90f5eb392fc40236e",
-        "markdown": "sha256:c13fac0893c90d995401b5f6b7306b6b8b93aaa0fba7a8b79608afa4a50a65bc",
+        "markdown": "sha256:156253cc8c27ffe7475a13944053a110b2916f7bbc699232f2b14480ccaff388",
         "token": "sha256:cf91debe07c3d3c0c4f270ef8c69f7c4be8d15f68769cab81008c25a8813366a",
         "token_block_spans": "sha256:0ef5a26b68fcc536b8ee9e544d1e58b899dde29be11a0be02bac3ba5f355b8ea"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -694,10 +699,12 @@
       "input_sha256": "d43cd7571f473e9afd04eb58615460d3a33fde6dd8f59a0fbc82f876f389bd20",
       "fields": {
         "full_json": "sha256:531b1106bbe8390c6d616b46d602526e826350b1a840823f71b79d67a3edb7c4",
-        "markdown": "sha256:71de33491466b072b9485fd90d5ab2038f4512bf86c7918c56f655328d7ef817",
+        "markdown": "sha256:6d153edb6040a9baddc41f02f16ae76393cd55f1bc267220506d71ac3a15b2de",
         "token": "sha256:a0a5716d6694fc58a4e895299f20090c1aa0b2f2f5a080b2921a951092888dfa",
         "token_block_spans": "sha256:43a5cc961a2fcd7e5e0298e8711b88d7f3e377c706f4bc8693c83fb4f44c9e28"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -716,10 +723,12 @@
       "input_sha256": "6db6651fd4feadcd5ba46505edc37748d03529e9ffac1866d4f86c4e038266fd",
       "fields": {
         "full_json": "sha256:f1fc6e385074e2ef3fa2a40d208a1f5b67effd206d779c4bd1ab2e4529afac83",
-        "markdown": "sha256:c91f084c5d0ece4c3c450fb185ba983e2860fb7ab13b167720d9136eeedd74e1",
+        "markdown": "sha256:dedcdc0b4e7ab2f1bccb74049e94759231ceb915ece0552fe587b2a881cba4fe",
         "token": "sha256:03fc269bfb806eee01f29b8b14a6ed5e836ef437dd534080dc76e675b1707c15",
         "token_block_spans": "sha256:ff5a0324fe882e331a0c9966a36b763fd362911eac5d768694468680ddb22e1c"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -738,10 +747,12 @@
       "input_sha256": "bf47b46fc52ddf6e47fd11a2b687b6dd48df57f93538a5fecf263a2d1dc58b13",
       "fields": {
         "full_json": "sha256:feb508ea750722e5e4783c493fd2e26a73f9b81336b98add57901d7f0200ff91",
-        "markdown": "sha256:c3ddafab5a0dd3ccc1c30acbc57b5fbd2fa49c359f3cd67310674c9e3507a144",
+        "markdown": "sha256:ffc974037f7532523a72d6ccb9da2b89f4ceb85385e41a801516f2b5e065ecd5",
         "token": "sha256:da35bc61da9b045b3f1b9c6ac0fbbbad426b29b2681774025f192e626a18e903",
         "token_block_spans": "sha256:a98c66537b28ec0f8fc10110bbb7faff45585f32842408b6a0dea99d34728672"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -804,10 +815,12 @@
       "input_sha256": "b070b6b79f3c6e429c56158db6674d770e86e9d60915b2487c0829de2ed2218b",
       "fields": {
         "full_json": "sha256:eeb964d88a1dcd8cebe7f9f75676016eb58709b1c19c914453d0e61c926571f0",
-        "markdown": "sha256:b6d14de95bee89408425ddd2d0e0665a5d838c7fdfc0a31624966d9b3ec0d069",
+        "markdown": "sha256:8d3456f8f2425c7d82e637d3467f89bbf81a8cf2d903296900688e0a3e0a1677",
         "token": "sha256:be1b8f919a03344220a703e3366411e68e02b7bd295bf99cf6e0a2a945af724a",
         "token_block_spans": "sha256:33b30d9e7feaf031e64179fb01b9bb2527bcaebd0d02a129d982984c292d66e8"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -991,10 +1004,12 @@
       "input_sha256": "165f8c45b7405db41bc28144a0866c7dd3345b6c9bda3722481032d239809aa0",
       "fields": {
         "full_json": "sha256:88c54f824e145f3f5785b98c75da6ead38a6262e2066130636e7b9a35c815f6c",
-        "markdown": "sha256:416978d2e602645e07fe0884f39254f47718d13bc5b065e510a6dd9cc3a6d3f3",
+        "markdown": "sha256:508a01e96a9073e9eacb615bfef21cc99aa4a74bbf4ea990081b3d36738205cc",
         "token": "sha256:701561e7f459e166246f63cf13b4cc760bd212e8984ce928533fc76fc80e8eac",
         "token_block_spans": "sha256:5934cf9b4bbe06e00b53f69fb4133327d8e9a9b7e67f0401fbc3db28d6314f87"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -1618,10 +1633,12 @@
       "input_sha256": "b5c8eeb24a2674291ce72c526bfbd1ee3e6dc2899d8ce5ff7caf24d5c865ed26",
       "fields": {
         "full_json": "sha256:c81c6fb480f3cbd7c620e105b0a8865e1b0b26ce4453c58cf34df0cb8a1256cc",
-        "markdown": "sha256:ec2b4d3a1c236ff2459c503d5f8ef109fdf0143e506375406a7fd769b51475f4",
+        "markdown": "sha256:d6b7ae96e6aea2697dfd69dad199599d71988c24af80909e20778b81cf8a8d55",
         "token": "sha256:0bc3ac0b1ceecb810fb4c67e350697dd7f103656061ebb978f163a78ef12717d",
         "token_block_spans": "sha256:d9b123947a4c4e295f7bb48c562a404b2dcfbfaa10f940830949688bd257e9d1"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "corpus",
@@ -2593,11 +2610,13 @@
         "after_copy_marked_run": "sha256:8aaab450ecc9680a640b159e9da2c7622beb0f70c759afca4d7990522d032dea",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:2d9a5579c255d34b574430fa8070b6722379f6078c0697e6e6776d62bf5aa5eb",
-        "markdown": "sha256:2a5a06f7be4d7e80b7cb9891cc98a5c805b46d1e37021ce0199b586ad3eb5800",
+        "markdown": "sha256:50669151a9aad98be50f46fafe42f8db45f756d83d78ff094d0841b9b8910058",
         "no_write": "true",
         "token": "sha256:64309b22a711862747cce5eb5efd81cda7278286875659e86823257bd4ab252d",
         "token_block_spans": "sha256:832536e718266aa5e4456855f7ae86794255ea233a41ef832270e0519dc5fa6e"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -3489,11 +3508,13 @@
         "after_copy_marked_run": "sha256:36a620a9847a111ba3898c3ab7da127070b6a48d7b7eca95f967c6f6402be6f2",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:50aa2dced316583639f0b00a76649d3056172c14701f88dc52aa72ef1e346e3f",
-        "markdown": "sha256:c13fac0893c90d995401b5f6b7306b6b8b93aaa0fba7a8b79608afa4a50a65bc",
+        "markdown": "sha256:156253cc8c27ffe7475a13944053a110b2916f7bbc699232f2b14480ccaff388",
         "no_write": "true",
         "token": "sha256:cf91debe07c3d3c0c4f270ef8c69f7c4be8d15f68769cab81008c25a8813366a",
         "token_block_spans": "sha256:0ef5a26b68fcc536b8ee9e544d1e58b899dde29be11a0be02bac3ba5f355b8ea"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -3505,11 +3526,13 @@
         "after_copy_marked_run": "sha256:ef0f2c247c404708b3f69a9c96bcd60d13817a42762e719b3d5e43a6cbbdc52f",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:e4ea5acda877a1a259505a049e96eaab5cbb08555c475e6cfc19982308623b71",
-        "markdown": "sha256:71de33491466b072b9485fd90d5ab2038f4512bf86c7918c56f655328d7ef817",
+        "markdown": "sha256:6d153edb6040a9baddc41f02f16ae76393cd55f1bc267220506d71ac3a15b2de",
         "no_write": "true",
         "token": "sha256:a0a5716d6694fc58a4e895299f20090c1aa0b2f2f5a080b2921a951092888dfa",
         "token_block_spans": "sha256:43a5cc961a2fcd7e5e0298e8711b88d7f3e377c706f4bc8693c83fb4f44c9e28"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -3537,11 +3560,13 @@
         "after_copy_marked_run": "sha256:77c3df9fb3d9dc0107544e82965816f10bcf78cf1040e6dc08933456bbbf6602",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:208e40e0ea6513298306e4f9926ef22f2d293e133537d1e7142204daf8aa4d59",
-        "markdown": "sha256:c91f084c5d0ece4c3c450fb185ba983e2860fb7ab13b167720d9136eeedd74e1",
+        "markdown": "sha256:dedcdc0b4e7ab2f1bccb74049e94759231ceb915ece0552fe587b2a881cba4fe",
         "no_write": "true",
         "token": "sha256:03fc269bfb806eee01f29b8b14a6ed5e836ef437dd534080dc76e675b1707c15",
         "token_block_spans": "sha256:ff5a0324fe882e331a0c9966a36b763fd362911eac5d768694468680ddb22e1c"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -3569,11 +3594,13 @@
         "after_copy_marked_run": "sha256:605f16e2b570ad6dcb9ffee887146b7123047c0700b7a391911ee19c1c1e2bee",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:2f579c6236981e9b3b0496846b92a733634758d34a5f88cd8a25f38e671ac172",
-        "markdown": "sha256:c3ddafab5a0dd3ccc1c30acbc57b5fbd2fa49c359f3cd67310674c9e3507a144",
+        "markdown": "sha256:ffc974037f7532523a72d6ccb9da2b89f4ceb85385e41a801516f2b5e065ecd5",
         "no_write": "true",
         "token": "sha256:da35bc61da9b045b3f1b9c6ac0fbbbad426b29b2681774025f192e626a18e903",
         "token_block_spans": "sha256:a98c66537b28ec0f8fc10110bbb7faff45585f32842408b6a0dea99d34728672"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -3665,11 +3692,13 @@
         "after_copy_marked_run": "sha256:e4a25d7bb70b3604699e5619c63696e1f144cd68b6fa1cae160dbe4fecf57455",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:4bf6c2091df23e7aa67ffc5e85f517edfbc968fd3db854b69fb4b7ef42003422",
-        "markdown": "sha256:b6d14de95bee89408425ddd2d0e0665a5d838c7fdfc0a31624966d9b3ec0d069",
+        "markdown": "sha256:8d3456f8f2425c7d82e637d3467f89bbf81a8cf2d903296900688e0a3e0a1677",
         "no_write": "true",
         "token": "sha256:be1b8f919a03344220a703e3366411e68e02b7bd295bf99cf6e0a2a945af724a",
         "token_block_spans": "sha256:33b30d9e7feaf031e64179fb01b9bb2527bcaebd0d02a129d982984c292d66e8"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -3937,11 +3966,13 @@
         "after_copy_marked_run": "sha256:3b68ac2c47675e6ff0c74d46380b673a42dffe1c280f37de7d61b8ff0d690007",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:4089c7cb63b3148be9fdf19985376b78858c8dee79ec9c30dfffc885928a66c1",
-        "markdown": "sha256:416978d2e602645e07fe0884f39254f47718d13bc5b065e510a6dd9cc3a6d3f3",
+        "markdown": "sha256:508a01e96a9073e9eacb615bfef21cc99aa4a74bbf4ea990081b3d36738205cc",
         "no_write": "true",
         "token": "sha256:701561e7f459e166246f63cf13b4cc760bd212e8984ce928533fc76fc80e8eac",
         "token_block_spans": "sha256:5934cf9b4bbe06e00b53f69fb4133327d8e9a9b7e67f0401fbc3db28d6314f87"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",
@@ -4849,11 +4880,13 @@
         "after_copy_marked_run": "sha256:0ba49f6c0981b3e236e4133eabd80433e9a8f5c2859427c92782e5022d3ed672",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
         "full_json": "sha256:c81c6fb480f3cbd7c620e105b0a8865e1b0b26ce4453c58cf34df0cb8a1256cc",
-        "markdown": "sha256:ec2b4d3a1c236ff2459c503d5f8ef109fdf0143e506375406a7fd769b51475f4",
+        "markdown": "sha256:d6b7ae96e6aea2697dfd69dad199599d71988c24af80909e20778b81cf8a8d55",
         "no_write": "true",
         "token": "sha256:0bc3ac0b1ceecb810fb4c67e350697dd7f103656061ebb978f163a78ef12717d",
         "token_block_spans": "sha256:d9b123947a4c4e295f7bb48c562a404b2dcfbfaa10f940830949688bd257e9d1"
-      }
+      },
+      "captured_at": "merge of main dff85414 into legion/INFRA-4345 960af6b2",
+      "reason": "dispatch://INFRA-4345/comment/7ccf2b4f-caf4-4171-bbb2-3dd6bd7c5af2"
     },
     {
       "source": "fixtures.json",

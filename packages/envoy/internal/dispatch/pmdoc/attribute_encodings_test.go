@@ -26,7 +26,9 @@ const attributeCapturePath = "testdata/attribute-encodings.json"
 // Run this command in a git-archive copy of the base commit.
 const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
-// Run this command in a copy of the revision to capture, with the existing fixture.
+// Run this command in a copy of the revision to capture, with the existing fixture. It captures
+// again only the rows it names, of any source, and refuses a named row whose input no longer
+// hashes to the input_sha256 the fixture holds for it.
 const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
 type attributeEncodingCapture struct {
@@ -127,8 +129,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
-			_, inputs = attributeWireInputs(t)
 		}
+		_, inputs = attributeWireInputs(t)
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
 		}
@@ -153,10 +155,14 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		}
 	}
 	seenBuilt := make(map[string]bool, len(built))
+	recaptured := make(map[string]bool, len(selected))
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
-		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
-			continue
+		if partial {
+			if !selected[input.Name] {
+				continue
+			}
+			recaptured[input.Name] = true
 		}
 		if path == "" && input.CapturedAt != "" {
 			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
@@ -172,7 +178,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				var found bool
 				data, found = inputs[input.attributeEncodingRef]
 				digest := attributeEncodingSHA256(data)
-				if !found || (path == "" && input.InputSHA256 != digest) {
+				if !found || ((path == "" || partial) && input.InputSHA256 != digest) {
 					t.Fatalf("input %s changed since the capture: run the capture command again at the base", input.Name)
 				}
 				if path != "" {
@@ -272,8 +278,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	if partial {
 		for _, name := range slices.Sorted(maps.Keys(selected)) {
-			if !seenBuilt[name] {
-				t.Fatalf("no in-memory capture row %q", name)
+			if !recaptured[name] {
+				t.Fatalf("no capture row %q", name)
 			}
 		}
 	} else if len(seenBuilt) != len(built) {
