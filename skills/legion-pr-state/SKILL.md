@@ -68,3 +68,23 @@ For a head that is not queued, the daemon's merge-forward message confirms a con
 Read `skill://legion-pr-state/references/merge-the-base.md` when you make the merge, check it and record its results.
 
 An approval carries to the new head only where the merge adds nothing of its own. That is so where one parent is the approved head, the other is on the base, and the remerge diff is empty. Else the role that holds the phase reads the remerge diff at the new head. That read is its approval, not a new round.
+
+## 5. Read and record check results
+
+1. Read `dispatch results` for every required head.
+   Its standing-pass answer decides each check.
+   A CI-derived pass counts for both implementer and tester.
+   Neither role records a result for a `ci_check`.
+   Copy each head's printed `Pull request line` into that head's own pull request body.
+
+2. Record observed values from the tested head's own output, never an external expected list or file.
+   Expected values can come from outside the head.
+   A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
+   Merely wrong, empty or missing input is insufficient.
+
+3. After a changed head, rerun each check the change can affect.
+   Carry an unchanged-input pass to the new head with the earlier commit, evidence, control and reason it still holds.
+   A live-system check runs again.
+
+Read a committed file with `git show <commit>:<path>`.
+Use a checkout when you need to run the code, not merely read that file.

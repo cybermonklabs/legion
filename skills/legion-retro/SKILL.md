@@ -8,7 +8,7 @@ description: "Use when the Legion daemon gives you, the implementer, an issue's 
 Report what the change left, and record what it taught. The retro returns no work, and it holds neither the merge nor the close.
 
 **Done when:**
-- each defect that you found is reported with `report_defect`
+- each defect that you found is recorded with `report_defect` or sent to the architect as step 6 says
 - the learnings that passed a cross-check, the declined bot threads and the runs still going are one comment on the issue
 - your `handoff_complete` rates the plan
 
@@ -29,13 +29,17 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - Search Dispatch with two or three query words. Search the repository's docs, and the skills and role prompts that the point would change. Use `dispatch search --help` for query arguments. Drop a point that one of them holds.
    - Each point cites evidence of this change: the file and symbol, or text quoted from the file. It names the commit that you read it at. Never a line number, which the next edit above it moves.
 5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
-6. **Report each defect** with the `legion` tool's `report_defect`. Give the issue, the defect with its evidence, and the last step's head as 40 lower-case hex. For a defect about a check, give the check's block id. Report:
-   - each requirement that step 2 found unmet, other than one that another open child of the same parent carries: that one is pending and goes to no one. Where your task names the root architect's topic, publish each reported one there too, as your task says: that architect puts it to the person as one decision.
+6. **Report each defect** by the route your task gives. When it names the tree's root architect's topic, publish each finding there instead of calling `report_defect`. That architect puts an unmet requirement to the person as one decision. This applies beside the merge, after a close, and when the issue's own pull request merged before its retro. Report:
+   - each requirement that step 2 found unmet, except one another open sibling carries, which stays pending
    - a `before_merge` check with no pass at that head, other than a failed `ci_check`. A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
    - a defect that you see in the work, such as a bot thread that needs a fix
    - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 8 puts it on the `Fast-follow` line.
 
-   An answer of `recorded`, `same` or `joined` is a pass. The report starts the issue's next change and is the record. So add no comment or body edit about it, and no message but the publish of an unmet requirement. Never call `request_backward_move`. When `report_defect` refuses a report because the issue closed, send the defect as your task says.
+   Only the implementer while the issue stands in the `retro` phase uses `report_defect`, and only where the task does not direct the finding to the root architect.
+   Give the issue, the defect with its evidence, and the last step's head as 40 lower-case hex.
+   For a defect about a check, give the check's block id.
+   An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
+   Never call `request_backward_move`, and do not wait for an architect's answer.
 7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads` and `## Runs still going` where step 3 names any:
 
    ```md

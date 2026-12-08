@@ -2,7 +2,8 @@
 
 Each directory here is one skill.
 The root `ARCHITECTURE.md`, in the item "Skills, in `skills/`" under "Components", says which plugin ships each skill and how one skill links to another.
-A new `@sjawhar/pi-envoy` skill joins the skill list of that plugin in `scripts/pi-plugin-prepack.sh`, and a new Legion skill joins a row of `packages/pi-shared/src/role-skills.json` or `packages/pi-shared/src/legacy-skills.json`.
+A new `@sjawhar/pi-envoy` skill joins that plugin's list in `scripts/pi-plugin-prepack.sh`.
+A new Legion skill joins a row of `packages/pi-shared/src/role-skills.json`.
 Either also joins its plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
 
 ## What a skill holds
@@ -29,7 +30,7 @@ Either also joins its plugin's version arguments in `.github/workflows/release.y
 
 ## Links and names
 
-- A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/` or `packages/daemon/internal/prompts/legacy/`, or an agent in `packages/pi-legion/agents/` or `packages/pi-legion/profiles/rebuilt/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
+- A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/`, or an agent in `packages/pi-legion/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
   the daemon's boot gate checks only those forms.
 
 - A task agent runs as a background job, so a prompt that dispatches one also names `wait`, the tool that reads its result.
