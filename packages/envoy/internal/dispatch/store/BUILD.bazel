@@ -153,6 +153,7 @@ go_test(
         "pending_authors_migration_test.go",
         "people_test.go",
         "pool_seams_test.go",
+        "pool_sizes_test.go",
         "pool_test.go",
         "priority_members_fields_migrations_test.go",
         "priority_members_fill_test.go",
