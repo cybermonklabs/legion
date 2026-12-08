@@ -254,17 +254,18 @@ func SupersedeMigrationsDigest(files map[string][]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// SupersedeSharedDifferences names shared forward migrations whose applied text differs, in name
-// order. Only forward text can become applied_checksum and make the base's unchanged reader
-// refuse a fresh head database. Companion files still contribute to SupersedeMigrationsDigest.
+// SupersedeSharedDifferences names the head's forward files whose versions the base also holds
+// but whose whole forward text differs, in name order, even when the files were renamed.
+// Only forward text can become applied_checksum and make the base's unchanged reader refuse a
+// fresh head database. Companion files still contribute to SupersedeMigrationsDigest.
 func SupersedeSharedDifferences(base, head []pgmigrate.Migration) []string {
-	byName := make(map[string]string, len(base))
+	byVersion := make(map[int]string, len(base))
 	for _, migration := range base {
-		byName[migration.Name] = migration.Checksum
+		byVersion[migration.Version] = migration.Checksum
 	}
 	var differ []string
 	for _, migration := range head {
-		if checksum, shared := byName[migration.Name]; shared && checksum != migration.Checksum {
+		if checksum, shared := byVersion[migration.Version]; shared && checksum != migration.Checksum {
 			differ = append(differ, migration.Name)
 		}
 	}

@@ -32,12 +32,12 @@ import (
 // releases, then the head again (supersedeBootOrder).
 //
 // In an ordinary run the previous release also migrates the empty database first, the skip then
-// runs over that, and the previous release and the head boot again. In an ordinary run where a real
-// migration both trees hold has other bytes in this tree, history (c) alone skips, naming each such
-// file, since the base's reader may refuse the head's text of it for a cause no supersede has; an
-// explicit run fails that history instead (SupersedeFixture.History). With DISPATCH_MIGRATION_BASE
-// unset an ordinary run skips outside CI and fails in CI (migrationBase); the previous-release row
-// also skips when DISPATCH_PREVIOUS_BUILD is unset.
+// runs over that, and the previous release and the head boot again. If a shared real migration
+// version has different forward text in the two trees, even after a rename, an ordinary run skips
+// history (c) alone, naming the candidate's files: the base's reader may refuse the head's text for
+// a cause no supersede has. An explicit run fails that history instead (SupersedeFixture.History).
+// With DISPATCH_MIGRATION_BASE unset an ordinary run skips outside CI and fails in CI
+// (migrationBase); the previous-release row also skips when DISPATCH_PREVIOUS_BUILD is unset.
 func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 	page := lanePage(t)
 	scenario := supersedeScenarioOf(t, page)
@@ -46,10 +46,10 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 	for _, history := range []string{pgmigratetest.SupersedeBeforeL, pgmigratetest.SupersedeFromEmpty} {
 		kind := fmt.Sprintf("the %s pair %s, history %s", f.Pair, f.Superseding.Name, history)
 		t.Run(f.Pair+" "+history, func(t *testing.T) {
-			// Unlike history (b), a fresh head database records the head's real texts, which the
-			// unchanged base reader may refuse where this tree edited one under a replaces line.
+			// Unlike history (b), a fresh head database records the head's real forward texts, which
+			// the unchanged base reader may refuse after an edit or rename under a replaces line.
 			if history == pgmigratetest.SupersedeFromEmpty && scenario.selection == nil && len(f.SharedDifferences) > 0 {
-				t.Skipf("%s: the real migration files %v, which the base %s and this tree both hold, have different bytes: a fresh head database records this tree's texts of them, which the unchanged base reader may refuse",
+				t.Skipf("%s: this tree's real forward migration files %v have different text at versions shared with the base %s: a fresh head database records this tree's texts of them, which the unchanged base reader may refuse",
 					kind, f.SharedDifferences, f.Base.Commit)
 			}
 			url, conn := supersedeRowsDatabase(t, kind)

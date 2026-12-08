@@ -86,9 +86,10 @@ type SupersedeFixture struct {
 	Synthetic map[string]string `json:"synthetic,omitempty"`
 	// CaseFile is the case the pair is prepared and checked with, as it travels; Case answers it read.
 	CaseFile SupersedeCaseRecord `json:"case"`
-	// SharedDifferences are the real migration files both trees hold whose bytes differ, in name
-	// order: a fresh head database records the head's texts of them, which the base's reader may
-	// refuse for a cause no supersede has, so the from-empty history refuses a fixture holding one.
+	// SharedDifferences names the candidate's real forward files whose versions the base also holds
+	// but whose whole forward text differs, in name order, including renamed files. A fresh head
+	// database records the candidate's texts, which the base's reader may refuse for a cause no
+	// supersede has, so the from-empty history refuses a fixture holding one.
 	SharedDifferences []string `json:"shared_differences"`
 	// Variants is the identity of each build the pair has (the variant constants but head): the
 	// SHA-256 of what the build is made of, its source's commit, the identity of that source's real
@@ -324,8 +325,8 @@ func (f SupersedeFixture) Case() SupersedeCase { return f.c }
 
 // History is the history name selects, SupersedeBeforeL or SupersedeFromEmpty, of the fixture's
 // case at the base's versions before L and of L. The from-empty history refuses a fixture whose
-// shared real files differ, naming them: there the base's reader would refuse the head's texts of
-// them for a cause no supersede has.
+// shared real versions have different forward text, naming the candidate's files: there the
+// base's reader may refuse that text for a cause no supersede has.
 func (f SupersedeFixture) History(name string) (SupersedeHistory, error) {
 	if f.c.checksum == "" {
 		return SupersedeHistory{}, errors.New("the supersede fixture was not read with NewSupersedeFixture or ReadSupersedeFixture")
@@ -336,7 +337,7 @@ func (f SupersedeFixture) History(name string) (SupersedeHistory, error) {
 		return pending, nil
 	case SupersedeFromEmpty:
 		if len(f.SharedDifferences) > 0 {
-			return SupersedeHistory{}, fmt.Errorf("the history %s: the real migration files %v, which the base %s and the candidate %s both hold, differ: a fresh head database records the candidate's texts of them, which the base's reader may refuse for a cause no supersede has",
+			return SupersedeHistory{}, fmt.Errorf("the history %s: the candidate's real forward migration files %v have different text at versions the base %s and the candidate %s share: a fresh head database records the candidate's texts of them, which the base's reader may refuse for a cause no supersede has",
 				name, f.SharedDifferences, f.Base.Commit, f.Candidate.Commit)
 		}
 		return empty, nil

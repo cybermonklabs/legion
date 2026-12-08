@@ -132,6 +132,12 @@ Select N's version and a base that holds L's exact identity but not N.
 Record both complete Go/browser CI passes.
 The synthetic pair's pass does not prove that real pair.
 
+The `from-empty` fixture compares whole forward text by migration version, not filename, including valid renames with a `-- replaces:` line.
+When shared versions have different forward text, an ordinary two-build run skips only `from-empty` and names the candidate's files.
+An explicit fixture refuses that history because the base's reader may reject the candidate's applied text.
+`before-l` remains available.
+Down and census companions do not enter this comparison.
+
 A rollback build holding L but not N accepts L's skipped row as recorded and runs none of L's text (`pgmigrate.Reconcile`).
 A build holding neither file leaves both rows unchanged.
 Both builds must still read and write the schema N leaves.
@@ -307,6 +313,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.
