@@ -1,8 +1,9 @@
+import { meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, meInboxKey, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -11,7 +12,7 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-  MyRepliesResponse,
+  MeInboxResponse,
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
@@ -85,8 +86,8 @@ export interface WaitingReads {
    *  as they answer. */
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
-  /** The reader's unread threads of the issue (`me/replies?issue=<KEY>&state=unread`). */
-  readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
+  /** The reader's unread threads of the issue (`GET /api/v1/me/inbox?issue=<KEY>&state=unread`). */
+  readonly replies: Pick<MeInboxResponse, "entries"> | undefined;
   /** The node states a read gives (R9), where one does. */
   readonly nodes?: readonly NodeStateRead[];
 }
@@ -256,7 +257,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const threads: WaitingItem[] =
     issue === undefined
       ? []
-      : (reads.replies?.rows ?? [])
+      : meInboxThreads(reads.replies)
           .filter((row) => !isDaemon(row.root_author, issue.project) && !asked.has(row.thread_id))
           .map((row) => ({ at: row.reply.created_at, id: row.thread_id, kind: "thread", row }));
 
@@ -293,12 +294,13 @@ function everyDocumentsChanges(
 }
 
 /** The reader's unread threads of the issue, every one, with no `limit`, under a key of its own
- *  beneath `myRepliesKey`, so each refresh of that prefix reaches it and it replaces no other
- *  reader's data (`myRepliesOwnerQuery` reads 200 under `[...myRepliesKey, {issue}]`). */
+ *  beneath `meInboxKey`, so each refresh of that prefix reaches it and it replaces no other
+ *  reader's data (`meInboxOwnerQuery` reads 200 under `[...meInboxKey, {issue}]`). */
 const dashboardRepliesQuery = (key: string) =>
   queryOptions({
-    queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
+    queryKey: [...meInboxKey, "dashboard", key],
+    // kept for one release: inbox-page-fallback
+    queryFn: () => api.getMeInboxPage({ issue: key, state: "unread" }),
   });
 
 export { dashboardRepliesQuery, isDaemon };

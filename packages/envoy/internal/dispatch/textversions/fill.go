@@ -124,9 +124,12 @@ type filler struct {
 	// with no wait and a test may replace with its own, such as testFiller's, which waits for
 	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
-	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
-	maxEvents int
-	maxBytes  int64
+	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes), and
+	// repairWindow the cut comment versions one batch of the first-body repair reads (repairWindow);
+	// maxBytes bounds the bodies one repair batch rebuilds too.
+	maxEvents    int
+	maxBytes     int64
+	repairWindow int
 	// reachMargin is the margin each batch computes the reach with
 	// (store.ComputeTextVersionsReach); zero is the store's 1 s.
 	reachMargin time.Duration
@@ -172,6 +175,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		rest:          c.Sleep,
 		maxEvents:     batchEvents,
 		maxBytes:      batchBytes,
+		repairWindow:  repairWindow,
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		maxSweepRows:  sweepRows,
@@ -433,8 +437,9 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
  where s.n = 1 or s.running <= $4
  order by s.id`
 
-// batch writes one batch, up to safe, in one READ COMMITTED transaction: it locks the cursor row
-// (creating it at no event where none is); makes the checks a batch of the pass makes too
+// batch writes one batch, up to safe, in one READ COMMITTED transaction: it takes the fill's locks,
+// as a batch of the first-body repair takes them (lockBatch): it locks the cursor row (creating it
+// at no event where none is) and makes the checks a batch of the pass makes too
 // (checkHoldAndLog): under a hold, writes nothing where the hold is no longer this holder's
 // (duty.ErrHoldLost), and empties the three tables of a log reset under the cursor (empty); where
 // the cursor row holds a lower rules version than the fill's, writes a re-read batch in place of
@@ -456,18 +461,12 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
-		return batchResult{}, fmt.Errorf("keyword fill: bound the batch: %w", err)
-	}
-	row, err := f.lockCursor(ctx, tx)
+	locked, err := f.lockBatch(ctx, tx, "batch", "keyword fill")
 	if err != nil {
 		return batchResult{}, err
 	}
-	newest, reset, err := f.checkHoldAndLog(ctx, tx, row, "keyword fill")
-	if err != nil {
-		return batchResult{}, err
-	}
-	if reset {
+	row, newest := locked.cursor, locked.newest
+	if locked.reset {
 		if err := f.empty(ctx, tx); err != nil {
 			return batchResult{}, err
 		}
@@ -547,14 +546,50 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	return result, nil
 }
 
+// batchLocks is what a batch's locks read (lockBatch): the cursor row (lockedCursor), the log's
+// newest event, and whether the log was reset under the cursor.
+type batchLocks struct {
+	cursor lockedCursor
+	newest int64
+	reset  bool
+}
+
+// lockBatch takes a batch's locks in tx, once it has begun, in the fill's order: its bounds
+// (batchBoundsQuery), the cursor row `for update`, creating it at no event where none is
+// (lockCursor), and the checks of the hold and of the event log against the cursor
+// (checkHoldAndLog): under a hold, duty.ErrHoldLost where the hold is no longer this holder's. The
+// fill's batch and the first-body repair's (repairBatch) both take them so. what names the batch
+// in the error of its bounds, and label is what the errors of the checks start with: "keyword
+// fill" for the fill's batch, "keyword fill's first-body repair" for the repair's.
+func (f *filler) lockBatch(ctx context.Context, tx pgx.Tx, what, label string) (batchLocks, error) {
+	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
+		return batchLocks{}, fmt.Errorf("keyword fill: bound the %s: %w", what, err)
+	}
+	row, err := f.lockCursor(ctx, tx)
+	if err != nil {
+		return batchLocks{}, err
+	}
+	newest, reset, err := f.checkHoldAndLog(ctx, tx, row, label)
+	if err != nil {
+		return batchLocks{}, err
+	}
+	return batchLocks{cursor: row, newest: newest, reset: reset}, nil
+}
+
+// postVectorSQL is the vector of a post's or an ask's row r of the keyword table: search_vector
+// over search_text of its body (0087), which the items' own search triggers call. insertVersionsQuery
+// makes the vector of a comment, a message and an ask with it, and the first-body repair writes a
+// rebuilt comment's again with it (repairFirstBodyQuery), so the two can never disagree.
+const postVectorSQL = `search_vector('', search_text(r.body))`
+
 // insertVersionsQuery writes the rows of decided versions, given as parallel arrays, in one
 // statement. Each row's body is its version's Body, and its vector is made with the functions the
 // items' own search triggers call, so the vector of a version of an unchanged item equals the
 // item's search column: an issue's from its key, its title and the markdown of the version of its
 // primary document the row names (issue_search_vector, 20261105145242), and a comment's, a
-// message's or an ask's from its body (search_vector over search_text, 0087), an ask's body being
-// the question, a space and ask_search_suffix of the options and the answer that the ask's
-// trigger reads too, as readEventsQuery made it (askBodySQL).
+// message's or an ask's from its body (postVectorSQL), an ask's body being the question, a space
+// and ask_search_suffix of the options and the answer that the ask's trigger reads too, as
+// readEventsQuery made it (askBodySQL).
 const insertVersionsQuery = `
 	insert into public.search_text_versions
 	       (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
@@ -565,7 +600,7 @@ const insertVersionsQuery = `
 	         when 'issue' then issue_search_vector(r.id, r.body,
 	           (select a.markdown from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
-	         else search_vector('', search_text(r.body))
+	         else ` + postVectorSQL + `
 	       end
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::integer[],
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])
@@ -646,12 +681,13 @@ func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error
 }
 
 // checkHoldAndLog makes in tx, once it holds the cursor row (lockCursor), the two checks a batch
-// of the fill (batch) and a batch of the pass (sweep) make before either writes: under a hold,
-// that the hold is still this holder's (holdCheckQuery), and duty.ErrHoldLost otherwise; and the
-// event log against the cursor (events.EventCursorCheck). It answers the log's newest id and
-// whether the log was reset under the cursor (events.EventLogWasReset), which each caller answers
-// in its own way: a batch of the fill empties the tables, and a batch of the pass writes nothing.
-// what names the batch in each error.
+// of the fill (batch) and of the first-body repair (repairBatch), both through lockBatch, and a
+// batch of the pass (sweep) make before any of them writes: under a hold, that the hold is still
+// this holder's (holdCheckQuery), and duty.ErrHoldLost otherwise; and the event log against the
+// cursor (events.EventCursorCheck). It answers the log's newest id and whether the log was reset
+// under the cursor (events.EventLogWasReset), which each caller answers in its own way: a batch of
+// the fill empties the tables, and a batch of the repair or of the pass writes nothing. what names
+// the batch in each error.
 func (f *filler) checkHoldAndLog(ctx context.Context, tx pgx.Tx, row lockedCursor, what string) (newest int64, reset bool, err error) {
 	if f.holder != uuid.Nil {
 		var holds bool

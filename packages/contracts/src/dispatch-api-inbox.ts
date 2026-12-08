@@ -1,4 +1,11 @@
-import type { AskThread, IssueAskRow, MyReplyRow, MyReplySession } from "./dispatch-api.generated";
+import type {
+  AskThread,
+  IssueAskRow,
+  MeInboxAgent,
+  MyReplyRow,
+  MyReplySession,
+  OpenAskRow,
+} from "./dispatch-api.generated";
 import type { INBOX_THREAD_KINDS } from "./dispatch-api-constants";
 
 /**
@@ -39,6 +46,20 @@ export interface MyReplyAgentRow extends MyReplyRow {
   readonly session: MyReplySession;
   readonly unread_reply_ids: string[];
 }
+
+/** An Agent row of the one read, narrowed as `inboxThreadRow` narrows one of
+ *  `GET /api/v1/me/replies`, with the conversation it draws beside it. */
+export type MeInboxAgentRow = MeInboxAgent & MyReplyAgentRow;
+
+/** The row the page draws for one entry of `GET /api/v1/me/inbox`, by which of its three it
+ *  carries: the Inbox's ask row, a Reply row or an Agent row. An entry carries at most one, and
+ *  one the page draws no row for - a mention of the person, their own write nobody answered -
+ *  carries none. */
+export type InboxEntryRow =
+  | { readonly kind: "ask"; readonly ask: OpenAskRow }
+  | { readonly kind: "thread"; readonly thread: MyReplyThreadRow }
+  | { readonly kind: "agent"; readonly agent: MeInboxAgentRow }
+  | { readonly kind: "none" };
 
 /** The states `GET /api/v1/me/replies`'s `?state=` reads the caller's threads in: `unread`, the
  *  default and the Inbox count's own read, which answers the rows somebody else has written in

@@ -604,9 +604,11 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+		stored, err := planMessageNode(ctx, tx, graphstore.MessageRow{ID: id, IssueKey: issueKey}, author, createdAt, nil)
+		if err != nil {
 			t.Fatalf("plan the node of message %s: %v", id, err)
 		}
+		nodes[index] = stored.written
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {

@@ -139,7 +139,15 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		"to an ask's blocks":     `select * from graph_edges where to_kind = 'ask_block' and to_id in (select node_id from ask_blocks where ask_id = '` + ids.PlainAsk + `')`,
 	} {
 		plan := explainWithoutSeqScan(t, store, query)
-		for _, table := range []string{"refs", "artifacts", "asks", "comments", "messages", "issues", "issue_links", "ask_followers", "issue_component_members", "issue_components", "document_blocks", "block_refs", "document_block_versions", "comment_blocks", "message_blocks", "comment_block_refs", "message_block_refs", "ask_blocks", "ask_block_refs"} {
+		for _, table := range []string{
+			"refs", "ref_tuples_stored", "artifacts", "asks", "comments", "comment_tuples_stored",
+			"messages", "message_nodes", "issues", "issue_links", "ask_followers",
+			"issue_component_members", "issue_components", "document_blocks", "block_refs",
+			"document_block_versions", "comment_blocks", "comment_block_nodes", "message_blocks",
+			"message_block_nodes", "comment_block_refs", "comment_block_ref_nodes",
+			"message_block_refs", "message_block_ref_nodes", "ask_blocks", "ask_block_nodes",
+			"ask_block_refs", "ask_block_ref_nodes",
+		} {
 			if strings.Contains(plan, "Seq Scan on "+table) {
 				t.Errorf("%s: plan scans %s sequentially:\n%s", name, table, plan)
 			}

@@ -1,7 +1,7 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MeInboxResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
@@ -68,7 +68,7 @@ async function dismissedPage(
   await page.setViewportSize({ height: 900, width });
   const read = page.waitForResponse((response) => isDismissedPage(response));
   await page.goto("/?show=dismissed");
-  const loaded = pageIds((await (await read).json()) as MyRepliesResponse);
+  const loaded = pageIds((await (await read).json()) as MeInboxResponse);
   expect(loaded).toHaveLength(count);
   await expect(row(page, loaded[0] ?? "")).toBeVisible();
   return { loaded, page };
@@ -514,7 +514,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
     const firstPage = page.waitForResponse((response) => isDismissedPage(response));
     await page.goto("/?show=dismissed");
-    const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
+    const loadedIds = pageIds((await (await firstPage).json()) as MeInboxResponse);
     expect(loadedIds).toHaveLength(200);
     const span = loadedIds.slice(0, 150);
     const spanFirst = span[0] ?? "";

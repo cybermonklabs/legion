@@ -12,22 +12,32 @@ import {
 } from "react";
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
+import { invalidateMeInbox } from "./one-read-cache";
+import {
+  cancelInboxAsks,
+  type InboxAsksSnapshot,
+  inboxAsksKeys,
+  inboxAsksSnapshot,
+  invalidateOpenAsks,
+  patchInboxAsks,
+  restoreInboxAsks,
+} from "./open-asks-cache";
 
-/** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
- *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
- *  server has already recorded, whose ask has no open row there, or an Inbox Send, which waits
- *  for the server's read of the Inbox - and so kept nothing. */
-type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
+/** Every cached read of the open asks and of the one read before the write took its ask's row out
+ *  (`open-asks-cache.ts`, `one-read-cache.ts`), kept so a refused write puts them back. Undefined
+ *  where the write left the Inbox alone - a change to an answer the server has already recorded,
+ *  whose ask has no open row there, or an Inbox Send, which waits for the server's read of the
+ *  Inbox - and so kept nothing. */
+type InboxRowsBefore = InboxAsksSnapshot | undefined;
 
-/** What a press keeps from its `onMutate` to its answer: the rows it took out of the Inbox's
- *  read, and the press it began under (`pressOfWrite`), which a hold after its answer takes. */
+/** What a press keeps from its `onMutate` to its answer: the reads it took its ask's row out of as
+ *  they stood before, and the press it began under (`pressOfWrite`), which a hold after its answer
+ *  takes. */
 interface AnswerAttempt {
   readonly before: InboxRowsBefore;
   readonly focus: WritePress;
@@ -58,8 +68,10 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
   readonly onSettled?: () => void;
   /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`).
-   *  The surface's own write stays pending until a promise it answers settles: an Inbox Send's
-   *  read of the Inbox after it (`holdReadThrough`). */
+   *  Reads again what the write moved, the one read among them (`invalidateOwnerReads`): this
+   *  write reads the one read again itself only where the server refuses it. The surface's own
+   *  write stays pending until a promise it answers settles: an Inbox Send's read of the Inbox
+   *  after it (`holdReadThrough`). */
   readonly onSuccess?: (
     data: TData | null,
     variables: TVariables,
@@ -87,17 +99,21 @@ export interface OutstandingAnswerWrite<TVariables> {
 /**
  * What an answer, a decline, a question back or a reply is written with, by a surface's own write
  * and by an Inbox's alike, around what the surface writes it with (`surfaceOf`, for each press).
- * A write that takes its ask's row out of the Inbox's read (`removesRow`: an answer, a decline)
- * takes it out the moment it goes, puts it back where the server refuses it, and holds the
- * Inbox's reads until Dispatch has taken it (`holds`: its answer, or the ask's `ask.answered` or
- * `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one asked before could be answered with
- * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
- * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
- * recorded answer, a question back, a reply, and an Inbox Send, whose row leaves with the read of
- * the Inbox after it - takes nothing out and holds no read. The write is inline: the surface
- * shows a refusal itself, over what the reader wrote, so the shell's indicator carries the write
- * only while it is out. Each press keeps the press it began under (`pressOfWrite`), which its
- * landing hands on.
+ * A write that takes its ask's row out of the Inbox - the open asks and the one read
+ * (`removesRow`: an answer, a decline) - takes it out the moment it goes, puts it back where the
+ * server refuses it, and holds the reads of the open asks and the one read until Dispatch has
+ * taken it (`holds`: its answer, or the ask's `ask.answered` or `ask.resolved` event, and at most
+ * `SEND_DEADLINE_MS`): one asked before could be answered with the row still in it. The Inbox
+ * lists the asks other people open, so the hold ends on the event rather than wait out an answer
+ * that is late. A write that leaves the row alone - a change to a recorded answer, a question
+ * back, a reply, and an Inbox Send, whose row leaves with the read of the Inbox after it - takes
+ * nothing out and holds no read. Every write reads the one read again once the server has
+ * decided: on a refusal here, after the surface's own `onError`, and on a landing in the
+ * surface's `onSuccess`, which reads it again with the ask's other reads. Once, either way: a
+ * second invalidation made while the first read is out would only queue the same read behind it
+ * (`DispatchQueryClient`). The write is inline: the surface shows a refusal itself, over what the
+ * reader wrote, so the shell's indicator carries the write only while it is out. Each press keeps
+ * the press it began under (`pressOfWrite`), which its landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -107,7 +123,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   return {
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removes(press) ? [inboxQuery().queryKey] : [],
+      keys: removes(press) ? inboxAsksKeys(queryClient) : [],
     }),
     inline: true,
     label: (press) => surfaceOf(press).label(press),
@@ -118,20 +134,19 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       const focus = pressOfWrite();
       surfaceOf(press).onPress?.(press);
       if (!removes(press)) return { before: undefined, focus };
-      await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
-      const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-      queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
-        current?.filter((row) => row.id !== press.ask.id)
-      );
-      return { before: { rows }, focus };
+      await cancelInboxAsks(queryClient);
+      const before = inboxAsksSnapshot(queryClient);
+      patchInboxAsks(queryClient, (row) => (row.id === press.ask.id ? undefined : row));
+      return { before, focus };
     },
     onError: (error, press, attempt) => {
       const before = attempt?.before;
       if (before !== undefined) {
-        queryClient.setQueryData(inboxQuery().queryKey, before.rows);
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+        restoreInboxAsks(queryClient, before);
+        void invalidateOpenAsks(queryClient);
       }
       surfaceOf(press).onError?.(error, press, before);
+      void invalidateMeInbox(queryClient);
     },
     onSettled: (_data, _error, press) => surfaceOf(press).onSettled?.(),
     onSuccess: (data, press, attempt) => surfaceOf(press).onSuccess?.(data, press, attempt.focus),

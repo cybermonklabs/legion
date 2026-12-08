@@ -1,0 +1,143 @@
+{
+  "person": "alice",
+  "as_of": "2026-12-05T04:47:23.458315Z",
+  "horizon": 70,
+  "total": 3,
+  "limit": 0,
+  "offset": 0,
+  "entries": [
+    {
+      "node": { "kind": "message", "id": "4239b5a6-8bec-4813-97ae-9053bcb8b3b2" },
+      "relations": [
+        { "kind": "participates_in", "direction": "outbound", "at": "2026-12-05T04:47:17.708536Z" },
+        { "kind": "read_through", "direction": "outbound", "at": "2026-12-05T04:47:17.708536Z" }
+      ],
+      "moment": "2026-12-05T04:47:17.72416Z",
+      "thread": {
+        "thread_id": "4239b5a6-8bec-4813-97ae-9053bcb8b3b2",
+        "kind": "message",
+        "ref": "/issues/ACME-1/messages/4239b5a6-8bec-4813-97ae-9053bcb8b3b2",
+        "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page" },
+        "resolved_priority": null,
+        "priority_from": null,
+        "project": "ACME",
+        "subject": "Planning started.",
+        "subject_tree": {
+          "type": "doc",
+          "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Planning started." }] }
+          ]
+        },
+        "reply": {
+          "id": "294675b7-024f-42dd-a7a0-ac3be6425b85",
+          "kind": "reply",
+          "author": {
+            "kind": "session",
+            "id": "dashboard-planner",
+            "origin": { "session_title": "Planner (dashboard)" }
+          },
+          "first_line": "The plan is on its way.",
+          "created_at": "2026-12-05T04:47:17.72416Z"
+        },
+        "root_author": { "kind": "session", "id": "legion-daemon:ACME" },
+        "read_through": "2026-12-05T04:47:17.708536Z",
+        "unread": true,
+        "unread_count": 1,
+        "version": 1
+      }
+    },
+    {
+      "node": { "kind": "message", "id": "4e615d4c-71dd-41a1-a4c4-99958f85f676" },
+      "relations": [
+        { "kind": "participates_in", "direction": "outbound", "at": "2026-12-05T04:47:17.670669Z" },
+        { "kind": "read_through", "direction": "outbound", "at": "2026-12-05T04:47:17.670669Z" }
+      ],
+      "moment": "2026-12-05T04:47:17.684012Z",
+      "thread": {
+        "thread_id": "4e615d4c-71dd-41a1-a4c4-99958f85f676",
+        "kind": "message",
+        "ref": "/issues/ACME-1/messages/4e615d4c-71dd-41a1-a4c4-99958f85f676",
+        "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page" },
+        "resolved_priority": null,
+        "priority_from": null,
+        "project": "ACME",
+        "subject": "The tiles read the results and the coverage.",
+        "subject_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "The tiles read the results and the coverage." }
+              ]
+            }
+          ]
+        },
+        "reply": {
+          "id": "dc9d427a-bb29-4c08-9260-7a03694c4649",
+          "kind": "reply",
+          "author": {
+            "kind": "session",
+            "id": "dashboard-planner",
+            "origin": { "session_title": "Planner (dashboard)" }
+          },
+          "first_line": "The children from the issue read.",
+          "created_at": "2026-12-05T04:47:17.684012Z"
+        },
+        "root_author": {
+          "kind": "session",
+          "id": "dashboard-planner",
+          "origin": { "session_title": "Planner (dashboard)" }
+        },
+        "read_through": "2026-12-05T04:47:17.670669Z",
+        "unread": true,
+        "unread_count": 1,
+        "version": 1
+      }
+    },
+    {
+      "node": { "kind": "comment", "id": "d5bc36db-a63e-453a-95f3-0f0b85d5fe54" },
+      "relations": [
+        { "kind": "authored_by", "direction": "inbound", "at": "2026-12-05T04:47:17.619557Z" },
+        { "kind": "participates_in", "direction": "outbound", "at": "2026-12-05T04:47:17.619557Z" },
+        { "kind": "read_through", "direction": "outbound", "at": "2026-12-05T04:47:17.619557Z" }
+      ],
+      "moment": "2026-12-05T04:47:17.640139Z",
+      "thread": {
+        "thread_id": "d5bc36db-a63e-453a-95f3-0f0b85d5fe54",
+        "kind": "comment",
+        "ref": "/issues/ACME-1/comments/d5bc36db-a63e-453a-95f3-0f0b85d5fe54",
+        "issue": { "key": "ACME-1", "title": "Dashboard on today's issue page" },
+        "resolved_priority": null,
+        "priority_from": null,
+        "project": "ACME",
+        "subject": "Does the count drop as soon as I act?",
+        "subject_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [{ "type": "text", "text": "Does the count drop as soon as I act?" }]
+            }
+          ]
+        },
+        "reply": {
+          "id": "991377ac-f06c-478c-80f4-495ed51fd22d",
+          "kind": "reply",
+          "author": {
+            "kind": "session",
+            "id": "dashboard-planner",
+            "origin": { "session_title": "Planner (dashboard)" }
+          },
+          "first_line": "It drops when the write lands, with no reload.",
+          "created_at": "2026-12-05T04:47:17.640139Z"
+        },
+        "root_author": { "kind": "user", "id": "alice", "proven": true },
+        "read_through": "2026-12-05T04:47:17.619557Z",
+        "unread": true,
+        "unread_count": 1,
+        "version": 1
+      }
+    }
+  ]
+}

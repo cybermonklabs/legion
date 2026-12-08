@@ -187,7 +187,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	deletedAt = deletedAt.UTC()
-	referenceChanges, clear, err := s.clearDeletedPostBody(
+	referenceChanges, clear, cleared, err := s.clearDeletedPostBody(
 		ledger.ReadContext(r.Context()), tx, refs.ItemComment, comment.ID, comment.Body, quoteIsBody, comment.Author, actor, deletedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -235,11 +235,11 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	// run) names the comment as changed by that run (spec requirement r-interaction), as an edit of
-	// its words does. The clear writes the comment's row alone and no node (clearDeletedPostBody),
-	// so the delete writes the comment's node for the run (planCommentChangedForRun), queued after
-	// the row's clear, its mark and every document write the reject and the settle above made, and
-	// what it states right after comment.deleted (graphstore.QueueCaused over
-	// graphstore.LatestEvent, below).
+	// its words does. The clear writes the comment's row and the index of its empty body, and not
+	// the comment's own node (clearDeletedPostBody), so the delete writes the comment's node for
+	// the run (planCommentChangedForRun), queued after the row's clear, its mark and every
+	// document write the reject and the settle above made, and what it states right after
+	// comment.deleted (graphstore.QueueCaused over graphstore.LatestEvent, below).
 	commentNode, err := planCommentChangedForRun(r.Context(), tx, comment, deletedAt, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -280,13 +280,22 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events := make([]*model.Event, 0, len(receipts)+1)
-	for _, receipt := range receipts {
+	for index, receipt := range receipts {
 		appended, err := s.queueEvent(ledger, receipt)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		events = append(events, appended)
+		// What the settle left on the attempt's row, under its receipt (graphstore.QueueAttempted).
+		key := graphstore.CommentAttempt(comment.ID, pending[index].Target, pending[index].Attempt)
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueAttempted(b, comment.Author, graphstore.LatestEvent, key)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// Every fallback copy of the comment not yet settled (comment_fallback_copies, migration
 	// 20261101180039) is settled with nothing published, and no fallback pass claims a settled
@@ -324,9 +333,13 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
-	// The stamp queueLoggedEvent queues with the event appends no event, so the id sequence still
-	// names comment.deleted here, before the settled version's event below.
+	// What the empty body's index takes out of the store (clearDeletedPostBody), and what the
+	// comment's node written for a run states (planCommentChangedForRun), under the comment.deleted
+	// that records them, queued right after that event. The stamp queueLoggedEvent queues with the
+	// event appends no event, so the id sequence still names comment.deleted here, before the
+	// settled version's event below.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, cleared, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {

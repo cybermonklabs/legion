@@ -2116,7 +2116,7 @@ const SIX_READS = {
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   replies: (url: URL, key: string) =>
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v1/me/inbox" &&
     url.searchParams.get("issue") === key &&
     url.searchParams.get("state") === "unread" &&
     !url.searchParams.has("limit"),
@@ -2174,12 +2174,18 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       [...new Set(extra)].sort(),
       "a cold load of /threads sends other reads than All's three pages and the events read"
     ).toEqual(["asks", "comments", "events", "messages"]);
+    // The issue's unread read carries no `limit` (R6), and the cold load sends no read mark's read
+    // of R9, which carries one. The shell's unread count (`meInboxCountQuery`,
+    // `?limit=1&state=unread`) names no issue and is one of the page's own reads, which the Plan
+    // view sends too: the `total` of a one-entry page, since the route answers no count without a
+    // page (`limit` is 1 to 200, and an absent `limit` answers every entry).
     expect(
       gets
         .map((sent) => new URL(sent.path, "http://dispatch"))
         .filter(
           (url) =>
-            url.pathname === "/api/v1/me/replies" &&
+            url.pathname === "/api/v1/me/inbox" &&
+            url.searchParams.get("issue") === key &&
             url.searchParams.get("state") === "unread" &&
             url.searchParams.has("limit")
         ),
@@ -2215,7 +2221,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       expect(
         window.filter((sent) => sent.method === "GET").map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
-      ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
+      ).toEqual(at === 0 ? [`GET /api/v1/me/inbox?issue=${key}&limit=200&state=unread`] : []);
       await cold.goBack();
       await expect(openedRecord(cold)).toHaveCount(0);
     }

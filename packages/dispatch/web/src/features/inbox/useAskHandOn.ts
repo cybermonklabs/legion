@@ -1,12 +1,21 @@
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, useMemo } from "react";
 
 import { api, type WriteMethod } from "../../api/client";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, InboxRow } from "../../api/types";
+import { whoAmIQuery } from "../../api/queries";
+import type { Ask, OpenAskRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { type KeyedWriteOptions, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
+import {
+  cancelInboxAsks,
+  type InboxAsksSnapshot,
+  inboxAsksKeys,
+  inboxAsksSnapshot,
+  type OpenAsksSnapshot,
+  patchInboxAsks,
+  restoreInboxAsks,
+} from "./open-asks-cache";
 import { invalidateOwnerReads } from "./owner-reads";
 
 export interface AskHandOnWrite {
@@ -39,8 +48,11 @@ const STOPPED_HAND_ON = "the hand-on of this question";
  * What every hand-on is written with, by a card's own write (`useAskHandOn`) and by an Inbox's
  * (`useAskHandOnWrites`) alike, over `PUT /api/v1/asks/{id}/asked-of`. The new person lands on
  * every inbox cache at once, so the row leaves the list it was in and joins theirs on the press,
- * rolls back if the server refuses, and every read carrying the ask - the Inbox and its owner's
- * lists (`invalidateOwnerReads`), and the ask's own thread - refetches once the hand-on settles.
+ * rolls back if the server refuses, and every read carrying the ask - the open asks and its
+ * owner's lists (`invalidateOwnerReads`), the one read (`one-read-cache.ts`), and the ask's own
+ * thread - refetches once the hand-on settles. The reader's own asks are the one read's alone, so
+ * an ask handed to the reader joins that read's Inbox answer as well, where it held no entry yet;
+ * without it the row would leave the open asks' list and join no other.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
  * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
@@ -57,44 +69,46 @@ const STOPPED_HAND_ON = "the hand-on of this question";
  */
 function handOnWrite(
   queryClient: QueryClient
-): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
-  const inboxKey = inboxQuery().queryKey;
-  // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
-  // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
-  // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
+): KeyedWriteOptions<unknown, HandOnPress, InboxAsksSnapshot> {
+  // The card says why its hand-on was refused, where the reader pressed it. A read of the open
+  // asks or of the one read asked while the hand-on is out waits until Dispatch has taken it (its
+  // answer or the ask's `ask.asked_of` event): Dispatch can answer it before, with the person from
+  // before the press.
   return {
     method: HAND_ON_METHOD,
     write: (press, bounds) => api.handAskTo(press.ask.id, press.askedOf, bounds),
-    holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
+    holds: (press) => ({
+      endsOn: askWritten(press.ask.id, ["ask.asked_of"]),
+      keys: inboxAsksKeys(queryClient),
+    }),
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     onMutate: async (press) => {
-      await queryClient.cancelQueries({ queryKey: inboxKey });
-      const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
+      await cancelInboxAsks(queryClient);
+      const previous = inboxAsksSnapshot(queryClient);
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
       const at = new Date().toISOString();
-      queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
-        current?.map((row) =>
-          row.id === press.ask.id
-            ? {
-                ...row,
-                // Naming the assignee of the ask's own issue stores no person: the ask
-                // follows that issue again, and whom it waits on is the person named either
-                // way.
-                asked_of: press.askedOf === (row.issue?.assignee ?? null) ? null : press.askedOf,
-                asked_of_by: by,
-                asked_of_at: at,
-                waiting_on_person: press.askedOf,
-              }
-            : row
-        )
-      );
+      const handedOn = (row: OpenAskRow): OpenAskRow =>
+        row.id === press.ask.id
+          ? {
+              ...row,
+              // Naming the assignee of the ask's own issue stores no person: the ask
+              // follows that issue again, and whom it waits on is the person named either
+              // way.
+              asked_of: press.askedOf === (row.issue?.assignee ?? null) ? null : press.askedOf,
+              asked_of_by: by,
+              asked_of_at: at,
+              waiting_on_person: press.askedOf,
+            }
+          : row;
+      // The first row the open asks held of the ask, which joins the reader's own Inbox answer
+      // where the ask is handed to them and it held no entry of it yet.
+      const held = press.askedOf === by ? firstRowOf(previous.openAsks, press.ask.id) : undefined;
+      patchInboxAsks(queryClient, handedOn, held === undefined ? [] : [handedOn(held)]);
       return previous;
     },
     onError: (_error, _press, previous) => {
-      for (const [key, data] of previous ?? []) {
-        queryClient.setQueryData(key, data);
-      }
+      restoreInboxAsks(queryClient, previous);
     },
     onSettled: (_data, _error, press) => {
       // Every surface that draws this ask follows the write, not the `ask.asked_of` event that
@@ -129,6 +143,15 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
     retry: mutation.retry,
     submit: (askedOf) => mutation.mutate({ ask, askedOf }),
   };
+}
+
+/** The first row of `askId` that `reads`, each read of the open asks as a write kept it, holds. */
+function firstRowOf(reads: OpenAsksSnapshot, askId: string): OpenAskRow | undefined {
+  for (const [, rows] of reads) {
+    const row = rows?.find((each) => each.id === askId);
+    if (row !== undefined) return row;
+  }
+  return undefined;
 }
 
 /** Every card's hand-on in one Inbox (`useAskHandOnWrites`). */

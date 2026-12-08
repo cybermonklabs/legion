@@ -4,10 +4,10 @@ Answers of the real Dispatch server, captured whole for the unit tests of Thread
 (dispatch://INFRA-5704). The unit tests read server shapes only
 from these files. Do not edit a file by hand: capture it again with its command below.
 
-- **Commit**: `d8c74fdb236d8b9080defc9eadd4dcdab3db80ac` (the stack base B), with the seed
-  `seedThreads({ second: true })` of `packages/dispatch/e2e/issue-page-threads.ts` added in the
-  working copy.
-- **Time**: 2026-11-26T11:39:07Z, as `date -u +%FT%TZ` printed it before the first read.
+- **Commit**: `0b1de106545922600ffdcc21596d50a9627ab07b`, with the merge of #4173's head in the
+  working tree, which holds the seed `seedThreads({ second: true })` of
+  `packages/dispatch/e2e/issue-page-threads.ts`.
+- **Time**: 2026-12-05T04:45:53Z, as `date -u +%FT%TZ` printed it before the first read.
 - **Format**: each answer as the server sent it, formatted by `bunx biome format --write` (white
   space only).
 
@@ -68,13 +68,13 @@ its process id once the last answer was read, and the scratch directory deleted.
 | `asks-bare.json` | `/api/v1/issues/$KEY/asks` | The bare list: an array of 12 `IssueAskRow`. |
 | `events.json` | `/api/v1/issues/$KEY/events?order=desc&limit=200` | An array of the seeded issue's 112 events, newest first. |
 | `events-past-200.json` | `/api/v1/issues/$SECOND_KEY/events?order=desc&limit=200` | An array of 200 events of the second issue, newest first, every one past the reader's `last_read_seq` of that issue (2, in `me-state.json`): one `message.answered` in the note's thread, which the reader did not write in, and 199 `comment.created`. |
-| `replies-unread.json` | `/api/v1/me/replies?issue=$KEY&state=unread` | `MyRepliesResponse`: 6 rows, `total` 6. One row's `root_author` is the Legion daemon's session (`legion-daemon:<PROJECT>`), and two rows are threads of two records (the post, and the reader's message the tester quoted). |
-| `replies-limit-200.json` | `/api/v1/me/replies?issue=$KEY&limit=200` | `MyRepliesResponse`: the same 6 rows, as the read mark's read sends it. |
+| `me-inbox-unread.json` | `/api/v1/me/inbox?issue=$KEY&state=unread` | `MeInboxResponse`: 6 entries, `total` 6, `limit` 0, each holding its row as `thread`. One row's `root_author` is the Legion daemon's session (`legion-daemon:<PROJECT>`), and two rows are threads of two records (the post, and the reader's message the tester quoted). |
+| `me-inbox-unread-limit-200.json` | `/api/v1/me/inbox?issue=$KEY&limit=200&state=unread` | `MeInboxResponse`: the same 6 entries, `limit` 200, as the read mark's read sends it. |
 | `me-state.json` | `/api/v1/me/state` | `UserState` holding both issues' state, `last_read_seq` among it. |
 | `me-state-fresh.json` | `/api/v1/me/state`, as a fresh person | `UserState` holding no issue: `{}`. |
 | `ask.json` | `/api/v1/asks/$ASK_ID` | `AskRead` of the open ask, with its replies. |
 | `comment-head.json` | `/api/v1/comments/$HEAD_ID` | `CommentRead` of a thread's head: the reader's remark with its replies. |
-| `comment-quote-reply.json` | `/api/v1/comments/$QUOTE_REPLY_ID` | `CommentRead` of the reply with a quote. This reply has no replies below it. |
+| `comment-quote-reply.json` | `/api/v1/comments/$QUOTE_REPLY_ID` | `CommentRead` of the reply with a quote. Its one reply is the reviewer's comment that answers it (`answers`), a reply of the post's thread. |
 | `comment-reply-to.json` | `/api/v1/comments/$REPLY_TO_ID` | `CommentRead` of that reply's `reply_to`: the post with every reply of its thread. |
 | `message-root.json` | `/api/v1/messages/$ROOT_ID` | `MessageRead` of the first message thread, read by its root. |
 | `message-reply.json` | `/api/v1/messages/$MESSAGE_REPLY_ID` | `MessageRead` of the same thread, read by a reply: the whole conversation. |

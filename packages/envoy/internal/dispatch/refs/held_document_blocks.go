@@ -101,11 +101,17 @@ func heldBlockParentDifferences(
 // other kind out of a block is no link of the version's: a requirement's constrained_by
 // (graphstore.TupleConstrainedBy, the pointer route's), a changed_by_run a write made for a run
 // appended (graphstore.TupleChangedByRun), a decision's kept_by (the Keep's), a reading's
-// authored_by (PlanDecisionNodes) and an ask block copy's copied_from (docs' claimCopies). No
-// block_refs row projects any of them, so no pair of a version writes them and the reconcile of
-// the links retracts none of them. A copy's copied_from is retracted where its block goes
-// instead, by the pass that states the block gone (heldCopiedFrom), or, where the version's write
-// deferred that pass, by a settlement's claim if one reads the block's row first.
+// authored_by (PlanDecisionNodes) and an ask block copy's copied_from (docs' claimCopies). Nor is
+// a block's mention of a person, an agent's session or a role (IdentityKinds,
+// blockIdentityMentions), a mention whose far end's kind the read leaves out. No block_refs row
+// projects any of them, so no pair of a version writes them and the reconcile of the links
+// retracts none of them. A copy's copied_from is retracted where its block goes instead, by the
+// pass that states the block gone (heldCopiedFrom), or, where the version's write deferred that
+// pass, by a settlement's claim if one reads the block's row first. The block index retracts an
+// identity mention only where the version's text of its block no longer names it
+// (unnamedMentions), and the next index whose text names it again states it again
+// (identityMentions). A person's goes through graphstore.ToPerson alone, which refuses it in any
+// other write.
 type heldLink struct{ kind, toKind, toID string }
 
 // heldLinkKinds is true of a tuple t of a kind a pair of a version writes into block_refs, the
@@ -163,10 +169,11 @@ func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string)
 // heldDocumentBlocks is what the store states now of the blocks of the document refKey names, by
 // block id: each block node that states itself a member of the document (an in_document tuple
 // into the document's artifact address) and that the store holds present, at any state but gone,
-// with every link it states now of a kind a version's pairs write (heldLinkKinds), read the way
-// the store reads a current relation (graphstore.CurrentTupleRead), in kind and far-end order. A
-// member that states no such link is in the map with none, and one whose address does not start
-// with the document's ref_key is no block the pass addresses and is left out.
+// with every link it states now of a kind a version's pairs write (heldLinkKinds) but a mention of
+// a person, a session or a role (heldLink), read the way the store reads a current relation
+// (graphstore.CurrentTupleRead), in kind and far-end order. A member that states no such link is
+// in the map with none, and one whose address does not start with the document's ref_key is no
+// block the pass addresses and is left out.
 //
 // The state read is every state but gone, not live alone: a write marks a block proposed,
 // settled or overtaken, and the index pass keeps such a state unless the pass itself makes the
@@ -216,7 +223,9 @@ func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[stri
 			from (
 				`+graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
 		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = member.id
-				  and t.to_kind <> '`+graphstore.KindValue+`' and `+heldLinkKinds(`$2::text[]`))+`
+				  and t.to_kind <> '`+graphstore.KindValue+`' and `+heldLinkKinds(`$2::text[]`)+`
+				  and not (t.kind = '`+graphstore.TupleMentions+`'
+				           and t.to_kind in ('`+strings.Join(IdentityKinds, `', '`)+`'))`)+`
 			) current
 			where current.asserted
 		) held on true

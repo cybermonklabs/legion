@@ -2194,7 +2194,9 @@ export const dispatchToolSpecs = [
     name: "dispatch_message",
     example: { issue: "DSP-1", body: "Implementation started." },
     description:
-      "Post a note humans must read now: a reply to a human's message or a deliverable that landed. A to-do only a human can " +
+      "Post a note on an issue: a reply to a human's message or a deliverable that landed. It reaches the Inbox of the other people " +
+      "who take part in its thread (who wrote, answered or were mentioned in it) and of each person it names by address " +
+      "(dispatch://person/<login>), and no one else: a message that starts a thread reaches only the people it names. A to-do only a human can " +
       "complete is an ask (dispatch ask), so it reaches their inbox. Never progress or status updates - Dispatch is a high-signal " +
       "record, not a log. Not a design question (write it as an ask block in the document), a design decision you made (write it as a " +
       "`decision` block in the spec's `## Decisions` part), or document feedback (dispatch comment). " +
@@ -4086,8 +4088,9 @@ export const dispatchToolSpecs = [
       "409 NODE_GONE, naming the node. A state the node cannot take is refused with 409 " +
       "NODE_STATE_NOT_WRITABLE, naming the node's kind, its state and the value: gone on a " +
       "block of a document, an issue, a document, an ask, a comment or a message, and any " +
-      "state on a block of an ask, a comment or a message, which the store keeps no node of " +
-      "and every read answers live. A write on the block of an :::ask block of a document " +
+      "state on a block of an ask, a comment or a message, since such a block is its item's: " +
+      "the item's index writes the block's node live at every write of the item, so a state " +
+      "written on it would not stand. A write on the block of an :::ask block of a document " +
       "returns 409 ASK_HOLDS_STATE and writes nothing, naming the ask whose node holds the " +
       "question's state (its own ask or the source ask for a copy) or saying no ask holds " +
       "it yet. Write the state on the named ask instead. " +

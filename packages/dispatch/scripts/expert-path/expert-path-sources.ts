@@ -315,9 +315,16 @@ function accessFilter(
 ): string {
   const prefix = `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request")`;
   if (group === "first-screen") {
-    const reads = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
+    const reads = [
+      ROUTES.inbox,
+      ROUTES.replies,
+      ROUTES.meInbox,
+      ROUTES.live,
+      ROUTES.conversation,
+    ].map(logRoute);
     for (const key of issues) reads.push(logField("path", `/api/v1/issues/${key}`, true));
-    // Keep this predicate identical to the saved historical first-screen read.
+    // The saved historical first-screen read's routes, and the one Inbox read and the live view's
+    // conversation beside them, so a window that spans the roll reads both builds' requests.
     return `${prefix} AND ((${requestMatch(reads, "GET", "user", 200)}))`;
   }
   // The live messages GET belongs to the first group, even when an Inbox press uses it.
@@ -353,7 +360,9 @@ function firstScreenRequest(row: RequestRow, issues: ReadOptions["issues"]): boo
     row.kind === "read" &&
     (row.route === ROUTES.inbox ||
       row.route === ROUTES.replies ||
+      row.route === ROUTES.meInbox ||
       row.route === ROUTES.live ||
+      row.route === ROUTES.conversation ||
       (row.route === ROUTES.issue && row.issue !== undefined && issues.includes(row.issue)))
   );
 }

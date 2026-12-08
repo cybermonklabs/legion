@@ -456,7 +456,7 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 // document arm tests two sets: one in its walk's middle level, over the document's id against the
 // ids of the hidden documents (searchAsOfVisibleDocument), and one in its test, over the
 // document's ref_key. In each arm one item is reserved for its author, alice
-// (reserveForItsAuthor): a private item, which a search of hers finds, and a hidden item to bob,
+// (reserveNodeForItsAuthor): a private item, which a search of hers finds, and a hidden item to bob,
 // who may not see it, which no search of his finds. The kinds the arms meet in bind the reader's
 // visibility predicate over every hit as well (searchKindsCTE), so what the arm's own test adds is
 // that a hidden item takes no place of the arm's window limit, however many of its windows come
@@ -538,7 +538,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	w.settle(t)
 	for index, items := range arms {
 		kind, id := node(items.kind, items.reserved)
-		reserveForItsAuthor(t, w.database, kind, id)
+		reserveNodeForItsAuthor(t, w.database, kind, id)
 		crowd := func(item string, rows int, similarity float64) {
 			crowdOneItemsWindows(t, w.database, w.embedder, items.kind, cutItem{kind: items.kind, id: item}.owner(), project, rows,
 				angledVector(similarity, 1+20*index))

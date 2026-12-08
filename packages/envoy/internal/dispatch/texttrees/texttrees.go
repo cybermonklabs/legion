@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -247,39 +248,59 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 			sums = append(sums, keys[index].Sum[:])
 		}
 	}
-	rows, err := t.pool.Query(ctx, `
-		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
-	`, pmdoc.DisplayTreeVersionNow(), modes, sums)
+	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), modes, sums)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
 	defer rows.Close()
 	stored := make(map[Key]json.RawMessage, len(wanted))
 	for rows.Next() {
-		var sum []byte
-		var mode int16
-		// The tree is scanned as the driver's own bytes, which are good only until the next row,
-		// and copied by append: an append's array is as long as the allocation the runtime rounds
-		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
-		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
-		var tree pgtype.DriverBytes
-		if err := rows.Scan(&sum, &mode, &tree); err != nil {
-			return nil, fmt.Errorf("read a stored display tree: %w", err)
+		if err := HoldTree(rows, wanted, stored); err != nil {
+			return nil, err
 		}
-		// A row's sum is a key's own 32 bytes, so a row of any other width is a row this package
-		// did not write and no caller can look up.
-		if len(sum) != sha256.Size {
-			continue
-		}
-		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
-		if _, ask := wanted[key]; !ask {
-			continue
-		}
-		stored[key] = append(json.RawMessage(nil), tree...)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
 	return stored, nil
+}
+
+// ReadStatement is the statement ReadKeys runs: $1 the display parser version this process runs at
+// (pmdoc.DisplayTreeVersionNow), $2 the modes (smallint[]) and $3 the sums (bytea[]), one row per
+// pair of a sum and a mode the table holds a tree of, read by HoldTree. It is exported for a
+// reader that reads the trees of its texts inside a statement of its own, binding $2 and $3 to the
+// modes and the sums of those texts (api's GET /api/v1/me/inbox).
+const ReadStatement = `
+		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
+	`
+
+// HoldTree reads one row of ReadStatement into stored, keyed by its sum and its mode, where wanted
+// holds that key or wanted is nil: ReadStatement asks for every mode of its modes beside every sum
+// of its sums, so a caller that asked for exact pairs passes them as wanted (ReadKeys), and a row
+// of a pair it did not ask for is passed over. A row's sum is a key's own 32 bytes, so a row of any
+// other width is a row this package did not write and no caller can look up, and it is passed over
+// too. row is a row of a read its caller still holds open, or a record whose bytes its caller
+// holds, never a QueryRow's: the tree is scanned as the bytes that row holds, which are good only
+// until the reader moves past it, and copied by append. An append's array is as long as the
+// allocation the runtime rounds it up to, where the scan into a []byte would make one exactly the
+// tree's length. The display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree),
+// so this is the copy whose capacity is what the tree holds, at the same one allocation a row.
+func HoldTree(row pgx.Row, wanted map[Key]struct{}, stored map[Key]json.RawMessage) error {
+	var sum []byte
+	var mode int16
+	var tree pgtype.DriverBytes
+	if err := row.Scan(&sum, &mode, &tree); err != nil {
+		return fmt.Errorf("read a stored display tree: %w", err)
+	}
+	if len(sum) != sha256.Size {
+		return nil
+	}
+	key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
+	if wanted != nil {
+		if _, ask := wanted[key]; !ask {
+			return nil
+		}
+	}
+	stored[key] = append(json.RawMessage(nil), tree...)
+	return nil
 }

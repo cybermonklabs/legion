@@ -2,8 +2,8 @@
   "threads": [
     {
       "message": {
-        "id": "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
-        "issue_key": "PDFD720CB-1",
+        "id": "3836d461-4c78-481f-92d7-486319a83348",
+        "issue_key": "PC361E948-1",
         "author": {
           "kind": "session",
           "id": "threads-reviewer",
@@ -13,22 +13,22 @@
         "target": "session:threads-planner",
         "in_reply_to": null,
         "broadcast_id": null,
-        "created_at": "2026-11-26T11:38:05.270071Z",
+        "created_at": "2026-12-05T04:45:49.432462Z",
         "edited_at": null,
         "deleted_at": null,
         "deleted_by": null,
         "deliveries": [
           {
-            "message_id": "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
+            "message_id": "3836d461-4c78-481f-92d7-486319a83348",
             "attempt": 1,
             "delivery": "aside",
             "session_id": "threads-planner",
-            "envelope_id": "f6e957266ce7623c52e6fe208eeae170",
+            "envelope_id": "a0633444b49eac8b63e0083969562c3c",
             "duplicate": false,
             "state": "queued",
             "error": null,
             "reply_id": null,
-            "created_at": "2026-11-26T11:38:05.270071Z",
+            "created_at": "2026-12-05T04:45:49.432462Z",
             "requested_by": {
               "kind": "session",
               "id": "threads-reviewer",
@@ -42,8 +42,8 @@
       },
       "replies": [
         {
-          "id": "ed74283e-8dfb-4b18-a90d-c2a42d4c330c",
-          "issue_key": "PDFD720CB-1",
+          "id": "95a70c83-e4c6-4b87-a958-9acb2d762224",
+          "issue_key": "PC361E948-1",
           "author": {
             "kind": "session",
             "id": "threads-planner",
@@ -51,9 +51,9 @@
           },
           "body": "Three pages and the events.",
           "target": null,
-          "in_reply_to": "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
+          "in_reply_to": "3836d461-4c78-481f-92d7-486319a83348",
           "broadcast_id": null,
-          "created_at": "2026-11-26T11:38:05.54449Z",
+          "created_at": "2026-12-05T04:45:49.702812Z",
           "edited_at": null,
           "deleted_at": null,
           "deleted_by": null,
@@ -61,7 +61,7 @@
           "reply_block": null
         }
       ],
-      "last_activity_at": "2026-11-26T11:38:05.544490Z"
+      "last_activity_at": "2026-12-05T04:45:49.702812Z"
     }
   ],
   "before": null,

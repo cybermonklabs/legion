@@ -33,8 +33,8 @@ const senderTestSessions = `[{"session_id":"s1","title":"planner","capabilities"
 
 // mentionListener is a stand-in Envoy listener for the mention sender's tests. It answers for
 // senderTestSessions, resolves role:reviewer to s1, records every send in the order the sends
-// arrive, holds a send to a held session until the test releases it, and holds a lookup of a held
-// path the same way.
+// arrive, holds a send to a held session until the test releases it, holds a lookup of a held
+// path the same way, and refuses a send marked with a role it keeps nothing for (keepNothingFor).
 type mentionListener struct {
 	mu          sync.Mutex
 	sends       []mentionListenerSend
@@ -43,6 +43,9 @@ type mentionListener struct {
 	// refused holds the sessions whose sends the listener answers 503: a send the recipient's
 	// host refuses, which fails its attempt.
 	refused map[string]struct{}
+	// notKept holds the roles whose marked sends the listener answers with its 404 for a role no
+	// session holds live, with nothing kept (keepNothingFor).
+	notKept map[string]struct{}
 	// stalls holds the next send to a session before the listener records it at all, so a send
 	// the test has not released has not reached the recipient yet.
 	stalls map[string]*mentionStall
@@ -99,6 +102,7 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 	state := &mentionListener{
 		held: map[string]chan struct{}{}, heldLookups: map[string]chan struct{}{},
 		refused:   map[string]struct{}{},
+		notKept:   map[string]struct{}{},
 		stalls:    map[string]*mentionStall{},
 		answers:   map[string]*mentionStall{},
 		delivered: map[string]struct{}{},
@@ -162,6 +166,7 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				TargetSession  string `json:"target_session"`
 				Message        string `json:"message"`
 				IdempotencyKey string `json:"idempotency_key"`
+				Role           string `json:"role"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Errorf("decode mention send: %v", err)
@@ -180,9 +185,11 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			}
 			state.mu.Lock()
 			_, refused := state.refused[request.TargetSession]
-			// A refused send is handed to nobody, so it leaves the recipient's host no key.
+			_, notKept := state.notKept[request.Role]
+			// A refused send is handed to nobody, so it leaves the recipient's host no key; nor does
+			// a send the listener kept nothing of.
 			repeat := false
-			if state.dedupe && !refused {
+			if state.dedupe && !refused && !notKept {
 				frame := request.TargetSession + " " + request.IdempotencyKey
 				_, repeat = state.delivered[frame]
 				state.delivered[frame] = struct{}{}
@@ -192,7 +199,7 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				key: request.IdempotencyKey, duplicate: repeat,
 			}
 			state.sends = append(state.sends, landedSend)
-			if state.landed != nil && !refused && !repeat {
+			if state.landed != nil && !refused && !notKept && !repeat {
 				state.landed(landedSend)
 			}
 			gate := state.held[request.TargetSession]
@@ -214,6 +221,15 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				case <-r.Context().Done():
 					return
 				}
+			}
+			if notKept {
+				// The listener's 404 for a send marked with a role that kept nothing
+				// (listenerwire.CodeRoleNotKept), its reason the listener's own words.
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"role_not_kept","error":"no holder for role ` + request.Role +
+					`; nothing was kept, because the send names no source_session: a kept copy that no session took` +
+					` within its hour would expire with no notice to its sender","reason":"unclaimed","claim_revision":0}`))
+				return
 			}
 			if refused {
 				w.WriteHeader(http.StatusForbidden)
@@ -285,6 +301,18 @@ func (l *mentionListener) allowSends(session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.refused, session)
+}
+
+// keepNothingFor makes every send marked with role from now on answer the listener's 404 for a
+// role no session holds live, with nothing kept (listenerwire.CodeRoleNotKept): the send names
+// no source session, so the listener keeps no copy for the role's next holder. The sender reads
+// it as dispatchenvoy.ErrRoleNotKept and gives its claim on the attempt back for the delivery
+// sweep to send again (awaitRoleHolder, awaitMentionRoleHolder). A send marked with no role, or
+// with another, is answered as it was.
+func (l *mentionListener) keepNothingFor(role string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notKept[role] = struct{}{}
 }
 
 // stall holds the next send to session before the listener records it - a send that has not

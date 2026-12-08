@@ -98,8 +98,8 @@ type askWriteV2 struct {
 	// (refs.AskRef), and "" for an ask no address names.
 	Ref string `json:"ref"`
 	// Issue is the ask's issue, and Document its project document; the other is null.
-	Issue    *inboxIssue    `json:"issue"`
-	Document *inboxDocument `json:"document"`
+	Issue    *askOwnerIssue    `json:"issue"`
+	Document *askOwnerDocument `json:"document"`
 	// Priority is the ask's issue's priority, null for one with none and for a document's ask.
 	Priority *int `json:"priority"`
 	// LastReply is the newest reply in the ask's thread, null for an ask nobody has replied to.
@@ -298,10 +298,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		}
 		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scope)
 		if issueKey != nil {
-			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+			row.Issue = &askOwnerIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}
 		if documentProject != nil {
-			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
+			row.Document = &askOwnerDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
 		if read.markOf != "" {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}

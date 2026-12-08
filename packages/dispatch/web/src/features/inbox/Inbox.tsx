@@ -20,8 +20,14 @@ import {
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
+import {
+  askThreadQuery,
+  meInboxQuery,
+  openAsksQuery,
+  usersQuery,
+  whoAmIQuery,
+} from "../../api/queries";
+import type { AskRead, MyReplyRow, OpenAskRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -161,6 +167,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
+import { useInboxAsks } from "./one-read";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -313,7 +320,7 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
  *  may be narrower than its words: it takes at most two fifths of the card head's first line,
  *  so the issue's key and title keep the rest, and a long agent name ends in an ellipsis
  *  inside it, the whole of it in the title. */
-function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
+function InboxRowChip({ ask }: { ask: OpenAskRow }): ReactNode {
   const agentText = useAgentText();
   if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
     return (
@@ -593,7 +600,7 @@ function AskShortRow({
   viewer,
 }: InboxRowProps &
   ShortRowProps & {
-    ask: InboxRow;
+    ask: OpenAskRow;
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
@@ -811,9 +818,10 @@ function InboxCardRow({
   threadUpdatedAt,
   viewer,
 }: InboxRowProps & {
-  ask: InboxRow;
+  ask: OpenAskRow;
   onAnswered: AskAnswered;
-  /** Timestamp of the Inbox snapshot that supplied this row's initial thread. */
+  /** When the read that supplied this row's initial thread answered: the one read for the
+   *  reader's own asks, the open asks for every other (`useInboxAsks`'s `updatedAtOf`). */
   threadUpdatedAt: number;
   /** The signed-in person's lowercase email; "Assign to me" writes it. */
   viewer: string;
@@ -960,29 +968,37 @@ interface SnoozeName {
 }
 
 /**
- * How many reads of the Inbox (`inboxQuery`) Dispatch has answered since the list mounted: each
- * fetch of it that succeeded, and none of the changes a write makes to its data itself - an
- * optimistic update, a rollback - which no answer of Dispatch's is. A read answered with what the
- * data already held counts as well, though it leaves that data as it was, the same array: the
- * read the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the
- * moment the optimistic update already drew.
+ * How many reads of the Inbox's asks Dispatch has answered since the list mounted, over every read
+ * the list draws its asks from (`useInboxAsks`): the one read's Inbox answer (`meInboxQuery`), and
+ * the read of the open asks (`openAsksQuery`) while the list shows anyone's asks but the reader's
+ * own (`othersShown`). Each read counts each fetch of it that succeeded, and none of the changes a
+ * write makes to its data itself - an optimistic update, a rollback - which no answer of
+ * Dispatch's is; the count is the fewest any of those reads has answered, so it moves on once each
+ * has answered again: a row is placed by the read it is drawn from, whichever of them that is. A
+ * read answered with what the data already held counts as well, though it leaves that data as it
+ * was, the same array: the read the Snooze names wait for (`snoozedHere`) is often that one,
+ * Dispatch confirming the moment the optimistic update already drew.
  */
-function useInboxReads(): number {
+function useInboxReads(othersShown: boolean): number {
   const queryClient = useQueryClient();
-  const answered = useRef(0);
+  const answered = useRef(new Map<string, number>());
+  const own = hashKey(meInboxQuery().queryKey);
+  const others = hashKey(openAsksQuery().queryKey);
   const subscribe = useCallback(
-    (onChange: () => void) => {
-      const hash = hashKey(inboxQuery().queryKey);
-      return queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== "updated" || event.query.queryHash !== hash) return;
+    (onChange: () => void) =>
+      queryClient.getQueryCache().subscribe((event) => {
+        const hash = event.query.queryHash;
+        if (event.type !== "updated" || (hash !== own && hash !== others)) return;
         if (event.action.type !== "success" || event.action.manual === true) return;
-        answered.current += 1;
+        answered.current.set(hash, (answered.current.get(hash) ?? 0) + 1);
         onChange();
-      });
-    },
-    [queryClient]
+      }),
+    [others, own, queryClient]
   );
-  return useSyncExternalStore(subscribe, () => answered.current);
+  return useSyncExternalStore(subscribe, () => {
+    const ownReads = answered.current.get(own) ?? 0;
+    return othersShown ? Math.min(ownReads, answered.current.get(others) ?? 0) : ownReads;
+  });
 }
 
 /** The row to keep where the reader last saw it (`seen`), if any: one kept for the reader
@@ -1071,11 +1087,13 @@ const THREADS_REFUSED_TEXT = "Could not load your replies.";
 /**
  * The list's line for a refused thread read (`InboxThreadRows.refused`): wherever the list asks
  * that read, which it does not for a list narrowed to asks (an agent filter, `?section=needs-you`).
- * It is the thread read's own line, not the asks read's. A refused asks read says "Could not load
- * your inbox." in place of the whole Inbox, since no row of it can be drawn; a refused thread read
- * leaves every ask row the asks read gave, so this line stands in the list beside them. `focus`
- * is for where it is the list's only message, in the empty state's place: it then takes the
- * keyboard focus a bar's press that leaves no row hands on (`EMPTY_ATTRIBUTE`, read by
+ * The reader's own asks and their threads come from the same one read (`useInboxAsks`), so a
+ * refused refetch of it leaves the asks and threads it answered before drawn, and this line stands
+ * in the list beside their rows. Where the Inbox cannot draw its rows, as where the one read never
+ * answered or the read of other people's asks the list shows was refused, it says "Could not load
+ * your inbox." in place of the list, with this line under it while the thread read stands refused.
+ * `focus` is for where no row stands beside it, in the empty state's place or the list's: it then
+ * takes the keyboard focus a bar's press that leaves no row hands on (`EMPTY_ATTRIBUTE`, read by
  * `pane-selection.ts`), with the empty state's ring, so the Inbox's keys still work from there.
  */
 function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
@@ -1263,10 +1281,23 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
-  // list below is a client-side partition of it, so an answered row leaves every surface at once.
-  const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
+  const viewer = whoAmI.data?.login;
+  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
+  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
+  // behind their back.
+  const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
+  // Every Inbox reader draws the assignee control and few open it, so what it alone reads - the
+  // people, and every other person's asks it counts beside their names while the list holds the
+  // reader's own alone - is fetched on its first open and kept from then on: a reader who never
+  // filters costs no `/api/v1/users` and no `/api/v1/asks/open`.
+  const [peopleWanted, setPeopleWanted] = useState(false);
+  // The asks this list holds: the reader's own from the one read, and every other person's from
+  // the open asks while the selection shows them (`useInboxAsks`, `one-read.ts`, which
+  // `useInboxThreadRows` below follows for the threads), or, once the assignee control has opened,
+  // for its counts alone. The list is a client-side partition of those reads, so an answered row
+  // leaves every surface that reads them at once.
+  const inboxAsks = useInboxAsks(selection, viewer, peopleWanted);
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
    *  it. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -1293,16 +1324,12 @@ function InboxBody({
   const columnsRef = useRef<HTMLDivElement>(null);
   /** How much of that grid the reading column takes, kept for the reader's browser. */
   const [paneWidth, setPaneWidth] = usePaneWidth();
-  // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
-  const adoptedInbox = useMotionHold(inbox.data, listRef);
+  // A refetch can land while a pointer travels between rows, so it is adopted once that pointer
+  // settles.
+  const adoptedInbox = useMotionHold(inboxAsks.asks, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
-  const viewer = whoAmI.data?.login;
-  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
-  // behind their back.
-  const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
   const filters: InboxFilters = filter.filters ?? {};
@@ -1322,9 +1349,7 @@ function InboxBody({
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
-  // Every Inbox reader draws the assignee control and few open it, so the people are fetched on
-  // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
-  const [peopleWanted, setPeopleWanted] = useState(false);
+  // The people the assignee control lists, read on its first open (`peopleWanted`, above).
   const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
   const changeFilter = (next: InboxRoute) => {
     if (onFilterChange) {
@@ -1597,18 +1622,23 @@ function InboxBody({
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
   const asksOnly = agent !== undefined || filter.section === "needs-you";
-  const fromAgent =
+  /** The asks of `asks` the agent narrowing keeps: every one while it is off. */
+  const fromAgentOf = (asks: readonly OpenAskRow[]): readonly OpenAskRow[] =>
     agent === undefined
-      ? (adoptedInbox ?? [])
-      : (adoptedInbox ?? []).filter(
-          (ask) => ask.author.kind === "session" && ask.author.id === agent
-        );
-  const askRows: InboxListRow[] = showDismissed
-    ? []
-    : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
-        ask,
-        kind: "ask",
-      }));
+      ? asks
+      : asks.filter((ask) => ask.author.kind === "session" && ask.author.id === agent);
+  /** The rows this list makes of asks the agent narrowing kept: none in the Dismissed view, and
+   *  under `?section=needs-you` only those waiting on a person. The assignee control counts the
+   *  asks the list leaves out by the same rule (`renderFilterControls`). */
+  const askRowsOf = (kept: readonly OpenAskRow[]): InboxListRow[] =>
+    showDismissed
+      ? []
+      : (filter.section === "needs-you" ? waitingOnHuman(kept) : kept).map((ask) => ({
+          ask,
+          kind: "ask",
+        }));
+  const fromAgent = fromAgentOf(adoptedInbox ?? []);
+  const askRows = askRowsOf(fromAgent);
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
@@ -1805,7 +1835,7 @@ function InboxBody({
   const ownSend = useInboxOwnSend({
     inInbox,
     presented,
-    readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
+    readsAdopted: adoptedInbox === inboxAsks.asks && !threads.adopting,
     release,
     renders,
     retained: paneSelection.retained,
@@ -2809,7 +2839,8 @@ function InboxBody({
       },
       when: () =>
         (!phonePage || !bulkBarShown) &&
-        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+        (searchRef.current !== null ||
+          (phonePage && inboxAsks.asks !== undefined && viewer !== undefined)) &&
         mode !== "reading",
     },
     {
@@ -2838,11 +2869,12 @@ function InboxBody({
    *  list draws the first read Dispatch answered after that write, which places the row, or until
    *  Dispatch refuses that write. Kept after every commit (below). */
   const snoozedHere = useRef<Map<string, SnoozeName>>(new Map());
-  const readsAnswered = useInboxReads();
-  /** How many reads of the Inbox the list draws (`useInboxReads`): every one answered so far in a
-   *  commit that draws the Inbox's own data, and, in one that draws the older answer the motion
-   *  hold keeps while the pointer travels (`adoptedInbox`), as many as when the list last drew its
-   *  own. Written by the names' effect (below), before the names read it. */
+  const readsAnswered = useInboxReads(viewer !== undefined && !isOwnList(selection, viewer));
+  /** How many reads of the Inbox's asks the list draws (`useInboxReads`): every one answered so
+   *  far in a commit that draws the asks of the reads themselves, and, in one that draws the older
+   *  asks the motion hold keeps while the pointer travels (`adoptedInbox`), as many as when the
+   *  list last drew the reads' own. Written by the names' effect (below), before the names read
+   *  it. */
   const readsDrawn = useRef(0);
   // The bar's hand-off (`useLastMarkedPlace`): after a press of the bar that hands the reader on
   // (a Dismiss, a Move to Inbox, a Snooze once it lands), the target it hands them on to - the
@@ -2927,17 +2959,19 @@ function InboxBody({
   // does not have to wait for that read to leave. In Chromium, with `?group=none`, it can leave in
   // the commit that removes the bar while the read is still held. The hand-off lands once the row
   // leaves (`useLastMarkedPlace` waits only while a named row is listed). The first read answered
-  // after the write is the one that places the row out of its band wherever Dispatch took the
-  // snooze. No read begun before Dispatch took it can be that read: each snooze
-  // write cancels the Inbox's reads in flight at the pick and holds back every read asked while it
-  // is out until Dispatch has taken it (`useAskSnooze.tsx`: the row's write through `holds` and
-  // `cancelQueries` in `onMutate`, the bar's through `holdBackReads` and `cancelQueries` in
-  // `submit`). So a row that read leaves in its band is staying, as a list with no Later band
-  // leaves it. A change to the Inbox's data that no read made ends no name: another press's
-  // optimistic update, or a refused write's rollback, can change the data after the write's
-  // answer and before that read, while the row is still listed where the reader saw it, and a
-  // name ended there would leave the row listed with nothing naming it. While the motion hold
-  // keeps an older answer drawn, the list draws as many reads as it drew with it (`readsDrawn`).
+  // after the write - of the one read for the reader's own asks, of the open asks for every
+  // other's - is the one that places the row out of its band wherever Dispatch took the snooze.
+  // No read begun before Dispatch took it can be that read: each snooze write cancels the reads
+  // of the open asks and of the one read in flight at the pick and holds back every one asked
+  // while it is out until Dispatch has taken it (`useAskSnooze.tsx`: the row's write through
+  // `holds` and `cancelInboxAsks` in `onMutate`, the bar's through `holdBackReads` and
+  // `cancelInboxAsks` in `submit`). So a row that read leaves in its band is staying, as a list
+  // with no Later band leaves it. A change to the Inbox's data that no read made ends no name:
+  // another press's optimistic update, or a refused write's rollback, can change the data after
+  // the write's answer and before that read, while the row is still listed where the reader saw
+  // it, and a name ended there would leave the row listed with nothing naming it. While the
+  // motion hold keeps older asks drawn, the list draws as many reads as it drew with them
+  // (`readsDrawn`).
   // The name ends at once where Dispatch refused the write that made it - the row's own, whose
   // refusal stays with the ask until its next press, or the bar's newest pick - since the
   // rollback has put the row's moment back and the row is staying.
@@ -2955,7 +2989,7 @@ function InboxBody({
     for (const [id, review] of reviewedHere.current) {
       if (review === "landed" && !drawn.has(id)) reviewedHere.current.delete(id);
     }
-    if (adoptedInbox === inbox.data) readsDrawn.current = readsAnswered;
+    if (adoptedInbox === inboxAsks.asks) readsDrawn.current = readsAnswered;
     const reads = readsDrawn.current;
     const names = snoozedHere.current;
     for (const id of bulkSnoozing) names.set(id, { from: "bar", reads });
@@ -3027,24 +3061,38 @@ function InboxBody({
   // reading column's width the short rows draw no Snooze of their own to hold the pick.
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
 
-  // The list waits for the asks and the sign-in reads, and says it could not load where a read
-  // failed, rather than drawing a list without the rows that read answers for. The header line
-  // stands over it in every state, first in one fragment, so the line is the same element from
-  // the first draw on: the drawer's close button keeps the focus the dialog gave it as the list
-  // lands, and a reader who pressed `f` while the list loaded keeps typing in the same box.
-  if (inbox.isPending || whoAmI.isPending) {
+  // The list waits for every read its asks come from and the sign-in read, and says it could not
+  // load where one failed, rather than drawing a list without the rows that read answers for. A
+  // refused refetch of the one read, where the list reads its threads from it, is the exception:
+  // the asks and threads it answered before stay drawn under the thread read's alert
+  // (`ThreadsRefused`), unless the read of other people's asks the list shows failed too
+  // (`othersFailed`). The header line stands over it in every state, first in one fragment, so
+  // the line is the same element from the first draw on: the drawer's close button keeps the
+  // focus the dialog gave it as the list lands, and a reader who pressed `f` while the list loaded
+  // keeps typing in the same box.
+  if (whoAmI.isPending || inboxAsks.pending) {
     return (
       <>
         {headerLineOf(false)}
-        <LoadingSkeleton label="Loading your inbox" />
+        {threads.refused ? (
+          <ThreadsRefused focus />
+        ) : (
+          <LoadingSkeleton label="Loading your inbox" />
+        )}
       </>
     );
   }
-  if (inbox.isError || viewer === undefined || place === undefined) {
+  if (
+    (inboxAsks.failed &&
+      (inboxAsks.othersFailed || !threads.refused || inboxAsks.asks === undefined)) ||
+    viewer === undefined ||
+    place === undefined
+  ) {
     return (
       <>
         {headerLineOf(false)}
         <p className={dangerText}>Could not load your inbox.</p>
+        {threads.refused ? <ThreadsRefused focus /> : null}
       </>
     );
   }
@@ -3248,12 +3296,22 @@ function InboxBody({
       ...listedPeople,
       ...selection.filter((value) => !listedPeople.includes(value)),
     ];
+    // A person's count counts every row that waits on them, the list's own and every other
+    // person's asks the list leaves out (`useInboxAsks`'s `unlisted`), which the reader's own list
+    // holds none of: those come from the read of the open asks the control's first open makes,
+    // kept by the list's own rule (`askRowsOf`).
+    const unlisted = inboxAsks.unlisted;
     const assigneeCounts = filterCounts(
-      candidates,
+      [...candidates, ...askRowsOf(fromAgentOf(unlisted ?? []))],
       "assignee",
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
+    // Whether a person's count is drawn: once the thread read has answered, as every field's count
+    // is, and for anybody but the reader once the read of their asks has answered too, so no 0
+    // stands for rows nobody has read.
+    const personCounted = (value: string) =>
+      threads.answered && (value === viewer || unlisted !== undefined);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -3299,7 +3357,7 @@ function InboxBody({
             first. Unassigned lists what the server resolved no person for, and every project
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
-            drawn only once the thread read has answered, as every field's above is. */}
+            drawn only once the reads of both have answered (`personCounted`). */}
         <MultiSelect
           emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
           error={people.isError ? "Could not load the people list." : null}
@@ -3312,12 +3370,12 @@ function InboxBody({
           open={filterPanel("assignee").open}
           optionDetail={(value) => {
             const you = value === viewer;
-            if (!threads.answered) return you ? "you" : undefined;
+            if (!personCounted(value)) return you ? "you" : undefined;
             return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
           }}
           optionDetailLabel={(value) => {
-            // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!threads.answered) return undefined;
+            // While a read it counts is out, the detail as drawn names the row: "you" or none.
+            if (!personCounted(value)) return undefined;
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
@@ -4068,7 +4126,7 @@ function InboxBody({
         ask={row.ask}
         key={id}
         onAnswered={recordAnswered}
-        threadUpdatedAt={inbox.dataUpdatedAt}
+        threadUpdatedAt={inboxAsks.updatedAtOf(row.ask.id)}
         viewer={viewer}
       />
     ) : (

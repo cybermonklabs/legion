@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -149,8 +152,9 @@ func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 }
 
 // writeProjectDefaultAssignee moves the project key's default assignee to assignee in tx and
-// appends settings.project_default_assignee.updated, answering the event for the caller to publish
-// once tx commits. An unknown project is pgx.ErrNoRows, before anything is written.
+// appends settings.project_default_assignee.updated, and under it the move of every open ask that
+// falls through to the default (inboxwrite.QueueMoveWaiting), answering the event for the caller
+// to publish once tx commits. An unknown project is pgx.ErrNoRows, before anything is written.
 func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, lockEventOwner): taking the row first and the lock at the append below would
@@ -161,20 +165,35 @@ func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, act
 	// lock is taken for it - the lock assigns no transaction id, and the update below is the
 	// first statement that writes. An unknown project is 404 NOT_FOUND on /api/v1 (pgx.ErrNoRows,
 	// writeHandlerError); PATCH /api/v2/projects/{key} reads the project before it calls this
-	// (patchProjectV2) and refuses an unknown one there.
+	// (patchProjectV2) and refuses an unknown one there. Beside the default the read answers the
+	// transaction's now(), the moment the event below is appended at, which the move's tuples
+	// are dated at.
 	var previous string
+	var at time.Time
 	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(key), `
-		select default_assignee from projects where key = $1
-	`, []any{key}, &previous); err != nil {
+		select default_assignee, now() from projects where key = $1
+	`, []any{key}, &previous, &at); err != nil {
 		return model.Event{}, err
 	}
 	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
 		return model.Event{}, err
 	}
-	return s.appendEvent(ctx, tx, projectOwner(key).event(
+	// Every open ask that falls through to the default now reaches the new default, who takes
+	// part in its thread, and whoever its delivery stood to loses it - and their part in the
+	// thread, where nothing of their own holds them there - under this write's event, queued in
+	// that event's batch right after it, in the same statements however many asks it moves
+	// (inboxwrite.QueueMoveWaiting). The project's owner lock is held exclusively since the first
+	// read above, so a create that falls through to the default, which takes that lock shared
+	// (inboxwrite.HoldDefault), committed before this write read anything or waits for it.
+	return s.appendEventThen(ctx, tx, projectOwner(key).event(
 		"settings.project_default_assignee.updated", actor, projectDefaultAssigneeUpdated{
 			projectDefaultAssignee: projectDefaultAssignee{Project: key, Assignee: assignee},
 			ThreadLogins:           movedLogins(nil, previous, assignee),
 		},
-	))
+	), func(b *store.WriteBatch) error {
+		if previous == assignee {
+			return nil
+		}
+		return inboxwrite.QueueMoveWaiting(b, inboxwrite.DefaultMoved(key, at, actor), graphstore.LatestEvent)
+	})
 }

@@ -183,7 +183,7 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 		routeRead{target: "/api/v1/issues/" + w.issue, lists: all},
 		routeRead{target: "/api/v1/issues/" + w.issue + "/asks?state=all", lists: all},
 		routeRead{target: "/api/v1/issues/" + w.issue + "/asks?state=all&thread=1", lists: all},
-		routeRead{target: "/api/v1/asks/open?project=" + project, lists: all},
+		routeRead{target: "/api/v1/asks/open?project=" + project + "&thread=1", lists: all},
 		routeRead{target: "/api/v1/inbox", lists: all},
 	)
 	for _, read := range reads {

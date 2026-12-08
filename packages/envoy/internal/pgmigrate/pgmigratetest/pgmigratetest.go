@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -155,6 +156,55 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	return nil
 }
 
+// ConcurrentIndexAuditQuery reads the (relation oid, mode) rows captured by the event trigger
+// InstallConcurrentIndexAudit installs for CREATE INDEX CONCURRENTLY statements.
+const ConcurrentIndexAuditQuery = "select relation, mode from pgmigrate_audit_locks"
+
+// concurrentIndexAuditCleanupTimeout bounds the drop InstallConcurrentIndexAudit's cleanup runs,
+// so a wedged connection cannot hold the caller's deferred cleanup until the test binary times out.
+const concurrentIndexAuditCleanupTimeout = 5 * time.Second
+
+// InstallConcurrentIndexAudit installs a temporary table and ddl_command_end event trigger on conn
+// that records the table OID of each index created by CREATE INDEX (including CONCURRENTLY, whose
+// table lock is released before the statement returns). Call the returned cleanup function once
+// done reading ConcurrentIndexAuditQuery or ReadConcurrentIndexTargets.
+func InstallConcurrentIndexAudit(ctx context.Context, conn *pgx.Conn) (func(), error) {
+	if _, err := conn.Exec(ctx, `create temp table pgmigrate_audit_locks (relation oid, mode text);
+		create function pg_temp.pgmigrate_audit_locks() returns event_trigger language plpgsql as $body$
+		begin insert into pgmigrate_audit_locks
+			select i.indrelid, 'IndexTarget' from pg_event_trigger_ddl_commands() d
+			join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
+		end $body$;
+		create event trigger pgmigrate_audit_locks on ddl_command_end when tag in ('CREATE INDEX')
+		execute function pg_temp.pgmigrate_audit_locks()`); err != nil {
+		return nil, fmt.Errorf("install concurrent lock audit: %w", err)
+	}
+	return func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), concurrentIndexAuditCleanupTimeout)
+		defer cancel()
+		_, _ = conn.Exec(cleanCtx, "drop event trigger if exists pgmigrate_audit_locks; drop function if exists pg_temp.pgmigrate_audit_locks(); drop table if exists pgmigrate_audit_locks")
+	}, nil
+}
+
+// ReadConcurrentIndexTargets returns the distinct table OIDs captured on conn since
+// InstallConcurrentIndexAudit ran.
+func ReadConcurrentIndexTargets(ctx context.Context, conn *pgx.Conn) ([]uint32, error) {
+	rows, err := conn.Query(ctx, "select distinct relation from pgmigrate_audit_locks")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var oids []uint32
+	for rows.Next() {
+		var oid uint32
+		if err := rows.Scan(&oid); err != nil {
+			return nil, err
+		}
+		oids = append(oids, oid)
+	}
+	return oids, rows.Err()
+}
+
 // CheckTouchedTablesAgainstLocks applies every migration of the set in fsys, in version order and
 // each in its declared execution mode, on conn's database. Transactional migrations are checked
 // against pg_locks before commit: the tables CensusTables reads must be what they lock above
@@ -224,21 +274,15 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 			and l.database = (select oid from pg_database where datname = current_database())`
 	var tx pgx.Tx
 	if migration.NonTransactional {
-		if _, err := conn.Exec(ctx, `create temp table pgmigrate_audit_locks (relation oid, mode text);
-			create function pg_temp.pgmigrate_audit_locks() returns event_trigger language plpgsql as $body$
-			begin insert into pgmigrate_audit_locks
-				select i.indrelid, 'IndexTarget' from pg_event_trigger_ddl_commands() d
-				join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
-			end $body$;
-			create event trigger pgmigrate_audit_locks on ddl_command_end when tag in ('CREATE INDEX')
-			execute function pg_temp.pgmigrate_audit_locks()`); err != nil {
-			return fmt.Errorf("migration %s: install concurrent lock audit: %w", migration.Name, err)
+		cleanup, err := InstallConcurrentIndexAudit(ctx, conn)
+		if err != nil {
+			return fmt.Errorf("migration %s: %w", migration.Name, err)
 		}
-		defer conn.Exec(ctx, "drop event trigger pgmigrate_audit_locks; drop function pg_temp.pgmigrate_audit_locks(); drop table pgmigrate_audit_locks")
+		defer cleanup()
 		if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 			return err
 		}
-		query = "select relation, mode from pgmigrate_audit_locks"
+		query = ConcurrentIndexAuditQuery
 	} else {
 		tx, err = conn.Begin(ctx)
 		if err != nil {

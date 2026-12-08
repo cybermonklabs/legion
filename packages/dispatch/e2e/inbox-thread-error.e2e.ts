@@ -16,14 +16,14 @@ import {
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
+import { answeredPost, navigateInApp, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
 /**
- * In each Inbox view whose rows include threads, a thread read
- * (`GET /api/v1/me/replies?state=inbox`) that the server refuses after its retries makes the list
- * say that the replies could not be loaded, never draw the empty state, and keep the ask rows the
- * asks read gave. Once a later thread read answers, the thread rows draw and the line goes.
+ * In each Inbox view whose rows include threads, a read of `GET /api/v1/me/inbox?state=inbox`
+ * that the server refuses after its retries makes the list say that the replies could not be
+ * loaded, never draw the empty state, and keep the ask rows an earlier answer gave. Once a later
+ * read answers, the thread rows draw and the line goes.
  *
  * Run it alone from `packages/dispatch`:
  *
@@ -59,7 +59,7 @@ interface Seeded {
  * each (Agent rows). The issue titles share no word, since the server refuses a title too like
  * one it holds (409 `POSSIBLE_DUPLICATE`).
  */
-async function seed(): Promise<Seeded> {
+async function seed(beforeThreads?: (asks: readonly string[]) => Promise<void>): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const asks: string[] = [];
@@ -72,6 +72,7 @@ async function seed(): Promise<Seeded> {
     );
     asks.push(ask.id);
   }
+  await beforeThreads?.(asks);
   const audit = await createIssue({ project: "CORE", title: "Audit clock" });
   const auditRoot = await seedCommentThread(
     audit.key,
@@ -134,25 +135,33 @@ for (const view of VIEWS) {
   test(`a refused thread read on ${view} says the replies could not load, and a later read draws them`, async ({
     page,
   }) => {
-    const seeded = await seed();
-    const rows = listedRows(view, seeded);
-    // Every request for the reader's threads is answered 500, so each read of them fails after
-    // its retries; the reads of the Inbox list itself are counted.
     let inboxReads = 0;
     try {
-      await page.route(
-        (url) => url.pathname === "/api/v1/me/replies",
-        async (route) => {
-          const url = new URL(route.request().url());
-          if (url.searchParams.get("state") === "inbox") inboxReads += 1;
-          await route.fulfill({
-            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
-            contentType: "application/json",
-            status: 500,
-          });
-        }
-      );
-      await page.goto(view);
+      // Read the real asks before any thread exists. Asks and threads share one query, so this
+      // earlier answer is what a refused refetch retains while the thread seeds start new reads.
+      const seeded = await seed(async (asks) => {
+        await page.goto("/");
+        await expect
+          .poll(async () => (await drawnIds(inboxList(page))).sort())
+          .toEqual([...asks].sort());
+        await page.route(
+          (url) => url.pathname === "/api/v1/me/inbox",
+          async (route) => {
+            if (new URL(route.request().url()).searchParams.get("state") !== "inbox") {
+              await route.fallback();
+              return;
+            }
+            inboxReads += 1;
+            await route.fulfill({
+              body: '{"code":"TEST_REFUSED","error":"test refusal"}',
+              contentType: "application/json",
+              status: 500,
+            });
+          }
+        );
+        if (view !== "/") await navigateInApp(page, view);
+      });
+      const rows = listedRows(view, seeded);
       await expect
         .poll(() => listState(page), {
           message: `${view}: a refused thread read says so, draws no empty state, keeps the asks`,
@@ -201,7 +210,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     // Each Inbox thread read is refused; while `holding` is set, it waits at the route first,
     // until `held` is resolved, so a read that reaches it stays out.
     await page.route(
-      (url) => url.pathname === "/api/v1/me/replies",
+      (url) => url.pathname === "/api/v1/me/inbox",
       async (route) => {
         if (new URL(route.request().url()).searchParams.get("state") !== "inbox") {
           await route.fallback();

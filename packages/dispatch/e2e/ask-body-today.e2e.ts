@@ -19,10 +19,10 @@ import {
   createIssue,
   createProject,
   getAsk,
-  getInbox,
   getIssueDecisions,
   listComments,
   listMyAnswers,
+  listOpenAsks,
   mintAgentToken,
 } from "./api";
 import {
@@ -1322,7 +1322,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const shell = new Set([
     `${api}/agents`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/priorities`,
@@ -1379,10 +1378,20 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
-    if (sent.pathname === `${api}/me/replies`) {
+    // openAsksQuery() requests only the opted-in full rows across every project.
+    if (path === `${api}/asks/open?thread=1`) return true;
+    if (sent.pathname === `${api}/me/inbox`) {
+      // meInboxQuery, meInboxCountQuery and meInboxOwnerQuery in api/queries.ts:
+      // the shell's rows and count, and only the seeded issue's bounded unread set.
+      const query = sent.searchParams;
+      const keys = [...query.keys()].sort().join(",");
       return (
-        sent.searchParams.get("kind") === "reply,agent" ||
-        sent.searchParams.get("issue") === data.key
+        (keys === "state" && query.get("state") === "inbox") ||
+        (keys === "limit,state" && query.get("limit") === "1" && query.get("state") === "unread") ||
+        (keys === "issue,limit,state" &&
+          query.get("issue") === data.key &&
+          query.get("limit") === "200" &&
+          query.get("state") === "unread")
       );
     }
     if (inbox) {
@@ -1566,7 +1575,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
     replied: data.asks.replied,
   };
   const all = Object.entries(seeded);
-  const inboxIds = new Set((await getInbox()).map((row) => row.id));
+  const inboxIds = new Set((await listOpenAsks()).map((row) => row.id));
   const open = all.filter(([, id]) => inboxIds.has(id));
   const capture = async (part: string, root: Locator, composer = false) => {
     await root.waitFor({ state: "visible" });

@@ -51,7 +51,7 @@ import {
   getIssueEvents,
   getMyState,
   listAgents,
-  listMyReplies,
+  meInboxThreads,
   putIssueRoleHolders,
   putIssueState,
   replyToCommentBlock,
@@ -1344,7 +1344,7 @@ export async function waitingPages(
   project: string
 ): Promise<{ readonly rows: readonly MyReplyRow[]; readonly pages: readonly ChoicePage[] }> {
   const threads = await allThreads(key);
-  const rows = ((await listMyReplies({ issue: key, state: "unread" })).rows ?? []).filter(
+  const rows = (await meInboxThreads({ issue: key, state: "unread" })).rows.filter(
     (row) => !isDaemon(row.root_author, project)
   );
   const pages: ChoicePage[] = [];
@@ -1370,7 +1370,7 @@ export interface MarkReads {
 /** R7's three reads, as the view sends them. */
 export async function markReads(key: string, reader: string = READER): Promise<MarkReads> {
   const [replies, state, events] = await Promise.all([
-    listMyReplies({ issue: key, state: "unread" }),
+    meInboxThreads({ issue: key, state: "unread" }),
     getMyState(reader),
     getIssueEvents(key, { limit: 200, order: "desc" }),
   ]);
@@ -1378,7 +1378,7 @@ export async function markReads(key: string, reader: string = READER): Promise<M
     events,
     lastReadSeq: state[key]?.last_read_seq ?? 0,
     reader,
-    replies: replies.rows ?? [],
+    replies: replies.rows,
   };
 }
 

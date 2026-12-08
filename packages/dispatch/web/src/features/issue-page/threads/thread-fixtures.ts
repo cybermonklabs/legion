@@ -1,7 +1,7 @@
 /**
  * Captured thread records shared by the pure unit tests of Threads (`ThreadRow.test.tsx`,
  * `thread-marks.test.ts`, `thread-row.test.ts`), read from the server's answers captured at the
- * stack base (`fixtures/README.md`). Holds no DOM or test-runner imports.
+ * head the fixtures' README names (`fixtures/README.md`). Holds no DOM or test-runner imports.
  */
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 

@@ -1,10 +1,8 @@
 /** @stack real times the real server's first Dismissed page over thousands of stored
  *  dismissals; follows the cursor and restores a row, on one worker in chromium-alone */
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MeInboxResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, getInbox, listMyReplies } from "./api";
+import { createIssue, createProject, listOpenAsks, meInboxThreads } from "./api";
 import {
   countDismissedThreads,
   dismissedPageQuery,
@@ -51,12 +49,14 @@ async function timedPage(context: BrowserContext): Promise<Page> {
   return page;
 }
 
+/** Reads `login`'s Inbox as the page reads it: the one read's `inbox` state for their threads, and
+ *  every open ask they may see. */
 async function expectEmptyInbox(login: string): Promise<void> {
-  const [{ total }, asks] = await Promise.all([
-    listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }, { login }),
-    getInbox({ login }),
+  const [{ rows }, asks] = await Promise.all([
+    meInboxThreads({ state: "inbox" }, { login }),
+    listOpenAsks({}, { login }),
   ]);
-  expect(total, `${login}'s Inbox thread total`).toBe(0);
+  expect(rows.length, `${login}'s Inbox thread total`).toBe(0);
   expect(asks, `${login}'s Inbox asks`).toHaveLength(0);
 }
 
@@ -128,7 +128,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await box.evaluate((scroller) => {
       scroller.scrollTop = scroller.scrollHeight;
     });
-    const secondAnswer = (await (await second).json()) as MyRepliesResponse;
+    const secondAnswer = (await (await second).json()) as MeInboxResponse;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(400);
     expect(nextPages).toEqual([opened.cursor]);
 
@@ -139,7 +139,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
       isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
     );
     await more.focus();
-    const thirdAnswer = (await (await third).json()) as MyRepliesResponse;
+    const thirdAnswer = (await (await third).json()) as MeInboxResponse;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(600);
     await expect(more).toHaveText("Show 200 more");
     const fourth = page.waitForResponse((response) =>

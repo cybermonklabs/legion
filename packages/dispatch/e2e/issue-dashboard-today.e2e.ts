@@ -68,7 +68,7 @@ import {
   getMessage,
   listComments,
   listIssueAsks,
-  listMyReplies,
+  meInboxThreads,
 } from "./api";
 import {
   type DashboardSeed,
@@ -443,7 +443,7 @@ test("what waits on the person lists each item once, newest first, five at a tim
   // daemon's thread beside the other two and leaves out the open ask the questions part holds;
   // the spec's approval waits on a request, and the Verification document's is stale, by the
   // reader.
-  const unread = ((await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? []).map(
+  const unread = (await meInboxThreads({ issue: seed.key, state: "unread" })).rows.map(
     (row) => row.thread_id
   );
   expect(unread).toEqual(
@@ -605,7 +605,7 @@ test("each item is acted on in place and leaves the list and the count", async (
   await expect
     .poll(async () => {
       const replies = (await getComment(seed.threads.comment)).replies ?? [];
-      const unread = (await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? [];
+      const unread = (await meInboxThreads({ issue: seed.key, state: "unread" })).rows;
       return [
         replies.some((reply) => reply.body === "Thank you." && reply.author.id === READER),
         unread.some((row) => row.thread_id === seed.threads.comment),
@@ -870,7 +870,7 @@ async function recordTexts(seed: DashboardSeed): Promise<readonly string[]> {
     getIssueDecisions(seed.key),
     getIssueResults(seed.key),
     getIssueCoverage(seed.key),
-    listMyReplies({ issue: seed.key, state: "unread" }),
+    meInboxThreads({ issue: seed.key, state: "unread" }),
     getComment(seed.threads.comment),
     getMessage(seed.key, seed.threads.message),
     getIssueLegion(seed.key),

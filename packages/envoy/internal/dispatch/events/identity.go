@@ -63,10 +63,12 @@ func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, int
 // list.
 const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
 
-// openedEventIDsStatement is the query both halves run at the present, $1 the ask ids. The
-// partial index events_ask_payload_id (migration 0030) serves it, and that index's `type in (...)`
-// list mirrors this one.
-const openedEventIDsStatement = `
+// OpenedEventIDsStatement is the query both halves run at the present, $1 the ask ids (text[]),
+// and the one a statement of another reader's splices in over ask ids of its own (api's GET
+// /api/v1/me/inbox, which reads at the present alone), one row per ask that has an event, read by
+// ScanOpenedEventID. The partial index events_ask_payload_id (migration 0030) serves it, and that
+// index's `type in (...)` list mirrors this one.
+const OpenedEventIDsStatement = `
 		select payload->>'id', min(id)
 		from events
 		where type in ` + openedEventTypes + `
@@ -74,14 +76,21 @@ const openedEventIDsStatement = `
 		group by payload->>'id'
 	`
 
+// ScanOpenedEventID reads one row OpenedEventIDsStatement returns, or the statement
+// openedEventIDsQuery gives at a cut: the ask's id and its identity event's.
+func ScanOpenedEventID(row pgx.Row) (askID string, eventID int64, err error) {
+	err = row.Scan(&askID, &eventID)
+	return askID, eventID, err
+}
+
 // openedEventIDsQuery is the query both halves run under ctx, $1 the ask ids:
-// openedEventIDsStatement at the present. At the cut that ctx carries, it reads the asks' events
+// OpenedEventIDsStatement at the present. At the cut that ctx carries, it reads the asks' events
 // from asof.AskEventsAtCut and tests the types and groups outside it; the present keeps its own
 // statement, since only a read at a cut may take events_ask_state (migration 20261120004316).
 func openedEventIDsQuery(ctx context.Context) string {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
-		return openedEventIDsStatement
+		return OpenedEventIDsStatement
 	}
 	return `
 		select e.payload->>'id', min(e.id)
@@ -95,9 +104,8 @@ func openedEventIDsQuery(ctx context.Context) string {
 // ask id.
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {
 	for rows.Next() {
-		var askID string
-		var eventID int64
-		if err := rows.Scan(&askID, &eventID); err != nil {
+		askID, eventID, err := ScanOpenedEventID(rows)
+		if err != nil {
 			return err
 		}
 		result[askID] = eventID

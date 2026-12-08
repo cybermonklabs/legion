@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentConversationQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import type { Sending } from "../../hooks/useSending";
@@ -228,9 +228,11 @@ export function AgentMessageComposer({
           // Direct sends are already refreshed by the held-send store.
           if (!useDirectChannel) {
             void queryClient.invalidateQueries({
-              queryKey: agentMessagesQuery(agent.session_id).queryKey,
+              queryKey: agentConversationQuery(agent.session_id).queryKey,
             });
           }
+          // A focus left on the document goes back to the field (`refocusComposer`); an Inbox
+          // Send's landing places its own (`own-send-landing.ts`).
           if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
           onSent?.(answer);
         }}

@@ -93,7 +93,6 @@ const ANSWERS_ROUTES = [
   "/api/v1/search/results",
   "/api/v1/agents/{session_id}/answers",
   "/api/v1/asks/open",
-  "/api/v1/inbox",
 ];
 
 /** The routes this world answers that hold no history. */
@@ -103,7 +102,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/coverage",
   "/api/v1/agents",
   "/api/v1/credential-requests",
-  "/api/v1/me/replies",
+  "/api/v1/me/inbox",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";
@@ -601,11 +600,11 @@ function inboxRow(id: string, key: string, waitingOn: string, snoozedUntil: numb
   };
 }
 
-/** `GET /api/v1/inbox`: two asks that wait on the person, one the person deferred to a day after
- *  the read and one whose deferral ended a day before it, and one an agent owes. At a cut no
- *  snooze is known, so each is listed under whose turn it is, and the ask the agent owes has its
- *  wording left out, as where a restore changed it with no event. */
-function inbox(when: When): Answered {
+/** The four asks of the caller's Inbox: two that wait on the person, one the person deferred to a
+ *  day after the read and one whose deferral ended a day before it, and one an agent owes. At a
+ *  cut no snooze is known, so each is listed under whose turn it is, and the ask the agent owes
+ *  has its wording left out, as where a restore changed it with no event. */
+function inboxAskRows(when: When) {
   const rows = [
     inboxRow("11111111-1111-4111-8111-111111111111", "DSP-11", "human", null),
     inboxRow("22222222-2222-4222-8222-222222222222", "DSP-12", "human", when.ms + 24 * HOUR),
@@ -617,36 +616,83 @@ function inbox(when: When): Answered {
       "urgency",
     ]),
   ];
+  return rows.map((row) => presentOnly(row, when, ["snoozed_until"]));
+}
+
+/** `GET /api/v1/asks/open?waiting_on=...&thread=1`: the caller's full ask rows, read at a cut
+ *  by `dispatch inbox --as-of`. */
+function inboxOpenAsks(when: When): Answered {
+  const asks = inboxAskRows(when);
   return {
-    body: rows.map((row) => presentOnly(row, when, ["snoozed_until"])),
-    absent: ["/*/snoozed_until", "/*/question", "/*/options", "/*/multiple", "/*/urgency"],
+    body: {
+      session_id: "",
+      as_of: iso(when.ms),
+      opened_since: false,
+      count: asks.length,
+      waiting_on_human: 3,
+      waiting_on_agent: 1,
+      asks,
+    },
+    absent: [
+      "/asks/*/snoozed_until",
+      "/asks/*/question",
+      "/asks/*/options",
+      "/asks/*/multiple",
+      "/asks/*/urgency",
+    ],
   };
 }
 
-/** `GET /api/v1/me/replies`: one thread whose newest reply is 5 minutes and a half old. */
-function myReplies(now: number): unknown {
-  const rows = [
-    {
-      kind: "comment",
-      thread_id: "66666666-6666-4666-8666-666666666666",
-      ref: "/issues/DSP-16/comments/66666666-6666-4666-8666-666666666666",
-      subject: "The staging box lost its disk again",
-      issue: { key: "DSP-16", title: "Staging keeps falling over" },
-      priority: 2,
-      project: "DSP",
-      read_through: iso(now - 30 * 60_000),
-      unread: true,
-      unread_count: 1,
-      reply: {
-        id: "99999999-9999-4999-8999-999999999999",
-        kind: "reply",
-        author: { kind: "user", id: "bob@example.com" },
-        first_line: "I swapped the disk.",
-        created_at: iso(now - 5 * 60_000 - 30_000),
-      },
+/** `GET /api/v1/me/inbox`: the one read at the present (`state=inbox` carries the caller's asks,
+ *  `state=unread` one thread whose newest reply is 5 minutes and a half old). */
+function meInbox(state: string | null, when: When): unknown {
+  const now = when.ms;
+  const thread = {
+    kind: "comment",
+    thread_id: "66666666-6666-4666-8666-666666666666",
+    ref: "/issues/DSP-16/comments/66666666-6666-4666-8666-666666666666",
+    subject: "The staging box lost its disk again",
+    issue: { key: "DSP-16", title: "Staging keeps falling over" },
+    priority: 2,
+    project: "DSP",
+    read_through: iso(now - 30 * 60_000),
+    unread: true,
+    unread_count: 1,
+    reply: {
+      id: "99999999-9999-4999-8999-999999999999",
+      kind: "reply",
+      author: { kind: "user", id: "bob@example.com" },
+      first_line: "I swapped the disk.",
+      created_at: iso(now - 5 * 60_000 - 30_000),
     },
-  ];
-  return { rows, total: rows.length, limit: 0, offset: 0, as_of: iso(now) };
+  };
+  const threadEntry = {
+    node: { kind: "comment", id: thread.thread_id },
+    relations: [],
+    moment: thread.reply.created_at,
+    thread,
+  };
+  const entries =
+    state === "unread"
+      ? [threadEntry]
+      : [
+          ...inboxAskRows(when).map((ask) => ({
+            node: { kind: "ask", id: ask.id },
+            relations: [],
+            moment: ask.created_at,
+            ask,
+          })),
+          threadEntry,
+        ];
+  return {
+    person: OWNER,
+    as_of: iso(now),
+    horizon: 1,
+    entries,
+    total: entries.length,
+    limit: 0,
+    offset: 0,
+  };
 }
 
 /** The world's answer on `route`, at `when`. */
@@ -681,9 +727,10 @@ function answerFor(
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);
     case "GET /api/v1/asks/open":
+      if (query.has("waiting_on")) {
+        return query.get("thread") === "1" ? inboxOpenAsks(when) : undefined;
+      }
       return openAsks(when);
-    case "GET /api/v1/inbox":
-      return inbox(when);
     case "GET /api/v1/references":
       return {
         body: {
@@ -699,8 +746,8 @@ function answerFor(
       return { body: [HOLDER_AGENT] };
     case "GET /api/v1/credential-requests":
       return { body: { pending: [] } };
-    case "GET /api/v1/me/replies":
-      return { body: myReplies(when.ms) };
+    case "GET /api/v1/me/inbox":
+      return { body: meInbox(query.get("state"), when) };
   }
   return undefined;
 }

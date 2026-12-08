@@ -18,7 +18,7 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
 /**
  * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R11, R15) in each of its states:
  * opened, no agent or no words, sending, refused and sent. The reads of Threads
- * and Dispatch's `201` are the server's answers captured at the stack base (`fixtures/README.md`).
+ * and Dispatch's `201` are the server's answers captured at the head the fixtures' README names (`fixtures/README.md`).
  * No capture holds the agent registry or the issue's collaborators, so the two reads of the `@`
  * picker are answered as every picker's test answers them (`__tests__/search-fixture.ts`): the
  * planner live and holding its role, and the issue's reviewer role, which no live session holds.
@@ -40,7 +40,7 @@ const REVIEWER: IssueCollaboratorAgent = {
     replaced_by: null,
     role: "reviewer",
     role_token: REVIEWER_TOKEN,
-    started_at: "2026-11-26T11:00:00Z",
+    started_at: "2026-12-05T04:00:00Z",
   },
   reasons: ["claimed"],
   session_id: "reviewer-session",

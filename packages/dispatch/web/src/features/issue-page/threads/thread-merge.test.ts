@@ -9,7 +9,7 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesInAuthorBody from "./fixtures/messages-in-author.json";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 
-// The pages the server answered at the stack base (fixtures/README.md): All's three first pages,
+// The pages the server answered at the head the fixtures' README names (fixtures/README.md): All's three first pages,
 // the comments' second page from the first page's `before`, and Mine's three pages.
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
@@ -36,50 +36,50 @@ function movedTo<P extends ThreadPage>(page: P, from: string, to: string): P {
  *  and the two records of the reader's message that the tester quoted together, the quoting
  *  reply's first. */
 const FIRST_TWENTY = [
-  "b5979723",
-  "267776fd",
-  "0bcb3346",
-  "1d7c4317",
-  "b3ab4dfe",
-  "e46b9c56",
-  "1ce09269",
-  "727f2b9d",
-  "3295fd2d",
-  "b788d337",
-  "0d7bfef6",
-  "a59f2ee7",
-  "73914aae",
-  "2dc5b959",
-  "4b7efdcf",
-  "882e100d",
-  "2e0483b8",
-  "6b245020",
-  "b8a85377",
-  "80fbc0ff",
+  "8e1d420b",
+  "7410abdd",
+  "c0f221c1",
+  "c65da8df",
+  "cec49a3a",
+  "2682c0cf",
+  "1a21b40d",
+  "c67855ec",
+  "b0510ddd",
+  "c09d23a1",
+  "633e68bb",
+  "579a2db3",
+  "d4810ebe",
+  "79f8934f",
+  "d182c520",
+  "a0957a4d",
+  "a4d1c90c",
+  "78003b0e",
+  "c5c32d7c",
+  "5154cd97",
 ];
 
 /** All's second 20 rows, once the comments' second page is read. */
 const SECOND_TWENTY = [
-  "678608f6",
-  "23a9b95f",
-  "895aef15",
-  "724cd9bb",
-  "f49e91eb",
-  "c1d04870",
-  "cc32fc53",
-  "59ab65ed",
-  "cc70d974",
-  "99945b76",
-  "8bb0cec1",
-  "f7ef251a",
-  "e4a9b265",
-  "a2dbfe5a",
-  "c80f7ff7",
-  "5c7bd7e1",
-  "45d7dc22",
-  "a3f195b2",
-  "0b2be66d",
-  "1d34b321",
+  "70ef4db2",
+  "93330881",
+  "351f544c",
+  "252cd1fb",
+  "892af17f",
+  "173f824f",
+  "a10ec743",
+  "e9f454f3",
+  "c533b361",
+  "9b02baa3",
+  "c3e9d1ae",
+  "751a5951",
+  "ca65a00a",
+  "943a1169",
+  "ce7b5166",
+  "f0f6f166",
+  "da1e7275",
+  "c67ebe80",
+  "23159df2",
+  "edea6cc1",
 ];
 
 test("All draws the first 20 rows of its three first pages in one order, the newest thread first", () => {
@@ -124,18 +124,18 @@ test("a route that ends is never read again, and the last page draws every row l
   // The post the planner quoted gives two records at its thread's place, the quoting reply's
   // first, since its own last write is the newer.
   expect(ids(last.rows.slice(40))).toEqual([
-    "4cf8626f",
-    "3eb7c871",
-    "be5389a3",
-    "49c4362a",
-    "92930886",
-    "6d34bb2d",
-    "d70d1491",
-    "21c0f166",
-    "41453914",
-    "c36ac28f",
-    "b6099daa",
-    "18ddeb81",
+    "041f5d01",
+    "6e3d5622",
+    "877ddfed",
+    "177aac62",
+    "5a2cc2fe",
+    "7335a606",
+    "dbbea53e",
+    "deb155b9",
+    "e69b29f4",
+    "dcedf166",
+    "b76c1500",
+    "9bffbaf4",
   ]);
 });
 
@@ -143,10 +143,10 @@ test("three routes, one of which holds the next 20 rows alone: All reads its nex
   // The messages moved a day later and the asks a day earlier: the messages' 17 rows and the
   // three newest comments are the first 20, and every row after them up to the asks is a
   // comment, the rest of the comments' first page and all of their second.
-  const messages = movedTo(MESSAGES, "2026-11-26", "2026-11-27");
-  const asks = movedTo(ASKS, "2026-11-26", "2026-11-25");
+  const messages = movedTo(MESSAGES, "2026-12-05", "2026-12-06");
+  const asks = movedTo(ASKS, "2026-12-05", "2026-12-04");
   const first = mergeThreads({ routes: [[COMMENTS], [messages], [asks]], shown: 20 });
-  expect(ids(first.rows.slice(17))).toEqual(["b5979723", "0bcb3346", "b3ab4dfe"]);
+  expect(ids(first.rows.slice(17))).toEqual(["8e1d420b", "c0f221c1", "cec49a3a"]);
 
   const before = mergeThreads({ routes: [[COMMENTS], [messages], [asks]], shown: 40 });
   expect(before.refill).toEqual([0]);
@@ -162,7 +162,7 @@ test("three routes, one of which holds the next 20 rows alone: All reads its nex
   const next = after.rows.slice(20);
   expect(next).toHaveLength(20);
   expect(next.every((record) => comments.has(record.thread))).toBe(true);
-  expect(ids(next.slice(-3))).toEqual(["c36ac28f", "b6099daa", "18ddeb81"]);
+  expect(ids(next.slice(-3))).toEqual(["dcedf166", "b76c1500", "9bffbaf4"]);
 });
 
 test("two threads on the same last activity are drawn the larger id first", () => {
@@ -171,12 +171,12 @@ test("two threads on the same last activity are drawn the larger id first", () =
   const comments = COMMENTS.threads ?? [];
   const [newest, second] = comments;
   const asks = (ASKS.threads ?? []).map((row) =>
-    row.id.startsWith("267776fd")
+    row.id.startsWith("7410abdd")
       ? { ...row, last_activity_at: newest?.last_activity_at ?? "" }
       : row
   );
   const messages = (MESSAGES.threads ?? []).map((row) =>
-    row.message.id.startsWith("1d7c4317")
+    row.message.id.startsWith("c65da8df")
       ? { ...row, last_activity_at: second?.last_activity_at ?? "" }
       : row
   );
@@ -184,9 +184,9 @@ test("two threads on the same last activity are drawn the larger id first", () =
     routes: [[COMMENTS], [{ ...MESSAGES, threads: messages }], [{ ...ASKS, threads: asks }]],
     shown: 20,
   });
-  // On each tie the larger id comes first: `b5979723` before `267776fd`, and `1d7c4317` before
-  // `0bcb3346`, which is the newer of the two without the tie.
-  expect(ids(merged.rows.slice(0, 4))).toEqual(["b5979723", "267776fd", "1d7c4317", "0bcb3346"]);
+  // On each tie the larger id comes first: `8e1d420b` before `7410abdd`, and `c65da8df` before
+  // `c0f221c1`, which is the newer of the two without the tie.
+  expect(ids(merged.rows.slice(0, 4))).toEqual(["8e1d420b", "7410abdd", "c65da8df", "c0f221c1"]);
 });
 
 test("Mine leaves out the records the reader did not write in before it takes its 20 rows", () => {
@@ -194,32 +194,32 @@ test("Mine leaves out the records the reader did not write in before it takes it
   // The tester's quoting reply to the reader's message and the planner's quoting reply to the
   // reader's post begin records the reader wrote nothing in.
   expect(ids(merged.rows)).toEqual([
-    "b5979723",
-    "267776fd",
-    "0bcb3346",
-    "1d7c4317",
-    "e46b9c56",
-    "1ce09269",
-    "727f2b9d",
-    "3295fd2d",
-    "0d7bfef6",
-    "a59f2ee7",
-    "73914aae",
-    "2dc5b959",
-    "4b7efdcf",
-    "2e0483b8",
-    "6b245020",
-    "b8a85377",
-    "80fbc0ff",
-    "678608f6",
-    "895aef15",
-    "724cd9bb",
+    "8e1d420b",
+    "7410abdd",
+    "c0f221c1",
+    "c65da8df",
+    "2682c0cf",
+    "1a21b40d",
+    "c67855ec",
+    "b0510ddd",
+    "633e68bb",
+    "579a2db3",
+    "d4810ebe",
+    "79f8934f",
+    "d182c520",
+    "a4d1c90c",
+    "78003b0e",
+    "c5c32d7c",
+    "5154cd97",
+    "70ef4db2",
+    "351f544c",
+    "252cd1fb",
   ]);
   // 17 comment records, 14 message records and 12 ask records hold a write of the reader's.
   expect(merged.left).toBe(17 + 14 + 12 - 20);
   const last = mergeThreads({ mine: "alice", routes: MINE, shown: 60 });
-  expect(ids(last.rows)).not.toContain("b788d337");
-  expect(ids(last.rows)).not.toContain("b6099daa");
+  expect(ids(last.rows)).not.toContain("c09d23a1");
+  expect(ids(last.rows)).not.toContain("b76c1500");
   expect(last.rows).toHaveLength(43);
 });
 
@@ -228,14 +228,14 @@ test("a thread that stands on two pages of its route is drawn once, at its newes
   // older, as a page read before a write moved that thread up would.
   const [newest] = COMMENTS.threads ?? [];
   if (newest === undefined) throw new Error("The comments' first page is empty.");
-  const stale = movedTo({ ...COMMENTS_NEXT, threads: [newest] }, "2026-11-26", "2026-11-25");
+  const stale = movedTo({ ...COMMENTS_NEXT, threads: [newest] }, "2026-12-05", "2026-12-04");
   const next = {
     ...COMMENTS_NEXT,
     threads: [...(COMMENTS_NEXT.threads ?? []), ...(stale.threads ?? [])],
   };
   const merged = mergeThreads({ routes: [[COMMENTS, next], [MESSAGES], [ASKS]], shown: 60 });
-  expect(ids(merged.rows).filter((id) => id === "b5979723")).toHaveLength(1);
-  expect(ids(merged.rows)[0]).toBe("b5979723");
+  expect(ids(merged.rows).filter((id) => id === "8e1d420b")).toHaveLength(1);
+  expect(ids(merged.rows)[0]).toBe("8e1d420b");
   expect(merged.rows).toHaveLength(52);
 });
 

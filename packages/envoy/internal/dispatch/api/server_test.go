@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -77,14 +78,19 @@ const apiTestParallelism = 8
 // binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
 // databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// walks of the list of terms share (removeCountedWalkBuild). It all runs inside cmdtest.Run: the
+// tests tagged basebuild build the release before this one with cmdtest (buildBaseline,
+// one_inbox_basebuild_test.go), which refuses a build outside a test process that cmdtest.Main or
+// cmdtest.Run started, since Run makes the directory those binaries go into and removes it.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
-	removeCountedWalkBuild()
-	os.Exit(code)
+	os.Exit(cmdtest.Run(func() int {
+		code := storetest.Main(m)
+		removeCountedWalkBuild()
+		return code
+	}))
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -266,6 +272,9 @@ type testServerOptions struct {
 	// clock.Real(), and a test whose sockets must not end on a late pong passes clocktest.Held(), or
 	// a fake it moves to each deadline.
 	liveSocketClock clock.Clock
+	// horizonDB is the server's Deps.HorizonDB: nil observes the event horizon through the store's
+	// horizon pool, as production does.
+	horizonDB events.HorizonDB
 	// liveSocketPingClock is the server's Deps.LiveSocketPingClock, which a live socket's pings and
 	// heartbeat frames run on: nil is clock.Real(), and a test that drives the heartbeat passes a
 	// fake it moves a heartbeat at a time.
@@ -610,6 +619,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock
+	deps.HorizonDB = options.horizonDB
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock

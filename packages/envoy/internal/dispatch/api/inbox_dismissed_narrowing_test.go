@@ -168,12 +168,15 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 	}
 }
 
-// Explain both page statements exactly as sent. The Reply half reads the partial Dismissed
-// index under either plan; sum the actual rows of the two generic plans as scanRowsOf counts them.
+// Explain both page statements exactly as sent by the first page of GET /api/v1/me/replies'
+// Dismissed view, the read these statements serve (runDismissedScaleFirstPage reads the one read,
+// GET /api/v1/me/inbox, instead). The Reply half reads the partial Dismissed index under either
+// plan; sum the actual rows of the two generic plans as scanRowsOf counts them.
 func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name string) float64 {
 	t.Helper()
 	ctx := context.Background()
-	runDismissedScaleFirstPage(context.WithValue(ctx, dismissedScaleTraced{}, true), t, shape)
+	timeDismissedScaleRequest(context.WithValue(ctx, dismissedScaleTraced{}, true), t, shape, http.MethodGet,
+		"/api/v1/me/replies"+dismissedNarrowingQuery, nil)
 	sent := shape.trace.take()
 	connection, err := shape.database.Pool.Acquire(ctx)
 	if err != nil {

@@ -27,7 +27,10 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`). */
+ *  record of the document the decision is written in (`source`). The card hands it a new `text`
+ *  at each of its renders, a hover or a selection among them, holding the same words and the same
+ *  reading; the passage is cut from those two, so such a render paints nothing again and the
+ *  passage keeps the elements a reader is measuring or selecting in. */
 function MarginDecisionText({
   name,
   source,
@@ -37,7 +40,8 @@ function MarginDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const body = useMemo(() => textBelowHeading(text, name), [text, name]);
+  const { markdown, tree } = text;
+  const body = useMemo(() => textBelowHeading({ markdown, tree }, name), [markdown, name, tree]);
   return (
     <MarkdownBody
       markdown={body.markdown}

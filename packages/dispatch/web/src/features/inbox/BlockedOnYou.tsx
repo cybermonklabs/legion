@@ -1,13 +1,14 @@
-import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import { awaitsDecision, meInboxAsks } from "@legion/contracts/dispatch-api-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { meInboxQuery, whoAmIQuery } from "../../api/queries";
 import type {
   AuthenticatedUser,
   CredentialPendingResponse,
   CredentialPendingRow,
-  InboxRow,
+  OpenAskRow,
 } from "../../api/types";
+import { isHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { credentialPendingQuery, credentialRequestsOf } from "../credentials/pending";
 import { formatAskAge } from "./ask-age";
@@ -22,7 +23,7 @@ import { isSnoozed } from "./snooze";
  *  deferring it is the viewer saying it does not need them now. A row that carries no snooze
  *  at all (an issue header's `open_asks`) is never deferred. */
 export function waitingOnHuman<
-  T extends Pick<InboxRow, "waiting_on"> & Partial<Pick<InboxRow, "snoozed_until">>,
+  T extends Pick<OpenAskRow, "waiting_on"> & Partial<Pick<OpenAskRow, "snoozed_until">>,
 >(asks: readonly T[]): T[] {
   return asks.filter((ask) => ask.waiting_on === "human" && !isSnoozed(ask));
 }
@@ -40,7 +41,10 @@ export function waitingOnHuman<
  *  Every count of such work - the badges, the Inbox's Blocked on you control, the project
  *  page's pill, the Agents page's first card number - reads this, so they all mean the same
  *  thing. */
-export function waitingOnYou(asks: readonly InboxRow[], viewer: string | undefined): InboxRow[] {
+export function waitingOnYou(
+  asks: readonly OpenAskRow[],
+  viewer: string | undefined
+): OpenAskRow[] {
   if (viewer === undefined) return [];
   return waitingOnHuman(asks).filter((ask) => isMine({ ask, kind: "ask" }, viewer));
 }
@@ -83,7 +87,7 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
  *  verbatim, and the badges render in the app shell, outside every page's error boundary, so a
  *  throw here would take down every page. */
 export function needsYou(
-  asks: readonly InboxRow[],
+  asks: readonly OpenAskRow[],
   credentialRequests: readonly CredentialPendingRow[],
   viewer: string | undefined
 ): NeedsYou {
@@ -100,12 +104,12 @@ export function needsYou(
   return { count: since.length, oldest };
 }
 
-/** The three reads the reader's `Needs you N` adds up - the inbox, the sign-in that says whose
- *  asks are the reader's, and the credential requests - as `useNeedsYouReads` opens them: the one
- *  list of them, which the count (`needsYouCountOf`) and whether any of them is being fetched
- *  (`needsYouFetching`) are both read from. */
+/** The three reads the reader's `Needs you N` adds up - the one read's asks, the sign-in that
+ *  says whose asks are the reader's, and the credential requests - as `useNeedsYouReads` opens
+ *  them: the one list of them, which the count (`needsYouCountOf`) and whether any of them is
+ *  being fetched (`needsYouFetching`) are both read from. */
 export interface NeedsYouReads {
-  readonly inbox: Pick<UseQueryResult<readonly InboxRow[]>, "data" | "isFetching">;
+  readonly inbox: Pick<UseQueryResult<readonly OpenAskRow[]>, "data" | "isFetching">;
   readonly viewer: Pick<UseQueryResult<AuthenticatedUser>, "data" | "isFetching">;
   readonly credentials: Pick<
     UseQueryResult<CredentialPendingResponse | null>,
@@ -117,19 +121,28 @@ export interface NeedsYouReads {
  *  poll of its own. */
 export const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
-/** Opens the reads `NeedsYouReads` lists. TanStack Query draws a caller again only for a property
- *  of a read that the caller has read, so a caller of the count alone is not drawn again when a
- *  read starts or ends a fetch. */
+/** Opens the reads `NeedsYouReads` lists. The asks are the one read's (`GET /api/v1/me/inbox`),
+ *  which are the asks that wait on the reader and no other, selected once for each answer rather
+ *  than once a render, since the shell and the rail each draw the count; the one read asks only
+ *  while the sign-in read names a person (`isHuman`), as its `person` scope needs. TanStack Query
+ *  draws a caller again only for a property of a read that the caller has read, so a caller of
+ *  the count alone is not drawn again when a read starts or ends a fetch. */
 export function useNeedsYouReads(reader: Partial<typeof READER_ONLY> = {}): NeedsYouReads {
+  const viewer = useQuery({ ...whoAmIQuery(), ...reader });
   return {
-    inbox: useQuery({ ...inboxQuery(), ...reader }),
-    viewer: useQuery({ ...whoAmIQuery(), ...reader }),
+    inbox: useQuery({
+      ...meInboxQuery(),
+      enabled: isHuman(viewer.data),
+      select: meInboxAsks,
+      ...reader,
+    }),
+    viewer,
     credentials: useQuery({ ...credentialPendingQuery(), ...reader }),
   };
 }
 
 /** The rail's and the compact top bar's `Needs you N`, from the reads it adds up: the reader's
- *  own, over the whole inbox. Undefined until each read it adds up has answered, and while a
+ *  own, from the one read's asks. Undefined until each read it adds up has answered, and while a
  *  first read of any of them has failed, so the rail draws no number rather than a sum that
  *  counts an unread list as empty. A read that answered once keeps its answer through a later
  *  refresh that fails. */

@@ -318,15 +318,23 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	t.Helper()
 	w.hidden = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "The " + asOfSearchWord + " notes its author keeps to herself."}, brokerTestPerson)).ID
-	reserveForItsAuthor(t, database, graphstore.KindComment, w.hidden)
+	reserveNodeForItsAuthor(t, database, graphstore.KindComment, w.hidden)
 }
 
-// reserveForItsAuthor uses the graph store's writer to give a node author-only visibility.
-// No route writes that visibility yet, so the read tests set it through graphstore.Write.
-func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
+// reserveNodeForItsAuthor fails unless the node is reserved for its author.
+func reserveNodeForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	if err := reserveNodeForItsAuthorErr(t.Context(), database, kind, id); err != nil {
+		t.Fatalf("reserve the %s %s for its author: %v", kind, id, err)
+	}
+}
+
+// reserveNodeForItsAuthorErr moves the node to visibility author, as a later release's
+// author-private write marks one. The store's writers admit a node reserved for its author only of
+// a kind the read registry flags (graphstore.AdmitAuthorOnly), and a comment is none, so the test
+// seeds the rows such a write would have stored (graphseedtest.SeedAuthorOnly), in one transaction.
+func reserveNodeForItsAuthorErr(ctx context.Context, database *store.Store, kind, id string) error {
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
@@ -335,9 +343,7 @@ func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 			return errors.New("the store holds no node of it")
 		}
 		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
-	}); err != nil {
-		t.Fatalf("reserve the %s %s for its author: %v", kind, id, err)
-	}
+	})
 }
 
 // seedAnsweredThenResolved writes the ask answered and then resolved before the cut
@@ -552,7 +558,7 @@ var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
 	})},
-	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
+	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject + "&thread=1" }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
 

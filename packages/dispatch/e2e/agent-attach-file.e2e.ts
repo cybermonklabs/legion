@@ -5,7 +5,7 @@
 import { writeFile } from "node:fs/promises";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
-import { listAgentMessages } from "./api";
+import { getAgentConversation } from "./api";
 import { watchWrites } from "./keyed-writes";
 import { expectUncovered } from "./layout";
 import { frontLiveView } from "./live-views";
@@ -62,7 +62,7 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
     .poll(getSentMessages)
     .toEqual([expect.objectContaining({ message: body, target_session: sessionId })]);
   await expect
-    .poll(async () => (await listAgentMessages(sessionId)).map(({ message }) => message.body))
+    .poll(async () => (await getAgentConversation(sessionId)).map(({ message }) => message.body))
     .toEqual([body]);
   expect(messagePosts).toBe(1);
 });
@@ -114,7 +114,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
   await composer.getByRole("button", { name: "Dismiss attachment notice" }).click();
   await expect(recovery).toHaveCount(0);
   await expect(input).toHaveValue(revised);
-  expect(await listAgentMessages(sessionId)).toEqual([]);
+  expect(await getAgentConversation(sessionId)).toEqual([]);
   expect(await getSentMessages()).toEqual([]);
   expect(messages).toEqual([]);
 });

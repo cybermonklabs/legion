@@ -68,6 +68,7 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead, openAsksRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -5972,7 +5973,10 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const unanswered = new Set<Request>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
+  // The Inbox's rows are the one read's `inbox` state and, where it lists anyone's asks, the open
+  // asks: both are held.
+  const inboxRows = (url: URL) => inboxRead(url) || openAsksRead(url);
+  await page.route(inboxRows, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await new Promise((settle) => setTimeout(settle, 2_000));
@@ -5993,7 +5997,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   // The route lets every held read go, and is taken off, so no later read is held.
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
+  await page.unroute(inboxRows);
   // Each held read's answer reaches the page, and the page draws two frames after the last of
   // them, in which the list adopts it: the focus stays where the landing put it.
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);

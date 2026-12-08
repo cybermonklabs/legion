@@ -3271,7 +3271,8 @@ type MyReplyRow struct {
 	Ref      string           `json:"ref"`
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
 	Document *OpenAskDocument `json:"document,omitempty"`
-	// ApprovalGate is present only for issue threads in the Inbox and Dismissed states.
+	// ApprovalGate is the issue's approval gate: GET /api/v1/me/replies carries it on issue threads
+	// in the Inbox and Dismissed states, and GET /api/v1/me/inbox on an issue thread in every state.
 	ApprovalGate []ApprovalGateLine `json:"approval_gate,omitempty"`
 	// Priority is the owning issue's coarse priority, absent on a row with no issue or none set.
 	Priority *int `json:"priority,omitempty"`
@@ -3341,6 +3342,7 @@ type MyReplyRow struct {
 // database time of the one snapshot every row was read in, which is what a mark-all passes back as
 // its read mark. NextCursor is where the next state=dismissed page resumes, empty when the page
 // that answered it was the last.
+// kept for one release: inbox-old-reads
 type MyRepliesResponse struct {
 	Rows       []MyReplyRow `json:"rows"`
 	Total      int          `json:"total"`
@@ -4834,7 +4836,7 @@ type ArtifactReferences struct {
 // every node of another kind. A block of a comment or a message carries its post's EditedAt and
 // mark too, so a block quoted from a corrected post says so.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,delivery_attempt,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`

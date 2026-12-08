@@ -13,6 +13,7 @@ import { App } from "../app";
 // The Settings page is a lazy route of the app. Its module's first compile is not what a wait is
 // for, so the module is loaded here, with the test file, and no wait measures that load.
 import "../features/settings/SettingsPage";
+import { answerOpenAsks } from "../features/inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { keyedAttempt } from "./keyed-attempt";
 import { panelOf } from "./list-picks";
@@ -50,7 +51,7 @@ test("a human creates a project from Settings and it appears in the project pick
   });
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
@@ -120,7 +121,7 @@ test("a human creates a project from Settings and it appears in the project pick
     queryClient.clear();
     whoAmI.mockRestore();
     listIssues.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
     getCredentialPending.mockRestore();
@@ -151,7 +152,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
   });
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
@@ -192,7 +193,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
     queryClient.clear();
     whoAmI.mockRestore();
     listIssues.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
     getCredentialPending.mockRestore();
@@ -252,7 +253,7 @@ function renderSettings(projects: string[]): {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOpenAsks([]),
     spyOn(api, "listAgentTokens").mockResolvedValue([]),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
     spyOn(api, "getCredentialCapabilities").mockResolvedValue({

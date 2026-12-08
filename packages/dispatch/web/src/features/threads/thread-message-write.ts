@@ -10,7 +10,7 @@
  * and drops each whose kind it does not know then: so the kind loads with the shell
  * (`writes/kinds.ts`), which no module of `issue-page/threads/` may join (spec R18).
  */
-import { myRepliesKey } from "../../api/queries";
+import { meInboxKey } from "../../api/queries";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind } from "../writes/write-store";
 
@@ -37,7 +37,7 @@ export const threadMessageWrite = defineWriteKind<ThreadMessage>({
   kept: keptMessage,
   landed: (client, write) => {
     void client.invalidateQueries({ queryKey: ["issue-messages", write.detail.issueKey] });
-    void client.invalidateQueries({ queryKey: myRepliesKey });
+    void client.invalidateQueries({ queryKey: meInboxKey });
   },
   name: "threads-message",
 });

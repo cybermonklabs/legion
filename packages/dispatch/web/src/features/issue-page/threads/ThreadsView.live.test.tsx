@@ -7,6 +7,7 @@ import type {
   MessageThreadPage,
   MessageThreadRow,
 } from "@legion/contracts";
+import { inboxEntryThread } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -18,7 +19,13 @@ import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type {
+  Actor,
+  DispatchEvent,
+  MeInboxEntry,
+  MeInboxResponse,
+  MyReplyRow,
+} from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -35,16 +42,16 @@ import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import eventsBody from "./fixtures/events.json";
+import meInboxUnreadBody from "./fixtures/me-inbox-unread.json";
 import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * Live Threads (dispatch://INFRA-5704/spec#b-r-live, R14) over the server's answers captured at
- * the stack base (`fixtures/README.md`), with a query client: a write that lands while Threads is
+ * the head the fixtures' README names (`fixtures/README.md`), with a query client: a write that lands while Threads is
  * open is drawn with no reload, in the list and in the open record, and the rows the reader paged
  * to stay drawn.
  *
@@ -67,7 +74,17 @@ const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
 /** The server's answer for a route that holds no thread. */
 const NO_THREAD = messagesNoneAuthorBody as unknown as MessageThreadPage;
 const EVENTS = eventsBody as unknown as DispatchEvent[];
-const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
+const REPLIES = meInboxUnreadBody as unknown as MeInboxResponse;
+
+/** The captured entry of the reader's unread thread whose head is `id`. */
+function unreadEntryOf(id: string): MeInboxEntry & { thread: MyReplyRow } {
+  const found = (REPLIES.entries ?? []).find((entry) => inboxEntryThread(entry)?.thread_id === id);
+  const thread = found === undefined ? undefined : inboxEntryThread(found);
+  if (found === undefined || thread === undefined) {
+    throw new Error(`The reader's unread threads hold no entry of ${id}.`);
+  }
+  return { ...found, thread };
+}
 
 /** The comment thread of All's first comment page whose root's id begins with `prefix`, as the
  *  fixtures' README and `thread-merge.test.ts` name them. */
@@ -79,18 +96,18 @@ function commentThread(prefix: string): CommentThreadRow {
 
 /** The reader's comment on the spec's text, with the planner's and the reviewer's replies: a row
  *  of All's second page, and a thread of the reader's unread set, whose row counts 2. */
-const TEXT = commentThread("c1d04870");
+const TEXT = commentThread("173f824f");
 /** The reader's filler comment 25, the first row of All's second page. */
-const FILLER = commentThread("678608f6");
+const FILLER = commentThread("70ef4db2");
 /** A comment of agents alone on the spec's words, which the reader did not write in, on All's
  *  second page with no mark. */
-const QUIET = commentThread("cc70d974");
+const QUIET = commentThread("c533b361");
 /** The comments' second page, which no page of All holds until the reader pages to it: the
  *  reader's filler comment 1, with the reader's deleted reply, and the reader's post with the
  *  planner's reply that quotes it, a thread of the reader's unread set. */
 const [OLDEST, POST] = (COMMENTS_NEXT.threads ?? []) as [CommentThreadRow, CommentThreadRow];
 /** A person's message to the reviewer's role, in whose shape a new thread is written. */
-const ASKED = (MESSAGES.threads ?? []).find((row) => row.message.id.startsWith("882e100d"));
+const ASKED = (MESSAGES.threads ?? []).find((row) => row.message.id.startsWith("a0957a4d"));
 /** The thread between agents, Agents' one row, which no page of All holds. */
 const AGENTS_ROW = AGENTS_PAGE.threads?.[0];
 const AGENTS = AGENTS_ROW?.message.id ?? "";
@@ -101,7 +118,7 @@ const PLANNER = TEXT.replies?.[0]?.author as Actor;
 const BOB = ASKED?.message.author as Actor;
 
 /** The time each case's write lands, past every time the fixtures hold. */
-const LATER = "2026-11-26T12:00:00.000000Z";
+const LATER = "2026-12-05T04:47:00.000000Z";
 /** The ids the server gives the writes the cases land. */
 const OWN_REPLY = "5e1f0000-0000-4000-8000-000000000001";
 const AGENT_REPLY = "5e1f0000-0000-4000-8000-000000000002";
@@ -213,27 +230,35 @@ function commentsFirst(thread: CommentThreadRow): CommentThreadPage {
   };
 }
 
-/** The reader's unread row of `thread` once `reply` landed in it, read through the reader's own
- *  last write there, in the shape of the server's row of the reader's post
- *  (`replies-unread.json`). */
-function unreadRow(thread: CommentThreadRow, reply: Comment): MyReplyRow {
-  const shape = (REPLIES.rows ?? []).find((row) => row.thread_id === POST.comment.id);
-  if (shape === undefined) throw new Error("The reader's unread threads hold no row of the post.");
+/** The reader's unread entry of `thread` once `reply` landed in it, read through the reader's own
+ *  last write there, in the shape of the server's entry of the reader's post
+ *  (`me-inbox-unread.json`). */
+function unreadEntry(thread: CommentThreadRow, reply: Comment): MeInboxEntry {
+  const shape = unreadEntryOf(POST.comment.id);
   return {
     ...shape,
-    read_through: thread.last_activity_at,
-    ref: shape.ref.replace(POST.comment.id, thread.comment.id),
-    reply: {
-      ...shape.reply,
-      author: reply.author,
-      created_at: reply.created_at,
-      first_line: reply.body,
-      id: reply.id,
+    moment: reply.created_at,
+    node: { ...shape.node, id: thread.comment.id },
+    relations: (shape.relations ?? []).map((relation) => ({
+      ...relation,
+      at: thread.last_activity_at,
+    })),
+    thread: {
+      ...shape.thread,
+      read_through: thread.last_activity_at,
+      ref: shape.thread.ref.replace(POST.comment.id, thread.comment.id),
+      reply: {
+        ...shape.thread.reply,
+        author: reply.author,
+        created_at: reply.created_at,
+        first_line: reply.body,
+        id: reply.id,
+      },
+      subject: thread.comment.body,
+      thread_id: thread.comment.id,
+      unread: true,
+      unread_count: 1,
     },
-    subject: thread.comment.body,
-    thread_id: thread.comment.id,
-    unread: true,
-    unread_count: 1,
   };
 }
 
@@ -258,7 +283,7 @@ interface Server {
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
   events: readonly DispatchEvent[];
-  replies: MyRepliesResponse;
+  replies: MeInboxResponse;
   /** Each comment thread's own read by its head's id, which Waiting on me sends for a row whose
    *  thread no page holds. */
   threads: Map<string, ThreadRead>;
@@ -303,7 +328,7 @@ function answerServer(start: Partial<Server>): Server {
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
     http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
     // The read mark's read, with `limit`, stays Threads' own.
-    http.get("/api/v1/me/replies", ({ request }) =>
+    http.get("/api/v1/me/inbox", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
     ),
     http.get("/api/v1/comments/:id", async ({ params }) => {
@@ -419,7 +444,9 @@ describe("live updates (R14)", () => {
       drawn.server.comments = commentsWith(TEXT, own);
       drawn.server.replies = {
         ...REPLIES,
-        rows: (REPLIES.rows ?? []).filter((row) => row.thread_id !== TEXT.comment.id),
+        entries: (REPLIES.entries ?? []).filter(
+          (entry) => inboxEntryThread(entry)?.thread_id !== TEXT.comment.id
+        ),
       };
       return own as never;
     });
@@ -744,7 +771,7 @@ describe("live updates (R14)", () => {
       });
       drawn.server.replies = {
         ...REPLIES,
-        rows: [unreadRow(OLDEST, reply), ...(REPLIES.rows ?? [])],
+        entries: [unreadEntry(OLDEST, reply), ...(REPLIES.entries ?? [])],
         total: REPLIES.total + 1,
       };
       drawn.server.events = [event, ...EVENTS];
@@ -826,16 +853,11 @@ describe("Waiting on me's order (R6)", () => {
     // The open ask that waits on the reader, once its planner resolved it after the newest reply
     // in the reader's remark: its resolution is the newest write of either thread, while its own
     // newest reply, the planner's, is older than the remark's, so the route lists it below.
-    const remark = commentThread("73914aae");
-    const open = (ASKS.threads ?? []).find((row) => row.id.startsWith("4b7efdcf"));
+    const remark = commentThread("d4810ebe");
+    const open = (ASKS.threads ?? []).find((row) => row.id.startsWith("d182c520"));
     const [readerReply, plannerReply] = open?.thread?.replies ?? [];
-    const shape = (REPLIES.rows ?? []).find((row) => row.thread_id === remark.comment.id);
-    if (
-      open === undefined ||
-      readerReply === undefined ||
-      plannerReply === undefined ||
-      shape === undefined
-    ) {
+    const shape = unreadEntryOf(remark.comment.id);
+    if (open === undefined || readerReply === undefined || plannerReply === undefined) {
       throw new Error("The fixtures hold no open ask with two replies, or no row of the remark.");
     }
     const resolved: AskThreadRow = {
@@ -844,32 +866,40 @@ describe("Waiting on me's order (R6)", () => {
       resolution: { actor: PLANNER, at: LATER, kind: "resolved", reason: "Settled in the remark." },
       state: "resolved",
     };
-    // The ask's row in the shape of the remark's: read through the reader's reply, with the
-    // planner's reply after it.
-    const askRow: MyReplyRow = {
+    // The ask's entry in the shape of the remark's: read through the reader's reply, with the
+    // planner's reply after it, in a thread the reader wrote in and did not begin.
+    const askEntry: MeInboxEntry = {
       ...shape,
-      kind: "ask",
-      read_through: readerReply.created_at,
-      ref: shape.ref.replace(`comments/${remark.comment.id}`, `asks/${open.id}`),
-      reply: {
-        ...shape.reply,
-        author: plannerReply.author,
-        created_at: plannerReply.created_at,
-        first_line: plannerReply.body,
-        id: plannerReply.id,
+      moment: plannerReply.created_at,
+      node: { id: open.id, kind: "ask" },
+      relations: (shape.relations ?? [])
+        .filter((relation) => relation.kind !== "authored_by")
+        .map((relation) => ({ ...relation, at: readerReply.created_at })),
+      thread: {
+        ...shape.thread,
+        kind: "ask",
+        read_through: readerReply.created_at,
+        ref: shape.thread.ref.replace(`comments/${remark.comment.id}`, `asks/${open.id}`),
+        reply: {
+          ...shape.thread.reply,
+          author: plannerReply.author,
+          created_at: plannerReply.created_at,
+          first_line: plannerReply.body,
+          id: plannerReply.id,
+        },
+        root_author: open.author,
+        subject: open.question,
+        thread_id: open.id,
+        unread_count: 1,
       },
-      root_author: open.author,
-      subject: open.question,
-      thread_id: open.id,
-      unread_count: 1,
     };
-    // `me/replies` lists the newest reply first (`myRepliesPageCut`).
-    const unread = [...(REPLIES.rows ?? []), askRow].sort((one, two) =>
-      compareTimestamps(two.reply.created_at, one.reply.created_at)
+    // The one read lists its entries newest first, a thread at the moment of its newest reply.
+    const unread = [...(REPLIES.entries ?? []), askEntry].sort((one, two) =>
+      compareTimestamps(two.moment, one.moment)
     );
     const drawn = drawAt(threadsAt(), undefined, {
       asks: { ...ASKS, threads: [resolved, ...(ASKS.threads ?? []).filter((ask) => ask !== open)] },
-      replies: { ...REPLIES, rows: unread, total: REPLIES.total + 1 },
+      replies: { ...REPLIES, entries: unread, total: REPLIES.total + 1 },
     });
     const user = userEvent.setup();
     try {

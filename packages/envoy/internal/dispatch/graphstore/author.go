@@ -23,9 +23,10 @@ import (
 // This is the one rule, and every reader and every writer asks it rather than keeping a copy:
 // the going POST, of the asker it records (api.createGoingRequest), the visibility a write may
 // ask for (VisibilityFor, and graphstoretest.VisibilityFor, which a test's write is handed this
-// answer for) and the SQL every author-private read binds (AuthorIsSQL, which states the same
-// test over a stored author). A run's owner is no question of it: the stream and a write made for
-// a run hold the run to the credential that asked it, through NamesCredential and
+// answer for), the SQL every author-private read binds (AuthorIsSQL, which states the same test
+// over a stored author) and the person a node reserved for its author may reach
+// (AuthorIsPerson). A run's owner is no question of it: the stream and a write made for a run
+// hold the run to the credential that asked it, through NamesCredential and
 // model.Actor.SameCredential (api's goingRunIsTheCallers).
 func ProvesAuthor(actor model.Actor) bool {
 	_, proved := provedAuthor(actor)
@@ -85,6 +86,18 @@ func provedAuthor(actor model.Actor) (author, bool) {
 		return author{Kind: authorService, ID: *actor.Service}, true
 	}
 	return author{}, false
+}
+
+// AuthorIsPerson reports whether login, a person's canonical login, is the author actor proved
+// (provedAuthor): the one person a node actor made and reserved for its author
+// (VisibilityAuthor) may reach. Every writer that keeps such a node from reaching anybody else
+// asks it: ToPerson, which refuses a tuple between the node and any other person
+// (ErrReservedForAuthor); the read of the same refusal in SQL (ReservedForAuthorRead), which
+// states it through AuthorIsSQL; and refs' plan of a mention out of such a node, which states no
+// mention ToPerson would refuse.
+func AuthorIsPerson(actor model.Actor, login string) bool {
+	proved, ok := provedAuthor(actor)
+	return ok && proved.Kind == authorPerson && proved.ID == login
 }
 
 // ErrAuthorNamesNobody refuses a node reserved for its author written on a credential that

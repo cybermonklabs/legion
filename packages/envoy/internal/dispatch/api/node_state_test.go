@@ -581,12 +581,13 @@ func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 	requireNodeState(t, rig.handler, rig.requirement, graphstore.StateProposed)
 }
 
-// TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue: the store keeps no node of a block
-// of an ask, a comment or a message, so the state route refuses proposed, overtaken and live on a
-// comment's block with 409 NODE_STATE_NOT_WRITABLE saying that - naming the block, the value asked
-// and the comment among the items whose blocks the store keeps no node of, which the refusal of a
-// node the backfill has not reached, of the same code, does not name - and stores no tuple and no
-// row; the block still reads live, and the settle refuses it as a node that is not proposed.
+// TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue: a block of an ask, a comment or a
+// message is its item's, and the item's index writes the block's node live at every write of the
+// item, so the state route refuses proposed, overtaken and live on a comment's block with 409
+// NODE_STATE_NOT_WRITABLE saying that - naming the block, the value asked and the comment among
+// the items whose blocks are theirs, which the refusal of a node the backfill has not reached, of
+// the same code, does not name - and stores no tuple and moves no row; the block still reads live,
+// and the settle refuses it as a node that is not proposed.
 func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -604,8 +605,13 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 		return rows, tuples
 	}
 	rows, tuples := stored()
-	if rows != 0 {
-		t.Fatalf("the store holds %d rows of the comment's block %s, so the route has a node to write and this refusal is no longer true", rows, node)
+	var live int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where id = $1 and state = $2`,
+		node, graphstore.StateLive).Scan(&live); err != nil {
+		t.Fatalf("read the state of the comment's block: %v", err)
+	}
+	if rows != 1 || live != 1 {
+		t.Fatalf("the store holds %d rows of the comment's block %s, %d of them live, want the one live node the comment's index wrote, so the refusal's words would not be true", rows, node, live)
 	}
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {

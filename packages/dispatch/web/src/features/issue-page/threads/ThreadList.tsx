@@ -1,3 +1,4 @@
+import { meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -16,7 +17,7 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type { IssueDetails, MeInboxResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
@@ -62,18 +63,17 @@ export function useRowNames(project: string): RowNames {
 
 /**
  * The rows of Waiting on me (dispatch://INFRA-5704/spec#b-r-waiting, R6): every row of the
- * reader's unread `me/replies` of the issue, less each row whose root the Legion daemon of the
+ * reader's unread threads of the issue on the one read (`me/inbox`), less each row whose root the Legion daemon of the
  * issue's project wrote (`isDaemon`, Dashboard's own rule), in that route's order, the newest reply
  * first. Undefined while that read has not answered. The Threads control counts these rows (R1),
  * never the read's `total`, so the count and the choice read one rule.
  */
 function waitingRows(
-  replies: Pick<MyRepliesResponse, "rows"> | undefined,
+  replies: Pick<MeInboxResponse, "entries"> | undefined,
   project: string
 ): readonly MyReplyRow[] | undefined {
-  return replies === undefined
-    ? undefined
-    : (replies.rows ?? []).filter((row) => !isDaemon(row.root_author, project));
+  if (replies === undefined) return undefined;
+  return meInboxThreads(replies).filter((row) => !isDaemon(row.root_author, project));
 }
 
 /**

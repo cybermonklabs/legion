@@ -29,16 +29,16 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import eventsBody from "./fixtures/events.json";
+import meInboxUnreadBody from "./fixtures/me-inbox-unread.json";
+import meInboxUnreadLimitBody from "./fixtures/me-inbox-unread-limit-200.json";
 import meStateBody from "./fixtures/me-state.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesLimitBody from "./fixtures/replies-limit-200.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 
 /** The seeded issue the fixtures were read from, and its project. */
-export const KEY = "PDFD720CB-1";
-export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
+export const KEY = "PC361E948-1";
+export const ISSUE = { ...issueDetails(), key: KEY, project: "PC361E948" };
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -84,13 +84,13 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
     http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
-    http.get("/api/v1/me/replies", ({ request }) => {
+    http.get("/api/v1/me/inbox", ({ request }) => {
       if (new URL(request.url).searchParams.has("limit")) {
         sent.limited += 1;
-        return Response.json(repliesLimitBody);
+        return Response.json(meInboxUnreadLimitBody);
       }
       sent.unread += 1;
-      return Response.json(repliesUnreadBody);
+      return Response.json(meInboxUnreadBody);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
     // An edit reads its comment's blocks as it opens. A server with no blocks route refuses the

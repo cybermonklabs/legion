@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -18,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -201,8 +204,8 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 }
 
 // messageRecovery is the recovery point a keyed message write commits with its message
-// (bindRequestKeyRecovery): the message, its delivery mode and whether the original send
-// carried the live-view marker.
+// (queueRequestKeyRecovery): the message, its delivery mode, empty for a message that targets
+// nobody, and whether the original send carried the live-view marker.
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
 	Delivery  string `json:"delivery"`
@@ -386,48 +389,152 @@ func (s *server) owedMessageAttempts(ctx context.Context, messageIDs []string) (
 	return owed, rows.Err()
 }
 
-// planMessageNode reads, in a request's read phase, the scope of message id, which the request
-// is about to store, and answers the write of its node (graphstore.MessageNode), held for the
-// event that records the message: the request queues the node write before the row's insert
-// (graphstore.QueueNodes) and its cause after the event (graphstore.QueueCaused), both in its
-// write phase. A message on an issue is in that issue's project. A message on none is between
-// its thread's parties (graphstore.ThreadParties): those of the root it answers, read up
-// in_reply_to as messageThreadCTE walks it, or, for a message that answers nothing, its own
-// author and target. at is the row's created_at, which the node is dated with.
+// messageStoreWrite is one message's write of the store, from the node written before its row to
+// the facts the message's event causes.
+type messageStoreWrite struct {
+	// node is the message's own node, written before its row.
+	node graphstore.Node
+	// written is the node write, with every fact of the message held for the event that stores
+	// it (graphstore.QueueCaused).
+	written graphstore.Uncaused
+	// projected is false for a message whose replies_to end the store cannot key
+	// (graphstore.MessageFacts): its row names no node and who wrote it is not recorded, so the
+	// old arms over messages answer its edges.
+	projected bool
+	// starter is, for a reply on no issue, the person who started the direct conversation it
+	// joins: who wrote its root, where that root is on no issue, was sent to a session and was
+	// written by a person, by their canonical login; "" for any other message. A session's reply
+	// reaches them (insertSessionReply, inboxwrite.Write.Starter).
+	starter string
+}
+
+// rowNode is the node columns the message's row names in its insert: the message kind and the
+// message's own id, or null and null for a message the store left out (projected).
+func (w messageStoreWrite) rowNode() (nodeKind, nodeAddress *string) {
+	if !w.projected {
+		return nil, nil
+	}
+	return &w.node.Kind, &w.node.ID
+}
+
+// inbox is message's write in its thread, as inboxwrite.PlanRecord records it, by author: in the
+// project of the issue the message is on, and in none for a message on no issue, whose thread
+// keeps no user_threads row. Every message this release writes carries threads_recorded, which the
+// triggers on messages pass it by (migration 20261116160001), so its writer records it: a message
+// whose row names no node as the trigger bodies would have recorded it, its thread's rows moved
+// and left to the backfill and no tuple stated (inboxwrite.Write.Unstored). The record is planned
+// before the message's replies_to is written, so it names the message this one answers
+// (inboxwrite.Write.RepliesTo), and a message that answers nothing starts its own thread under
+// the id its write drew (inboxwrite.Write.StartsThread).
+func (w messageStoreWrite) inbox(message model.Message, author model.Actor) inboxwrite.Write {
+	write := inboxwrite.Message(message.ID, author, message.CreatedAt, message.IssueKey, w.node.Project)
+	if message.InReplyTo != nil {
+		write = write.RepliesTo(graphstore.KindMessage, *message.InReplyTo)
+	} else {
+		write = write.StartsThread()
+	}
+	if !w.projected {
+		write = write.Unstored()
+	}
+	return write
+}
+
+// planMessageNode reads, in a request's read phase, the scope of the message row names, which the
+// request is about to store, with the page it hangs from where it hangs from one, and answers the
+// write of its node (graphstore.MessageNode) held for the event that records the message, every
+// pointer of the row among its facts (graphstore.MessageFacts): the request queues the node write
+// before the row's insert (graphstore.QueueNodes) and its cause after the event
+// (graphstore.QueueCaused), both in its write phase. A message on an issue is in that issue's
+// project. A message on none is between its thread's parties (graphstore.ThreadParties): those of
+// the root it answers, read up in_reply_to as messageThreadCTE walks it, or, for a message that
+// answers nothing, its own author and target. A reply on no issue also learns from that root who
+// started its direct conversation, where it joins one (directStarter). at is the row's
+// created_at, which the node and every fact are dated with.
+//
+// pages is, for a write that stores several messages, the page each of their targets hangs from,
+// which that write resolved and writes before any of them ("" for a target that hangs from none;
+// writeBroadcast): a message whose target pages holds hangs from that page without resolving or
+// writing it again, so the write takes every page once, in ascending (kind, id), rather than one
+// per message in the order it writes them. A write of one message passes nil.
 func planMessageNode(
-	ctx context.Context, tx pgx.Tx, id string, issueKey, inReplyTo *string, author model.Actor, target *string, at time.Time,
-) (graphstore.Uncaused, error) {
-	var project string
+	ctx context.Context, tx pgx.Tx, row graphstore.MessageRow, author model.Actor, at time.Time, pages map[string]string,
+) (messageStoreWrite, error) {
+	var project, starter string
 	var parties []string
 	switch {
-	case issueKey != nil:
+	case row.IssueKey != "":
 		var err error
-		if project, _, err = graphstore.ScopeOf(ctx, tx, issueKey, nil); err != nil {
-			return graphstore.Uncaused{}, err
+		if project, _, err = graphstore.ScopeOf(ctx, tx, &row.IssueKey, nil); err != nil {
+			return messageStoreWrite{}, err
 		}
-	case inReplyTo != nil:
+	case row.InReplyTo != "":
 		var rootAuthor []byte
 		var rootTarget *string
+		var rootIssueless bool
 		if err := tx.QueryRow(ctx, messageThreadCTE+`
-			select m.author, m.target from messages m join thread t on t.id = m.id
+			select m.author, m.target, m.issue_key is null from messages m join thread t on t.id = m.id
 			where t.in_reply_to is null
-		`, *inReplyTo).Scan(&rootAuthor, &rootTarget); err != nil {
-			return graphstore.Uncaused{}, fmt.Errorf("read the thread root of a reply to message %s: %w", *inReplyTo, err)
+		`, row.InReplyTo).Scan(&rootAuthor, &rootTarget, &rootIssueless); err != nil {
+			return messageStoreWrite{}, fmt.Errorf("read the thread root of a reply to message %s: %w", row.InReplyTo, err)
 		}
 		var root model.Actor
 		if err := json.Unmarshal(rootAuthor, &root); err != nil {
-			return graphstore.Uncaused{}, fmt.Errorf("decode the author of the thread root of message %s: %w", *inReplyTo, err)
+			return messageStoreWrite{}, fmt.Errorf("decode the author of the thread root of message %s: %w", row.InReplyTo, err)
 		}
 		parties = graphstore.ThreadParties(root, rootTarget)
+		starter = directStarter(root, rootTarget, rootIssueless)
 	default:
+		var target *string
+		if row.Target != "" {
+			target = &row.Target
+		}
 		parties = graphstore.ThreadParties(author, target)
 	}
+	// A message on no issue that answers nothing sits on the page the store gives the agent it
+	// was sent to, which for a session that claimed a role is that role's (graphstore.AgentPage),
+	// the rule the publisher writes a session's page by.
+	pageHeld := false
+	if row.OnAgentPage() {
+		var page string
+		if page, pageHeld = pages[row.Target]; !pageHeld {
+			var err error
+			if page, _, err = graphstore.AgentPage(ctx, tx, row.Target); err != nil {
+				return messageStoreWrite{}, err
+			}
+		}
+		row.Page = page
+	}
+	write := messageStoreWrite{starter: starter}
 	// The message is the node this write makes (graphstore.Created).
-	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
+	write.node = graphstore.Created(graphstore.MessageNode(row.ID, project, parties, author, at))
+	nodes, tuples, projected := graphstore.MessageFacts([]graphstore.Node{write.node}, nil, row, author, at, graphstore.NoEvent)
+	if pageHeld {
+		// The page is this transaction's already: MessageFacts' part_of names it, and its node is
+		// not written a second time.
+		nodes = slices.DeleteFunc(nodes, func(node graphstore.Node) bool { return node.Kind == graphstore.KindPage })
+	}
+	write.written, write.projected = graphstore.PlanUncaused(nodes, tuples), projected
+	return write, nil
+}
+
+// directStarter is the person who started a direct conversation, by their canonical login: the
+// author of its root, where that root is on no issue, was sent to a session and was written by a
+// person - the root unreadDirectRepliesCTE's direct_roots reads. "" for any other root.
+func directStarter(root model.Actor, target *string, issueless bool) string {
+	if !issueless || target == nil {
+		return ""
+	}
+	if route, err := model.ParseRoute(*target); err != nil || route.Kind != graphstore.KindSession {
+		return ""
+	}
+	if kind, id, named := graphstore.AuthorOf(root); named && kind == graphstore.KindPerson {
+		return id
+	}
+	return ""
 }
 
 // createStoredMessage writes one message in a single transaction, with it the keyed request's
-// recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
+// recovery point (queueRequestKeyRecovery), so a repeat under the key is answered with this message
 // however this request ends, then sends a targeted message's first attempt. connectedOnly is the
 // request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
@@ -522,10 +629,31 @@ func (s *server) createStoredMessage(
 	if input.InReplyTo != nil {
 		eventType = "message.answered"
 	}
-	// An issue message's thread_logins are read by its event's insert, after the message's insert
-	// and the user_threads trigger it fires, on the thread root found here. A direct conversation
-	// keeps no Replies row: its Inbox row is the thread root author's Agent row, read here, since
-	// nothing the insert fires decides it (directThreadLogins).
+	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
+	if err != nil {
+		return model.Message{}, nil, err
+	}
+	message.RepliesToBlock = block.nodeID()
+	message.ReplyBlock = block.replyBlock(issueKey, "", "")
+	// The message's node, in its issue's project or between its thread's parties, with its
+	// pointers stated as facts that wait for the event below (graphstore.MessageFacts), read here;
+	// its write goes in before the row's insert. The row names the node in its own insert, which
+	// is the marker every trigger on that insert sees and graph_edges reads: a row that names its
+	// node is answered from its tuples.
+	stored, err := planMessageNode(ctx, tx, graphstore.MessageRow{
+		ID: messageID, IssueKey: deref(issueKey), InReplyTo: deref(input.InReplyTo),
+		RepliesToBlock: deref(block.nodeID()), Target: deref(input.Target),
+	}, actor, createdAt, nil)
+	if err != nil {
+		return model.Message{}, nil, err
+	}
+	inbox := stored.inbox(message, actor)
+	// An issue message's thread_logins are read by its event's insert, after the message's insert,
+	// on the thread root found here; the message's threads_recorded passes it by the user_threads
+	// trigger, so the event also names the row its writer's record keeps after it
+	// (inboxwrite.Write.KeptLogins). A direct conversation keeps no Replies row: its Inbox row is
+	// the thread root author's Agent row, read here, since nothing the insert fires decides it
+	// (directThreadLogins).
 	var logins *events.Logins
 	var advice *writeAdvice
 	root := parent.RootID
@@ -534,17 +662,11 @@ func (s *server) createStoredMessage(
 		if err != nil {
 			return model.Message{}, nil, err
 		}
-		logins = events.ThreadLoginsOf(root)
+		logins = events.ThreadLoginsOf(root, inbox.KeptLogins()...)
 		advice = s.writeAdvice(
 			ctx, tx, routeName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false,
 		)
 	}
-	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
-	if err != nil {
-		return model.Message{}, nil, err
-	}
-	message.RepliesToBlock = block.nodeID()
-	message.ReplyBlock = block.replyBlock(issueKey, "", "")
 	var directLogins []string
 	if issueKey == nil {
 		if directLogins, err = directThreadLogins(ctx, tx, message); err != nil {
@@ -555,20 +677,28 @@ func (s *server) createStoredMessage(
 	// one write (planPendingItem); a direct message, which writes no mention, has its blocks
 	// indexed alone and moves nothing. The message's insert is queued below, so the issue the
 	// row will name is handed over: it gives the document its `#id`s resolve against, its
-	// issue's spec, which no read of the row can answer yet.
-	referenceChanges, indexWrite, err := s.planPendingItem(
-		ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey}, createdAt, issueKey != nil,
+	// issue's spec, which no read of the row can answer yet; and so is the message's node, out of
+	// which the blocks and the citations are stated (refs.WrittenItem).
+	referenceChanges, indexWrite, indexed, err := s.planPendingItem(
+		ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey},
+		refs.WrittenItem(stored.node), createdAt, issueKey != nil,
 	)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	// The message's node, in its issue's project or between its thread's parties, read here in
-	// the read phase; its write goes in before the row's insert, and what it states waits for the
-	// event below (graphstore.QueueCaused).
-	messageNode, err := planMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
-	if err != nil {
-		return model.Message{}, nil, err
-	}
+	// A person's own reply takes its thread out of their Inbox: on an issue its Reply thread, on
+	// none the Agent thread whose root they wrote, where that thread names them (own_dismiss.go). A
+	// system post supplies its own id and is not the person's own write. An Agent dismissal takes
+	// the person's marks lock first and then the root `for update` (ownAgentDismissalLockRoot), as
+	// the dismiss route takes them (markInboxReadThreads, api/inbox_read.go). The root is taken
+	// here, before the record's plan walks to it and takes it `for no key update`
+	// (inboxwrite.PlanRecord), so no later statement raises the level it is held at: a raise would
+	// wait for a session's reply of the release before that holds the root `for key share`, while
+	// that reply's clear waits for the root to delete a mark (migration 20261125053125). A reply
+	// that names a block of a message below the root takes that parent `for no key update` first,
+	// as a session's reply of the release before takes its parent before its insert trigger locks
+	// the root, so it holds nothing of the root while it waits for the parent. The write phase takes
+	// neither again.
 	const (
 		noDismissal = iota
 		dismissReply
@@ -576,7 +706,6 @@ func (s *server) createStoredMessage(
 	)
 	dismissal := noDismissal
 	var login string
-	// A system post supplies its own id and is not the person's own write.
 	if chosenID == "" && input.InReplyTo != nil {
 		login = directPersonLogin(actor)
 	}
@@ -590,29 +719,67 @@ func (s *server) createStoredMessage(
 			}
 		}
 	}
-	// The parent's lock, the index its blocks owe, the message's node, the insert, a direct Send's
-	// request key, the recovery point, the writer's own dismissal, this message's own index, the
-	// event, its stamp, what the node write stated and a targeted message's first delivery attempt
-	// go in one batch (store.WriteBatch): the message is known before the insert runs, and the
-	// stamp and the node's cause name the event's id as the id sequence left it. The insert stores
-	// the words of the block the reply quotes from the block it carries (replyQuote).
-	// For an Agent dismissal that names a block, take a distinct parent before the root,
-	// as a session's reply takes its parent before the insert trigger locks the root.
-	// When the parent is the root, FOR UPDATE already covers the parent's lock. The
-	// dismissal statement after the insert sees session replies that held the root first.
+	if dismissal == dismissAgent {
+		if block != nil && parent.ID != root {
+			if err := lockReplyParentMessage(ctx, tx, parent.ID); err != nil {
+				return model.Message{}, nil, err
+			}
+		}
+		if _, err := tx.Exec(ctx, ownAgentDismissalLockRoot, root); err != nil {
+			return model.Message{}, nil, fmt.Errorf("lock the Agent thread root %s: %w", root, err)
+		}
+	}
+	// Who took part in the message's thread and whom it reached, each person its text newly
+	// mentions among them, planned here and queued after its event and every fact it states, its
+	// replies_to among them (inboxwrite.PlanRecord); a message whose row names no node, its
+	// thread's rows alone (inboxwrite.Write.Unstored).
+	recording, err := inboxwrite.PlanRecord(ctx, tx, inbox.ReachesMentioned(indexed))
+	if err != nil {
+		return model.Message{}, nil, err
+	}
+	// A targeted message's first attempt's node, planned here: written before the row that names
+	// it, and it and what the row holds caused by this message's event, as the message's own node
+	// is (graphstore.AttemptOpened, graphstore.QueueAttempted).
+	attemptKey := graphstore.MessageAttempt(messageID, 1)
+	var attemptKind, attemptAddress *string
+	var attemptOpened graphstore.Uncaused
+	if message.Target != nil {
+		attemptKind, attemptAddress, attemptOpened = graphstore.AttemptOpened(attemptKey, actor, createdAt)
+	}
+	// The failure point between the message's node and its row (failpoint.Message), decided
+	// before the batch is sent and queued where it fails.
+	fails := failpoint.Planned(ctx, failpoint.Message)
+	// The thread's root where the message is a session's reply that clears its Agent dismissals
+	// (inboxwrite.Recording.QueueRootLock), the parent's lock where the read phase did not take it
+	// for the writer's own Agent dismissal, the index its blocks owe, the message's node, the
+	// insert, a direct Send's request key, the recovery point, this message's own index, the
+	// event, its stamp, what the node write and the index stated, its author, its record in its
+	// thread, the writer's own dismissal and a targeted message's first delivery attempt go in one
+	// batch (store.WriteBatch): the message is known before the insert runs, and the stamp and
+	// every cause name the event's id as the id sequence left it. The insert stores the words of
+	// the block the reply quotes from the block it carries (replyQuote). When the parent is the
+	// Agent root, its `for update` already covers the parent's lock. The dismissal statement after
+	// the record sees session replies that held the root first.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if block != nil && (dismissal != dismissAgent || parent.ID != root) {
+		recording.QueueRootLock(b)
+		if block != nil && dismissal != dismissAgent {
 			queueReplyParentMessageLock(b, parent.ID)
 		}
-		if dismissal == dismissAgent {
-			b.Queue("lock the Agent thread root", ownAgentDismissalLockRoot, root)
-		}
 		if block != nil {
-			parentRepair.Queue(b)
+			if err := parentRepair.Queue(b); err != nil {
+				return err
+			}
 		}
-		graphstore.QueueNodes(b, messageNode)
+		graphstore.QueueNodes(b, stored.written)
+		failpoint.Queue(b, fails)
+		nodeKind, nodeAddress := stored.rowNode()
+		// kept for one release: user-threads-triggers
+		b.Queue("", `
+			insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+			values ($1, $2, $3, true)
+		`, messageID, nodeKind, nodeAddress)
 		b.Queue("", `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -631,12 +798,6 @@ func (s *server) createStoredMessage(
 		}); err != nil {
 			return err
 		}
-		switch dismissal {
-		case dismissAgent:
-			b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, login, actor.ID, nil, root, createdAt)
-		case dismissReply:
-			b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, root, createdAt)
-		}
 		if err := indexWrite(b); err != nil {
 			return err
 		}
@@ -652,7 +813,33 @@ func (s *server) createStoredMessage(
 		}); err != nil {
 			return err
 		}
-		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
+		// What the message's body is in the store, under the same event (planPendingItem).
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
+		// Who wrote it, under the same event, as a comment's author is recorded
+		// (graphstore.QueueAuthored), and then its record in its thread. A message whose row
+		// names no node records no author, as a comment left out of the store records none: the
+		// census holds the author of a row that names its node alone to a node; and its record
+		// states nothing but its thread's rows.
+		if stored.projected {
+			if err := graphstore.QueueAuthored(b, graphstore.KindMessage, message.ID, actor, createdAt, graphstore.LatestEvent); err != nil {
+				return err
+			}
+		}
+		if err := recording.Queue(b, graphstore.LatestEvent); err != nil {
+			return err
+		}
+		// The writer's own dismissal, once its record moved their read mark.
+		switch dismissal {
+		case dismissAgent:
+			if err := queueOwnAgentDismissal(b, login, actor, root, createdAt); err != nil {
+				return err
+			}
+		case dismissReply:
+			if err := queueOwnReplyDismissal(b, login, graphstore.KindMessage, root, createdAt, actor); err != nil {
+				return err
+			}
+		}
 		// A targeted message's attempt 1 is queued here, with the writes of the transaction that
 		// stores the message, unclaimed and naming no session yet, as writeBroadcast opens each
 		// recipient's: a process that dies, or a request whose connection is cut, between this
@@ -669,11 +856,14 @@ func (s *server) createStoredMessage(
 		// nothing of it. The target is read here and not at validation, since a person's reply
 		// that names none takes its thread root's above.
 		if message.Target != nil {
+			graphstore.QueueNodes(b, attemptOpened)
 			b.Queue("", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by,
-				                                urgency, connected_only)
-				values ($1, 1, $2, '', 'pending', $3, $4, $5)
-			`, messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly))
+				                                urgency, connected_only, node_kind, node_address)
+				values ($1, 1, $2, '', 'pending', $3, $4, $5, $6, $7)
+			`, messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly), attemptKind, attemptAddress)
+			graphstore.QueueCaused(b, attemptOpened, graphstore.LatestEvent)
+			graphstore.QueueAttempted(b, actor, graphstore.LatestEvent, attemptKey)
 		}
 		return nil
 	}); err != nil {
@@ -1265,7 +1455,7 @@ func (s *server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 // unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), the session in $3, so a read appending
 // its own starts at $4; the reads select messageColumns and then unread from it, the columns
 // readAgentConversations scans.
-const agentConversationRootsCTE = `
+var agentConversationRootsCTE = `
 		with recursive` + unreadDirectRepliesCTE + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
 		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
@@ -1307,7 +1497,38 @@ const agentConversationRootsCTE = `
 			  on unread.root_id = c.id
 		)`
 
+var agentConversationQuery = agentConversationRootsCTE + `,
+		ranked as (
+			select *, row_number() over (order by moved desc, id desc) as rank from roots
+		)
+		select ` + messageColumns + `, unread
+		from ranked
+		where rank <= ` + strconv.Itoa(contracts.AgentConversationRecentRoots) + ` or unread
+		order by moved desc, id desc
+	`
+
+// listAgentConversation answers GET /api/v1/agents/{session_id}/conversation, the read of one
+// session's conversation: the rows answerAgentConversation answers.
+func (s *server) listAgentConversation(w http.ResponseWriter, r *http.Request) {
+	s.answerAgentConversation(w, r)
+}
+
+// listAgentMessages answers GET /api/v1/agents/{session_id}/messages, which a page of the release
+// before the conversation read calls: the same rows, so that page keeps working through a roll
+// and after a rollback.
+// kept for one release: inbox-old-reads
 func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
+	s.answerAgentConversation(w, r)
+}
+
+// answerAgentConversation is the one body of the two reads of one session's conversation
+// (listAgentConversation and listAgentMessages): every root message that reaches the session,
+// through its own target or through a delivery attempt that names the session, whatever that
+// attempt's state, each with its thread and its attempts, read for the person the credential acts
+// for. No relation of the store decides which messages reach the session: the two branches of
+// agentConversationRootsCTE read the messages and their attempts, and the store's tuples are read
+// only for the person's own read marks (unreadDirectRepliesCTE).
+func (s *server) answerAgentConversation(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
@@ -1319,21 +1540,14 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	// Newest activity first: a conversation moves up when anyone replies anywhere in it, so the
 	// newest one the Agents page opens on is the one that last moved, not the one last started.
-	// The window is the 50 that moved last, plus every conversation holding a reply this viewer
-	// has not read, in one activity order. The unread term has no ceiling: it is exactly what
-	// `unread_replies` counts (both read the shared unreadDirectRepliesCTE), so the count and the
-	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
-	// threshold - a reply counted, never shown, and then marked read by a watermark that only
+	// The window is bounded by contracts.AgentConversationRecentRoots for conversations that
+	// moved last, plus every conversation holding a reply this viewer has not read, in one activity
+	// order. The unread term has no ceiling: it is exactly what `unread_replies` counts (both read
+	// the shared unreadDirectRepliesCTE), so the count and the window can never disagree. Bounding
+	// it would leave a reply counted but never shown, then mark it read by a watermark that only
 	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
-		ranked as (
-			select *, row_number() over (order by moved desc, id desc) as rank from roots
-		)
-		select `+messageColumns+`, unread
-		from ranked
-		where rank <= 50 or unread
-		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	result, err := s.readAgentConversations(r.Context(), actor, agentConversationQuery,
+		unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1501,10 +1715,26 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 	return message, nil
 }
 
+// messageReplyChainsQuery is every message transitively replying to one of the seeds $1 names
+// (uuid[]), oldest first, each row the reply's messageColumns and then the seed it hangs under.
+// GET /api/v1/me/inbox splices it into its one statement over the roots of its page.
+const messageReplyChainsQuery = `
+		with recursive replies as (
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+			from messages where in_reply_to = any($1::uuid[])
+			union all
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+			from messages m join replies r on m.in_reply_to = r.id
+		)
+		select ` + messageColumns + `, seed_id::text
+		from replies
+		order by created_at, id
+	`
+
 // loadMessageReplyChains reads, for each seed message, every message transitively replying to
-// it, oldest first, in one recursive query; each reply carries its own deliveries. A seed with
-// no replies maps to an empty (never nil) slice. Seeds must not be replies of one another: a
-// reply is grouped under exactly one seed.
+// it, oldest first, in one recursive query (messageReplyChainsQuery); each reply carries its own
+// deliveries. A seed with no replies maps to an empty (never nil) slice. Seeds must not be
+// replies of one another: a reply is grouped under exactly one seed.
 func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string) (map[string][]model.Message, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
@@ -1513,18 +1743,7 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil
 	}
-	rows, err := q.Query(ctx, `
-		with recursive replies as (
-			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
-			from messages where in_reply_to = any($1::uuid[])
-			union all
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
-		)
-		select `+messageColumns+`, seed_id::text
-		from replies
-		order by created_at, id
-	`, seedIDs)
+	rows, err := q.Query(ctx, messageReplyChainsQuery, seedIDs)
 	if err != nil {
 		return nil, err
 	}

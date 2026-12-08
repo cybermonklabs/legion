@@ -41,7 +41,8 @@ func censusUnder(ctx context.Context, locking pgmigrate.Locking, databaseURL str
 	return censusOf(ctx, locking, databaseURL, migrations, options)
 }
 
-// censusOf is censusUnder of migrations, a set Load has already read.
+// censusOf is censusUnder of migrations, a set Load has already read: a test that takes the census
+// of many prefixes of one set slices the set it loaded once rather than loading each prefix again.
 func censusOf(ctx context.Context, locking pgmigrate.Locking, databaseURL string, migrations []pgmigrate.Migration, options pgmigrate.CensusOptions) (*pgmigrate.Report, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err

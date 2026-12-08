@@ -1,7 +1,7 @@
 {
   "ask": {
-    "id": "4b7efdcf-b596-4d83-b9f1-8665b04ad177",
-    "issue_key": "PDFD720CB-1",
+    "id": "d182c520-10b7-400a-8429-e12a8a10ad14",
+    "issue_key": "PC361E948-1",
     "artifact_id": null,
     "block_id": null,
     "author": {
@@ -16,7 +16,7 @@
     "anchor": null,
     "state": "open",
     "opened_event_id": 65,
-    "created_at": "2026-11-26T11:38:05.922072Z",
+    "created_at": "2026-12-05T04:45:49.937295Z",
     "referenced_by_count": 0,
     "revision": 1,
     "edited_at": null,
@@ -30,15 +30,15 @@
   },
   "replies": [
     {
-      "id": "72220c0f-62ef-42bc-8d07-3105adeac730",
-      "issue_key": "PDFD720CB-1",
+      "id": "511456f0-7353-4a52-b69b-bbfae3cbe64c",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "author": { "kind": "user", "id": "alice", "proven": true },
       "body": "Which threads does it begin?",
       "anchor": null,
       "reply_to": null,
       "answers": null,
-      "ask_id": "4b7efdcf-b596-4d83-b9f1-8665b04ad177",
+      "ask_id": "d182c520-10b7-400a-8429-e12a8a10ad14",
       "turn": "agent",
       "resolved": false,
       "resolved_by": null,
@@ -47,14 +47,14 @@
       "deleted_at": null,
       "deleted_by": null,
       "suggestion": null,
-      "created_at": "2026-11-26T11:38:05.956217Z",
+      "created_at": "2026-12-05T04:45:49.956568Z",
       "mentions": [],
       "deliveries": [],
       "reply_block": null
     },
     {
-      "id": "23d0ed45-8507-446d-aada-08f5b4c87a1d",
-      "issue_key": "PDFD720CB-1",
+      "id": "10b9b538-ed31-4197-96c6-afcf4310d9e9",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "author": {
         "kind": "session",
@@ -65,7 +65,7 @@
       "anchor": null,
       "reply_to": null,
       "answers": null,
-      "ask_id": "4b7efdcf-b596-4d83-b9f1-8665b04ad177",
+      "ask_id": "d182c520-10b7-400a-8429-e12a8a10ad14",
       "turn": "human",
       "resolved": false,
       "resolved_by": null,
@@ -74,7 +74,7 @@
       "deleted_at": null,
       "deleted_by": null,
       "suggestion": null,
-      "created_at": "2026-11-26T11:38:06.327828Z",
+      "created_at": "2026-12-05T04:45:50.253778Z",
       "mentions": [],
       "deliveries": [],
       "reply_block": null
@@ -82,7 +82,7 @@
   ],
   "edits": [],
   "answers": [],
-  "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:05.922072Z" }],
+  "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.937295Z" }],
   "claimant": null,
   "route": null,
   "route_status": null,

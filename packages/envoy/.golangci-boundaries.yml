@@ -207,6 +207,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -261,6 +262,7 @@ linters:
           files:
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
+            - '**/packages/envoy/internal/dispatch/inboxwrite/**.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
             - '**/packages/envoy/dispatchwire/events/asks.go'
             - '!$test'
@@ -335,6 +337,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -393,6 +396,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -452,6 +456,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -512,6 +517,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -647,6 +653,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -725,6 +732,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -809,6 +817,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -878,6 +887,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -960,6 +970,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1052,6 +1063,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/failpoint$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1109,6 +1121,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/architecture$
             - github.com/sjawhar/envoy/internal/dispatch/asks$
             - github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1211,6 +1224,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
+            - github.com/sjawhar/envoy/internal/dispatch/failpoint$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - github.com/sjawhar/envoy/dispatchbody$
             - github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1291,6 +1305,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1382,6 +1397,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/failpoint$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
@@ -1422,6 +1438,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/internal/dispatch/failpoint/**.go'
             - '!**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!$test'
@@ -1436,6 +1453,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1579,6 +1597,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/inboxwrite$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
@@ -1761,6 +1780,7 @@ linters:
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
+            - '**/packages/envoy/internal/dispatch/inboxwrite/**.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
             - '**/packages/envoy/dispatchwire/events/asks.go'
             - '**/packages/envoy/internal/dispatch/cireconcile/**.go'
@@ -1854,6 +1874,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/internal/dispatch/failpoint/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -1896,6 +1917,7 @@ linters:
             - '**/packages/envoy/dispatchwire/events/architecture.go'
             - '**/packages/envoy/internal/dispatch/asks/**.go'
             - '**/packages/envoy/internal/dispatch/answerswindow/**.go'
+            - '**/packages/envoy/internal/dispatch/inboxwrite/**.go'
             - '**/packages/envoy/dispatchwire/asks/**.go'
             - '**/packages/envoy/dispatchwire/events/asks.go'
             - '**/packages/envoy/internal/dispatch/cireconcile/**.go'
@@ -1989,6 +2011,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
+            - '**/packages/envoy/internal/dispatch/failpoint/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -2358,6 +2381,9 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/asks' is not allowed from list 'dispatch-module-order-documents'
       - linters: [depguard]
         path: ^internal/dispatch/docs/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/inboxwrite' is not allowed from list 'dispatch-module-order-documents'
+      - linters: [depguard]
+        path: ^internal/dispatch/docs/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-documents'
       - linters: [depguard]
         path: ^internal/dispatch/docs/[^/]+\.go$
@@ -2379,13 +2405,22 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/asks' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]
         path: ^internal/dispatch/graphcensus/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/inboxwrite' is not allowed from list 'dispatch-module-order-graph'
+      - linters: [depguard]
+        path: ^internal/dispatch/graphcensus/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
+      - linters: [depguard]
+        path: ^internal/dispatch/graphcensus/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/textversions' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]
         path: ^internal/dispatch/graphstore/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/going' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]
         path: ^internal/dispatch/graphstore/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
+      - linters: [depguard]
+        path: ^internal/dispatch/inboxwrite/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-asks'
       - linters: [depguard]
         path: ^internal/dispatch/legion/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'

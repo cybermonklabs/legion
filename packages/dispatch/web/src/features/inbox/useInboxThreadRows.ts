@@ -1,3 +1,4 @@
+import { meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import {
   hashKey,
   type Query,
@@ -9,16 +10,11 @@ import {
 } from "@tanstack/react-query";
 import { type RefObject, useCallback, useMemo, useSyncExternalStore } from "react";
 
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import { meInboxDismissedQuery, meInboxQuery } from "../../api/queries";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
-
-/** The Inbox read's answer where it holds no thread, which the route sends as `rows: null`: one
- *  array, so the motion hold is handed the same one on every render. */
-const NO_THREADS: readonly MyReplyRow[] = [];
 
 /** The thread side of the Inbox: the rows it lists, the mark a write over that list carries, and
  *  the page behind **Show more** where the list is paged. */
@@ -64,8 +60,8 @@ export interface InboxThreadRows {
 
 /** What picks each thread read out of a client's query cache: the Inbox read, and the Dismissed
  *  view's paged read. */
-const THREADS_HASH = hashKey(inboxThreadsQuery().queryKey);
-const DISMISSED_HASH = hashKey(dismissedThreadsQuery().queryKey);
+const THREADS_HASH = hashKey(meInboxQuery().queryKey);
+const DISMISSED_HASH = hashKey(meInboxDismissedQuery().queryKey);
 const THREAD_READS: readonly string[] = [THREADS_HASH, DISMISSED_HASH];
 
 /**
@@ -144,12 +140,16 @@ function threadRefusalsOf(client: QueryClient): ThreadRefusals {
  * Whether the thread read `hash` stands refused, from its client's `ThreadRefusals`, which this
  * hook's subscription makes in commit, never in render. A read the cache does not hold is not
  * refused. Until a subscription has made them - the first render of the list - the read's own
- * state says it (`holdsRefusal`), as the listener reads a read it finds in the cache.
+ * state says it (`holdsRefusal`), and the record that subscription makes starts from the same
+ * reading of each thread read the cache already holds (`threadRefusalsOf`): from then on the
+ * listener takes the outcome of every fetch that settles, and an outcome that settled before it
+ * was installed rests on that reading of the state.
  *
- * Called before the read's observer, so its subscription comes first in the commit and the cache
- * listener is installed before that observer subscribes and starts the read's fetch: the
- * listener takes every update of the read from that fetch on, and no outcome of a fetch the list
- * starts rests on the reading of the state.
+ * Called before this hook's own observer of the read, so its subscription comes first in the
+ * commit and the listener is installed before that observer subscribes and starts a fetch. The
+ * order holds for this hook's observer alone: the Inbox read is the one read, which the asks the
+ * list draws (`useInboxAsks`) and the shell (`Sidebar.tsx`, `useNeedsYouReads`) observe too, and
+ * any of them can have started a fetch of it, or seen one settle, before the list's first commit.
  */
 function useFetchRefusal(hash: string): boolean {
   const client = useQueryClient();
@@ -173,13 +173,14 @@ function useFetchRefusal(hash: string): boolean {
 }
 
 /**
- * The reader's own threads as Inbox rows: the unpaged read of their Inbox, the paged read of what
- * they have dismissed out of it, and the pointer hold over whichever is showing.
+ * The reader's own threads as Inbox rows: the one read's `inbox` state, unpaged, its `dismissed`
+ * state, paged, and the pointer hold over whichever is showing.
  *
- * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
- * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time. Scrolling near the end or pressing
- * **Show more** follows its cursor.
+ * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own answer
+ * or reply, so the `inbox` state answers for every row the list draws. Reading a thread alone
+ * takes nothing away. The `dismissed` state answers newest dismissal first,
+ * `INBOX_DISMISSED_PAGE` entries at a time. Scrolling near the end or pressing **Show more**
+ * follows its cursor.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -194,51 +195,48 @@ export function useInboxThreadRows({
   /** Which of the reader's two lists is showing. */
   show: InboxShow;
 }): InboxThreadRows {
-  // Whether each read stands refused, from the outcomes of its fetches: asked before either read's
-  // observer, so the cache listener that keeps those outcomes comes first (`useFetchRefusal`).
+  // Whether each read stands refused, from the outcomes of its fetches: asked before this hook's
+  // own observer of either read, so the cache listener that keeps those outcomes is installed
+  // before those observers subscribe (`useFetchRefusal`).
   const threadsRefused = useFetchRefusal(THREADS_HASH);
   const dismissedRefused = useFetchRefusal(DISMISSED_HASH);
-  // The reader's own threads, in one unpaged read. The route needs the `person` scope, which a
-  // signed-in browser holds, so the list only asks once the sign-in read says the principal is a
-  // user; neither read is made for the view that is not showing.
+  // The reader's own threads. The route needs the `person` scope, which a signed-in browser
+  // holds, so the list only asks once the sign-in read says the principal is a user; no read is
+  // made for the view that is not showing.
   const human = useIsHuman();
-  const threads = useQuery({
-    ...inboxThreadsQuery(),
-    enabled: human && !asksOnly && show === "inbox",
-  });
+  const listing = human && !asksOnly;
+  const inbox = useQuery({ ...meInboxQuery(), enabled: listing && show === "inbox" });
   const dismissed = useInfiniteQuery({
-    ...dismissedThreadsQuery(),
-    enabled: human && !asksOnly && show === "dismissed",
+    ...meInboxDismissedQuery(),
+    enabled: listing && show === "dismissed",
   });
   const pages = dismissed.data?.pages;
-  // One array per set of pages, and the same array until they change: the motion hold adopts what
-  // it is given by identity (`motion-hold.ts`), so a fresh `flatMap` on every render would have it
-  // adopt - and so re-render - for ever. The Inbox read above hands over its own `rows`, which the
-  // query cache keeps for it. Either is undefined only while it has no answer.
-  const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
-  const read =
-    show === "dismissed"
-      ? paged
-      : threads.data === undefined
-        ? undefined
-        : (threads.data.rows ?? NO_THREADS);
+  const answer = inbox.data;
+  // One array per set of pages or per answer, and the same array until they change: the motion
+  // hold adopts what it is given by identity (`motion-hold.ts`), so a fresh `flatMap` on every
+  // render would have it adopt - and so re-render - for ever. An answer that lists no thread is
+  // still an array, so either is undefined only while it has no answer.
+  const paged = useMemo(() => pages?.flatMap((page) => meInboxThreads(page)), [pages]);
+  const unpaged = useMemo(
+    () => (answer === undefined ? undefined : meInboxThreads(answer)),
+    [answer]
+  );
+  const read = show === "dismissed" ? paged : unpaged;
   // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adopted = useMotionHold(read, listRef);
   const listed = asksOnly ? [] : (adopted ?? []);
-  const reads = human && !asksOnly;
-  const shownRead = show === "dismissed" ? dismissed : threads;
-  const refused = reads && (show === "dismissed" ? dismissedRefused : threadsRefused);
+  const shownRead = show === "dismissed" ? dismissed : inbox;
+  const refused = listing && (show === "dismissed" ? dismissedRefused : threadsRefused);
   return {
     adopting: read !== adopted,
     answered: asksOnly || adopted !== undefined,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
     // one snapshot its cursor walks on from.
-    asOf: show === "dismissed" ? pages?.[0]?.as_of : threads.data?.as_of,
+    asOf: show === "dismissed" ? pages?.[0]?.as_of : answer?.as_of,
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
-    // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
-    // null`) has nothing to keep back.
+    // is the `undefined` from before the read landed.
     ready:
-      !reads ||
+      !listing ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
     refused,
     rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),

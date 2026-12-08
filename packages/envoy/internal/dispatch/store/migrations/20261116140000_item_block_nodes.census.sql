@@ -1,0 +1,11 @@
+-- 20261116140000 creates six new empty side tables (comment_block_nodes, message_block_nodes,
+-- ask_block_nodes, comment_block_ref_nodes, message_block_ref_nodes, ask_block_ref_nodes) with a
+-- foreign key to each parent table on delete cascade, a composite foreign key to graph_nodes
+-- (kind, id), and an index over (node_kind, node_address); six new empty owed-queue tables
+-- (comment_block_nodes_owed, message_block_nodes_owed, ask_block_nodes_owed,
+-- comment_block_ref_nodes_owed, message_block_ref_nodes_owed, ask_block_ref_nodes_owed) with
+-- cascading foreign keys to their parent tables; and six trigger functions with after-insert
+-- triggers on those six parent tables. No existing row of any parent table or graph_nodes is read,
+-- refused, or rewritten, and the triggers run only on inserts written after it. The number of
+-- existing rows this migration would refuse or rewrite is therefore 0.
+select 0;

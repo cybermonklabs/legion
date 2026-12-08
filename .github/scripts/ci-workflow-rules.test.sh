@@ -1900,7 +1900,8 @@ binaries_steps() { # binaries_steps <the suffix of each step's name>
       - name: Build the binaries the browser suite runs$1
         run: |
           mkdir -p "\$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          commit=\$(git rev-parse HEAD)
+          CGO_ENABLED=0 go build -ldflags "-s -w -X main.buildCommit=\$commit" -o "\$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "\$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
       - name: Read the connections each stack's Postgres must allow$1
@@ -1938,7 +1939,7 @@ binaries_case binaries-fill-shape
 replace "$root/.github/workflows/ci-caches.yaml" "$broker_line" "${broker_line/CGO_ENABLED=0/GOFLAGS=-trimpath CGO_ENABLED=0}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "naming the file, the step, the table and the line that differs" "$(contains "$out" "${fill_build}its line 3 reads ")"
+check "naming the file, the step, the table and the line that differs" "$(contains "$out" "${fill_build}its line 4 reads ")"
 check "and not the reader, whose step is its text" "$(is "$(contains "$out" "file=.github/workflows/dispatch-browser.yaml::job binaries")" false)"
 
 echo "case: the reader's build drifts from the text while the fill keeps it"
@@ -1946,7 +1947,7 @@ binaries_case binaries-reader-drift
 replace "$root/.github/workflows/dispatch-browser.yaml" "$broker_line" "$broker_line ./cmd/dispatch"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "naming the reader's step" "$(contains "$out" "${reader_build}its line 3 reads ")"
+check "naming the reader's step" "$(contains "$out" "${reader_build}its line 4 reads ")"
 
 echo "case: the fill's build step runs in another directory"
 binaries_case binaries-fill-workdir

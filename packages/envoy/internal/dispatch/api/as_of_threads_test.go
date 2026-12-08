@@ -300,7 +300,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 		{issue + "/asks?thread=1", true, []string{askReply}},
 		{"/api/v1/asks/" + ask, true, []string{askReply}},
 		{"/api/v1/inbox?assignee=me", true, []string{askReply}},
-		{"/api/v1/asks/open?project=" + project, false, nil},
+		{"/api/v1/asks/open?project=" + project + "&thread=1", true, []string{askReply}},
 	} {
 		t.Run(read.target, func(t *testing.T) {
 			doc, absent := world.readAt(t, read.target, cut)
@@ -578,6 +578,58 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A compact answer has no snooze, parts or thread to leave out, even though its opted-in
+// counterpart does. A default written before settings events began is unknown at the cut.
+func TestCompactOpenAsksAtACutNameOnlyCompactFieldsAbsent(t *testing.T) {
+	t.Parallel()
+	const project = "ASOC"
+	world, takeCut := newAsOfThreadWorld(t, project)
+	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/issues/"+world.issue,
+		map[string]any{"assignee": nil}, "alice")
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost,
+		"/api/v1/issues/"+world.issue+"/asks", map[string]any{"question": "Who waited then?"}))
+	world.settle(t)
+	// Model the earlier release's default, which had no event, followed by a recorded change
+	// after the cut. The shadow must not infer the earlier default from the present one.
+	if _, err := world.served.deps.Store.Pool.Exec(t.Context(), `
+		delete from events where project_key = $1 and type = 'settings.project_default_assignee.updated'
+	`, project); err != nil {
+		t.Fatalf("leave the earlier default unrecorded: %v", err)
+	}
+	cut := takeCut()
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	asOfWrite(t, world.handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee",
+		map[string]any{"assignee": "bob"}, "alice")
+	world.settle(t)
+	for _, thread := range []bool{false, true} {
+		target := "/api/v1/asks/open?project=" + project
+		if thread {
+			target += "&thread=1"
+		}
+		doc, absent := world.readAt(t, target, cut)
+		rows := doc.(map[string]any)["asks"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["id"] != ask.ID {
+			t.Fatalf("%s at the cut answers %v, want only %s", target, rows, ask.ID)
+		}
+		row := rows[0].(map[string]any)
+		if !namedAbsent(absent, "/asks/0/waiting_on_person") {
+			t.Errorf("%s names %v absent, want the unknown waiting_on_person", target, absent)
+		}
+		if _, given := row["waiting_on_person"]; given {
+			t.Errorf("%s gives waiting_on_person %v, which no record gives", target, row["waiting_on_person"])
+		}
+		if thread {
+			for _, field := range []string{"snoozed_until", "referenced_by_count", "revision"} {
+				if !namedAbsent(absent, "/asks/0/"+field) {
+					t.Errorf("%s names %v absent, want %s", target, absent, field)
+				}
+			}
+		} else if len(absent) != 1 {
+			t.Errorf("compact answer names %v absent, want only waiting_on_person", absent)
+		}
 	}
 }
 
@@ -1325,7 +1377,7 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 		"/api/v1/issues/" + issue.Key,
 		"/api/v1/issues/" + issue.Key + "/asks",
 		"/api/v1/asks/" + requested,
-		"/api/v1/asks/open?project=ASOM",
+		"/api/v1/asks/open?project=ASOM&thread=1",
 		"/api/v1/inbox",
 	} {
 		t.Run(target, func(t *testing.T) {

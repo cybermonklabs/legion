@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -506,7 +507,12 @@ func settleBoundItems(t *testing.T, database *store.Store) {
 				if owed.kind == refs.ItemAsk {
 					_, err = refs.IndexItemIfOwed(ctx, tx, refs.ItemAsk, item.id, testOrigins)
 				} else {
-					_, err = refs.IndexItem(ctx, tx, owed.kind, item.id, item.body, testOrigins, item.at, text.ExtractAt(item.body, testOrigins), nil)
+					// What the index states is handed over at the sentinel, as cmd/dispatch-seed
+					// states each item's index (stateAtSentinel, graphstore.NoEvent).
+					var indexed graphstore.Uncaused
+					if _, indexed, err = refs.IndexItem(ctx, tx, owed.kind, item.id, item.body, testOrigins, item.at, text.ExtractAt(item.body, testOrigins), nil); err == nil {
+						err = graphstore.Caused(ctx, tx, indexed, graphstore.NoEvent)
+					}
 				}
 				if err != nil {
 					_ = tx.Rollback(ctx)

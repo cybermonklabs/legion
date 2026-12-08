@@ -28,7 +28,10 @@ export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
  * on the browser's cached response. */
 export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 
-/** GET route patterns the dashboard can time when an Inbox press starts a read. */
+/** GET route patterns the dashboard can time when an Inbox press starts a read. `live` stays in
+ * this set for one release, because during the rolling release the dashboard of the release before
+ * still times the GET of a session's messages, and the expert-path reading of those marks
+ * (`packages/dispatch/scripts/expert-path/expert-path-inputs.ts`) classifies them by this set. */
 export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
@@ -60,6 +63,17 @@ export type MessageDeliveryMode = DeliveryCapability;
  * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
+ * How many of one session's conversations `GET /api/v1/agents/{session_id}/conversation` and
+ * `GET /api/v1/agents/{session_id}/messages` answer beyond the unread ones: the ones that moved
+ * last. Past them the two routes answer every conversation holding a reply of the session's that
+ * the caller has not read, with no bound, so the window and the `unread_replies` count cannot
+ * disagree. The dashboard keeps the last this many sends it saw land until its read of the
+ * conversation holds them. Generated into Go as `contracts.AgentConversationRecentRoots`, which
+ * the server's read (`answerAgentConversation`) enforces.
+ */
+export const AGENT_CONVERSATION_RECENT_ROOTS = 50;
 
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;

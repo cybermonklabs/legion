@@ -22,6 +22,7 @@ internal/dispatch/delivery internal/dispatch/model dispatch-module-order-deploys
 internal/dispatch/delivery internal/dispatch/specresults dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery/deliveryseed internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/docs internal/dispatch/asks dispatch-module-order-documents INFRA-7506
+internal/dispatch/docs internal/dispatch/inboxwrite dispatch-module-order-documents INFRA-7501
 internal/dispatch/docs internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/docs internal/dispatch/pmdoc/pmdoctest/crafted dispatch-test-support-from-tests-only INFRA-7487
 internal/dispatch/embedqueue internal/dispatch/model dispatch-module-order-search INFRA-7510
@@ -29,9 +30,12 @@ internal/dispatch/events internal/dispatch/model dispatch-module-order-platform 
 internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github INFRA-7487
 internal/dispatch/githubapp internal/dispatch/auth dispatch-module-order-github INFRA-7487
 internal/dispatch/graphcensus internal/dispatch/asks dispatch-module-order-graph INFRA-7499
+internal/dispatch/graphcensus internal/dispatch/inboxwrite dispatch-module-order-graph INFRA-7499
 internal/dispatch/graphcensus internal/dispatch/model dispatch-module-order-graph INFRA-7499
+internal/dispatch/graphcensus internal/dispatch/textversions dispatch-module-order-graph INFRA-7499
 internal/dispatch/graphstore going dispatch-module-order-graph INFRA-7487
 internal/dispatch/graphstore internal/dispatch/model dispatch-module-order-graph INFRA-7499
+internal/dispatch/inboxwrite internal/dispatch/model dispatch-module-order-asks INFRA-7506
 internal/dispatch/legion internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/legion internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
 internal/dispatch/legion internal/dispatch/model dispatch-module-order-legion INFRA-7504

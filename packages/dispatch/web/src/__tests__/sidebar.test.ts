@@ -10,13 +10,16 @@ import { whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
-  MyRepliesResponse,
+  MyReplyRow,
+  OpenAskRow,
   Priorities,
   Project,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
+import { oneReadReply } from "../features/inbox/inbox-fixture";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { replyRow } from "../features/threads/replies-fixture";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -102,16 +105,28 @@ function project(overrides: Partial<Project> = {}): Project {
 /** `pending` is the broker's list of credential requests waiting on the viewer; without it this
  *  Dispatch has no broker (the list answers `null`), and `"unreadable"` is a list whose first
  *  read failed. `priorities` is what the rail's summary call answers; by default this
- *  deployment has written none. */
+ *  deployment has written none. `threads` are the reader's Reply rows. The reader's asks and
+ *  threads reach the Inbox count through the one read, which answers every ask below - one of
+ *  them waiting on an agent - so the count is the rail's own narrowing to the asks that wait on
+ *  the reader. `countHeld`, where a test gives it, holds the count's own read of the unread
+ *  threads (`state=unread`) until it settles. */
 function renderSidebar(
   pathname = "/",
-  pending?: CredentialPendingRow[] | "unreadable",
-  priorities: Priorities = summary(0, 0, false),
-  unreadThreads: number | null = 0
+  {
+    countHeld,
+    pending,
+    priorities = summary(0, 0, false),
+    threads = [],
+  }: {
+    countHeld?: Promise<void>;
+    pending?: CredentialPendingRow[] | "unreadable";
+    priorities?: Priorities;
+    threads?: readonly MyReplyRow[];
+  } = {}
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([
+  const asks: OpenAskRow[] = [
     {
       anchor: null,
       answer: null,
@@ -235,26 +250,22 @@ function renderSidebar(
       },
       urgency: "med",
     },
-  ]);
+  ];
+  // The rail's one Inbox number adds the threads the reader has not read to the work waiting on
+  // them, and draws no number at all until every read it adds up has answered, so the one read
+  // answers each of its reads here for every test; a test about the count's read holds it
+  // (`countHeld`).
+  railSpies.push(
+    spyOn(api, "getMeInboxPage").mockImplementation(async (read) => {
+      if (read.state === "unread" && countHeld !== undefined) await countHeld;
+      return oneReadReply(read, { asks, threads });
+    })
+  );
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
     getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));
   } else {
     getCredentialPending.mockResolvedValue(pending === undefined ? null : { pending });
-  }
-  // The rail's one Inbox number adds the threads the reader has not read to the work waiting on
-  // them, and draws no number at all until every read it adds up has answered, so that read is
-  // answered here for every test; a test about that read mocks it itself and passes `null`.
-  if (unreadThreads !== null) {
-    railSpies.push(
-      spyOn(api, "listMyReplies").mockResolvedValue({
-        as_of: "2026-10-12T00:00:00Z",
-        limit: 1,
-        offset: 0,
-        rows: [],
-        total: unreadThreads,
-      })
-    );
   }
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(undefined as never);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([issue()]);
@@ -285,7 +296,6 @@ function renderSidebar(
   );
   return {
     getCredentialPending,
-    getInbox,
     getIssue,
     listIssues,
     listPriorities,
@@ -309,7 +319,6 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -317,24 +326,25 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
 });
 
 test("sidebar counts a pending credential request in the Inbox count, beside the asks waiting on you", async () => {
-  const sidebar = renderSidebar("/", [
-    {
-      dispatch_scopes: null,
-      identifiers: ["DEMO_API_KEY"],
-      kind: "agent_secret",
-      reason: "",
-      record_id: "record-1",
-      requested_at: "2026-09-10T00:00:00Z",
-      session: { enrollment: null, request: null },
-    },
-  ]);
+  const sidebar = renderSidebar("/", {
+    pending: [
+      {
+        dispatch_scopes: null,
+        identifiers: ["DEMO_API_KEY"],
+        kind: "agent_secret",
+        reason: "",
+        record_id: "record-1",
+        requested_at: "2026-09-10T00:00:00Z",
+        session: { enrollment: null, request: null },
+      },
+    ],
+  });
 
   try {
     expect(await screen.findByRole("link", { name: "Inbox 3" })).toBeTruthy();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -345,29 +355,31 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
 // can decide it any more, so the rail's count leaves it out: only the pending request is counted
 // beside the asks.
 test("sidebar leaves an expired credential request out of the Inbox count", async () => {
-  const sidebar = renderSidebar("/", [
-    {
-      dispatch_scopes: null,
-      identifiers: ["DEMO_API_KEY"],
-      kind: "agent_secret",
-      reason: "",
-      record_id: "record-1",
-      requested_at: "2026-09-10T00:00:00Z",
-      session: { enrollment: null, request: null },
-      state: "pending",
-    },
-    {
-      dispatch_scopes: null,
-      expires_at: "2026-09-10T01:00:00Z",
-      identifiers: ["DEEL_API_KEY"],
-      kind: "agent_secret",
-      reason: "",
-      record_id: "record-2",
-      requested_at: "2026-09-09T00:00:00Z",
-      session: { enrollment: null, request: null },
-      state: "expired",
-    },
-  ]);
+  const sidebar = renderSidebar("/", {
+    pending: [
+      {
+        dispatch_scopes: null,
+        identifiers: ["DEMO_API_KEY"],
+        kind: "agent_secret",
+        reason: "",
+        record_id: "record-1",
+        requested_at: "2026-09-10T00:00:00Z",
+        session: { enrollment: null, request: null },
+        state: "pending",
+      },
+      {
+        dispatch_scopes: null,
+        expires_at: "2026-09-10T01:00:00Z",
+        identifiers: ["DEEL_API_KEY"],
+        kind: "agent_secret",
+        reason: "",
+        record_id: "record-2",
+        requested_at: "2026-09-09T00:00:00Z",
+        session: { enrollment: null, request: null },
+        state: "expired",
+      },
+    ],
+  });
 
   try {
     expect(await screen.findByRole("link", { name: "Inbox 3" })).toBeTruthy();
@@ -375,7 +387,6 @@ test("sidebar leaves an expired credential request out of the Inbox count", asyn
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -391,7 +402,6 @@ test("sidebar marks the current project", async () => {
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -409,7 +419,6 @@ test("sidebar never requests the full issue list", async () => {
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -428,18 +437,13 @@ for (const [unread, name] of [
       kind: "user",
       login: "alice",
     });
-    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      limit: 1,
-      offset: 0,
-      rows: [],
-      total: unread,
+    const sidebar = renderSidebar("/", {
+      threads: Array.from({ length: unread }, (_, index) => replyRow(`c${index}`)),
     });
-    const sidebar = renderSidebar("/", undefined, undefined, null);
 
     try {
       await waitFor(() =>
-        expect(listMyReplies).toHaveBeenCalledWith({ kind: ["reply", "agent"], limit: 1 })
+        expect(api.getMeInboxPage).toHaveBeenCalledWith({ limit: 1, state: "unread" })
       );
       await waitFor(() =>
         expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe(name)
@@ -448,12 +452,10 @@ for (const [unread, name] of [
     } finally {
       sidebar.view.unmount();
       sidebar.getCredentialPending.mockRestore();
-      sidebar.getInbox.mockRestore();
       sidebar.getIssue.mockRestore();
       sidebar.listIssues.mockRestore();
       sidebar.listProjects.mockRestore();
       whoAmI.mockRestore();
-      listMyReplies.mockRestore();
     }
   });
 }
@@ -467,27 +469,27 @@ test("the rail draws no Inbox number while a read it adds up is out, and the sum
     kind: "user",
     login: "alice",
   });
-  const counted = Promise.withResolvers<MyRepliesResponse>();
-  const listMyReplies = spyOn(api, "listMyReplies").mockReturnValue(counted.promise);
-  const sidebar = renderSidebar("/", undefined, undefined, null);
+  const counted = Promise.withResolvers<void>();
+  const sidebar = renderSidebar("/", {
+    countHeld: counted.promise,
+    threads: Array.from({ length: 3 }, (_, index) => replyRow(`c${index}`)),
+  });
 
   try {
     // Two asks wait on alice, so the old sum would have read `Inbox 2` here.
     const inbox = await screen.findByRole("link", { name: "Inbox" });
     expect(inbox.textContent).toBe("Inbox");
-    counted.resolve({ as_of: "2026-10-12T00:00:00Z", limit: 1, offset: 0, rows: [], total: 3 });
+    counted.resolve();
     await waitFor(() =>
       expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox5")
     );
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
     whoAmI.mockRestore();
-    listMyReplies.mockRestore();
   }
 });
 
@@ -497,7 +499,7 @@ test("the rail draws no Inbox number after the credential list's first read fail
     kind: "user",
     login: "alice",
   });
-  const sidebar = renderSidebar("/", "unreadable");
+  const sidebar = renderSidebar("/", { pending: "unreadable" });
 
   try {
     const inbox = await screen.findByRole("link", { name: "Inbox" });
@@ -505,7 +507,6 @@ test("the rail draws no Inbox number after the credential list's first read fail
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -515,7 +516,9 @@ test("the rail draws no Inbox number after the credential list's first read fail
 
 test("sidebar keeps its hide control available while navigation loads", async () => {
   const user = userEvent.setup();
-  const getInbox = spyOn(api, "getInbox").mockImplementation(() => new Promise<never>(() => {}));
+  const getMeInbox = spyOn(api, "getMeInboxPage").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
   const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
     () => new Promise<never>(() => {})
   );
@@ -545,7 +548,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
     expect(hideCount).toBe(1);
   } finally {
     view.unmount();
-    getInbox.mockRestore();
+    getMeInbox.mockRestore();
     getCredentialPending.mockRestore();
     listIssues.mockRestore();
     listProjects.mockRestore();
@@ -555,7 +558,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
 // The rail's Priorities entry (INFRA-2947, R8): the way to the page from every other page, with
 // the number of faults now beside it, which is the two fault counts added.
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
-  const sidebar = renderSidebar("/", undefined, summary(5, 7));
+  const sidebar = renderSidebar("/", { priorities: summary(5, 7) });
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
@@ -564,7 +567,6 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -583,7 +585,6 @@ test("the rail's Priorities entry carries no number where no priority exists", a
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();

@@ -130,14 +130,15 @@ export interface PaneSelectionOptions {
    *  the column's width - where a hand-off's target is looked up, so the drawer's list never
    *  reaches into the page under it. */
   region: RefObject<HTMLElement | null>;
-  /** Whether the list holds every row it will draw from this read: the asks' read has landed, and
-   *  either the list can hold no thread row at all (`canListThreadRows`) or the thread side is
-   *  ready too (`useInboxThreadRows`'s `ready`: its read has settled and the pointer hold has
-   *  handed its rows on, or this list reads none).
-   *  The thread rows come from a read of their own, which can land after the asks', so until then
-   *  the selection is not settled at all: a `?item=` naming a thread row would read as a row
-   *  this list does not hold, which closes the reading view below the column's width and has the
-   *  column pick its top row beside the list. */
+  /** Whether the list holds every row it will draw from this read: the asks' reads have landed,
+   *  and either the list can hold no thread row at all (`canListThreadRows`) or the thread side is
+   *  ready too (`useInboxThreadRows`'s `ready`: the one read has landed and the motion hold has
+   *  handed its thread rows on, or the list reads none). The asks (`Inbox`'s `adoptedInbox`) and
+   *  the thread rows (the hold `useInboxThreadRows` keeps) each go through a motion hold over the
+   *  list, so both wait for a pointer moving over the list to settle, and until the thread rows
+   *  are handed on the selection is not settled at all: a `?item=` naming a thread row would read
+   *  as a row this list does not hold, which closes the reading view below the column's width and
+   *  has the column pick its top row beside the list. */
   rowsReady: boolean;
   /** Whether Dispatch refused this ask's snooze in the bar's newest pick (`useInboxSelection`'s
    *  `snoozeRefused`). */

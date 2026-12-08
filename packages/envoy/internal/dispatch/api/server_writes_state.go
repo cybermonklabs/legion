@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -85,6 +86,11 @@ type serverWriteState struct {
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
 	slowWriteRuns sync.Map
+	// failBetween is the set of writers whose next write the fail-between test hook armed
+	// (PUT /api/v1/writes/_test/fail-between/{writer}), which every request this server serves
+	// carries (routeHandler), so each writer's failpoint.Planned finds it; nil on a server without
+	// TestHooksEnabled, whose requests carry none.
+	failBetween *failpoint.Armed
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two

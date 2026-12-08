@@ -13,9 +13,10 @@
  *
  * A load fails on either of two rules. An element that has painted is removed while the page
  * draws another element of the same tag with the same text (`redrawsOf`). Or the page paints its
- * empty state and then a row (`emptyThenRow`). Every second load holds the Inbox's thread read
- * `HOLD_MS` before it lets it go, and fails if no thread read reached the hold. Nothing writes
- * while the loads run, so no row's data changes under them.
+ * empty state and then a row (`emptyThenRow`). Every second load holds the Inbox's one read,
+ * which answers its asks and its thread rows together, `HOLD_MS` before it lets it go, and fails
+ * if no such read reached the hold. Nothing writes while the loads run, so no row's data changes
+ * under them.
  *
  * It is a measurement, not a row of the browser lane: twenty loads of seven views, eight seconds
  * each, are about twenty minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how many
@@ -33,7 +34,7 @@ import { appendFileSync } from "node:fs";
 
 import type { InboxRowType } from "../web/src/features/inbox/list-row";
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
+import { createAsk, createIssue, createProject, listOpenAsks, requestApproval } from "./api";
 import { decisionBlock } from "./inbox-reading-pane";
 import { asSession, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { type BrowserContext, expect, test } from "./test";
@@ -57,9 +58,10 @@ const LOADS = coldLoadCount();
 const CLONE = process.env.DISPATCH_E2E_COLD_LOAD_CLONE === "1";
 /** How long each load is recorded for, from the navigation's start. */
 const RECORD_MS = 8_000;
-/** How long every second load holds the Inbox's thread read before it lets it go: the order a
- *  slow server gives, where the thread read answers after the asks read. The page starts the
- *  thread read only once the sign-in read has answered (`useInboxThreadRows.ts`). */
+/** How long every second load holds the Inbox's one read before it lets it go: a late Inbox
+ *  read, as a slow server answers it. The one read's `inbox` state (`meInboxQuery`) carries the
+ *  asks and the thread rows together, so the hold delays both; the page starts it only once the
+ *  sign-in read has answered (`useInboxThreadRows.ts`). */
 const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
@@ -386,7 +388,7 @@ async function seedEveryType(): Promise<void> {
   // has indexed them, so the loads wait for that rather than reading a list still filling.
   await expect
     .poll(async () => {
-      const asks = await getInbox();
+      const asks = await listOpenAsks();
       return {
         approvals: asks.filter((ask) => ask.kind === "approval").length >= WORDS.length,
         decisions: asks.filter((ask) => ask.block_id != null).length >= WORDS.length,
@@ -396,8 +398,8 @@ async function seedEveryType(): Promise<void> {
 }
 
 /** One cold load: a new context with the HTTP cache off, recorded for `RECORD_MS`. A held load
- *  (`hold`) holds each of the Inbox's thread reads `HOLD_MS` before it lets it go, and `held`
- *  counts the thread reads it held. */
+ *  (`hold`) holds each Inbox read, the asks and the thread rows together, `HOLD_MS` before it
+ *  lets it go, and `held` counts the Inbox reads it held. */
 async function coldLoad(
   context: BrowserContext,
   path: string,
@@ -409,13 +411,13 @@ async function coldLoad(
   await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
   let held = 0;
   if (hold) {
-    // The Inbox's own thread read (`inboxThreadsQuery`).
+    // The Inbox's one read, its `inbox` state (`meInboxQuery`): the asks and the thread rows.
     await page.route(
-      (url) => url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox",
+      (url) => url.pathname === "/api/v1/me/inbox" && url.searchParams.get("state") === "inbox",
       async (route) => {
         held += 1;
-        // The hold is the measured condition: the thread read answers `HOLD_MS` late, after the
-        // asks read, as a slow server answers it.
+        // The hold is the measured condition: the Inbox read, asks and thread rows together,
+        // answers `HOLD_MS` late, as a slow server answers it.
         await page.waitForTimeout(HOLD_MS);
         await route.continue();
       }

@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { myRepliesOwnerQuery } from "../../../api/queries";
+import { meInboxOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -131,7 +131,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
-    ...myRepliesOwnerQuery({ issue: issue.key }),
+    ...meInboxOwnerQuery({ issue: issue.key }),
     ...EVENT_FRESH,
     enabled: marking && human,
   });

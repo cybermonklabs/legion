@@ -42,6 +42,12 @@ import (
 // it inserts at source_event 0 fall under no unique key, so a second run would append them again.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs those over a store the
 // backfill filled.
+//
+// A type migration that only adds nodes and tuples moves nothing the second run puts back, and is
+// not listed here either: 20261116102759 (the delivery_attempt attributes) and 20261120090002 (the
+// comment's delivery attribute) are two, numbered below backfillVersion, so openAtTheBackfill
+// applies each once before the second run. The second run holds for the node store's own type
+// migrations only.
 var typeMigrations = []string{
 	"../../internal/dispatch/store/migrations/20261109051232_graph_supertags.up.sql",
 	"../../internal/dispatch/store/migrations/20261113230000_graph_supertags_check_ci_check.up.sql",
@@ -84,16 +90,18 @@ const backfillVersion = 20261121060636
 // meets it after its backfill all the same.
 var unreleasedVersionsBelowTheBackfill = []int{
 	20261110224508, 20261116015042, 20261116015056, 20261116015736, 20261116035709, 20261116081010,
-	20261116081157, 20261116085957, 20261116094741, 20261116112354, 20261116172615, 20261116232217,
-	20261117002006, 20261117002045, 20261117025900, 20261117025901, 20261117025902, 20261117025903,
-	20261117025904, 20261117025905, 20261117025906, 20261117025907, 20261117025908, 20261117025909,
-	20261117025910, 20261117042519, 20261117093337, 20261117100000, 20261117100001, 20261117100002,
-	20261117100003, 20261117100007, 20261117100008, 20261117100010, 20261117100015, 20261117100016,
-	20261117100019, 20261117100023, 20261118161237, 20261118181230, 20261118212431, 20261119020700,
-	20261119020800, 20261119020900, 20261119021000, 20261120004315, 20261120004316, 20261120004317,
-	20261120020130, 20261120023712, 20261120131444, 20261120140001, 20261120140002, 20261120140003,
-	20261120140004, 20261120140005, 20261120140006, 20261120140007, 20261120140008, 20261120150130,
-	20261120204136, 20261121043859,
+	20261116081157, 20261116085957, 20261116094741, 20261116102759, 20261116102800, 20261116102801,
+	20261116102802, 20261116112354, 20261116114515, 20261116124447, 20261116135959, 20261116140000,
+	20261116140001, 20261116150000, 20261116160000, 20261116160001, 20261116170000, 20261116172615,
+	20261116232217, 20261117002006, 20261117002045, 20261117025900, 20261117025901, 20261117025902,
+	20261117025903, 20261117025904, 20261117025905, 20261117025906, 20261117025907, 20261117025908,
+	20261117025909, 20261117025910, 20261117042519, 20261117093337, 20261117100000, 20261117100001,
+	20261117100002, 20261117100003, 20261117100007, 20261117100008, 20261117100010, 20261117100015,
+	20261117100016, 20261117100019, 20261117100023, 20261117132340, 20261118161237, 20261118181230,
+	20261118212431, 20261119020700, 20261119020800, 20261119020900, 20261119021000, 20261120004315,
+	20261120004316, 20261120004317, 20261120020130, 20261120023712, 20261120090000, 20261120090002,
+	20261120131444, 20261120140001, 20261120140002, 20261120140003, 20261120140004, 20261120140005,
+	20261120140006, 20261120140007, 20261120140008, 20261120150130, 20261120204136, 20261121043859,
 }
 
 // releasedThroughTheBackfill is how many migrations each v34.11.x release holds, all of them
@@ -115,6 +123,58 @@ func openAtTheBackfill(t *testing.T) *store.Store {
 		}
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, backfillVersion)
+	})
+}
+
+// openAsTheReleasesLeftIt is a store of the v34.11.x releases' migrations alone: this tree's
+// runner applies every migration numbered at or below backfillVersion but those of
+// unreleasedVersionsBelowTheBackfill, which it finds recorded and passes over, and the store then
+// forgets them, so it records exactly what such a release recorded and holds no table, index,
+// function or trigger a forgotten version builds. That is the store whose census a deployment of
+// those releases reads when it meets the forgotten versions. The backfilled store cannot stand in
+// for it there: openAtTheBackfill applied the forgotten versions before the backfill, so a census
+// over it reads a table such a version creates as one that stands already, and an index the version
+// builds on that table as a build on an existing table, which the census does not exempt from the
+// limit (20261116114515_message_nodes, whose foreign key then reads as a change of graph_nodes
+// that refuses every later bounded write of it). Its graph_nodes and graph_tuples hold the rows
+// the releases' type migrations seed, so both stand above censusLimit.
+func openAsTheReleasesLeftIt(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFrom(t, fmt.Sprintf("the v34.11.x releases' migrations through %d (openAsTheReleasesLeftIt)", backfillVersion), func(databaseURL string) error {
+		ctx := context.Background()
+		migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+		if err != nil {
+			return fmt.Errorf("load the store's migrations: %w", err)
+		}
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		defer database.Pool.Close()
+		// The first migration makes the version table the runner records in; it is no forgotten
+		// version, since unreleasedVersionsBelowTheBackfill starts long after it.
+		if err := database.MigrateThrough(ctx, migrations[0].Version); err != nil {
+			return fmt.Errorf("apply the first migration: %w", err)
+		}
+		conn, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("connect to record the forgotten versions: %w", err)
+		}
+		defer conn.Close(context.Background())
+		for _, migration := range migrations {
+			if slices.Contains(unreleasedVersionsBelowTheBackfill, migration.Version) {
+				if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
+					return err
+				}
+			}
+		}
+		if err := database.MigrateThrough(ctx, backfillVersion); err != nil {
+			return fmt.Errorf("apply the releases' migrations through %d: %w", backfillVersion, err)
+		}
+		if _, err := conn.Exec(ctx, "delete from schema_migrations where version = any($1)", unreleasedVersionsBelowTheBackfill); err != nil {
+			return fmt.Errorf("forget the versions no release holds: %w", err)
+		}
+		return nil
 	})
 }
 
@@ -142,6 +202,49 @@ var closedSupertags = []string{
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
 	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
+}
+
+// storeTypeAttributes is the attributes of each supertag of the closed list that declares no
+// block type and holds values all the same: a kind a later child moves into the store brings its
+// attributes with it, in a type migration of its own, since 20261109051232 seeds the supertags the
+// block schema does not declare with none. blocks.json says nothing of these, so this is the test's
+// own copy of each, in its type's order, as closedSupertags is of the list, with the document that
+// creates it: an attribute only in the store, or only here, fails, and so does one whose fields
+// differ. The block schema the store builds passes over them (requireTheStoreBuildsTheFilesSchema).
+var storeTypeAttributes = []storeType{{
+	name:     "delivery_attempt",
+	document: "the one inbox's spec, R5",
+	attributes: []pmdoc.BlockAttribute{
+		{Name: "attempt", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Server: true}},
+		{Name: "state", BlockAttributeSchema: pmdoc.BlockAttributeSchema{
+			Kind: pmdoc.BlockAttributeEnum, Server: true,
+			Choices: []string{model.DeliveryStatePending, model.DeliveryStateSent, model.DeliveryStateQueued, model.DeliveryStateFailed},
+		}},
+		{Name: "envelope_id", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Server: true}},
+		{Name: "error", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Server: true}},
+		{Name: "resolve_error", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Server: true}},
+		{Name: "duplicate", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBool, Server: true}},
+		{Name: "claimed_at", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeTimestamp, Server: true}},
+		{Name: "accepted_at", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeTimestamp, Server: true}},
+		{Name: "accepted_as", BlockAttributeSchema: pmdoc.BlockAttributeSchema{
+			Kind: pmdoc.BlockAttributeEnum, Server: true, Choices: []string{"user_turn"},
+		}},
+	},
+}, {
+	name:     "comment",
+	document: "the one inbox's spec, R5",
+	attributes: []pmdoc.BlockAttribute{
+		{Name: "delivery", BlockAttributeSchema: pmdoc.BlockAttributeSchema{
+			Kind: pmdoc.BlockAttributeEnum, Choices: []string{"btw", "aside", "steer"},
+		}},
+	},
+}}
+
+// storeType is one supertag storeTypeAttributes lists: its name, the document that creates its
+// attributes, and those attributes in their order.
+type storeType struct {
+	name, document string
+	attributes     []pmdoc.BlockAttribute
 }
 
 // TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt proves that a type is data: the seed
@@ -187,7 +290,8 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 // (censusLimit), the store census tests' size fixture, under which every table that holds a row is
 // above the limit, so an admission here holds at any size: in every step it must admit each
 // pending migration that writes graph_nodes, for bounded writes of graph_nodes and graph_tuples,
-// with no refusal. Then the runner applies the step, with the step's forgotten rows put back
+// with no refusal. The first step's census reads a store of the releases' own migrations
+// (openAsTheReleasesLeftIt), since the backfilled store holds what the forgotten versions built. Then the runner applies the step, with the step's forgotten rows put back
 // rather than applied again (runTheDeploySteps). Once the last step is applied, the store is held
 // to the file as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one, and to
 // leaving every node and tuple the backfill wrote as it was (requireTheBackfilledRowsStand).
@@ -202,7 +306,7 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
 	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
-	runTheDeploySteps(t, ctx, database, held)
+	runTheDeploySteps(t, ctx, database, openAsTheReleasesLeftIt(t), held)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -499,9 +603,13 @@ func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held s
 // through its end judges each type migration among them
 // (requireTheCensusAdmitsEachTypeMigrationAboveTheLimit); then the forgotten rows of the step are
 // put back (putVersionsBack), since those migrations applied before the backfill
-// (openAtTheBackfill), and the runner applies the rest of the step. It fails unless some step
+// (openAtTheBackfill), and the runner applies the rest of the step. The first step's census reads
+// released, the store of the releases' migrations alone (openAsTheReleasesLeftIt), where the
+// forgotten versions are pending as they are over such a release's store; every forgotten version
+// is numbered below the first step's end, so that step puts them all back, and each later step's
+// census reads the backfilled store, where nothing pending has applied. It fails unless some step
 // judged a type migration, since a run that judged none proved nothing.
-func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
+func runTheDeploySteps(t *testing.T, ctx context.Context, database, released *store.Store, held string) {
 	t.Helper()
 	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
 	if err != nil {
@@ -510,8 +618,12 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	steps := deploySteps(t, ctx, database.Pool, migrations)
 	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s), through each of %v", len(steps), steps)
 	judged := 0
-	for _, through := range steps {
-		judged += requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, database.Pool, migrations, through)
+	for i, through := range steps {
+		census := database.Pool
+		if i == 0 {
+			census = released.Pool
+		}
+		judged += requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, census, migrations, through)
 		putVersionsBack(t, ctx, database.Pool, held, through)
 		if err := database.MigrateThrough(ctx, through); err != nil {
 			t.Fatalf("apply the migrations through %d over the backfilled store: %v", through, err)
@@ -840,9 +952,10 @@ func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Conte
 // schemanodes.StoreName names, `<type>/<store name>`, so ask's `state` is the node
 // ask/answer_state. Each type and attribute it fails on is recorded in drift.
 //
-// An attribute of a type that declares no block type - a lens's verdict, a constraint's standard -
-// is in no block schema, so the file declares it nowhere, and it is held instead to the type
-// migration that declares it (requireStoreOnlyAttributesMatchTheirMigrations).
+// An attribute of a type that declares no block type - a lens's verdict, a constraint's standard,
+// an attempt's state - is in no block schema, so the file declares it nowhere: one of a supertag
+// storeTypeAttributes lists is held to that list, the test's own copy of it, and every other to
+// the type migration that declares it (requireStoreOnlyAttributesMatchTheirMigrations).
 func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema, drift *schemaDrift) {
 	t.Helper()
 	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindAttribute)
@@ -859,33 +972,14 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 	}
 	wanted := map[string]struct{}{}
 	for _, typ := range file.Types {
-		tied := map[string]struct{}{}
-		tuples, err := graphstore.CurrentIn(ctx, pool, schemanodes.KindSupertag, typ.Name, []string{schemanodes.TupleAttributeOf})
-		if err != nil {
-			t.Fatalf("read the attributes tied to %q: %v", typ.Name, err)
-		}
-		for _, tuple := range tuples {
-			tied[tuple.FromID] = struct{}{}
-		}
-		for position, declared := range typ.Attributes {
-			id := typ.Name + "/" + schemanodes.StoreName(typ.Name, declared.Name)
-			wanted[id] = struct{}{}
-			if _, tiedToType := tied[id]; !tiedToType {
-				t.Errorf("no %s tuple ties attribute node %q to supertag %q", schemanodes.TupleAttributeOf, id, typ.Name)
-				drift.add(id)
-			}
-			node, inStore := held[id]
-			if !inStore {
-				t.Errorf("%s declares attribute %q of %q, which the store holds no node for", blockSchemaFile, declared.Name, typ.Name)
-				drift.add(id)
-				continue
-			}
-			requireAttributeNodeCarries(t, node, typ.Name, position, declared, drift)
-		}
-		if len(tied) != len(typ.Attributes) {
-			t.Errorf("supertag %q is tied to %d attribute nodes, want the %d its type declares", typ.Name, len(tied), len(typ.Attributes))
-			drift.add(typ.Name)
-		}
+		requireTypeAttributes(t, ctx, pool, held, wanted, typ.Name, typ.Attributes, blockSchemaFile, drift)
+	}
+	// The attributes of the supertags the block schema declares no type for, held to the test's
+	// own copy of them. A difference there is no drift of the file, so it is not recorded in drift:
+	// the migration that writes those nodes is the type migration of the kind they belong to.
+	for _, typ := range storeTypeAttributes {
+		t.Logf("the store holds the attributes of %q, a supertag the block schema declares no type for, created by %s", typ.name, typ.document)
+		requireTypeAttributes(t, ctx, pool, held, wanted, typ.name, typ.attributes, "storeTypeAttributes", nil)
 	}
 	var storeOnly []storeOnlyNode
 	for _, id := range slices.Sorted(maps.Keys(held)) {
@@ -896,14 +990,20 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 		if err != nil {
 			t.Fatalf("read the type attribute node %q is tied to: %v", id, err)
 		}
-		if len(ties) == 1 && !servedType(file, ties[0].ToID) {
+		if len(ties) == 1 && !servedType(file, ties[0].ToID) && !listedStoreType(ties[0].ToID) {
 			storeOnly = append(storeOnly, storeOnlyNode{node: held[id], tie: ties[0]})
 			continue
 		}
-		t.Errorf("the store holds attribute node %q, which %s declares nowhere", id, blockSchemaFile)
+		t.Errorf("the store holds attribute node %q, which %s declares nowhere and storeTypeAttributes does not list", id, blockSchemaFile)
 		drift.add(id)
 	}
 	requireStoreOnlyAttributesMatchTheirMigrations(t, file, storeOnly)
+}
+
+// listedStoreType is whether storeTypeAttributes lists the supertag name, whose attributes are
+// held to that list rather than to the type migration that declares them.
+func listedStoreType(name string) bool {
+	return slices.ContainsFunc(storeTypeAttributes, func(typ storeType) bool { return typ.name == name })
 }
 
 // storeOnlyNode is one attribute node of a type that declares no block type, with the one
@@ -929,9 +1029,10 @@ var storeOnlyAttribute = regexp.MustCompile(`\('attribute', '([a-z_ ]+)/([a-z_]+
 // The declarations are read from every migration of the store (storeMigrationsDir), since a type
 // migration written after the backfill is listed nowhere: typeMigrations holds only the ones
 // before it. A node no migration declares fails, naming the node.
-// A row the scan matches whose supertag is a block type of file is passed over: that attribute is
-// the file's to declare (requireAttributeNodesMatchTheFile), so the scan does not depend on how a
-// migration writes the rows of a block type's attributes.
+// A row the scan matches whose supertag is a block type of file, or a supertag storeTypeAttributes
+// lists, is passed over: that attribute is the file's, or that list's, to declare
+// (requireAttributeNodesMatchTheFile), so the scan does not depend on how a migration writes the
+// rows of those attributes.
 func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.BlockSchema, nodes []storeOnlyNode) {
 	t.Helper()
 	type declaration struct {
@@ -945,7 +1046,7 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.Blo
 	}
 	for _, migration := range migrations {
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
-			if servedType(file, match[1]) {
+			if servedType(file, match[1]) || listedStoreType(match[1]) {
 				continue
 			}
 			id := match[1] + "/" + match[2]
@@ -998,10 +1099,48 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.Blo
 	t.Logf("the store holds %d attribute node(s) of the types with no block type, each as its type migration declares it", len(nodes))
 }
 
-// requireAttributeNodeCarries holds one attribute node of type typeName to what the file says
+// requireTypeAttributes holds the attribute nodes of supertag name, of held, to attributes as
+// source lists them: each tied to the supertag by its attribute_of, held by the store and carrying
+// what source says of it (requireAttributeNodeCarries), and as many tied to it as source lists.
+// Each attribute's node id goes into wanted, and each type and attribute it fails on is recorded in
+// drift, where the caller keeps one.
+func requireTypeAttributes(t *testing.T, ctx context.Context, pool *store.Pool, held map[string]graphstore.Node, wanted map[string]struct{},
+	name string, attributes []pmdoc.BlockAttribute, source string, drift *schemaDrift) {
+	t.Helper()
+	tied := map[string]struct{}{}
+	tuples, err := graphstore.CurrentIn(ctx, pool, schemanodes.KindSupertag, name, []string{schemanodes.TupleAttributeOf})
+	if err != nil {
+		t.Fatalf("read the attributes tied to %q: %v", name, err)
+	}
+	for _, tuple := range tuples {
+		tied[tuple.FromID] = struct{}{}
+	}
+	for position, declared := range attributes {
+		id := name + "/" + schemanodes.StoreName(name, declared.Name)
+		wanted[id] = struct{}{}
+		if _, tiedToType := tied[id]; !tiedToType {
+			t.Errorf("no %s tuple ties attribute node %q to supertag %q", schemanodes.TupleAttributeOf, id, name)
+			drift.add(id)
+		}
+		node, inStore := held[id]
+		if !inStore {
+			t.Errorf("%s lists attribute %q of %q, which the store holds no node for", source, declared.Name, name)
+			drift.add(id)
+			continue
+		}
+		requireAttributeNodeCarries(t, node, name, position, declared, source+"'s", drift)
+	}
+	if len(tied) != len(attributes) {
+		t.Errorf("supertag %q is tied to %d attribute nodes, want the %d %s lists", name, len(tied), len(attributes), source)
+		drift.add(name)
+	}
+}
+
+// requireAttributeNodeCarries holds one attribute node of type typeName to what source says
 // about that attribute: its name and place, the store name schemanodes.StoreName gives it, and
-// each field a BlockAttributeSchema carries. A node that differs is recorded in drift.
-func requireAttributeNodeCarries(t *testing.T, node graphstore.Node, typeName string, position int, declared pmdoc.BlockAttribute, drift *schemaDrift) {
+// each field a BlockAttributeSchema carries. A node that differs is recorded in drift, where the
+// caller keeps one.
+func requireAttributeNodeCarries(t *testing.T, node graphstore.Node, typeName string, position int, declared pmdoc.BlockAttribute, source string, drift *schemaDrift) {
 	t.Helper()
 	carried := node.Attributes
 	if name, _ := carried["name"].(string); name != declared.Name {
@@ -1028,10 +1167,10 @@ func requireAttributeNodeCarries(t *testing.T, node graphstore.Node, typeName st
 	}
 	wanted := map[string]any{}
 	if err := json.Unmarshal(mustMarshal(t, declared.BlockAttributeSchema), &wanted); err != nil {
-		t.Fatalf("read the file's attribute %q: %v", node.ID, err)
+		t.Fatalf("read %s attribute %q: %v", source, node.ID, err)
 	}
 	if string(mustMarshal(t, stored)) != string(mustMarshal(t, wanted)) {
-		t.Errorf("attribute node %q carries %s, want the file's %s", node.ID, mustMarshal(t, stored), mustMarshal(t, wanted))
+		t.Errorf("attribute node %q carries %s, want %s %s", node.ID, mustMarshal(t, stored), source, mustMarshal(t, wanted))
 		drift.add(node.ID)
 	}
 }
@@ -1080,8 +1219,12 @@ type schemaDrift struct {
 	fileVersion, storeVersion int
 }
 
-// add records one type or attribute, once.
+// add records one type or attribute, once. A nil drift records nothing: the check of an attribute
+// no file declares (storeTypeAttributes) keeps none.
 func (d *schemaDrift) add(name string) {
+	if d == nil {
+		return
+	}
 	if !slices.Contains(d.names, name) {
 		d.names = append(d.names, name)
 	}

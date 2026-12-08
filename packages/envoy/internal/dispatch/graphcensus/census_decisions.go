@@ -193,10 +193,11 @@ const edgeSuffix = "_edge"
 // edge the view answers that no tuple states is a row no tuple states, a tuple the view answers no
 // edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
-// The view's last restatement (store/migrations/20261126050007_graph_edges_store_class_last.up.sql:
-// 20261125163553's arms with 20261120122700's filter of the tuple arm, and 20261126050002's class
-// `store` and lens_block arm, which answer none of these ties) answers each of these ties from one
-// arm, which the projection row decides. For a row that names its
+// The view's last restatement (store/migrations/20261126050008_graph_edges_one_inbox_and_store_class.up.sql:
+// 20261126045005's arms, which state these ties' arms as 20261125163554 does - 20261125163553's
+// with 20261120122700's filter of the tuple arm - and the Inbox's arms beside them, with
+// 20261126050002's class `store` and lens_block arm, which answer none of these ties) answers
+// each of these ties from one arm, which the projection row decides. For a row that names its
 // node, the tuple arm answers the newest tuple of the triple while it asserts, out of a node not
 // gone: shaped, from_ask and decided_by out of a block node, and shaped out of an ask's node, while
 // a block_refs row of that node, kind and far end stands (a block's pointer only while its target
@@ -240,8 +241,8 @@ const (
 // out of a node of one of holders that is not gone - the nodes its tuple arm answers out of -
 // read node by node, the view probed with the node's kind and id, as refs.Edges probes it with
 // both bound, but an edge unmarked (a predicate over n and edge, empty for none) says an old arm
-// answers from a row that names no node. The probe ends in `offset 0`, the fence the view's own
-// probes take: without it the planner pulls the probe up into the join, and an arm that is a
+// answers from a row that names no node. The probe ends in `offset 0`, the fence the view's
+// own probes take: without it the planner pulls the probe up into the join, and an arm that is a
 // subquery - the tuple arm's newest tuple of each triple - takes the node's kind and id as a
 // filter over every tuple of that kind rather than as the keys of its index, read again for each
 // node. Fenced, each arm keys its own index with the node's kind and id. The probe also names the

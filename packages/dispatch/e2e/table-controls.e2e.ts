@@ -48,9 +48,9 @@ import {
   createProjectDocument,
   editArtifact,
   getArtifact,
-  getInbox,
   listIssueArtifacts,
-  listMyReplies,
+  listOpenAsks,
+  meInboxThreads,
   mintAgentToken,
   patchIssue,
   putAgentState,
@@ -91,6 +91,7 @@ import {
   openFilterPanel,
   pickFilterOption,
   pickFromList,
+  rowControls,
   shutDisplayMenu,
 } from "./filters";
 import { focusHolder } from "./focus";
@@ -129,6 +130,7 @@ import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -763,7 +765,7 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
         approval: "Approvals",
         decision: "Decisions",
         question: "Questions",
-        reply: "Replies",
+        reply: "Threads",
       }[value];
       return `${plural} (${rows.filter((row) => row.type === value).length})`;
     })
@@ -2982,11 +2984,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(markAll, "Mark all read is offered over a list with nothing unread").toHaveCount(0);
   await more.click();
   await expect
-    .poll(
-      async () =>
-        ((await listMyReplies({ kind: ["reply", "agent"], state: "unread" })).rows ?? []).length,
-      { message: "Mark all read" }
-    )
+    .poll(async () => (await meInboxThreads({ state: "unread" })).rows.length, {
+      message: "Mark all read",
+    })
     .toBe(0);
 
   // The selection bar: two marks, Select all, Clear selection.
@@ -3007,7 +3007,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(rowOf(clock.id), "Snooze selected asks").toHaveCount(0);
   await expect
     .poll(
-      async () => (await getInbox()).find((row) => row.id === clock.id)?.snoozed_until ?? null,
+      async () => (await listOpenAsks()).find((row) => row.id === clock.id)?.snoozed_until ?? null,
       { message: "Snooze selected asks wrote no snooze" }
     )
     .not.toBeNull();
@@ -3018,7 +3018,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("e");
   await expect(rowOf(message.id), "the e key").toHaveCount(0);
   const dismissed = async () =>
-    ((await listMyReplies({ kind: ["reply", "agent"], state: "dismissed" })).rows ?? [])
+    (await meInboxThreads({ state: "dismissed" })).rows
       .map((thread) => `reply:${thread.thread_id}`)
       .sort();
   await expect
@@ -5553,11 +5553,14 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // answered 500, the Filter panel's Type list reads "Reply, 0 rows" and "Agent message, 0 rows"
 // while two reply threads wait, because the counts are taken over the rows read so far
 // (Inbox.tsx:2051-2052, `counts.get(value) ?? 0`). With the read answered it reads "Reply, 2 rows",
-// which this row reads too, so it can tell a count from a placeholder. The questions' count comes
-// from the Inbox's own read, which answered, so it stands throughout.
+// which this row reads too, so it can tell a count from a placeholder. The reader's asks and
+// threads are one read now, the one read's `inbox` state (GET /api/v1/me/inbox?state=inbox, which
+// the Inbox's asks and its thread rows both read), so while it is out or refused no count may
+// stand for Question either. The Inbox then draws its loading or its error state and no Type list
+// at all, which draws no count; a Type list it did draw would have to carry none.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit", async ({
+test("the Inbox's Type list draws no count for the thread kinds or the questions while the one read is out or refused @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -5576,8 +5579,19 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
   }
   const main = page.getByTestId("main-content");
   const rows = main.locator("[data-inbox-row]");
-  /** Each option of the Type list, by its accessible name, read once the list holds all five. */
+  /** Each option of the Type list, by its accessible name, read once the list holds all five;
+   *  none where the page draws no Filter control, as the Inbox draws none while its one read is
+   *  out or has failed. */
   const typeOptions = async (): Promise<string[]> => {
+    if (
+      (await settledState("the Inbox", [
+        ["filter", control(rowControls(main), CONTROL.panelTrigger)],
+        ["loading", main.getByLabel("Loading your inbox")],
+        ["refused", main.getByText("Could not load your inbox.")],
+      ])) !== "filter"
+    ) {
+      return [];
+    }
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
@@ -5589,12 +5603,12 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
     await closeControlPanel(main);
     return names;
   };
-  const threadRead = (url: URL) =>
-    url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
   const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
-      await page.route(threadRead, async (route) => {
+      const routed = Promise.withResolvers<void>();
+      await page.route(inboxRead, async (route) => {
+        routed.resolve();
         // Held: the read is never answered. Refused: the server answers it 500 every time.
         if (how === "refused") {
           await route.fulfill({
@@ -5605,21 +5619,30 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
         }
       });
       await page.goto("/");
-      // The two asks are the Inbox's own read, which answered; the threads are not listed yet.
-      await expect(rows).toHaveCount(2);
+      await routed.promise;
+      // The asks and the threads wait on the same read, so the Inbox lists neither yet: held, it
+      // draws its loading state; refused, its error.
+      await expect(
+        how === "held"
+          ? main.getByLabel("Loading your inbox")
+          : main.getByText("Could not load your inbox.")
+      ).toBeVisible();
+      await expect(rows).toHaveCount(0);
       const names = await typeOptions();
       wrong.push(
         ...names
-          .filter((name) => /^(Reply|Agent message), \d+ rows?$/u.test(name))
-          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
+          .filter((name) => /^(Question|Threads|Agent message), \d+ rows?$/u.test(name))
+          .map((name) => `one read ${how}: the Type list offers "${name}"`)
       );
-      expect(names, `thread read ${how}: the questions' count`).toContain("Question, 2 rows");
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
-    // The control: the same Inbox with its thread read answered counts both reply threads.
+    // The control: the same Inbox with its one read answered counts both asks and both reply
+    // threads.
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    expect(await typeOptions()).toContain("Reply, 2 rows");
+    const names = await typeOptions();
+    expect(names).toContain("Question, 2 rows");
+    expect(names).toContain("Threads, 2 rows");
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }

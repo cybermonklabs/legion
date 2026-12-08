@@ -98,10 +98,13 @@ type BlockIndexTick struct {
 	// tick wrote the node of, OrphansGone how many document nodes whose row another build removed
 	// it stated gone, and StaleLensesGone how many nodes of stale lenses - each lens whose recorded
 	// row no longer stands at its document's address, and everything under it - it stated gone,
-	// while this build owed the object pass (writeObjectNodesAnotherBuildWrote).
+	// while this build owed the object pass (writeObjectNodesAnotherBuildWrote), and InboxRows how
+	// many rows of the inbox's caches another build left unmarked it marked then, with the declines
+	// and the sessions the events it read are or name whose write it gave (readEventsAfterCursor).
 	ObjectNodes     int
 	OrphansGone     int
 	StaleLensesGone int
+	InboxRows       int // kept for one release: inbox-roll-catch-up
 	// OwedDocuments, OwedTexts, OwedItems and OwedItemBlocks are what is still owed after the tick.
 	OwedDocuments  int
 	OwedTexts      int
@@ -204,7 +207,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	}
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
+		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 || tick.InboxRows > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -216,16 +219,18 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// changes - the drain reaching it, or a new backlog starting - and not as it ages.
 		// events= is how many events the tick read after its build's event cursor, marked= and
 		// comments= the documents it marked owed and the comments it gave their nodes from those
-		// events, object_nodes=, orphans_gone= and stale_lenses_gone= the rows the object pass gave
-		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
-		// stated gone, and another_build= whether a live server process
-		// of another build served, which decides nothing of which events the tick reads and makes
-		// it owe the object pass (readEventsAfterCursor).
+		// events, object_nodes=, orphans_gone=, stale_lenses_gone= and inbox_rows= the rows the
+		// object pass gave their nodes, the orphaned document nodes it stated gone, the nodes of
+		// stale lenses it stated gone, and the inbox cache rows another build left unmarked it
+		// marked with the declines and sessions the events it read gave their writes, and
+		// another_build= whether a live server process of another build served, which decides
+		// nothing of which events the tick reads and makes it owe the object pass
+		// (readEventsAfterCursor).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
-			"stale_lenses_gone", tick.StaleLensesGone,
+			"stale_lenses_gone", tick.StaleLensesGone, "inbox_rows", tick.InboxRows,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -264,9 +269,10 @@ type liveAheadDocuments map[string]owedDocument
 // gives every comment they name whose row names no node its node (readEventsAfterCursor), then,
 // while this build owes it, the object pass: the nodes of the issues, documents, asks and messages
 // whose rows another build wrote with none, and the gone statement of each document node another
-// build left behind no row (writeObjectNodesAnotherBuildWrote), which reads those four tables whole
-// where every other read of the tick reads only what is owed; then one batch of the documents owed
-// a block index past
+// build left behind no row (writeObjectNodesAnotherBuildWrote), which reads those four tables whole,
+// and, once a backfill has run, the asks and the published fallback copies whole beside the inbox
+// rows it still owes (graphcensus.CatchUpOwedRows), where every other read of the tick reads only
+// what is owed; then one batch of the documents owed a block index past
 // cursors.Documents (a document id; empty is the start), one batch of the items owed an index
 // with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages
 // and asks owed a block index of their own blocks, oldest owed_at first

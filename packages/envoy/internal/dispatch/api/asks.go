@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -247,7 +251,12 @@ func (s *server) openAsk(
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
+	// An ask on a project document, or on an issue nobody holds, waits on its project's default,
+	// which the one writer of its thread reads to deliver it (inboxwrite.PlanRecord): that
+	// project's owner lock is taken shared right after the owner's, in the owner check's own read
+	// (requireOpenOwnerStatusHoldingDefault), so a move of the default either committed already or
+	// waits for this create.
+	status, err := s.requireOpenOwnerStatusHoldingDefault(r.Context(), tx, owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -267,18 +276,16 @@ func (s *server) openAsk(
 	}
 	rowID := ask.ID
 	// The person this question reaches, read here in the read phase, under the owner's lock
-	// requireOpenOwnerStatus took, through the rule every read of that person shares, so a
-	// /api/v1 caller is told whose Inbox it just landed in rather than having to read the ask
-	// again; a /api/v2 route reads its whole answer on this transaction (readBack) and needs none
-	// of it. A new ask is handed to nobody, so the rule is read over its owner alone
-	// (askWaitingOnPerson): the row itself is only queued below.
-	var waitingOnPerson string
-	if readBack == nil {
-		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
+	// requireOpenOwnerStatusHoldingDefault took, through the rule every read of that person
+	// shares: the one writer of the ask's thread delivers the ask to them (inboxwrite.PlanRecord,
+	// below), and a /api/v1 caller is told whose Inbox it just landed in rather than having to read
+	// the ask again; a /api/v2 route reads its whole answer on this transaction (readBack). A new
+	// ask is handed to nobody, so the rule is read over its owner alone (askWaitingOnPerson): the
+	// row itself is only queued below.
+	waitingOnPerson, err := askWaitingOnPerson(r.Context(), tx, owner, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
 	// route queue their writes on the ledger, in the order made, and Commit sends them as one
@@ -348,6 +355,20 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
+	// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign key is
+	// deferrable and initially deferred, migration 20261116140001), so user_threads_ask sees the
+	// marker when the insert below fires it: since when the store holds the tuples this release
+	// states of the ask at its create - its citations and its parts, appended below under its
+	// ask.opened - and an answer writer moves it to the answer's own moment. graph_edges does not
+	// read it: the ask's citations are told apart row by row by ref_tuples_stored (migration
+	// 20261116135959). It is the ask's created_at: both are the transaction's now(), read above.
+	if err := queueExec(ledger, `
+		insert into ask_tuples_stored (ask_id, tuples_stored_at)
+		values ($1, $2)
+	`, rowID, ask.CreatedAt); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
 	if err := queueExec(ledger, `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -391,8 +412,20 @@ func (s *server) openAsk(
 	// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
 	// bare keys, `#id`s and short ids they write are stored as the ask's edges, and the index's
 	// statements follow the row's insert, queued above, which the rows of a part reference. The
-	// event below names what the question and the parts moved between them.
-	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
+	// event below names what the question and the parts moved between them, and what they state
+	// in the store - the parts' nodes, their part_of and links, and the ask's citations, stated
+	// out of the ask's node queued above - waits for it.
+	askChanges, indexed, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask, nodes[0])
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	// The asker takes part in the thread the ask opens, and the person it waits on, read above,
+	// is delivered it, by the one writer of its thread (inboxwrite.PlanRecord), planned here and
+	// queued right after the ask.opened: an ask holds its marker from its insert, so the trigger
+	// user_threads_ask passes it by, and the event names the row its asker is about to hold.
+	inbox := inboxwrite.Opened(ask.ID, actor, ask.CreatedAt, owner.IssueKey, owner.ArtifactID, project).WaitingOn(waitingOnPerson)
+	recording, err := inboxwrite.PlanRecord(r.Context(), tx, inbox)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -406,26 +439,27 @@ func (s *server) openAsk(
 		}
 		appended = append(appended, snapshotEvent)
 	}
-	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
-	// user_threads trigger it fires.
+	// The ask's thread_logins are read by its event's insert, after the ask's own insert, with the
+	// asker's own row, which the record queued after the event keeps.
 	event, err := s.queueLoggedEvent(ledger, owner.event(
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
+	), events.ThreadLoginsOf(ask.ID, inbox.KeptLogins()...), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	// The ask's node and the asker's follow learn the ask.opened event the step before appended.
+	// The ask's node, the asker's follow, what the question and the parts state, and the ask's
+	// record in its thread learn the ask.opened event the step before appended.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
-		return nil
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
+		return recording.Queue(b, graphstore.LatestEvent)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	// The person read in the read phase above for a /api/v1 caller is set only now, after the
-	// payload is built:
+	// The person read in the read phase above is set only now, after the payload is built:
 	// model.Ask carries the field on reads alone, and no `ask.*` event payload may hold it
 	// (model.Ask's own comment, and AskEventPayloadSchema in packages/contracts, which strips it).
 	ask.WaitingOnPerson = waitingOnPerson
@@ -703,7 +737,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	askChanges, cited, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question, editedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -712,7 +746,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// them at the edited_at the queued update writes, which the row above carries already, queue
 	// the index after that update and after the question's reconciliation just queued, and name
 	// what they moved beside the rest.
-	askChanges, err = s.queueAskParts(documentCtx, ledger, ask, nil, editedAt, true, askChanges)
+	askChanges, indexed, err := s.queueAskParts(documentCtx, ledger, ask, nil, nil, editedAt, true, askChanges)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -760,9 +794,13 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	// The stamp queueStampedEvent queues with the event appends no event, so the id sequence
-	// still names ask.edited here.
+	// What the edit states in the store - its parts' nodes and links, the ask's citations and what
+	// the ask's node written for a run states - under the ask.edited that records it, queued right
+	// after that event. The stamp queueStampedEvent queues with the event appends no event, so the
+	// id sequence still names ask.edited here.
+	indexed.Tuples = append(indexed.Tuples, cited.Tuples...)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
@@ -814,11 +852,15 @@ func timestampValue(value time.Time) string {
 	return value.UTC().Format(time.RFC3339Nano)
 }
 
+// openAskOwner is what an open ask stands on, as GET /api/v1/asks/open has answered it from its
+// first release: the issue or the project document of the row's own issue and document.
 type openAskOwner struct {
-	Issue    *inboxIssue    `json:"issue,omitempty"`
-	Document *inboxDocument `json:"document,omitempty"`
+	Issue    *askOwnerIssue    `json:"issue,omitempty"`
+	Document *askOwnerDocument `json:"document,omitempty"`
 }
 
+// openAsk is the compact row GET /api/v1/asks/open has answered from its first release.
+// Its fields and their order stay unchanged for callers that do not ask for ?thread=1.
 type openAsk struct {
 	ID         string    `json:"id"`
 	Ref        string    `json:"ref"`
@@ -841,6 +883,21 @@ type openAsk struct {
 	WaitingOnPerson string `json:"waiting_on_person"`
 }
 
+// openAskThreadRow is the full card row requested with ?thread=1: the shared openAskRow
+// and the open-asks read's ref, age, owner and human-reply flag.
+// WaitingOn and WaitingOnPerson always appear, as they do on the compact row.
+type openAskThreadRow struct {
+	openAskRow
+	Ref          string       `json:"ref"`
+	AgeSeconds   int64        `json:"age_seconds"`
+	Owner        openAskOwner `json:"owner"`
+	HumanReplied bool         `json:"human_replied"`
+	WaitingOn    string       `json:"waiting_on"`
+	// WaitingOnPerson is the person the ask waits on (askedOfPersonExpression): the person it
+	// was handed to, else its issue's assignee, else its project's default assignee.
+	WaitingOnPerson string `json:"waiting_on_person"`
+}
+
 type openAsksResponse struct {
 	SessionID      string    `json:"session_id"`
 	AsOf           string    `json:"as_of"`
@@ -851,30 +908,95 @@ type openAsksResponse struct {
 	Asks           []openAsk `json:"asks"`
 }
 
-// listOpenAsks returns every active open ask in one scope, by the priority its issue resolves to
-// (refs.IssuePriorityTerms: its own, else the nearest issue's above it) and then oldest first:
-// authored by one host session (?author_session=) across issues and unlinked project documents,
-// or every open ask on one project's issues and documents (?project=) regardless of author --
-// issue-owned via issues.project_key, document-owned via artifacts.project_key. Exactly one of the
-// two query parameters selects the scope. A human clarification leaves an ask open but makes the
-// author responsible for the next reply. An ask is open as the Inbox picks it: its row's state and
-// its node's (askOpenOf).
+type openAsksThreadResponse struct {
+	SessionID      string             `json:"session_id"`
+	AsOf           string             `json:"as_of"`
+	OpenedSince    bool               `json:"opened_since"`
+	Count          int                `json:"count"`
+	WaitingOnHuman int                `json:"waiting_on_human"`
+	WaitingOnAgent int                `json:"waiting_on_agent"`
+	Asks           []openAskThreadRow `json:"asks"`
+}
+
+// openAsksWaitingOn turns ?waiting_on= into the login listOpenAsks binds: "" where the key is
+// absent, which narrows nothing, and otherwise the canonical login of a person who has signed in,
+// canonicalised as allowedLogin canonicalises a person named anywhere else. A repeated key, a
+// blank value and a login nobody has signed in as are 400 INVALID_QUERY naming the key: each
+// names nobody the read could narrow to.
+func (s *server) openAsksWaitingOn(ctx context.Context, query url.Values) (string, error) {
+	values, present := query["waiting_on"]
+	if !present {
+		return "", nil
+	}
+	value := ""
+	if len(values) == 1 {
+		value = strings.TrimSpace(values[0])
+	}
+	if value == "" {
+		return "", errorf(apicode.InvalidQuery,
+			"waiting_on is one login of a person who has signed in to Dispatch")
+	}
+	login, err := s.allowedLogin(ctx, value)
+	var refused *apiError
+	if errors.As(err, &refused) {
+		return "", errorf(apicode.InvalidQuery,
+			"waiting_on names %q, who has not signed in to Dispatch; it is a login of a person who has", value)
+	}
+	return login, err
+}
+
+// listOpenAsks returns the active open asks of one scope, by the priority each ask's issue
+// resolves to (refs.IssuePriorityTerms: its own, else the nearest issue's above it) and oldest
+// first within it: those one host session authored (?author_session=), across issues and unlinked
+// project documents; every open ask on one project's issues and documents (?project=), whoever
+// authored it - issue-owned via issues.project_key, document-owned via artifacts.project_key; or,
+// with neither, every open ask of every project. At most one of the two scopes is named, and a
+// scope key sent blank is refused rather than read as left out, which would widen the read to
+// every project. ?waiting_on= narrows any of them to the asks that wait on one person. Every row
+// passes the visibility predicate of the ask's node for the acting credential
+// (refs.VisibleKind), so the read answers no ask the caller may not see. A human clarification
+// leaves an ask open but makes the author responsible for the next reply. An ask is open as the
+// Inbox picks it: its row's state and its node's (askOpenOf).
+//
+// The read is two statements on the pool, sent as one batch, which runs them in order and each in
+// a snapshot and at a statement_timestamp() of its own: what the scope holds as of now - the moment
+// it answers in as_of, and whether an ask of it, in any state, opened at or after ?since= - and then
+// the rows, compact by default or full card rows with ?thread=1 (scanOpenAskRow).
+// Only the full card rows read their details, threads and display trees (finishOpenAskRows);
+// the compact statement builds its own JSON rows without those reads or the full-card joins.
+// The moment is taken first, so a caller that sends it back as its next ?since= is told of
+// every ask opened after it.
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
-	sessionID := strings.TrimSpace(r.URL.Query().Get("author_session"))
-	project := strings.TrimSpace(r.URL.Query().Get("project"))
-	if sessionID == "" && project == "" {
-		writeError(w, r, apicode.AuthorSessionOrProjectRequired, "exactly one of author_session or project is required")
+	withThread, err := parseAskListThread(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if sessionID != "" && project != "" {
-		writeError(w, r, apicode.AuthorSessionOrProjectConflict, "author_session and project are mutually exclusive; supply exactly one")
+	query := r.URL.Query()
+	sessionID := strings.TrimSpace(query.Get("author_session"))
+	project := strings.TrimSpace(query.Get("project"))
+	switch {
+	case query.Has("author_session") && sessionID == "":
+		writeError(w, r, apicode.InvalidQuery, "author_session is blank: name one session, or leave it out")
+		return
+	case query.Has("project") && project == "":
+		writeError(w, r, apicode.InvalidQuery, "project is blank: name one project, or leave it out")
+		return
+	case sessionID != "" && project != "":
+		writeError(w, r, apicode.AuthorSessionOrProjectConflict, "author_session and project are mutually exclusive; supply at most one")
+		return
+	}
+	waitingOn, err := s.openAsksWaitingOn(r.Context(), query)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var since *time.Time
-	if values, ok := r.URL.Query()["since"]; ok {
+	if values, ok := query["since"]; ok {
 		if len(values) != 1 {
 			writeError(w, r, apicode.InvalidSince, "since must be one RFC3339 timestamp")
 			return
@@ -886,105 +1008,213 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 		since = &value
 	}
-
+	// The scope over the ask aliased a and the joins askedOfPersonExpression reads, bound the same
+	// in both statements: $1 the session, $2 the project, $3 ?waiting_on='s login, which narrows on
+	// the person the ask waits on exactly as the Inbox's ?assignee= does (listInbox), and $4 the
+	// acting credential the ask node's visibility predicate binds.
+	scope := `($1 = '' or (a.author->>'kind' = 'session' and a.author->>'id' = $1))
+		  and ($2 = '' or coalesce(i.project_key, ar.project_key) = $2)
+		  and ($3 = '' or ` + askedOfPersonExpression + ` = $3)
+		  and ` + refs.VisibleKind(graphstore.KindAsk, "a.id::text", "$4")
+	// The asks the rows list: the scope's open asks (askOpenOf), on an open issue where they have
+	// one. The second statement reads it twice, as its own filter and as the filter of `subjects`,
+	// the issues its priority walk climbs from, as listInbox reads inboxListedAsks, so the walk
+	// climbs once for the answer and from the issue of every ask it can list.
+	listedAsks := askOpenOf("a") + ` and (i.key is null or i.closed_at is null)
+		  and ` + scope
+	args := []any{sessionID, project, waitingOn, refs.VisibilityArg(who)}
 	// At a cut the answer stands at the cut: as_of is the cut, and each ask's age counts from it
-	// (decision 12 of INFRA-4620's plan).
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
+	// (decision 12 of INFRA-4620's plan), bound as $5 of both statements.
+	clock := `statement_timestamp()`
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
-		clock, args = `$4::timestamptz`, append(args, cut.Time())
+		clock, args = `$5::timestamptz`, append(args, cut.Time())
 	}
+	// The argument bound after those (last): ?since= in the first statement, and, for full card
+	// rows in the second, the login of the caller whose snooze a row carries - the person the
+	// credential acts for, and none for a credential that acts for nobody (openAskRowFrom). The
+	// caller's snoozes keep no history, so at a cut the full rows join none, under the join's own
+	// alias, and each row leaves its snooze out (below), as the Inbox's rows do (listInbox).
+	last := "$" + strconv.Itoa(len(args)+1)
 	var asOf time.Time
 	var openedSince bool
-	var rawAsks []byte
-	// mine names the ask columns active and the count read: a.* would compute every column for
-	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
-	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
-	// open test reads the ask's node where its row names one (askOpenOf).
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive mine as (
-			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where
-				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
-		), subjects as (
-			-- The issues of the scope's asks that are open as the listing below tests it, by their
-			-- row and their node (askOpenOf), which the priority walk climbs from once for the
-			-- whole answer.
-			select distinct a.issue_key as key from mine a
-			where `+askOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
-			select
-				a.id::text,
-				`+askItemRefExpression+` as ref,
-				a.question,
-				a.kind,
-				a.urgency,
-				a.created_at,
-				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
-				i.priority,
-				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
-				-- The issue's own assignee beside its key and title, which is not the person the
-				-- question reaches: a question on an issue nobody holds carries a null assignee
-				-- here and the project's default in waiting_on_person below. The Inbox's rows
-				-- carry the pair the same way (inboxIssue, api/inbox.go).
-				case
-					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
-					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
-				end as owner,
-				exists (
-					select 1 from comments c
-					where c.ask_id = a.id and c.author->>'kind' = 'user'
-				) as human_replied,
-				case when lr.created_at is null then null else jsonb_build_object(
-					'author', lr.author,
-					'created_at', lr.created_at
-				) end as last_reply,
-				`+waitingOnExpression+` as waiting_on,
-				`+askedOfPersonExpression+` as waiting_on_person
-			from mine a`+askedOfPersonJoins+`
-			`+refs.IssuePriorityJoin+lastReplyJoin+`
-			where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)
+	var waitingOnHuman, waitingOnAgent int
+	asks := []openAsk{}
+	threadRows := []openAskThreadRow{}
+	// At a cut both shapes leave out waiting_on_person where it rests on a project default the
+	// records do not give (reason D); each row's wording is known because it is open at the cut.
+	at := elementsOf("/asks")
+	batch := &pgx.Batch{}
+	batch.Queue(`
+		select `+clock+`, `+last+`::timestamptz is not null and exists (
+			select 1 from asks a`+askedOfPersonJoins+`
+			where `+scope+` and a.created_at >= `+last+`
 		)
-		select
-			`+clock+`,
-			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
-			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&asOf, &openedSince, &rawAsks)
-	if err != nil {
+	`, append(slices.Clip(args), since)...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&asOf, &openedSince)
+	})
+	if withThread {
+		from := askReadFrom + `
+			left join (select null::timestamptz as snoozed_until) sn on true`
+		rowArgs := slices.Clip(args)
+		if !atCut {
+			snoozer, _ := actorPerson(who)
+			from, rowArgs = openAskRowFrom(last), append(rowArgs, snoozer)
+		}
+		batch.Queue(`
+			with recursive subjects as (
+				select distinct i.key from asks a`+askedOfPersonJoins+`
+				where `+listedAsks+` and i.key is not null
+			), `+refs.IssuePriorityTerms+`
+			select `+openAskRowColumns+`,
+			       `+askItemRefExpression+`,
+			       greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint,
+			       exists (select 1 from comments c where c.ask_id = a.id and c.author->>'kind' = 'user')
+			`+from+`
+			`+refs.IssuePriorityJoin+`
+			where `+listedAsks+`
+			order by `+refs.IssuePriorityResolved+` asc nulls last, a.created_at asc, a.id
+		`, rowArgs...).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var ref string
+				var ageSeconds int64
+				var humanReplied bool
+				row, err := scanOpenAskRow(rows, &ref, &ageSeconds, &humanReplied)
+				if err != nil {
+					return err
+				}
+				if atCut && row.WaitingOnPerson == "" {
+					leaveOut(r.Context(), at(len(threadRows))+"/waiting_on_person")
+				}
+				switch row.WaitingOn {
+				case "human":
+					waitingOnHuman++
+				case "agent":
+					waitingOnAgent++
+				default:
+					return fmt.Errorf("open ask %q has invalid waiting_on %q", row.ID, row.WaitingOn)
+				}
+				threadRows = append(threadRows, openAskThreadRow{
+					openAskRow: row, Ref: ref, AgeSeconds: ageSeconds,
+					Owner: openAskOwner{Issue: row.Issue, Document: row.Document}, HumanReplied: humanReplied,
+					WaitingOn: row.WaitingOn, WaitingOnPerson: row.WaitingOnPerson,
+				})
+			}
+			return rows.Err()
+		})
+	} else {
+		batch.Queue(`
+			with recursive subjects as (
+				select distinct i.key from asks a`+askedOfPersonJoins+`
+				where `+listedAsks+` and i.key is not null
+			), `+refs.IssuePriorityTerms+`, active as (
+				select
+					a.id::text,
+					`+askItemRefExpression+` as ref,
+					a.question,
+					a.kind,
+					a.urgency,
+					a.created_at,
+					greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
+					i.priority as priority,
+					`+refs.IssuePriorityResolved+` as resolved_priority,
+					`+refs.IssuePrioritySource+` as priority_from,
+					-- The issue's own assignee beside its key and title, which is not the person the
+					-- question reaches: a question on an issue nobody holds carries a null assignee
+					-- here and the project's default in waiting_on_person below. The Inbox's rows
+					-- carry the pair the same way (askOwnerIssue, api/ask_rows.go).
+					case
+						when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
+						else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
+					end as owner,
+					exists (
+						select 1 from comments c
+						where c.ask_id = a.id and c.author->>'kind' = 'user'
+					) as human_replied,
+					case when lr.created_at is null then null else jsonb_build_object(
+						'author', lr.author,
+						'created_at', lr.created_at
+					) end as last_reply,
+					`+waitingOnExpression+` as waiting_on,
+					`+askedOfPersonExpression+` as waiting_on_person
+				from asks a`+askedOfPersonJoins+`
+				`+refs.IssuePriorityJoin+lastReplyJoin+`
+				where `+listedAsks+`
+			)
+			select coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
+		`, args...).QueryRow(func(row pgx.Row) error {
+			var rawAsks []byte
+			if err := row.Scan(&rawAsks); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(rawAsks, &asks); err != nil {
+				return fmt.Errorf("decode open asks: %w", err)
+			}
+			for index, ask := range asks {
+				if atCut && ask.WaitingOnPerson == "" {
+					leaveOut(r.Context(), at(index)+"/waiting_on_person")
+				}
+				switch ask.WaitingOn {
+				case "human":
+					waitingOnHuman++
+				case "agent":
+					waitingOnAgent++
+				default:
+					return fmt.Errorf("open ask %q has invalid waiting_on %q", ask.ID, ask.WaitingOn)
+				}
+			}
+			return nil
+		})
+	}
+	if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-
-	asks := []openAsk{}
-	if err := json.Unmarshal(rawAsks, &asks); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("decode open asks: %w", err))
+	if !withThread {
+		WriteJSON(w, http.StatusOK, openAsksResponse{
+			SessionID: sessionID, AsOf: timestampValue(asOf), OpenedSince: openedSince,
+			Count: len(asks), WaitingOnHuman: waitingOnHuman, WaitingOnAgent: waitingOnAgent, Asks: asks,
+		})
 		return
 	}
-	response := openAsksResponse{
-		SessionID:   sessionID,
-		AsOf:        timestampValue(asOf),
-		OpenedSince: openedSince,
-		Asks:        asks,
+	response := openAsksThreadResponse{
+		SessionID: sessionID, AsOf: timestampValue(asOf), OpenedSince: openedSince,
+		Count: len(threadRows), WaitingOnHuman: waitingOnHuman, WaitingOnAgent: waitingOnAgent, Asks: threadRows,
 	}
-	for _, ask := range asks {
-		switch ask.WaitingOn {
-		case "human":
-			response.WaitingOnHuman++
-		case "agent":
-			response.WaitingOnAgent++
-		default:
-			s.writeHandlerError(w, r, fmt.Errorf("open ask %q has invalid waiting_on %q", ask.ID, ask.WaitingOn))
+	listed := make([]*openAskRow, len(response.Asks))
+	for index := range response.Asks {
+		listed[index] = &response.Asks[index].openAskRow
+	}
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	if err := s.finishOpenAskRows(r.Context(), who, listed, reader); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader.resolve()
+	// At a cut each row leaves out what a row of the Inbox leaves out (inboxAtTheCut): the
+	// caller's snooze, which keeps no history, what its approval gate's approvals leave out, the
+	// fields of askFieldsAtTheCut and of its thread what threadsAtTheCut names. Waiting-person
+	// omissions were recorded while counting the rows above.
+	if atCut {
+		asks := make([]model.Ask, len(response.Asks))
+		threads := make([]*askThread, len(response.Asks))
+		places := make([]string, len(response.Asks))
+		for index := range response.Asks {
+			asks[index] = response.Asks[index].Ask
+			leaveOut(r.Context(), at(index)+"/snoozed_until")
+			approvalGateAtTheCut(r.Context(), response.Asks[index].ApprovalGate, at(index))
+			threads[index], places[index] = &response.Asks[index].Thread, at(index)+"/thread"
+		}
+		if err := s.threadsAtTheCut(r.Context(), threads, places, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if _, err := s.askFieldsAtTheCut(r.Context(), asks, at, trees); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	response.Count = len(response.Asks)
-	openAsksAtTheCut(r.Context(), asks)
 	WriteJSON(w, http.StatusOK, response)
 }
 
@@ -1092,7 +1322,7 @@ func parseAskListState(r *http.Request) (string, error) {
 	return state, nil
 }
 
-// parseAskListThread reads ?thread=, which asks an issue's ask list to carry each ask's thread:
+// parseAskListThread reads ?thread=, which asks an ask list to carry each ask's thread:
 // absent is a row without one, `1` is a row with it. Any other value is a caller that meant
 // something this server does not read, refused rather than silently answered without the thread.
 func parseAskListThread(r *http.Request) (bool, error) {
@@ -1453,18 +1683,42 @@ var (
 // server serves anything.)
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
 	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, `
+	ask, err := s.scanAskForTransition(ctx, tx, tx.QueryRow(ctx, `
 		select `+askRowColumns+`, `+askScopeColumn+`
 		`+askRowFrom+askScopeJoin+`
 		where a.id = $1
 	`, id), &scope)
+	return ask, deref(scope), err
+}
+
+// readAskAndDefaultForTransition is readAskForTransition answering, beside the ask and its scope,
+// the project whose default assignee it falls through to, "" for none, read off the same row in
+// the same statement by the one rule every writer into an ask's thread reads
+// (inboxwrite.AskDefaultProject), for an answer, which holds that project before it reads who
+// takes part in the thread (transitionAskTx). The caller holds the ask's owner lock, under which
+// none of the rows the rule reads moves.
+func (s *server) readAskAndDefaultForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, string, error) {
+	var scope *string
+	var project string
+	ask, err := s.scanAskForTransition(ctx, tx, tx.QueryRow(ctx, `
+		select `+askRowColumns+`, `+askScopeColumn+`, `+inboxwrite.AskDefaultProject+`
+		`+askRowFrom+askScopeJoin+`
+		where a.id = $1
+	`, id), &scope, &project)
+	return ask, deref(scope), project, err
+}
+
+// scanAskForTransition decodes row, one ask askRowColumns reads, with extra receiving the columns
+// after them, and attaches the event that opened it.
+func (s *server) scanAskForTransition(ctx context.Context, tx pgx.Tx, row pgx.Row, extra ...any) (model.Ask, error) {
+	ask, err := scanAskRow(row, extra...)
 	if err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, err
 	}
-	return ask, deref(scope), nil
+	return ask, nil
 }
 
 func (s *server) attachOpenedEventIDs(

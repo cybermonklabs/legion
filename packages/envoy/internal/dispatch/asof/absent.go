@@ -161,9 +161,12 @@ var AbsentFields = map[string][]AbsentField{
 	// Each ask the route lists is open at the cut, and the record gives an open ask's wording: the
 	// restore writes only an ask whose decision came before the edit it undoes, so it writes an ask
 	// open at the cut after the ask's first state event after the cut, which holds the wording then.
-	"GET /api/v1/asks/open": {
-		{"/asks/*/waiting_on_person", reasonProjectDefault},
-	},
+	// Each row is the open-ask row the Inbox answers, read at the cut as an Inbox row is, so it may
+	// leave out what an Inbox row leaves out: the caller's snooze, the ask's fields, its thread's and
+	// its approval gate's.
+	"GET /api/v1/asks/open": slices.Concat([]AbsentField{
+		{"/asks/*/snoozed_until", reasonNoEvent},
+	}, askFields("/asks/*"), routeReachFields("/asks/*/thread"), commentFields("/asks/*/thread/replies/*"), documentFields("/asks/*/approval_gate/*")),
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
 	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),

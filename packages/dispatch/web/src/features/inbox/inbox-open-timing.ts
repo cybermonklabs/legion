@@ -18,9 +18,10 @@ export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
   readonly isCurrent: () => boolean;
   readonly canTimeRead: (queryHash: string) => boolean;
-  /** The thread's own query the open's result reads (the ask, comment list, message list or
-   *  session messages), whether or not it held data at the press, and that read's route
-   *  (`useInboxOpenRead`). No other read the result waits on, such as a document read, is held. */
+  /** The thread's own query the open's result reads (the ask, comment list or message list),
+   *  whether or not it held data at the press, and that read's route (`useInboxOpenRead`). An
+   *  Agent row's open has none: its conversation comes with the one Inbox read. No other read the
+   *  result waits on, such as a document read, is held. */
   read?: { readonly hash: string; readonly route: InboxPressRoute };
   /** The number of result hooks (`useInboxOpenResult`) that currently have the result's data.
    *  At zero, the result still waits on its thread's own read for data. */

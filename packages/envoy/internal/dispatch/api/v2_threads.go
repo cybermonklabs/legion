@@ -937,6 +937,19 @@ func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
 	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
 }
 
+// These static queries initialize once even though their shared CTE is built with helpers.
+var agentConversationCountV2Query = agentConversationRootsCTE + `
+		select count(*) from roots where not $4::boolean or unread
+	`
+
+var agentConversationPageV2Query = agentConversationRootsCTE + `
+		select ` + messageColumns + `, unread
+		from roots
+		where not $4::boolean or unread
+		order by moved desc, id desc
+		limit $5 offset $6
+	`
+
 // listAgentMessagesV2 answers GET /api/v2/agents/{session_id}/messages: the session's
 // conversations GET /api/v1/agents/{session_id}/messages reads (agentConversationRootsCTE), every
 // one of them paged by limit and offset in its one activity order rather than /api/v1's window of
@@ -956,19 +969,12 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentMessagesV2Query](r)
 	args := append(unreadDirectRepliesArgs(actor.ID, &sessionID), query.Unread)
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentConversationRootsCTE+`
-		select count(*) from roots where not $4::boolean or unread
-	`, args...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentConversationCountV2Query, args...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
 		return
 	}
-	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`
-		select `+messageColumns+`, unread
-		from roots
-		where not $4::boolean or unread
-		order by moved desc, id desc
-		limit $5 offset $6
-	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
+	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationPageV2Query,
+		append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

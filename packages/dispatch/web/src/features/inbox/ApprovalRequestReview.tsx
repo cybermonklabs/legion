@@ -2,7 +2,7 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import type { ReactNode } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type { Artifact, Ask, AskApproval, AskApprovalDocument, OpenAskRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -206,7 +206,7 @@ export function ApprovalRequestReview({
   onAnswered,
 }: {
   artifact: Artifact;
-  ask: InboxRow;
+  ask: OpenAskRow;
   documents: readonly RequestDocument[];
   /** The reader's approval landed; the list selects the next row. */
   onAnswered: (askId: string) => void;

@@ -5,26 +5,26 @@ import type { EventPages } from "../../../api/event-feed";
 import type {
   CommentWithTrees,
   DispatchEvent,
+  MeInboxResponse,
   MessageWithTrees,
-  MyRepliesResponse,
   UserState,
 } from "../../../api/types";
 import commentsInBody from "./fixtures/comments-in.json";
 import eventsBody from "./fixtures/events.json";
 import eventsPast200Body from "./fixtures/events-past-200.json";
+import meInboxUnreadBody from "./fixtures/me-inbox-unread.json";
 import meStateBody from "./fixtures/me-state.json";
 import meStateFreshBody from "./fixtures/me-state-fresh.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { fixtureRecord as record } from "./thread-fixtures";
 import { type MarkedRecord, type MarkReads, recordMark } from "./thread-marks";
 import { threadRecords } from "./thread-records";
 
-// The answers the server gave the reader, alice, at the stack base (fixtures/README.md).
-const KEY = "PDFD720CB-1";
-const SECOND_KEY = "PDFD720CB-2";
+// The answers the server gave the reader, alice, at the head the fixtures' README names (fixtures/README.md).
+const KEY = "PC361E948-1";
+const SECOND_KEY = "PC361E948-2";
 const EVENTS = eventsBody as unknown as DispatchEvent[];
 const EVENTS_PAST_200 = eventsPast200Body as unknown as DispatchEvent[];
-const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
+const REPLIES = meInboxUnreadBody as unknown as MeInboxResponse;
 const STATE = meStateBody as unknown as UserState;
 const FRESH_STATE = meStateFreshBody as unknown as UserState;
 
@@ -54,31 +54,33 @@ function lastReadAt(seq: number): UserState {
 
 /** A copy of the reader's unread threads with the `read_through` of `thread`'s row moved to
  *  `at`. */
-function readThrough(thread: string, at: string): MyRepliesResponse {
+function readThrough(thread: string, at: string): MeInboxResponse {
   return {
     ...REPLIES,
-    rows: (REPLIES.rows ?? []).map((row) =>
-      row.thread_id === thread ? { ...row, read_through: at } : row
+    entries: (REPLIES.entries ?? []).map((entry) =>
+      entry.thread?.thread_id === thread
+        ? { ...entry, thread: { ...entry.thread, read_through: at } }
+        : entry
     ),
   };
 }
 
 test("a record the reader wrote in counts the writes of others past its thread's read_through", () => {
-  expect(recordMark(record("73914aae"), reads())).toBe("2");
-  expect(recordMark(record("2dc5b959"), reads())).toBe("2");
-  expect(recordMark(record("c1d04870"), reads())).toBe("2");
+  expect(recordMark(record("d4810ebe"), reads())).toBe("2");
+  expect(recordMark(record("79f8934f"), reads())).toBe("2");
+  expect(recordMark(record("173f824f"), reads())).toBe("2");
 });
 
 test("a record the reader wrote in draws no mark where me/replies lists no row for its thread, whatever the events say", () => {
   // The planner asked at seq 110, past the reader's last read at 81, and the reader answered.
-  expect(recordMark(record("267776fd"), reads())).toBeUndefined();
-  expect(recordMark(record("1d7c4317"), reads())).toBeUndefined();
+  expect(recordMark(record("7410abdd"), reads())).toBeUndefined();
+  expect(recordMark(record("c65da8df"), reads())).toBeUndefined();
 });
 
 test("the reader's own writes past the read_through are never counted", () => {
   // The row's read_through is moved back to the root's time, before the planner's first reply,
   // so the reader's own reply after it and the planner's three replies are past it.
-  const root = record("2dc5b959");
+  const root = record("79f8934f");
   const replies = readThrough(root.thread, root.root.created_at);
   expect(recordMark(root, reads({ replies }))).toBe("3");
 });
@@ -86,41 +88,41 @@ test("the reader's own writes past the read_through are never counted", () => {
 test("the reader's own write events past the last read are never counted", () => {
   // The last read is moved to 0: the open ask's events are the planner's question, the reader's
   // reply and the planner's reply.
-  expect(recordMark(record("4b7efdcf"), reads({ state: lastReadAt(0) }))).toBe("2");
+  expect(recordMark(record("d182c520"), reads({ state: lastReadAt(0) }))).toBe("2");
 });
 
 test("a record that a reply with a quote begins counts only its own writes, by its post's read_through", () => {
   // The post's row counts 3 writes past its read_through: the reader's colleague's reply is the
   // post's, and the planner's quoting reply and the reviewer's answer to it are the other
   // record's.
-  expect(recordMark(record("18ddeb81"), reads())).toBe("1");
-  expect(recordMark(record("b6099daa"), reads())).toBe("2");
-  expect(recordMark(record("0d7bfef6"), reads())).toBeUndefined();
-  expect(recordMark(record("b788d337"), reads())).toBe("1");
+  expect(recordMark(record("9bffbaf4"), reads())).toBe("1");
+  expect(recordMark(record("b76c1500"), reads())).toBe("2");
+  expect(recordMark(record("633e68bb"), reads())).toBeUndefined();
+  expect(recordMark(record("c09d23a1"), reads())).toBe("1");
 });
 
 test("the open ask that waits on the reader counts by the reader's last read of the issue", () => {
   // The reader replied in it, but me/replies leaves it out. The planner's reply at seq 83 is past
   // the last read at 81.
-  expect(recordMark(record("4b7efdcf"), reads())).toBe("1");
+  expect(recordMark(record("d182c520"), reads())).toBe("1");
 });
 
 test("on a closed issue the open ask is a thread of me/replies again", () => {
-  expect(recordMark(record("4b7efdcf"), reads({ issueOpen: false }))).toBeUndefined();
+  expect(recordMark(record("d182c520"), reads({ issueOpen: false }))).toBeUndefined();
 });
 
 test("a record the reader did not write in counts its write events past the reader's last read", () => {
-  expect(recordMark(record("b3ab4dfe"), reads())).toBe("1");
+  expect(recordMark(record("cec49a3a"), reads())).toBe("1");
   // The colleague's message is at seq 66 and the reviewer's reply at seq 82.
-  expect(recordMark(record("882e100d"), reads())).toBe("1");
+  expect(recordMark(record("a0957a4d"), reads())).toBe("1");
   // The planner's note is at seq 39.
-  expect(recordMark(record("99945b76"), reads())).toBeUndefined();
+  expect(recordMark(record("9b02baa3"), reads())).toBeUndefined();
 });
 
 test("with no state for the issue, every write event of a record the reader did not write in counts", () => {
   // The fresh person's state read, which holds no issue, stands for the reader's here.
-  expect(recordMark(record("882e100d"), reads({ state: FRESH_STATE }))).toBe("2");
-  expect(recordMark(record("b3ab4dfe"), reads({ state: FRESH_STATE }))).toBe("1");
+  expect(recordMark(record("a0957a4d"), reads({ state: FRESH_STATE }))).toBe("2");
+  expect(recordMark(record("cec49a3a"), reads({ state: FRESH_STATE }))).toBe("1");
 });
 
 describe("200 events past the last read", () => {
@@ -170,26 +172,26 @@ test("a page that holds the issue's first event draws no +, however many events 
   const prepended = Array.from({ length: 88 }, (_, at) => ({ ...newest, seq: 200 - at }));
   const grown = page([...prepended, ...EVENTS]);
   expect(grown.pages[0]).toHaveLength(200);
-  expect(recordMark(record("b3ab4dfe"), reads({ events: grown, state: FRESH_STATE }))).toBe("1");
+  expect(recordMark(record("cec49a3a"), reads({ events: grown, state: FRESH_STATE }))).toBe("1");
 });
 
 test("an edit after the read_through is no write", () => {
   // A copy of the reader's remark whose two replies were edited after the row's read_through,
   // which is moved past the replies' own times.
   const row = (commentsInBody as unknown as CommentThreadPage).threads?.find((one) =>
-    one.comment.id.startsWith("73914aae")
+    one.comment.id.startsWith("d4810ebe")
   );
   if (row === undefined) throw new Error("The comments' first page holds no remark.");
   const edited = {
     ...row,
     replies: (row.replies ?? []).map((reply) => ({
       ...reply,
-      edited_at: "2026-11-26T11:40:00.000000Z",
+      edited_at: "2026-12-05T04:46:00.000000Z",
     })),
   };
   const [remark] = threadRecords(edited);
   if (remark === undefined) throw new Error("The remark gives no record.");
-  const replies = readThrough(remark.thread, "2026-11-26T11:39:00.000000Z");
+  const replies = readThrough(remark.thread, "2026-12-05T04:45:54.000000Z");
   expect(recordMark(remark, reads({ replies }))).toBeUndefined();
 });
 
@@ -198,7 +200,7 @@ describe("each event type the events answers hold, and those the seed writes non
   // alone, so each event that is a write of an entry of the record counts once.
   const fresh = {
     reader: "carol",
-    replies: { ...REPLIES, rows: [], total: 0 },
+    replies: { ...REPLIES, entries: [], total: 0 },
     state: FRESH_STATE,
   };
   const of = (type: DispatchEvent["type"], seq: number): DispatchEvent => {
@@ -210,24 +212,24 @@ describe("each event type the events answers hold, and those the seed writes non
    *  each names the same entry as the type it is copied from. */
   const as = (event: DispatchEvent, type: string) => ({ ...event, type }) as DispatchEvent;
   const cases: readonly [string, DispatchEvent, string, string | undefined][] = [
-    ["issue.created", of("issue.created", 1), "b5979723", undefined],
-    ["comment.created", of("comment.created", 112), "b5979723", "1"],
-    ["comment.deleted", of("comment.deleted", 8), "c36ac28f", undefined],
-    ["message.created", of("message.created", 107), "1d7c4317", "1"],
-    ["message.answered", of("message.answered", 99), "b788d337", "1"],
-    ["message.delivery", of("message.delivery", 108), "1d7c4317", undefined],
-    ["ask.opened", of("ask.opened", 110), "267776fd", "1"],
-    ["ask.answered", of("ask.answered", 111), "267776fd", "1"],
-    ["comment.answered", as(of("comment.created", 112), "comment.answered"), "b5979723", "1"],
-    ["comment.edited", as(of("comment.created", 112), "comment.edited"), "b5979723", undefined],
-    ["message.edited", as(of("message.created", 107), "message.edited"), "1d7c4317", undefined],
+    ["issue.created", of("issue.created", 1), "8e1d420b", undefined],
+    ["comment.created", of("comment.created", 112), "8e1d420b", "1"],
+    ["comment.deleted", of("comment.deleted", 8), "dcedf166", undefined],
+    ["message.created", of("message.created", 107), "c65da8df", "1"],
+    ["message.answered", of("message.answered", 99), "c09d23a1", "1"],
+    ["message.delivery", of("message.delivery", 108), "c65da8df", undefined],
+    ["ask.opened", of("ask.opened", 110), "7410abdd", "1"],
+    ["ask.answered", of("ask.answered", 111), "7410abdd", "1"],
+    ["comment.answered", as(of("comment.created", 112), "comment.answered"), "8e1d420b", "1"],
+    ["comment.edited", as(of("comment.created", 112), "comment.edited"), "8e1d420b", undefined],
+    ["message.edited", as(of("message.created", 107), "message.edited"), "c65da8df", undefined],
     [
       "message.accepted",
       as(of("message.delivery", 108), "message.accepted"),
-      "1d7c4317",
+      "c65da8df",
       undefined,
     ],
-    ["ask.resolved", as(of("ask.answered", 111), "ask.resolved"), "267776fd", "1"],
+    ["ask.resolved", as(of("ask.answered", 111), "ask.resolved"), "7410abdd", "1"],
   ];
   const titled = cases.map(
     ([type, event, id, mark]): readonly [string, DispatchEvent, string, string | undefined] => [

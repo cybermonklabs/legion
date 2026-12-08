@@ -26,11 +26,22 @@
 
 // `outage` and the event type registry build no schemas. Type imports are erased
 // by the compiler, so they build no edge a bundler would follow to the schemas.
-import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
+import type {
+  CredentialPendingRow,
+  MeInboxEntry,
+  MeInboxResponse,
+  MyReplyRow,
+  OpenAskRow,
+} from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
-import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
+import type {
+  InboxEntryRow,
+  MeInboxAgentRow,
+  MyReplyAgentRow,
+  MyReplyThreadRow,
+} from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
@@ -281,6 +292,40 @@ export const ASK_TURNS = ["human", "agent"] as const;
  *  reads as a Reply row, which is what every surface already draws for one. */
 export function inboxThreadRow(row: MyReplyRow): MyReplyThreadRow | MyReplyAgentRow {
   return row.kind === "agent" ? (row as MyReplyAgentRow) : (row as MyReplyThreadRow);
+}
+
+/** `entry`'s row, as the shape its own field names. The route answers the three as optional
+ *  fields of one entry schema, so this is the one place a surface tells them apart. */
+export function inboxEntryRow(entry: MeInboxEntry): InboxEntryRow {
+  if (entry.ask !== undefined) return { kind: "ask", ask: entry.ask };
+  if (entry.thread !== undefined)
+    return { kind: "thread", thread: entry.thread as MyReplyThreadRow };
+  if (entry.agent !== undefined) return { kind: "agent", agent: entry.agent as MeInboxAgentRow };
+  return { kind: "none" };
+}
+
+/** The ask rows an answer of `GET /api/v1/me/inbox` carries, in its own order: none for no
+ *  answer. */
+export function meInboxAsks(answer: Pick<MeInboxResponse, "entries"> | undefined): OpenAskRow[] {
+  return (answer?.entries ?? []).flatMap((entry) => {
+    const row = inboxEntryRow(entry);
+    return row.kind === "ask" ? [row.ask] : [];
+  });
+}
+
+/** The Reply or Agent row `entry` carries, or undefined for an entry with neither. */
+export function inboxEntryThread(entry: MeInboxEntry): MyReplyRow | undefined {
+  const row = inboxEntryRow(entry);
+  return row.kind === "thread" ? row.thread : row.kind === "agent" ? row.agent : undefined;
+}
+
+/** The Reply and Agent rows an answer of `GET /api/v1/me/inbox` carries, in its own order: none
+ *  for no answer. */
+export function meInboxThreads(answer: Pick<MeInboxResponse, "entries"> | undefined): MyReplyRow[] {
+  return (answer?.entries ?? []).flatMap((entry) => {
+    const thread = inboxEntryThread(entry);
+    return thread === undefined ? [] : [thread];
+  });
 }
 
 /** Whether a row of `GET /api/v1/credential-requests?approver=me` still waits on somebody's

@@ -356,6 +356,45 @@ test("selecting a decision card selects its margin item", async () => {
   }
 });
 
+// A hover or a selection draws the card again around the same decision, and its passage keeps the
+// elements it drew.
+test("a card drawn again for a hover or a selection keeps its passage's elements", async () => {
+  const decision = item({
+    text: ":::decision{#d-1}\nStore notices in a table.\n\n| Kind | Kept |\n| --- | --- |\n| notice | a restart |\n:::\n",
+  });
+  const card = (look: { hovered: boolean; selected: boolean }) => (
+    <MemoryRouter>
+      <DecisionCard
+        hovered={look.hovered}
+        isClosed={false}
+        issueKey="CORE-1"
+        item={decision}
+        onSelect={() => {}}
+        selected={look.selected}
+        statementExcerpt={NO_EXCERPT}
+      />
+    </MemoryRouter>
+  );
+  const view = render(card({ hovered: false, selected: false }));
+  try {
+    const passage = () => view.container.querySelector("[data-decision-text] table");
+    const table = await waitFor(() => {
+      const drawn = passage();
+      if (drawn === null) throw new Error("the passage draws no table yet");
+      return drawn;
+    });
+    view.rerender(card({ hovered: true, selected: false }));
+    expect(passage(), "the hovered card's table").toBe(table);
+    view.rerender(card({ hovered: false, selected: true }));
+    const article = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    expect(article, "the selected card").toHaveAttribute("aria-current", "true");
+    expect(passage(), "the selected card's table").toBe(table);
+    expect(table.isConnected).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
 const DOCUMENT_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 

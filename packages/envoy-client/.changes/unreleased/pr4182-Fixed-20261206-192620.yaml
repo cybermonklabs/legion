@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`dispatch inbox --as-of` requests the full open-ask card rows with `thread=1`. The session and project open-ask helpers keep requesting the compact response.'
+time: 2026-12-06T19:26:20Z
+custom:
+    Issue: pr4182

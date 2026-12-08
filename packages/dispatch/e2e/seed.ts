@@ -55,6 +55,13 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  // The roots a delete of a mark found held by another transaction, owed their
+  // agent_dismissed_at (migration 20261125053125). A trigger on user_agent_thread_dismissed
+  // appends them and no foreign key reaches them, so the closure below does not find them: a row
+  // one scenario left would be read by the next one's Inbox and maintenance sweep. The reset's own
+  // delete of the marks fires that trigger, and the repeat delete pass below empties what it wrote.
+  // kept for one release: agent-dismissed-owed
+  "user_agent_thread_dismissed_owed",
   "user_threads",
   "events",
   // Each session's stored title (migration 20261117100008), which a trigger on events writes. No
@@ -210,6 +217,15 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
+  // The events an older build's writes owe the node and tuple store (migrations 20261122100122
+  // and 20261122100123), which triggers on events append for a writer that does not set
+  // dispatch.store_marker_writer, as the harness's own psql does not. The block-index tick's
+  // catch-up reads each queued id as an event of the log, so a row left would name an event of the
+  // next scenario.
+  // kept for one release: events-published-owed
+  "events_published_owed",
+  // kept for one release: events-inbox-owed
+  "events_inbox_owed",
 ];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes

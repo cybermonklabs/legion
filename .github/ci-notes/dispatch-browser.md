@@ -205,6 +205,8 @@ scripts execute what this job built instead of building it
 (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
 DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
+The shard and alone jobs' containers have no Go, so e2e/harness-postgres.ts reads the stacks' connection limit from the binaries job's `connections` output (DISPATCH_E2E_PG_CONNECTIONS) instead.
+
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's two callers hold the `dispatch_browser` and
 `dispatch_browser_pr` outputs and the merge-group attempt term, and the
@@ -249,7 +251,11 @@ dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broke
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
-$RUNNER_TEMP, so the checkout stays clean.
+$RUNNER_TEMP, so the checkout stays clean. The server is stamped with this checkout's
+commit, as e2e/run-server.sh stamps the build it makes when no binary is given (its
+comment says why a server must carry one). -ldflags reaches every binary of the build,
+and -X sets main.buildCommit only where a main package declares it: cmd/dispatch alone,
+since the linker passes over a name a binary does not have.
 
 `-ldflags='-s -w'` leaves out the symbol table and the DWARF debug information, which no
 leg reads: a panic's stack trace still names each function, file and line (Go keeps its own
@@ -1511,7 +1517,9 @@ budget above re-derives from the first runs after that change.
 
 run-server.sh builds it too, inside the harness's boot wait for each server
 (e2e/harness-start.ts, bounded by the listener's bootMs); built here, both servers find it
-current and start in seconds.
+current and start in seconds. It is stamped with this checkout's commit, as run-server.sh
+stamps its own build (whose comment says why a server must carry one), so that build finds
+it current rather than linking again.
 
 ## Why the Chromium install takes no apt and no cache, and what its budget is
 
@@ -1671,8 +1679,9 @@ runs, makes both (packages/dispatch/package.json).
 ## Why the embedder job's server build carries the lane in its name
 
 run-server.sh builds it too, inside the harness's boot wait; built here, the server
-finds it current and starts in seconds. The name carries the lane to distinguish it from the
-multiprocess job's step that builds the same binary.
+finds it current and starts in seconds, stamped with this checkout's commit as the
+multiprocess job's step of the same build is. The name carries the lane to distinguish it from
+the multiprocess job's step that builds the same binary.
 
 ## The visual review, its docker run and its budgets
 

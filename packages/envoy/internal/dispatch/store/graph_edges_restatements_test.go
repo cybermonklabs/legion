@@ -12,13 +12,27 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Two of the migrations that restate graph_edges after 20261109215947: the one that adds the
-// tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, and the
-// one that restates the view last, with every change of the restatements before it.
+// The migrations that restate graph_edges after 20261109215947 these tests name: the one that adds
+// the tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the
+// one that restated the view last on that line (cybermonklabs/legion#4193), the last of the line
+// that moved the inbox's items into the store (cybermonklabs/legion#4182) and the restatements
+// before it on that line, and the one that restates the view last, with every change of both
+// lines.
 const (
-	storeClassRestatement = "20261126050002_graph_edges_asks_and_store_class"
-	lastRestatement       = "20261126050007_graph_edges_store_class_last"
+	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
+	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
+	lastRestatement           = "20261126050008_graph_edges_one_inbox_and_store_class"
 )
+
+// inboxRestatements are the restatements of graph_edges of the line that moved the inbox's items
+// into the store, which a database of the store class's line meets as pending migrations.
+var inboxRestatements = []string{
+	"20261126045001_graph_edges_message_tuples",
+	"20261126045002_graph_edges_comment_tuples",
+	"20261126045003_graph_edges_item_block_tuples",
+	"20261126045004_graph_edges_identity_mentions",
+	"20261126045005_graph_edges_identity_and_tuple_arm_filter",
+}
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
 const (
@@ -43,18 +57,30 @@ const (
 	restatedStoredFollower  = "s-stored"
 	restatedSession         = "s1"
 	restatedNotesFirstBlock = "CORE/notes#b1"
+	// The rows of the inbox's line's arms: a comment and a message the fixture writes beside the
+	// rest, and three items and a comment's block whose rows that line marks stored.
+	restatedOwnedComment     = "cccccccc-0000-4000-8000-000000000002"
+	restatedRootMessage      = "dddddddd-0000-4000-8000-000000000001"
+	restatedHeldBlockReply   = "cccccccc-0000-4000-8000-000000000008"
+	restatedHeldAskReply     = "cccccccc-0000-4000-8000-000000000009"
+	restatedHeldMessageReply = "dddddddd-0000-4000-8000-000000000004"
+	restatedHeldCommentBlock = "comment/" + restatedOwnedComment + "#b3"
 )
 
-// The last restatement of graph_edges (20261126050007) answers every row 20261126050002's view
+// The last restatement of graph_edges (20261126050008) answers every row 20261126050002's view
 // answered, and no other. The fixture gives every arm of the migrated view at least one row. It
 // holds a tuple of each kind of the class `store` (changed_by_run, has_kind, triggered_by,
 // constrained_by and prevented_by, and the part_of and authored_by of a lens, a risk, a
 // constraint and an interaction), a finding's relations, which the arm after the tuple arm
 // answers as `lens_block`, an ask's relations from the asks arms and from the tuple arm, and
-// tuples neither view answers. The test reads the view under the migrated definition, then
-// restates it with 20261126050002's own text in a transaction it rolls back, and reads it again.
-// The two answers are equal row for row, so a database that ran 20261126050002 alone reads the
-// same rows after it runs 20261126050007.
+// tuples neither view answers. For each arm the line that moved the inbox's items into the store
+// added (cybermonklabs/legion#4182) - the identity arm, the three arms of the replies to a block
+// and the item block arm - it holds a row of the store whose row in its own table that line's
+// writers mark, which 20261126050002's view answers from that table or, for the mention of a
+// person, through its block_refs row, dated as the store's tuple is. The test reads the view
+// under the migrated definition, then restates it with 20261126050002's own text in a
+// transaction it rolls back, and reads it again. The two answers are equal row for row, so a
+// database that ran 20261126050002 alone reads the same rows after it runs 20261126050008.
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,6 +140,14 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 		{"lens_block", restatedFinding, "part_of", "lens", restatedLens},
 		{"lens_block", restatedFinding, "authored_by", "person", restatedAuthor},
 		{"lens_block", restatedFinding, "changed_by_run", "interaction", restatedRun},
+		// The rows of the inbox's line's arms, each answered here from its own table or, for the
+		// mention of a person, from the tuple arm through its block_refs row.
+		{"block", restatedStoredBlock, "mentions", "person", restatedAuthor},
+		{"message", restatedHeldMessageReply, "replies_to", "message_block", "message/" + restatedRootMessage + "#b1"},
+		{"comment", restatedHeldBlockReply, "replies_to", "comment_block", "comment/" + restatedOwnedComment + "#b1"},
+		{"comment", restatedHeldAskReply, "replies_to", "ask", restatedPartedAsk},
+		{"comment", restatedHeldAskReply, "replies_to", "ask_block", "ask/" + restatedPartedAsk + "#b1"},
+		{"comment_block", restatedHeldCommentBlock, "part_of", "comment", restatedOwnedComment},
 	} {
 		if !answered[row] {
 			t.Errorf("%s's graph_edges answers no %v: the fixture holds no row of that kind", storeClassRestatement, row)
@@ -126,41 +160,54 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	}
 }
 
-// graph_edges ends on 20261126050007's definition whatever else a database ran before it. From
-// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126050002 and
-// then 20261126050007, in version order. A database that holds every other version, some of them
-// numbered above these two (20261126203311_delivery_run_jobs_failed), meets 20261126050002 and
-// 20261126050007 as pending migrations, which the runner applies whatever their number, in version
-// order: it too runs them after every other restatement, 20261126050002 first. The first database
-// runs the set without the two and then the whole set; the second runs the whole set from empty.
-// Both views have one definition, and it is the one 20261126050007's own text states, restated over
-// the second in a transaction the test rolls back.
+// graph_edges ends on 20261126050008's definition whatever else a database ran before it. From
+// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126045001 to
+// 20261126045005, then 20261126050002, 20261126050007 and 20261126050008, in version order. A
+// database of either line holds every other version, some of them numbered above these
+// (20261126203311_delivery_run_jobs_failed), and meets the other line's restatements and
+// 20261126050008 as pending migrations, which the runner applies whatever their number, in version
+// order: it too runs 20261126050008 after every other restatement. The inbox's line's database
+// runs the set without 20261126050002, 20261126050007 and 20261126050008, the store class's line's
+// the set without 20261126045001 to 20261126045005 and 20261126050008, and each then the whole
+// set; the third runs the whole set from empty. The three views have one definition, and it is
+// the one 20261126050008's own text states, restated over the third in a transaction the test
+// rolls back.
 func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	ranOtherVersionsFirst := openEmptyTestStore(t)
-	if err := ranOtherVersionsFirst.migrate(ctx, migrationsWithout(t, storeClassRestatement, lastRestatement)); err != nil {
-		t.Fatalf("migrate without %s and %s: %v", storeClassRestatement, lastRestatement, err)
-	}
-	if err := ranOtherVersionsFirst.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the rest of the set: %v", err)
+	const fromEmptyName = "from empty"
+	databases := map[string]*Store{}
+	for name, left := range map[string][]string{
+		"the inbox's line first":       {storeClassRestatement, storeClassLastRestatement, lastRestatement},
+		"the store class's line first": append(slices.Clone(inboxRestatements), lastRestatement),
+	} {
+		database := openEmptyTestStore(t)
+		if err := database.migrate(ctx, migrationsWithout(t, left...)); err != nil {
+			t.Fatalf("migrate without %v: %v", left, err)
+		}
+		if err := database.Migrate(ctx); err != nil {
+			t.Fatalf("migrate the rest of the set after %s: %v", name, err)
+		}
+		databases[name] = database
 	}
 	fromEmpty := openEmptyTestStore(t)
 	if err := fromEmpty.Migrate(ctx); err != nil {
 		t.Fatalf("migrate from empty: %v", err)
 	}
-	const otherVersionsFirst = "every other version before 20261126050002 and 20261126050007"
+	databases[fromEmptyName] = fromEmpty
 	definitions := map[string]string{}
-	for name, database := range map[string]*Store{otherVersionsFirst: ranOtherVersionsFirst, "from empty": fromEmpty} {
+	for name, database := range databases {
 		var definition string
 		if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
 			t.Fatalf("read graph_edges' definition %s: %v", name, err)
 		}
 		definitions[name] = definition
 	}
-	if definitions[otherVersionsFirst] != definitions["from empty"] {
-		t.Errorf("graph_edges' definition differs by the order its restatements ran in\n%s:\n%s\nfrom empty:\n%s",
-			otherVersionsFirst, definitions[otherVersionsFirst], definitions["from empty"])
+	for name, definition := range definitions {
+		if definition != definitions[fromEmptyName] {
+			t.Errorf("graph_edges' definition differs by the order its restatements ran in\n%s:\n%s\n%s:\n%s",
+				name, definition, fromEmptyName, definitions[fromEmptyName])
+		}
 	}
 
 	lastView, err := migrationFiles.ReadFile("migrations/" + lastRestatement + ".up.sql")
@@ -224,7 +271,9 @@ func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 // writeEveryGraphEdgesArm writes, in tx, at least one row each arm of graph_edges answers, and
 // tuples of every kind the tuple arm and the arm over a finding read: the kinds whose class
 // consults a projection row, each row of which names its node, the kinds of the class `store`,
-// a finding's relations, newer tuples of a relation that retract it and assert it again, and
+// a finding's relations, the rows of the inbox's line's arms with the marks and tuples of the
+// store that line's writers write beside them, newer tuples of a relation that retract it and
+// assert it again, and
 // tuples neither view answers - out of a node that is gone, retracted, of a kind no class holds,
 // a finding's mention, a mention no block_refs row names, and a value.
 func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
@@ -244,6 +293,10 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		{"risk", restatedRisk, "live"},
 		{"constraint", restatedConstraint, "live"},
 		{"interaction", restatedRun, "live"},
+		{"message", restatedHeldMessageReply, "live"},
+		{"comment", restatedHeldBlockReply, "live"},
+		{"comment", restatedHeldAskReply, "live"},
+		{"block", restatedHeldCommentBlock, "live"},
 	} {
 		if _, err := tx.Exec(ctx, `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -263,15 +316,18 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		"@partedAsk", restatedPartedAsk,
 		"@storedAsk", restatedStoredAsk,
 		"@anchoredComment", "cccccccc-0000-4000-8000-000000000001",
-		"@ownedComment", "cccccccc-0000-4000-8000-000000000002",
+		"@ownedComment", restatedOwnedComment,
 		"@replyComment", "cccccccc-0000-4000-8000-000000000003",
 		"@askReply", "cccccccc-0000-4000-8000-000000000004",
 		"@blockReply", "cccccccc-0000-4000-8000-000000000005",
 		"@storedAnchored", restatedStoredAnchored,
 		"@storedOwned", restatedStoredOwned,
-		"@rootMessage", "dddddddd-0000-4000-8000-000000000001",
+		"@rootMessage", restatedRootMessage,
 		"@messageReply", "dddddddd-0000-4000-8000-000000000002",
 		"@messageBlockReply", "dddddddd-0000-4000-8000-000000000003",
+		"@heldBlockReply", restatedHeldBlockReply,
+		"@heldAskReply", restatedHeldAskReply,
+		"@heldMessageReply", restatedHeldMessageReply,
 	).Replace(`
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -364,6 +420,33 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		values ('@partedAsk', 'b1', 'ask/@partedAsk#b1', 0, 'question', 'q', 'q', now(), 1, now());
 		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, source_seq)
 		values ('@partedAsk', 'b1', 'ask/@partedAsk#b1', 'issue', 'CORE-2', 12);
+
+		-- The rows of the arms of the inbox line, each marked as the writers of that line mark it,
+		-- its created_at the instant its tuple is stated at: a mention of a person out of a block,
+		-- which block_refs holds of the node; a message, a comment and a comment on an ask whose
+		-- replies name a block, each naming its node; and a block of a comment naming its node.
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq,
+		                        node_kind, node_address)
+		values ('@spec', 'b2', 'CORE-1/spec#b2', 'person', 'alice@d.example', 'mentions', 1, null, 'block', 'CORE-1/spec#b2');
+		insert into messages (id, issue_key, author, body, replies_to_block, created_at)
+		values ('@heldMessageReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'held about that paragraph',
+		        'message/@rootMessage#b1', '2026-11-20 09:00:00+00');
+		insert into message_nodes (message_id, node_kind, node_address)
+		values ('@heldMessageReply', 'message', '@heldMessageReply');
+		insert into comments (id, issue_key, author, body, replies_to_block, node_kind, node_address, created_at)
+		values ('@heldBlockReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'held about that paragraph',
+		        'comment/@ownedComment#b1', 'comment', '@heldBlockReply', '2026-11-20 09:00:00+00');
+		insert into comments (id, issue_key, author, body, ask_id, replies_to_block, node_kind, node_address, created_at)
+		values ('@heldAskReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'held about that part', '@partedAsk',
+		        'ask/@partedAsk#b1', 'comment', '@heldAskReply', '2026-11-20 09:00:00+00');
+		insert into comment_tuples_stored (comment_id, tuples_stored)
+		values ('@heldBlockReply', true), ('@heldAskReply', true);
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at,
+		                            changed_revision, changed_at, removed_at)
+		values ('@ownedComment', 'b3', 'comment/@ownedComment#b3', 1, 'paragraph', 'w', 'w', '2026-11-20 09:00:00+00', now(),
+		        1, now(), null);
+		insert into comment_block_nodes (comment_id, block_id, node_kind, node_address)
+		values ('@ownedComment', 'b3', 'block', 'comment/@ownedComment#b3');
 	`)
 	if _, err := tx.Exec(ctx, rows); err != nil {
 		t.Fatalf("write the rows of the view's arms: %v", err)
@@ -404,6 +487,10 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		{"block", restatedFinding, "authored_by", "person", restatedAuthor, true, 0},
 		{"block", restatedFinding, "changed_by_run", "interaction", restatedRun, true, 0},
 
+		// A mention of a person, which the identity arm answers where 20261126050002's tuple arm
+		// answers it through its block_refs row.
+		{"block", restatedStoredBlock, "mentions", "person", restatedAuthor, true, 0},
+
 		// A relation retracted and asserted again, answered at its newest tuple.
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens, false, 0},
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens, true, 0},
@@ -423,6 +510,23 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		`, tuple.fromKind, tuple.fromID, tuple.kind, tuple.toKind, tuple.toID,
 			made.Add(time.Duration(index+1)*time.Minute), tuple.sourceSeq, tuple.asserted); err != nil {
 			t.Fatalf("write the tuple %s %s %s %s %s: %v", tuple.fromKind, tuple.fromID, tuple.kind, tuple.toKind, tuple.toID, err)
+		}
+	}
+	// The tuples of the inbox's line's marked rows, each stated at its row's created_at, so the
+	// arm of that line that answers it and the old arm that answers its row date it alike.
+	held := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	for _, tuple := range [][5]string{
+		{"message", restatedHeldMessageReply, "replies_to", "block", "message/" + restatedRootMessage + "#b1"},
+		{"comment", restatedHeldBlockReply, "replies_to", "block", "comment/" + restatedOwnedComment + "#b1"},
+		{"comment", restatedHeldAskReply, "replies_to", "ask", restatedPartedAsk},
+		{"comment", restatedHeldAskReply, "replies_to", "block", "ask/" + restatedPartedAsk + "#b1"},
+		{"block", restatedHeldCommentBlock, "part_of", "comment", restatedOwnedComment},
+	} {
+		if _, err := tx.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+			values ($1, $2, $3, $4, $5, $6, '{"kind":"user","id":"alice"}', 0, null, true)
+		`, tuple[0], tuple[1], tuple[2], tuple[3], tuple[4], held); err != nil {
+			t.Fatalf("write the tuple %v: %v", tuple, err)
 		}
 	}
 }

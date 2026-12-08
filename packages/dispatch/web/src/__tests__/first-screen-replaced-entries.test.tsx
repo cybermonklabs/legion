@@ -9,6 +9,7 @@ import { liveSocketFor } from "../api/live-socket";
 import type { Agent, Comment, IssueDetails, MessageRead, MyReplyThreadRow } from "../api/types";
 import { AuthGate } from "../app";
 import { DocumentRuntime } from "../features/doc/runtime";
+import { answerOneRead, answerOpenAsks } from "../features/inbox/inbox-fixture";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { LIVE_FRONT, LIVE_TURN_CONTENT } from "../lib/browser-timing-live";
@@ -143,7 +144,7 @@ interface Held {
   readonly comments?: readonly Comment[];
   /** The node `GET /api/v1/references` answers for a reference that writes an id short. */
   readonly resolved?: { readonly reference: string; readonly node: GraphNode };
-  /** The person's unread Reply rows (`GET /api/v1/me/replies`). */
+  /** The person's unread Reply rows, as the one read lists them (`GET /api/v1/me/inbox`). */
   readonly replies?: readonly MyReplyThreadRow[];
 }
 
@@ -193,19 +194,13 @@ async function onTimedShell(
       rumSpies,
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: LOGIN }),
       spyOn(api, "getCredentialPending").mockResolvedValue(null),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOpenAsks([]),
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
-      spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
+      spyOn(api, "getAgentConversation").mockResolvedValue(conversation),
       spyOn(api, "listAgents").mockResolvedValue([...(held.agents ?? [agent])]),
       spyOn(api, "listIssues").mockResolvedValue([]),
-      spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
-        as_of: "2026-10-12T00:00:00Z",
-        limit: query.limit ?? 0,
-        offset: 0,
-        rows: [...(held.replies ?? [])],
-        total: held.replies?.length ?? 0,
-      })),
+      answerOneRead({ threads: held.replies ?? [] }, { person: LOGIN }),
       spyOn(api, "listProjects").mockResolvedValue([]),
       // The front live view marks the session's reply read.
       answerAgentStates().mockImplementation(async (_session, input) => ({

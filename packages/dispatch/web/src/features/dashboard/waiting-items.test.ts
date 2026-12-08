@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { inboxEntryThread, meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 
 import type {
   Comment,
@@ -6,7 +7,8 @@ import type {
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
-  MyRepliesResponse,
+  MeInboxEntry,
+  MeInboxResponse,
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -17,7 +19,7 @@ import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
 import decisionsBody from "./fixtures/decisions.json";
 import issueBody from "./fixtures/issue.json";
-import myRepliesBody from "./fixtures/my-replies.json";
+import meInboxUnreadBody from "./fixtures/me-inbox-unread.json";
 import {
   type NodeStateRead,
   requestedDocument,
@@ -36,12 +38,7 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody;
 const DECISIONS = decisionsBody as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;
-// Captured from a server of the release before `resolved_priority` and `priority_from`; each row
-// reads as an issue that inherits none, which no row of this file reads.
-const REPLIES: MyRepliesResponse = {
-  ...myRepliesBody,
-  rows: myRepliesBody.rows.map((row) => ({ ...row, priority_from: null, resolved_priority: null })),
-};
+const REPLIES = meInboxUnreadBody as unknown as MeInboxResponse;
 
 function askOf(question: string): IssueAskRow {
   const found = ASKS.find((ask) => ask.question === question);
@@ -61,8 +58,18 @@ function blockIdOf(decision: DecisionEntry): string {
   return id;
 }
 function rowOf(subject: string): MyReplyRow {
-  const found = (REPLIES.rows ?? []).find((row) => row.subject === subject);
+  const found = meInboxThreads(REPLIES).find((row) => row.subject === subject);
   if (found === undefined) throw new Error(`the captured threads hold no "${subject}"`);
+  return found;
+}
+
+/** The captured entry of the thread of `row`. */
+function entryOf(row: MyReplyRow): MeInboxEntry {
+  const found = (REPLIES.entries ?? []).find(
+    (entry) => inboxEntryThread(entry)?.thread_id === row.thread_id
+  );
+  if (found === undefined)
+    throw new Error(`the captured threads hold no entry of "${row.subject}"`);
   return found;
 }
 
@@ -136,9 +143,9 @@ const ISSUE_WITHOUT_APPROVALS: WaitingIssue = {
   artifacts: (ISSUE.artifacts ?? []).map(({ approval: _approval, ...artifact }) => artifact),
 };
 
-/** The captured replies read holding `rows` alone, its `total` saying `total`. */
-function repliesOf(rows: readonly MyReplyRow[], total = rows.length): MyRepliesResponse {
-  return { ...REPLIES, rows: [...rows], total };
+/** The captured replies read holding the entries of `rows` alone, its `total` saying `total`. */
+function repliesOf(rows: readonly MyReplyRow[], total = rows.length): MeInboxResponse {
+  return { ...REPLIES, entries: rows.map(entryOf), total };
 }
 
 /** Reads in which nothing waits: each read answered, and holding nothing that waits. */
@@ -325,9 +332,14 @@ describe("the item table", () => {
       subject: REPLIED.question,
       thread_id: REPLIED.id,
     };
-    expect(drawn({ asks: [REPLIED], replies: repliesOf([askRow]) })).toEqual([
-      `question-${REPLIED.id}`,
-    ]);
+    // Its entry in the comment's shape, under the ask's node.
+    const askEntry: MeInboxEntry = {
+      ...entryOf(COMMENT),
+      node: { id: REPLIED.id, kind: "ask" },
+      thread: askRow,
+    };
+    const replies: MeInboxResponse = { ...REPLIES, entries: [askEntry], total: 1 };
+    expect(drawn({ asks: [REPLIED], replies })).toEqual([`question-${REPLIED.id}`]);
   });
 
   test("V1: an open ask whose node in ?view=decisions reads overtaken is none", () => {

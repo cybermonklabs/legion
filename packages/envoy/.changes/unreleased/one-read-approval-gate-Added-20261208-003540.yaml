@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The open asks read with threads shows the approval state of each issue's spec and Verification document, as the Inbox does.
+  The one Inbox read shows it on every ask and thread of an issue, in every state, read in its one statement.
+time: 2026-12-08T00:35:40Z
+custom:
+  Issue: one-read-approval-gate

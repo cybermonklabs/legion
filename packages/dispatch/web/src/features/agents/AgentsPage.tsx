@@ -15,8 +15,8 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import {
-  agentMessagesQuery,
-  inboxQuery,
+  agentConversationQuery,
+  openAsksQuery,
   userAgentStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -351,13 +351,13 @@ function AgentMessageList({
   replyDisabled: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const messages = useQuery(agentMessagesQuery(agent.session_id));
+  const messages = useQuery(agentConversationQuery(agent.session_id));
   const agentState = useQuery(userAgentStateQuery());
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
   // A retry's hold through this conversation's read, and why that read has not settled once the
   // hold ran out, which every caller of the read shares (`useReadBound`).
-  const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
+  const messagesKey = agentConversationQuery(agent.session_id).queryKey;
   const [unsettled, holdThrough] = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
     holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
@@ -836,7 +836,7 @@ function AgentRowDetails({
   // drawn itself (`ListedReplies`). Until the read answers, every kept reply is as it was. The
   // message a reply quotes is looked up there too, so a draft open when its author deletes or
   // edits that message quotes what became of it.
-  const messages = useQuery(agentMessagesQuery(agent.session_id));
+  const messages = useQuery(agentConversationQuery(agent.session_id));
   const listed = useMemo(
     () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
     [messages.data]
@@ -1326,7 +1326,8 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const inbox = useQuery(inboxQuery());
+  // Every open ask the viewer can see, which the cards count per session.
+  const openAsks = useQuery(openAsksQuery());
   // Until `/auth/whoami` answers, no question is counted as the reader's.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
@@ -1339,19 +1340,19 @@ export function AgentsPage(): ReactNode {
   // Needs you beside the asks that wait on them.
   const agentStateRead = useQuery(userAgentStateQuery());
   const agentStates = agentStateRead.data ?? {};
-  // Whether the grouping is the answered one. Until the inbox, the sign-in and the agent state
+  // Whether the grouping is the answered one. Until the open asks, the sign-in and the agent state
   // have each answered, no session can be put in Needs you, so each group heading is drawn
   // without its count rather than with one taken from a read that has not come in (or whose
   // first read failed). Every row pill is absent at zero, so none of them draws a number from
   // such a read either.
   const groupingAnswered =
-    inbox.data !== undefined && viewer !== undefined && agentStateRead.data !== undefined;
+    openAsks.data !== undefined && viewer !== undefined && agentStateRead.data !== undefined;
   // The first card number: the reader's own work with this session - a question whose next move
   // is a person's and which waits on them. One meaning for every count of what waits on
   // the reader, wherever it is shown.
   const needsYouBySession = useMemo(
-    () => tallyBySession(waitingOnYou(inbox.data ?? [], viewer)),
-    [inbox.data, viewer]
+    () => tallyBySession(waitingOnYou(openAsks.data ?? [], viewer)),
+    [openAsks.data, viewer]
   );
   // The second card number, counted in its own right rather than as what is left of `open_asks`:
   // questions whose next move is the session's, on anybody's issue, snoozes ignored. A snooze is
@@ -1360,12 +1361,12 @@ export function AgentsPage(): ReactNode {
   // the subtraction this replaces got wrong is the other direction: it charged this session with
   // every question of the reader's they had snoozed, and with every other person's.
   const waitingOnAgentBySession = useMemo(
-    () => tallyBySession(inbox.data ?? [], (ask) => ask.waiting_on === "agent"),
-    [inbox.data]
+    () => tallyBySession(openAsks.data ?? [], (ask) => ask.waiting_on === "agent"),
+    [openAsks.data]
   );
   // Every issue key an OPEN ask by each session names (`sessionIssueKeys`), for the search box's
   // "issue key" field.
-  const issueKeysBySession = useMemo(() => sessionIssueKeys(inbox.data ?? []), [inbox.data]);
+  const issueKeysBySession = useMemo(() => sessionIssueKeys(openAsks.data ?? []), [openAsks.data]);
   // The whole narrowing is the page's address, owned by `agent-search.ts`: the free-text query
   // (`?q=`), the groups (`?group=`), the machines (`?machine=`) and the roles (`?role=`), each
   // absent until the reader picks something. A link in from the machines page of

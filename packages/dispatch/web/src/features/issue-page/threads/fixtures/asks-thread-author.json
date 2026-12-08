@@ -1,8 +1,8 @@
 {
   "threads": [
     {
-      "id": "267776fd-0f44-4278-9ab8-f8226a6e22a5",
-      "issue_key": "PDFD720CB-1",
+      "id": "7410abdd-2392-4dd3-ba03-c78901ad5602",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -17,7 +17,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 112,
-      "created_at": "2026-11-26T11:38:06.874663Z",
+      "created_at": "2026-12-05T04:45:50.62336Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -31,7 +31,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 37.",
-        "at": "2026-11-26T11:38:06.916653Z"
+        "at": "2026-12-05T04:45:50.644229Z"
       },
       "last_reply": null,
       "thread": {
@@ -42,21 +42,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 37.",
-            "at": "2026-11-26T11:38:06.916653Z"
+            "at": "2026-12-05T04:45:50.644229Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:06.874663Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:50.62336Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:06.916653Z"
+      "last_activity_at": "2026-12-05T04:45:50.644229Z"
     },
     {
-      "id": "1ce09269-b582-42b4-9df3-f01af8e968eb",
-      "issue_key": "PDFD720CB-1",
+      "id": "1a21b40d-abbb-4ced-90a8-8b60606167af",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -71,7 +71,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 105,
-      "created_at": "2026-11-26T11:38:06.690831Z",
+      "created_at": "2026-12-05T04:45:50.520439Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -85,7 +85,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 32.",
-        "at": "2026-11-26T11:38:06.747579Z"
+        "at": "2026-12-05T04:45:50.551938Z"
       },
       "last_reply": null,
       "thread": {
@@ -96,21 +96,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 32.",
-            "at": "2026-11-26T11:38:06.747579Z"
+            "at": "2026-12-05T04:45:50.551938Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:06.690831Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:50.520439Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:06.747579Z"
+      "last_activity_at": "2026-12-05T04:45:50.551938Z"
     },
     {
-      "id": "4b7efdcf-b596-4d83-b9f1-8665b04ad177",
-      "issue_key": "PDFD720CB-1",
+      "id": "d182c520-10b7-400a-8429-e12a8a10ad14",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -125,7 +125,7 @@
       "anchor": null,
       "state": "open",
       "opened_event_id": 65,
-      "created_at": "2026-11-26T11:38:05.922072Z",
+      "created_at": "2026-12-05T04:45:49.937295Z",
       "referenced_by_count": 0,
       "revision": 1,
       "edited_at": null,
@@ -142,20 +142,20 @@
           "id": "threads-planner",
           "origin": { "session_title": "Planner (threads)" }
         },
-        "created_at": "2026-11-26T11:38:06.327828Z"
+        "created_at": "2026-12-05T04:45:50.253778Z"
       },
       "thread": {
         "replies": [
           {
-            "id": "72220c0f-62ef-42bc-8d07-3105adeac730",
-            "issue_key": "PDFD720CB-1",
+            "id": "511456f0-7353-4a52-b69b-bbfae3cbe64c",
+            "issue_key": "PC361E948-1",
             "artifact_id": null,
             "author": { "kind": "user", "id": "alice", "proven": true },
             "body": "Which threads does it begin?",
             "anchor": null,
             "reply_to": null,
             "answers": null,
-            "ask_id": "4b7efdcf-b596-4d83-b9f1-8665b04ad177",
+            "ask_id": "d182c520-10b7-400a-8429-e12a8a10ad14",
             "turn": "agent",
             "resolved": false,
             "resolved_by": null,
@@ -164,14 +164,14 @@
             "deleted_at": null,
             "deleted_by": null,
             "suggestion": null,
-            "created_at": "2026-11-26T11:38:05.956217Z",
+            "created_at": "2026-12-05T04:45:49.956568Z",
             "mentions": [],
             "deliveries": [],
             "reply_block": null
           },
           {
-            "id": "23d0ed45-8507-446d-aada-08f5b4c87a1d",
-            "issue_key": "PDFD720CB-1",
+            "id": "10b9b538-ed31-4197-96c6-afcf4310d9e9",
+            "issue_key": "PC361E948-1",
             "artifact_id": null,
             "author": {
               "kind": "session",
@@ -182,7 +182,7 @@
             "anchor": null,
             "reply_to": null,
             "answers": null,
-            "ask_id": "4b7efdcf-b596-4d83-b9f1-8665b04ad177",
+            "ask_id": "d182c520-10b7-400a-8429-e12a8a10ad14",
             "turn": "human",
             "resolved": false,
             "resolved_by": null,
@@ -191,7 +191,7 @@
             "deleted_at": null,
             "deleted_by": null,
             "suggestion": null,
-            "created_at": "2026-11-26T11:38:06.327828Z",
+            "created_at": "2026-12-05T04:45:50.253778Z",
             "mentions": [],
             "deliveries": [],
             "reply_block": null
@@ -199,18 +199,18 @@
         ],
         "edits": [],
         "answers": [],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:05.922072Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.937295Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:06.327828Z"
+      "last_activity_at": "2026-12-05T04:45:50.253778Z"
     },
     {
-      "id": "2e0483b8-3712-4f40-a351-bbf67a164067",
-      "issue_key": "PDFD720CB-1",
+      "id": "a4d1c90c-15f4-4a40-84af-94be8b95a3b5",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -225,7 +225,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 81,
-      "created_at": "2026-11-26T11:38:06.215314Z",
+      "created_at": "2026-12-05T04:45:50.143759Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -239,7 +239,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 29.",
-        "at": "2026-11-26T11:38:06.242889Z"
+        "at": "2026-12-05T04:45:50.161024Z"
       },
       "last_reply": null,
       "thread": {
@@ -250,21 +250,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 29.",
-            "at": "2026-11-26T11:38:06.242889Z"
+            "at": "2026-12-05T04:45:50.161024Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:06.215314Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:50.143759Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:06.242889Z"
+      "last_activity_at": "2026-12-05T04:45:50.161024Z"
     },
     {
-      "id": "80fbc0ff-2c56-43a4-acc3-3c59c0bab44d",
-      "issue_key": "PDFD720CB-1",
+      "id": "5154cd97-853c-4fd1-b755-d8775c53f9f7",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -279,7 +279,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 76,
-      "created_at": "2026-11-26T11:38:06.144058Z",
+      "created_at": "2026-12-05T04:45:50.070072Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -293,7 +293,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 26.",
-        "at": "2026-11-26T11:38:06.174188Z"
+        "at": "2026-12-05T04:45:50.09566Z"
       },
       "last_reply": null,
       "thread": {
@@ -304,21 +304,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 26.",
-            "at": "2026-11-26T11:38:06.174188Z"
+            "at": "2026-12-05T04:45:50.09566Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:06.144058Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:50.070072Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:06.174188Z"
+      "last_activity_at": "2026-12-05T04:45:50.095660Z"
     },
     {
-      "id": "724cd9bb-04af-46c5-b5fe-82620f7c6fcd",
-      "issue_key": "PDFD720CB-1",
+      "id": "252cd1fb-1b6f-48de-8fe9-285dff91db70",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -333,7 +333,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 70,
-      "created_at": "2026-11-26T11:38:06.029497Z",
+      "created_at": "2026-12-05T04:45:49.983334Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -347,7 +347,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 22.",
-        "at": "2026-11-26T11:38:06.066092Z"
+        "at": "2026-12-05T04:45:50.006616Z"
       },
       "last_reply": null,
       "thread": {
@@ -358,21 +358,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 22.",
-            "at": "2026-11-26T11:38:06.066092Z"
+            "at": "2026-12-05T04:45:50.006616Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:06.029497Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.983334Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:06.066092Z"
+      "last_activity_at": "2026-12-05T04:45:50.006616Z"
     },
     {
-      "id": "59ab65ed-9088-4426-a347-d2a9f2cb88f2",
-      "issue_key": "PDFD720CB-1",
+      "id": "e9f454f3-aa5d-4eac-982f-90d7891d1b6e",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -387,7 +387,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 48,
-      "created_at": "2026-11-26T11:38:05.596216Z",
+      "created_at": "2026-12-05T04:45:49.744333Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -401,17 +401,17 @@
         "user": "alice",
         "selected": [],
         "text": "Yes, every page stays.",
-        "at": "2026-11-26T11:38:05.63209Z"
+        "at": "2026-12-05T04:45:49.763122Z"
       },
       "last_reply": {
         "author": { "kind": "user", "id": "alice", "proven": true },
-        "created_at": "2026-11-26T11:38:05.675521Z"
+        "created_at": "2026-12-05T04:45:49.791541Z"
       },
       "thread": {
         "replies": [
           {
-            "id": "1fd5ce6a-b61a-434c-966f-7e4df16bf2b5",
-            "issue_key": "PDFD720CB-1",
+            "id": "0042b221-4ae8-4d31-84cd-f115d20aec78",
+            "issue_key": "PC361E948-1",
             "artifact_id": null,
             "author": {
               "kind": "session",
@@ -422,7 +422,7 @@
             "anchor": null,
             "reply_to": null,
             "answers": null,
-            "ask_id": "59ab65ed-9088-4426-a347-d2a9f2cb88f2",
+            "ask_id": "e9f454f3-aa5d-4eac-982f-90d7891d1b6e",
             "turn": null,
             "resolved": false,
             "resolved_by": null,
@@ -431,21 +431,21 @@
             "deleted_at": null,
             "deleted_by": null,
             "suggestion": null,
-            "created_at": "2026-11-26T11:38:05.654987Z",
+            "created_at": "2026-12-05T04:45:49.779614Z",
             "mentions": [],
             "deliveries": [],
             "reply_block": null
           },
           {
-            "id": "06a1f394-11ad-4607-9584-ff2d581a4179",
-            "issue_key": "PDFD720CB-1",
+            "id": "1b5d456f-7643-46a1-a994-9ea46636022f",
+            "issue_key": "PC361E948-1",
             "artifact_id": null,
             "author": { "kind": "user", "id": "alice", "proven": true },
             "body": "Thank you.",
             "anchor": null,
             "reply_to": null,
             "answers": null,
-            "ask_id": "59ab65ed-9088-4426-a347-d2a9f2cb88f2",
+            "ask_id": "e9f454f3-aa5d-4eac-982f-90d7891d1b6e",
             "turn": null,
             "resolved": false,
             "resolved_by": null,
@@ -454,7 +454,7 @@
             "deleted_at": null,
             "deleted_by": null,
             "suggestion": null,
-            "created_at": "2026-11-26T11:38:05.675521Z",
+            "created_at": "2026-12-05T04:45:49.791541Z",
             "mentions": [],
             "deliveries": [],
             "reply_block": null
@@ -466,21 +466,21 @@
             "user": "alice",
             "selected": [],
             "text": "Yes, every page stays.",
-            "at": "2026-11-26T11:38:05.63209Z"
+            "at": "2026-12-05T04:45:49.763122Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:05.596216Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.744333Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:05.675521Z"
+      "last_activity_at": "2026-12-05T04:45:49.791541Z"
     },
     {
-      "id": "e4a9b265-73e2-4adb-80a0-43ff4a041885",
-      "issue_key": "PDFD720CB-1",
+      "id": "ca65a00a-0405-43bf-8fb9-36e0baf4ae04",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -495,7 +495,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 35,
-      "created_at": "2026-11-26T11:38:05.128854Z",
+      "created_at": "2026-12-05T04:45:49.336455Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -509,7 +509,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 18.",
-        "at": "2026-11-26T11:38:05.15989Z"
+        "at": "2026-12-05T04:45:49.355014Z"
       },
       "last_reply": null,
       "thread": {
@@ -520,21 +520,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 18.",
-            "at": "2026-11-26T11:38:05.15989Z"
+            "at": "2026-12-05T04:45:49.355014Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:05.128854Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.336455Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:05.159890Z"
+      "last_activity_at": "2026-12-05T04:45:49.355014Z"
     },
     {
-      "id": "45d7dc22-bf70-4794-a83f-2e54984558f3",
-      "issue_key": "PDFD720CB-1",
+      "id": "da1e7275-c317-4a81-9bf8-3cac09889a85",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -549,7 +549,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 29,
-      "created_at": "2026-11-26T11:38:05.021692Z",
+      "created_at": "2026-12-05T04:45:49.261336Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -563,7 +563,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 14.",
-        "at": "2026-11-26T11:38:05.046966Z"
+        "at": "2026-12-05T04:45:49.281606Z"
       },
       "last_reply": null,
       "thread": {
@@ -574,21 +574,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 14.",
-            "at": "2026-11-26T11:38:05.046966Z"
+            "at": "2026-12-05T04:45:49.281606Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:05.021692Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.261336Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:05.046966Z"
+      "last_activity_at": "2026-12-05T04:45:49.281606Z"
     },
     {
-      "id": "be5389a3-7b42-4954-b2dc-c6aeeb9baf3d",
-      "issue_key": "PDFD720CB-1",
+      "id": "877ddfed-1a8e-46ac-9f11-441b6df632cb",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -603,7 +603,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 20,
-      "created_at": "2026-11-26T11:38:04.865769Z",
+      "created_at": "2026-12-05T04:45:49.137308Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -617,7 +617,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 8.",
-        "at": "2026-11-26T11:38:04.896746Z"
+        "at": "2026-12-05T04:45:49.161572Z"
       },
       "last_reply": null,
       "thread": {
@@ -628,21 +628,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 8.",
-            "at": "2026-11-26T11:38:04.896746Z"
+            "at": "2026-12-05T04:45:49.161572Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:04.865769Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.137308Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:04.896746Z"
+      "last_activity_at": "2026-12-05T04:45:49.161572Z"
     },
     {
-      "id": "6d34bb2d-779b-4922-9439-e515a336f00f",
-      "issue_key": "PDFD720CB-1",
+      "id": "7335a606-c16a-4679-b28c-6e0be6837596",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -657,7 +657,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 15,
-      "created_at": "2026-11-26T11:38:04.756959Z",
+      "created_at": "2026-12-05T04:45:49.045387Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -671,7 +671,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 5.",
-        "at": "2026-11-26T11:38:04.804492Z"
+        "at": "2026-12-05T04:45:49.080252Z"
       },
       "last_reply": null,
       "thread": {
@@ -682,21 +682,21 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 5.",
-            "at": "2026-11-26T11:38:04.804492Z"
+            "at": "2026-12-05T04:45:49.080252Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:04.756959Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:49.045387Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:04.804492Z"
+      "last_activity_at": "2026-12-05T04:45:49.080252Z"
     },
     {
-      "id": "41453914-c630-4348-8117-33a49e23ea24",
-      "issue_key": "PDFD720CB-1",
+      "id": "e69b29f4-3ac3-44ef-a6fc-8170d42ba1bd",
+      "issue_key": "PC361E948-1",
       "artifact_id": null,
       "block_id": null,
       "author": {
@@ -711,7 +711,7 @@
       "anchor": null,
       "state": "answered",
       "opened_event_id": 10,
-      "created_at": "2026-11-26T11:38:04.628154Z",
+      "created_at": "2026-12-05T04:45:48.884461Z",
       "referenced_by_count": 0,
       "revision": 2,
       "edited_at": null,
@@ -725,7 +725,7 @@
         "user": "alice",
         "selected": [],
         "text": "Filler answer 2.",
-        "at": "2026-11-26T11:38:04.668979Z"
+        "at": "2026-12-05T04:45:48.925439Z"
       },
       "last_reply": null,
       "thread": {
@@ -736,17 +736,17 @@
             "user": "alice",
             "selected": [],
             "text": "Filler answer 2.",
-            "at": "2026-11-26T11:38:04.668979Z"
+            "at": "2026-12-05T04:45:48.925439Z"
           }
         ],
-        "followers": [{ "session_id": "threads-planner", "since": "2026-11-26T11:38:04.628154Z" }],
+        "followers": [{ "session_id": "threads-planner", "since": "2026-12-05T04:45:48.884461Z" }],
         "claimant": null,
         "route": null,
         "route_status": null,
         "route_holder": null,
         "route_status_reason": null
       },
-      "last_activity_at": "2026-11-26T11:38:04.668979Z"
+      "last_activity_at": "2026-12-05T04:45:48.925439Z"
     }
   ],
   "before": null,

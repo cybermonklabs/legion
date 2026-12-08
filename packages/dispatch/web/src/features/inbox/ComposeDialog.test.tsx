@@ -963,6 +963,7 @@ test.each(["still out", "already refused"] as const)(
       await user.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
       const [request, bounds] = send.mock.calls[0] ?? [];
+      expect(request?.method).toBe("POST");
       expect(request?.path).toBe("/api/v1/agents/planner-session/messages");
 
       if (state === "already refused") {
@@ -1376,6 +1377,7 @@ test.each(["a direct message", "an issue comment"] as const)(
         )
       );
       expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0].method).toBe("POST");
       expect(send.mock.calls[1]?.[0].path).toBe(
         onIssue ? "/api/v1/issues/CORE-1/comments" : "/api/v1/agents/planner-session/messages"
       );

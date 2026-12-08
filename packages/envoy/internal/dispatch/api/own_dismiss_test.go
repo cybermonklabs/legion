@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -205,7 +206,7 @@ const (
 	agentMessageSite   = "api/messages.go#sendAgentMessage createStoredMessage"
 	systemMessageSite  = "api/system_message.go#postSystemMessage createStoredMessage"
 	sessionMessageSite = "api/message_delivery.go#insertSessionReply insert messages"
-	broadcastSite      = "api/broadcasts.go#writeBroadcast insert messages"
+	broadcastSite      = "api/broadcasts.go#queueBroadcastCopy insert messages"
 )
 
 func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
@@ -571,6 +572,64 @@ func requireOwnDismissal(t *testing.T, f *ownDismissFixture, written ownWrite) {
 	t.Helper()
 	if mark := projectedDismissal(t, f.database, written); mark == nil || !mark.Equal(written.at) {
 		t.Errorf("%s's dismissal of %s = %v, want the write's moment %s", written.person, written.rootID, mark, written.at)
+	}
+	// The store states what the projection holds, in the same transaction: the person's newest
+	// dismissed tuple to the root asserts the dismissal at the write's moment, and under an Agent
+	// thread each reply the person reads by its id holds a standing reply_read at its row's mark,
+	// which a reply the write marked read holds at the write's moment.
+	var asserted *bool
+	var at *time.Time
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select newest.asserted, newest.at from (select 1) one
+		left join lateral (
+			select t.asserted, t.at from graph_tuples t
+			where t.from_kind = $1 and t.from_id = $2 and t.kind = $3 and t.to_id = $4
+			order by t.seq desc limit 1
+		) newest on true
+	`, graphstore.KindPerson, written.person, graphstore.TupleDismissed, written.rootID).Scan(&asserted, &at); err != nil {
+		t.Fatalf("read %s's dismissed tuple to %s: %v", written.person, written.rootID, err)
+	}
+	if asserted == nil || !*asserted || at == nil || !at.Equal(written.at) {
+		t.Errorf("%s's newest dismissed tuple to %s asserts %v at %v, want a dismissal standing at the write's moment %s",
+			written.person, written.rootID, asserted, at, written.at)
+	}
+	if written.agent {
+		rows, err := f.database.Pool.Query(t.Context(), `
+			with recursive thread as (
+				select m.id from messages m where m.in_reply_to = $2::uuid
+				union all
+				select m.id from messages m join thread on m.in_reply_to = thread.id
+			)
+			select r.reply_id::text, r.tuples_stored_at, newest.asserted, newest.at
+			from user_agent_reply_read r
+			join thread on thread.id = r.reply_id
+			left join lateral (
+				select t.asserted, t.at from graph_tuples t
+				where t.from_kind = $3 and t.from_id = $1 and t.kind = $4 and t.to_kind = $5 and t.to_id = r.reply_id::text
+				order by t.seq desc limit 1
+			) newest on true
+			where r.login = $1
+			order by r.reply_id
+		`, written.person, written.rootID, graphstore.KindPerson, graphstore.TupleReplyRead, graphstore.KindMessage)
+		if err != nil {
+			t.Fatalf("read %s's replies read under %s: %v", written.person, written.rootID, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var reply string
+			var marked, stated *time.Time
+			var standing *bool
+			if err := rows.Scan(&reply, &marked, &standing, &stated); err != nil {
+				t.Fatalf("scan %s's read of a reply under %s: %v", written.person, written.rootID, err)
+			}
+			if marked == nil || standing == nil || !*standing || stated == nil || !stated.Equal(*marked) {
+				t.Errorf("%s's read of reply %s under %s is marked at %v, and its newest reply_read asserts %v at %v; want one standing at the mark",
+					written.person, reply, written.rootID, marked, standing, stated)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read %s's replies read under %s: %v", written.person, written.rootID, err)
+		}
 	}
 	if slices.Contains(threadsInState(t, f.handler, written.person, "inbox"), written.rootID) {
 		t.Errorf("%s's Inbox still lists %s after their own write", written.person, written.rootID)

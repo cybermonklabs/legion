@@ -65,6 +65,7 @@ import {
 } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
+import { agentConversationQuery } from "../../api/queries";
 import type { Agent, Message, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
@@ -243,9 +244,8 @@ function mockDispatch({
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
-    spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
+    spyOn(api, "getAgentConversation").mockImplementation(async () => messages()),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     putAgentState
@@ -392,7 +392,7 @@ function renderLiveView({
     storeThread: async (next: AgentConversationRead[]) => {
       thread = next;
       await act(async () => {
-        await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
+        await queryClient.invalidateQueries({ queryKey: agentConversationQuery(SESSION).queryKey });
       });
     },
   });
@@ -637,7 +637,7 @@ describe("Stop", () => {
     view.frame(RUNNING_TURN);
     await screen.findByText("Stored message");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
-    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const read = api.getAgentConversation as Mock<typeof api.getAgentConversation>;
     const before = read.mock.calls.length;
     read.mockResolvedValue([
       withdrawnRead("stored", "Stored message"),
@@ -722,7 +722,7 @@ describe("Stop", () => {
     });
     await screen.findByText("Queued for the session");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
-    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const read = api.getAgentConversation as Mock<typeof api.getAgentConversation>;
     const before = read.mock.calls.length;
     read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")]);
     const socket = sockets.latest();
@@ -2458,7 +2458,7 @@ test.each(["already held", "restored after mount"] as const)(
     await waitFor(() => expect(store.get(mutationKey)?.status).toBe("refused"));
 
     const client = origin === "already held" ? before : newClient();
-    client.setQueryData(["agents", SESSION, "messages"], history);
+    client.setQueryData(agentConversationQuery(SESSION).queryKey, history);
     renderPage(client, SESSION);
     if (origin === "restored after mount") {
       await screen.findByText(stored);
@@ -2615,7 +2615,7 @@ test.each([
   const firstRead = Promise.withResolvers<AgentConversationRead[]>();
   let thread: AgentConversationRead[] | Promise<AgentConversationRead[]> = firstRead.promise;
   let readPending = true;
-  const messagesKey = ["agents", SESSION, "messages"];
+  const messagesKey = agentConversationQuery(SESSION).queryKey;
   const storedOlder = "Older stored turn";
   const delayedOlder = "Another older turn from the delayed read";
   const streamedOlder = "Older streamed turn";
@@ -2995,7 +2995,9 @@ test.each(["posted", "acknowledged"] as const)(
       expectOneOriginal();
       expect(screen.getByText(unrelated)).toBeVisible();
       expect(original).not.toHaveAttribute("data-dispatch-turn");
-      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+      expect(view.getQueryState(agentConversationQuery(SESSION).queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
 
       const [key] = sentKeys(createAgentMessage);
       if (key === undefined) throw new Error("First Send did not reach Dispatch");
@@ -3054,7 +3056,9 @@ test.each(["before", "after"] as const)(
       expect(screen.getAllByTestId("agent-message-user")).toHaveLength(2);
       expect(within(row).getByText(command)).toBeVisible();
       expect(row).not.toHaveAttribute("data-dispatch-turn");
-      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+      expect(view.getQueryState(agentConversationQuery(SESSION).queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
     } finally {
       await act(async () => {
         read.resolve([]);

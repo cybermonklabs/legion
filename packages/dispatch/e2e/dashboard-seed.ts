@@ -30,7 +30,7 @@ import {
   getIssueResults,
   handAskOn,
   keepDecision,
-  listMyReplies,
+  meInboxThreads,
   mintAgentToken,
   patchIssue,
   putProjectDefaultRepository,
@@ -1013,7 +1013,7 @@ async function writeSecondDecision(
 async function awaitUnread(key: string, threads: readonly string[]): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const rows = (await listMyReplies({ issue: key, state: "unread" })).rows ?? [];
+    const { rows } = await meInboxThreads({ issue: key, state: "unread" });
     if (threads.every((thread) => rows.some((row) => row.thread_id === thread))) return;
     if (Date.now() > deadline) {
       throw new Error(

@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
-// the answer carries a title and not a whole comment, by refs.FirstLineWithin, which moves the cut
-// back before a reference that crosses it, except where text.HeadRefs says the cut by length
+// personNodeFirstLineRunes is how much of a row's text the page shows: its first line, cut here
+// so the answer carries a line and not a whole comment, by refs.FirstLineWithin, which moves the
+// cut back before a reference that crosses it, except where text.HeadRefs says the cut by length
 // stands.
-const personNodeTitleRunes = 240
+const personNodeFirstLineRunes = 240
 
 // personNode is one thing on a person's page: a node they are tied to, which of the two ties it
 // is, and where a reader opens it.
@@ -31,19 +31,31 @@ type personNode struct {
 	// ID is the node's id, as the store keys it.
 	ID string `json:"id"`
 	// Relations are the tuple kinds that put this node on the page, sorted: authored_by,
-	// delivered_to, or both where the person wrote a thing that was delivered back to a
-	// session of theirs.
+	// delivered_to - into the person's own node or a session the server proved theirs - or both
+	// where the person wrote a thing that was delivered back to a session of theirs.
 	Relations []string `json:"relations"`
-	// Title is the first line of the node's text, cut to personNodeTitleRunes. A comment its
-	// author deleted keeps its row with the title "", the body the delete cleared.
+	// FirstLine is the first line of the node's text, cut to personNodeFirstLineRunes. It is
+	// named as every cut first line an answer carries is (refs.Candidate's first_line). A post its
+	// author deleted keeps its row with the first line "", the body the delete cleared.
+	FirstLine string `json:"first_line"`
+	// Title is FirstLine again, under the name the release before answers it by: a page of that
+	// release draws the row from title, so an open tab of it that reads this build, during a roll
+	// or after one, still draws each row's line. It goes once no page of the release before is
+	// served (root-deletes.txt).
+	// kept for one release: person-node-title
 	Title string `json:"title"`
+	// FirstLineTree is FirstLine read as the tree a reader is shown, present only for a caller
+	// that sent `Dispatch-Trees: 1`: the page's preview draws the line through the one renderer
+	// every stored text is drawn with. The line is a cut, which no writer stores a tree of, so it
+	// is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
+	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:
-	// a comment's own place in its issue or its document, and for a lens, a finding, a risk or a
-	// constraint, which the dashboard opens no page of, the page of the issue it stands under. A
-	// run of the command bar stands under no issue and has no page, so its row opens nothing and
-	// its href is empty.
+	// a comment's own place in its issue or its document, a message's in its issue, and for a
+	// lens, a finding, a risk or a constraint, which the dashboard opens no page of, the page of
+	// the issue it stands under. A run of the command bar stands under no issue and has no page,
+	// so its row opens nothing and its href is empty.
 	Href string `json:"href"`
 	// State is the node state the store holds for the node (graphstore.NodeStates), live for a
 	// node it holds no row of, as every read of a node answers it. A node that is gone is on no
@@ -57,12 +69,12 @@ type personNode struct {
 	// author. It is optional in the document as State is, and a row that carries none is
 	// project.
 	Visibility string `json:"visibility,omitempty" enum:"project,author"`
-	// EditedAt is when the comment's author last edited it, so the page marks it as edited;
-	// absent on a comment nobody edited and on a row of every other kind.
+	// EditedAt is when the author of a comment or a message last edited it, so the page marks it
+	// as edited; absent on a post nobody edited, and on a row of every other kind.
 	EditedAt *time.Time `json:"edited_at,omitempty"`
-	// DeletedAt and DeletedBy mark a comment its author deleted, as every read of the post
-	// carries them (model.DeletedPostMark), so the page draws the deleted line in its place.
-	// Both are absent on a comment that stands and on a row of every other kind.
+	// DeletedAt and DeletedBy mark a comment or a message its author deleted, as every read of the
+	// post carries them (model.DeletedPostMark), so the page draws the deleted line in its place.
+	// Both are absent on a post that stands, and on a row of every other kind.
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 }
@@ -79,7 +91,7 @@ type personNodes struct {
 // personNodeTies is what both statements of the page read first: the ties of one person to the
 // nodes they hold, one row a tie. $1 is the canonical login.
 //
-// Both arms read the tuples whose far end is the person's node or a session of theirs, which is
+// Every arm reads the tuples whose far end is the person's node or a session of theirs, which is
 // the inbound read graph_tuples_as_of_in serves, and each keeps the newest tuple per far end
 // while that newest one asserts - the current-tuple rule graphstore.CurrentIn and
 // graphstore.CurrentOut read a node by, spliced here as graphstore.CurrentTupleRead.
@@ -87,10 +99,16 @@ type personNodes struct {
 //   - authored: the authored_by tuples into the person. A thing a session wrote stays that
 //     session's, so it is on no person's page: a session is nobody's until a credential proves
 //     it, and proving it says who received a delivery, not who wrote a comment.
-//   - received: the delivered_to tuples into each session the server itself proved this
-//     person's (the alias_of tuples into them, graphstore.TupleAliasOf). A delivery ends at a
-//     session or a role and never at a person, so the alias is the one way a delivery reaches
-//     a person at all.
+//   - received: the delivered_to tuples into the person's own node, and into each session the
+//     server itself proved this person's (the alias_of tuples into them,
+//     graphstore.TupleAliasOf). Every write that reaches a person delivers to that person's node
+//     (inboxwrite.Record, which appends through graphstore.ToPerson): a reply to the other
+//     people taking part in its thread, an ask to the person it waits on, a session's reply to
+//     the person who started its direct conversation, and a comment or a message to each person
+//     its text mentions. A write that moves who an ask waits on retracts the delivery to the
+//     person it waited on (inboxwrite.QueueMoveWaiting), and the current-tuple rule leaves the
+//     retracted delivery out. A delivery an attempt records ends at the session it reached or at
+//     a role, and the alias is the one way such a delivery reaches a person.
 var personNodeTies = `
 	with authored as (
 		select current.from_kind, current.from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation
@@ -110,6 +128,14 @@ var personNodeTies = `
 		where current.asserted
 	), received as (
 		select current.from_kind, current.from_id, '` + graphstore.TupleDeliveredTo + `'::text as relation
+		from (
+			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1
+			  and t.kind = '`+graphstore.TupleDeliveredTo+`'`) + `
+		) current
+		where current.asserted
+		union all
+		select current.from_kind, current.from_id, '` + graphstore.TupleDeliveredTo + `'::text
 		from (
 			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.to_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindSession+`' and t.to_id in (select session from aliases)
@@ -167,38 +193,52 @@ var personPageShownQuery = personNodeTies + `
 		  and ` + personNodeNotGone + `
 	)`
 
-// personNodesQuery pages the nodes one person holds that the reader may see (personNodesHeld),
-// $3 and $4 being the page, and $5 the projects a /api/v2 read keeps, empty for every project (GET
-// /api/v1 binds it empty): a comment's project is its issue's or its document's, and a node of the
-// store alone is in the project its row holds (graph_nodes.project_key).
+// personNodeItems is each node personNodesHeld holds for the person as the row a reader opens -
+// its kind, id and relations, its text, when it was written, the state and the visibility the
+// store holds for it, the dashboard path it opens at and the project it stands in. personNodesHeld
+// keeps only the nodes the reader may see, through the predicate of each node's own kind, and
+// that are not gone (personNodeNotGone), so a node its author keeps to themselves is on no other
+// person's page. The list pages it (personNodesQuery). Whether the page answers anyone is not its
+// to say: personPageShownQuery reads the ties themselves, so a reader that rule answers 200 for a
+// person all of whose nodes they may see are ones this read skips reads that page with no rows.
 //
-// The items arm resolves each held node into the row a reader opens. A node of a kind this build
-// cannot open is skipped rather than refused, exactly as refs.resolveNodes skips an end a newer
-// build wrote: today the page opens comments, the lenses, findings, risks and constraints, and the
-// runs of the command bar; a kind joins here when this build learns to open it, its predicate
-// already bound by the arm above. A lens, a finding, a risk or a constraint is a row of
-// the store alone: its title is its text (refs.StandingTextSQL), its time its row's made_at, and it
-// opens the page of the issue it stands under (refs.StandingIssueSQL), so one that stands under no
-// issue - a constraint of the lens catalogue - is skipped as a comment with no place is. A run of
-// the command bar (an interaction) is a row of the store alone too, listed to the credential that
-// asked it and to no other by its kind's whole-credential predicate, which the arm above binds, so
-// a person's cookie lists none of what their personal token asked: its title is its words
-// (graphstore.AttributeWords), its time its row's made_at, and it opens nothing, since a run stands
-// under no issue and the dashboard has no page of one.
+// It opens the three kinds a person writes and a write delivers to them (graphstore.AuthorFacts,
+// inboxwrite.Record), each read by its row's key, at the path the dashboard opens it at:
 //
-// The issue a lens, a finding, a risk or a constraint stands under is read once a row, behind
-// `offset 0`, which keeps Postgres from copying the walk into both the test and the address that
-// read it. Its text is read after the page is cut, for the rows on the page alone: such a row
-// carries no text into the page, and its own graph_nodes row, by the kind the store keys it by,
-// is read again for the rows the limit kept.
+//   - a comment, on an issue (`/issues/<key>/comments/<id>`) or on a project's document
+//     (`?comment=`), as GET /api/v1/me/replies opens one (myRepliesPageRest);
+//   - an ask, on an issue or on a project's document, at the path askItemRefExpression spells;
+//   - a message on an issue (`/issues/<key>/messages/<id>`), as GET /api/v1/me/replies opens one.
 //
-// Each comment row carries its comment's marks, as every read of a post does: edited_at where its
-// author edited it, and deleted_at and deleted_by where its author deleted it; a row of every
-// other kind carries none. A deleted comment keeps its row, and its text is the empty body the
+// It opens the rows of the store alone a person writes too: the lenses, findings, risks and
+// constraints, and the runs of the command bar. A lens, a finding, a risk or a constraint: its
+// title is its text (refs.StandingTextSQL), its time its row's made_at, and it opens the page of
+// the issue it stands under (refs.StandingIssueSQL), so one that stands under no issue - a
+// constraint of the lens catalogue - is skipped as a comment with no place is. A run of the
+// command bar (an interaction), listed to the credential that asked it and to no other by its
+// kind's whole-credential predicate, which personNodesHeld binds, so a person's cookie lists none
+// of what their personal token asked: its title is its words (graphstore.AttributeWords), its
+// time its row's made_at, and it opens nothing, since a run stands under no issue and the
+// dashboard has no page of one. The issue a lens, a finding, a risk or a constraint stands under
+// is read once a row, behind `offset 0`, which keeps Postgres from copying the walk into both the
+// test and the address that read it. Such a row carries no text into the page (personNodesQuery
+// reads it for the rows on the page alone).
+//
+// Anything else is skipped rather than refused, exactly as refs.resolveNodes skips an end a newer
+// build wrote: a node of a kind this build cannot open, which joins here when it learns to, its
+// predicate already bound by personNodesHeld; a message on no issue, which a direct conversation
+// is made of; and a comment or an ask on a document no project owns, an agent conversation's file.
+// Neither of the last two has an address of its own (refs' itemRef) or a path on the dashboard: a
+// direct conversation is opened whole, at its session's page (`/agents/<session>/live`), and not
+// at one of its messages, and the page of an agent's file shows no comment or ask.
+//
+// Each comment and message row carries its post's marks, as every read of a post does: edited_at
+// where its author edited it, and deleted_at and deleted_by where its author deleted it; a row of
+// every other kind carries none. A deleted post keeps its row, and its text is the empty body the
 // delete left. An edit or a delete of a comment delivers from the comment's own node (the
 // outbox's deliveredItem), so the delivered_to tuples it writes fold into the comment's one row
 // in related, and no correction is a row of its own.
-var personNodesQuery = personNodesHeld + `, items as (
+var personNodeItems = `, items as (
 		select h.from_kind as kind, c.id::text as id, h.relations, c.body as text, c.created_at, h.stored_state, h.stored_visibility,
 		       case
 		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
@@ -210,7 +250,23 @@ var personNodesQuery = personNodesHeld + `, items as (
 		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
-		where (i.key is not null or a.id is not null)
+		where (i.key is not null or a.project_key is not null)
+		union all
+		select h.from_kind, a.id::text, h.relations, a.question, a.created_at, h.stored_state, h.stored_visibility,
+		       ` + askItemRefExpression + `, h.from_kind, null::timestamptz, null::timestamptz, null::jsonb,
+		       coalesce(i.project_key, ar.project_key)
+		from held h
+		join asks a on h.from_kind = '` + graphstore.KindAsk + `' and h.from_id = a.id::text
+		left join issues i on i.key = a.issue_key
+		left join artifacts ar on ar.id = a.artifact_id
+		where (i.key is not null or ar.project_key is not null)
+		union all
+		select h.from_kind, m.id::text, h.relations, m.body, m.created_at, h.stored_state, h.stored_visibility,
+		       '/issues/' || i.key || '/messages/' || m.id::text, h.from_kind, m.edited_at, m.deleted_at, m.deleted_by,
+		       i.project_key
+		from held h
+		join messages m on h.from_kind = '` + graphstore.KindMessage + `' and h.from_id = m.id::text
+		join issues i on i.key = m.issue_key
 		union all
 		select standing.kind, standing.id, standing.relations, null::text, standing.made_at, standing.stored_state,
 		       standing.stored_visibility, '/issues/' || standing.issue_key, standing.stored_kind,
@@ -231,7 +287,18 @@ var personNodesQuery = personNodesHeld + `, items as (
 		from held h
 		join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 		where h.from_kind = '` + graphstore.KindInteraction + `'
-	)
+	)`
+
+// personNodesQuery pages the rows of one person's page (personNodeItems), newest first. $2 is the
+// acting credential personNodesHeld binds the visibility predicate at (refs.VisibilityArg), $3
+// and $4 the page, and $5 the projects a /api/v2 read keeps, empty for every project (GET /api/v1
+// binds it empty): a comment's or an ask's project is its issue's or its document's, a message's
+// its issue's, and a node of the store alone is in the project its row holds
+// (graph_nodes.project_key). The text of a lens, a finding, a risk or a constraint is read after
+// the page is cut, for the rows on the page alone: such a row carries no text into the page, and
+// its own graph_nodes row, by the kind the store keys it by, is read again for the rows the limit
+// kept.
+var personNodesQuery = personNodesHeld + personNodeItems + `
 	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
 	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by
 	from (
@@ -277,7 +344,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 // schemanodes.Read's reads do, so the list reads the snapshot the decision read: a write that
 // commits between the two - one that moves the person's only visible node gone, or reserves it
 // for its author - is read by neither, and the reader is answered the page as it stood when the
-// route decided, never 200 with no rows for a person the route decided holds a node they may see.
+// route decided, never 200 with no rows for a person the route decided holds a node they may see
+// of a kind and in a place the list opens (personNodeItems).
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	credential, _, err := s.optionalActor(r)
 	if err != nil {
@@ -302,6 +370,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	shapePersonNodeLines(wantsDisplayTrees(r), read.Rows)
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -356,7 +425,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
+		row.FirstLine = refs.FirstLineWithin(body, s.deps.Origins, personNodeFirstLineRunes)
+		// kept for one release: person-node-title
+		row.Title = row.FirstLine
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()
@@ -370,12 +441,23 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	return response, true, rows.Err()
 }
 
+// shapePersonNodeLines fills each of rows' FirstLineTree, for a caller that sent `Dispatch-Trees:
+// 1` (trees): the line is a cut, which no writer stores a tree of, so it is read where it stands
+// (shapeBuilt). Both versions' answers of a person's page shape their rows through it.
+func shapePersonNodeLines(trees bool, rows []personNode) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			reader.text(&rows[index].FirstLineTree, rows[index].FirstLine)
+		}
+	})
+}
+
 // personNodesV2Query is GET /api/v2/nodes's query: the page, the person whose nodes it lists,
 // required, and the projects whose rows it keeps, repeatable, none keeping every project's (R1.3).
 type personNodesV2Query struct {
 	pageQuery
 	// Person is the login of the person whose nodes the list holds: the nodes they wrote and
-	// the nodes delivered to a session of theirs. It is required.
+	// the nodes delivered to them or to a session of theirs. It is required.
 	Person *string `query:"person"`
 	// Project keeps the nodes of these projects; none is every project.
 	Project []string `query:"project"`
@@ -417,5 +499,6 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	shapePersonNodeLines(wantsDisplayTrees(r), read.Rows)
 	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
 }

@@ -5,7 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { Ask } from "../../api/types";
+import { openAsksQuery } from "../../api/queries";
+import type { Ask, OpenAskRow } from "../../api/types";
+import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
@@ -34,7 +36,7 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [unanchoredAsk]);
+  queryClient.setQueryData(openAsksQuery().queryKey, [unanchoredAsk] as OpenAskRow[]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -51,7 +53,7 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     route_status_reason: null,
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listOpenAsks = answerOpenAsks([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const held = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(held.promise);
@@ -87,7 +89,7 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
     view.unmount();
     answerAsk.mockRestore();
     listIssueAsks.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
   }

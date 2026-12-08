@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import { agentConversationQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
@@ -246,7 +246,7 @@ function SentOutcomes({
   const message = useQuery({
     enabled: messageId !== undefined,
     queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
+    queryKey: [...agentConversationQuery(one?.sessionId ?? "").queryKey, "message", messageId],
   });
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
   // The Agents page's broadcast page reads the same key (`broadcastQuery`).

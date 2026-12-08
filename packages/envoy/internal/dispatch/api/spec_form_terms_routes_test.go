@@ -644,7 +644,7 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 	b1 := createFormIssue(t, tree.handler, tree.outside, "B1 defines session outside the root, created first", specWithTerms(termLine("session", otherSession)))
 	approveFormDocument(t, tree.handler, b1.PrimaryArtifactID)
 	b2 := createFormIssue(t, tree.handler, tree.root, "B2 defines session under the root", specWithTerms(termLine("session", thirdSession)))
-	approveFormDocument(t, olderBuild(t, tree), b2.PrimaryArtifactID)
+	approveFormDocument(t, rootlessBuild(t, tree), b2.PrimaryArtifactID)
 	reparentFormIssue(t, tree.handler, b1.Key, tree.root)
 	if got, count := listedOf(t, tree.handler, terms.ID, "session"); count != 1 || got.Document != "terms.md" {
 		t.Fatalf("control: the list holds session %d times, as %#v; want once, from terms.md", count, got)
@@ -671,7 +671,7 @@ func approveRevisionThrough(t *testing.T, tree specFormTree, handler http.Handle
 // later approved version holds the term, or the move that brought its issue under the root, when
 // that came later. So a term that a later version added joins at the approval of that version, not
 // at the first approval of its document. The approvals go through a server that names no root
-// (olderBuild), as the approvals before the setting named the root did, since the gate lets no
+// (rootlessBuild), as the approvals before the setting named the root did, since the gate lets no
 // second definition through. The control: of two documents whose first versions both define the
 // term, the one approved first keeps it, also when it changes its definition later.
 func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
@@ -735,7 +735,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-			got := c.run(t, tree, olderBuild(t, tree))
+			got := c.run(t, tree, rootlessBuild(t, tree))
 			if listed, count := listedOf(t, tree.handler, got.other.PrimaryArtifactID, "lease"); count != 1 || listed != got.want {
 				t.Fatalf("the list holds lease %d times, as %#v; want once, as %#v (the definition that joined first)", count, listed, got.want)
 			}
@@ -969,11 +969,11 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 	}
 }
 
-// olderBuild is a server of this release on tree's database whose setting names no root of The
+// rootlessBuild is a server of this release on tree's database whose setting names no root of The
 // Spec. To the list of terms it does what the release before this one does with a move: it
 // writes the issue and its events, takes no lock of a list and writes nothing else, since it
 // knows no root.
-func olderBuild(t *testing.T, tree specFormTree) http.Handler {
+func rootlessBuild(t *testing.T, tree specFormTree) http.Handler {
 	t.Helper()
 	handler, _, _ := newTestServer(t, testServerOptions{store: tree.database})
 	return handler
@@ -981,13 +981,13 @@ func olderBuild(t *testing.T, tree specFormTree) http.Handler {
 
 // A move that a build with no root of The Spec made changes no definition of the list. Such a
 // build writes the issue and its events and nothing more, as the release before this one does, so
-// its move is made here through a server that names no root (olderBuild). v-terms: "A change to a
+// its move is made here through a server that names no root (rootlessBuild). v-terms: "A change to a
 // definition waits for the approval of the person." The control: the same move through the server
 // that names the root.
 func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	older := olderBuild(t, tree)
+	older := rootlessBuild(t, tree)
 	for _, c := range []struct {
 		term  string
 		mover http.Handler
@@ -1015,7 +1015,7 @@ func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) 
 
 // The order of the list never depends on which build handled a move: each case of moves gives one
 // list whether the server that names the root made the moves or a server that names none
-// (olderBuild), as the release before this one and a rollback to it do. Each case also names the
+// (rootlessBuild), as the release before this one and a rollback to it do. Each case also names the
 // document that the list keeps its term from, by the order the decision gives: a definition joins
 // the list at the later of its approval and the move that brought it under the root.
 func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
@@ -1070,7 +1070,7 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 			mover := tree.handler
 			if build == "a server that names no root" {
-				mover = olderBuild(t, tree)
+				mover = rootlessBuild(t, tree)
 			}
 			keeper, read := c.moves(tree, func(issue, parent string) { reparentFormIssue(t, mover, issue, parent) })
 			if got, count := listedOf(t, tree.handler, read, "lease"); count != 1 || got.Issue != keeper {

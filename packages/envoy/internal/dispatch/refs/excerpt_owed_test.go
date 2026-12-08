@@ -22,9 +22,10 @@ import (
 // excerpts in its request - one of more than 2,000 blocks written through the upload path, or an
 // unrendered upload. It owes its document in one row (OweExcerpts, reference_excerpt_owed) and
 // writes no mention row, and the pass that records it writes each mention row once where its
-// excerpt changed (R1). It adds no trigger to refs, and the reconciliation finds each owed
-// document through an index of refs or in the owed table, read whole, which holds a row only for
-// a document owed whole or one a record of the release before left (R2). Every read answers as
+// excerpt changed (R1). The store package checks that the owed-row migration leaves refs'
+// triggers and their functions unchanged. Here the reconciliation finds each owed document through
+// an index of refs or in the owed table, read whole, which holds a row only for a document owed
+// whole or one a record of the release before left (R2). Every read answers as
 // the release before answers (R3): no read serves an excerpt of an owed document until a record
 // of either build ends the owed state, and while a process of the release before lives the version
 // sets each mention row null as well (ClearExcerpts), as that release does.
@@ -577,35 +578,6 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	}
 	if again, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || again != 0 {
 		t.Errorf("a second marking owed %d mentions, %v; want none", again, err)
-	}
-}
-
-// refsTriggersBeforeTheOwedRow is every trigger on refs the schema of dispatch://INFRA-7790
-// (9329b4b176af) holds: refs_excerpts_owed_notify (migration 0153), which announces each mention
-// left owed, and refs_forms_owed_delete (migration 20261117025906), which owes the forms queue each
-// source whose edges a delete removes.
-var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete"}
-
-// This change adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal
-// ones aside, is one the schema before the owed row holds, so every write of a mention row costs
-// what it cost there and the owed state is kept by the writers alone.
-//
-// Negative control: a migration that creates a trigger on refs, such as one that keeps the owed
-// row in step with each null excerpt_version, adds its name here and fails.
-func TestTheOwedRowAddsNoTriggerToRefs(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	rows, err := database.Pool.Query(context.Background(), `
-		select tgname::text from pg_trigger where tgrelid = 'refs'::regclass and not tgisinternal order by 1`)
-	if err != nil {
-		t.Fatalf("read the triggers on refs: %v", err)
-	}
-	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the triggers on refs: %v", err)
-	}
-	if !slices.Equal(triggers, refsTriggersBeforeTheOwedRow) {
-		t.Errorf("refs holds the triggers %v, want %v, the schema before the owed row's: a trigger on refs is a write cost of every mention row", triggers, refsTriggersBeforeTheOwedRow)
 	}
 }
 

@@ -5,7 +5,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Handing an ask on: PUT /api/v1/asks/{id}/asked-of, and PATCH /api/v2/asks/{id} with asked_of
@@ -157,9 +160,18 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	// why the event does not carry the ask's thread logins (events.ThreadLoginsOf): somebody
 	// who replied in the thread has the same rows after this write as before it.
 	payload.ThreadLogins = movedLogins(nil, waitedOn, askedOf)
-	event, err := s.appendEvent(r.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
+	// The ask now reaches the person it was handed to, who takes part in its thread, and whoever
+	// its delivery stood to loses it - and their part in the thread, where nothing of their own
+	// holds them there - under this write's event, in that event's batch right after it
+	// (inboxwrite.QueueMoveWaiting), dated at the hand-on's own moment. What orders this write
+	// against a move of the project's default is the ask's row: the update above holds it until
+	// this transaction ends, and that move locks the asks rows it moves `for no key update` first
+	// (QueueMoveWaiting's moveLock), so whichever reaches the row second waits for the other.
+	event, err := s.appendEventThen(r.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.asked_of", actor, payload,
-	))
+	), func(b *store.WriteBatch) error {
+		return inboxwrite.QueueMoveWaiting(b, inboxwrite.HandedOn(ask.ID, handedOnAt, actor), graphstore.LatestEvent)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

@@ -10,6 +10,7 @@ import {
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
+  AGENT_CONVERSATION_RECENT_ROOTS,
   BROKER_REQUEST_REASON_MAX,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
@@ -496,6 +497,13 @@ const HandoffBodiesMaxIDs = ${HANDOFF_BODIES_MAX_IDS}
 // whatever its size. Generated from HANDOFF_BODIES_MAX_BYTES in packages/contracts so the route
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = ${HANDOFF_BODIES_MAX_BYTES}
+
+// AgentConversationRecentRoots is how many of one session's conversations GET
+// /api/v1/agents/{session_id}/conversation and GET /api/v1/agents/{session_id}/messages answer
+// beyond the unread ones: the ones that moved last. Generated from AGENT_CONVERSATION_RECENT_ROOTS
+// in packages/contracts so the server's window and the dashboard's record of the sends it saw
+// land are one number.
+const AgentConversationRecentRoots = ${AGENT_CONVERSATION_RECENT_ROOTS}
 
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the \`dispatch search\`

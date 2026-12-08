@@ -63,6 +63,7 @@ function said(run: Run): string {
 async function readBothWays(
   argv: readonly string[],
   expected: {
+    readonly answersAtCut?: readonly string[];
     readonly noHistory: readonly string[];
     readonly parts: readonly string[];
     readonly fields: readonly string[];
@@ -88,7 +89,9 @@ async function readBothWays(
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: sameRow(routesCalled(present, "answers")),
+    answersAtTheCut: expected.answersAtCut
+      ? [...expected.answersAtCut]
+      : sameRow(routesCalled(present, "answers")),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });
@@ -413,10 +416,16 @@ describe("each read command with and without --as-of", () => {
 
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
-      noHistory: ["GET /api/v1/credential-requests", "GET /api/v1/me/replies"],
+      answersAtCut: ["GET /api/v1/asks/open"],
+      noHistory: ["GET /api/v1/credential-requests", "GET /api/v1/me/inbox"],
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
       fields: ["snoozes", ...ASK_WORDING_FIELDS],
     });
+    expect(
+      past.calls.filter((call) => call.route === "GET /api/v1/asks/open").map((call) => call.text)
+    ).toEqual([
+      `GET /api/v1/asks/open?waiting_on=${encodeURIComponent(OWNER)}&thread=1&as_of=${encodeURIComponent(CUT)}`,
+    ]);
     const ask = (key: string, id: string, question = `Question of ${key}?`) =>
       `- ${key} · P1 · question · ${question} · dispatch://${key}/ask/${id}`;
     const human = ask("DSP-11", "11111111-1111-4111-8111-111111111111");
@@ -426,8 +435,8 @@ describe("each read command with and without --as-of", () => {
     const agentAtCut = ask("DSP-14", "44444444-4444-4444-8444-444444444444", `left out at ${CUT}`);
     expect(body(present.stdout)).toEqual([
       "Needs you 2",
-      human,
       deferralEnded,
+      human,
       "",
       "Waiting on agents 1",
       agent,
@@ -442,9 +451,9 @@ describe("each read command with and without --as-of", () => {
     ]);
     expect(body(past.stdout)).toEqual([
       "Needs you 3",
-      human,
-      deferred,
       deferralEnded,
+      deferred,
+      human,
       "",
       "Waiting on agents 1",
       agentAtCut,

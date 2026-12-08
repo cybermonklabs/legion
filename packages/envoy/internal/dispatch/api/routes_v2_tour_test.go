@@ -769,10 +769,16 @@ func newTourContract(t *testing.T) *tourContract {
 	if !isObject {
 		t.Fatalf("the committed /api/v2 document is no JSON object")
 	}
+	return compileTourContract(t, location, document)
+}
+
+// compileTourContract loads document at location for compiling its response schemas.
+func compileTourContract(t *testing.T, location string, document map[string]any) *tourContract {
+	t.Helper()
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		t.Fatalf("load the OpenAPI document: %v", err)
 	}
 	return &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 }

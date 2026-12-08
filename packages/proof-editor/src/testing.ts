@@ -1,10 +1,11 @@
 /**
- * `@legion/proof-editor/testing`: what a host's tests build schemas, states, views, Yjs documents
- * and the transport's frames and stores with, so a host that reaches the editor stack only through
- * this package can still test against it, and the editing entry (`.`) carries none of it. A page
- * never imports it.
+ * `@legion/proof-editor/testing`: what a host's tests build schemas, states, views, Yjs documents,
+ * live providers and the transport's frames and stores with, so a host that reaches the editor
+ * stack only through this package can still test against it, and the editing entry (`.`) carries
+ * none of it. A page never imports it.
  */
 
+export { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 export { macBaseKeymap } from "@milkdown/kit/prose/commands";
 export { DOMSerializer, type Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 export { EditorState, TextSelection } from "@milkdown/kit/prose/state";

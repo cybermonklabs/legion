@@ -1,7 +1,7 @@
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { myRepliesKey } from "../../../api/queries";
+import { meInboxKey } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
@@ -78,7 +78,7 @@ export function CommentBox({
           void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
           if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
             void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
-          void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+          void queryClient.invalidateQueries({ queryKey: meInboxKey });
           onLeave?.();
         }}
         owner={owner}

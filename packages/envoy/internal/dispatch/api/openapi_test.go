@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -237,6 +238,49 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Compact and full open-ask lists can both be empty. Validate the real route's empty and
+// nonempty answers against the emitted schema, which must accept either form at the same status.
+func TestOpenAsksAnswersMatchTheirEmittedSchemas(t *testing.T) {
+	t.Parallel()
+	const location = "https://dispatch.test/openapi.json"
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(renderOpenAPI(t, apiV1)))
+	if err != nil {
+		t.Fatalf("decode the emitted document: %v", err)
+	}
+	contract := compileTourContract(t, location, document.(map[string]any))
+	schema := contract.schemaAt(t, "paths", "/api/v1/asks/open", "get", "responses", "200", "content", "application/json", "schema")
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Open ask shapes", "A spec")
+	for _, populated := range []bool{false, true} {
+		if populated {
+			createIssueAsk(t, handler, issue.Key, "Which shape?")
+		}
+		for _, query := range []string{"project=TEST", "project=TEST&thread=1"} {
+			target := "/api/v1/asks/open?" + query
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
+			}
+			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response.Body.Bytes()))
+			if err != nil {
+				t.Fatalf("decode %s: %v", target, err)
+			}
+			if err := schema.Validate(value); err != nil {
+				t.Errorf("%s (populated=%t) fails its emitted schema: %v\n%s", target, populated, err, response.Body.String())
+			}
+			body := value.(map[string]any)
+			asks := body["asks"].([]any)
+			if (len(asks) != 0) != populated {
+				t.Fatalf("%s (populated=%t) answers %d asks", target, populated, len(asks))
+			}
+			body["asks"] = "not a list"
+			if err := schema.Validate(body); err == nil {
+				t.Errorf("%s's schema accepts a non-list asks field", target)
+			}
+		}
+	}
 }
 
 // A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain

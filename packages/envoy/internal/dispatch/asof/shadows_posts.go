@@ -348,7 +348,9 @@ func messagesShadow(cut string) string {
 // settled. An attempt no event at the cut dates holds a state the records cannot give (reason E):
 // its state is the empty string and every column a send writes is its default (delivery the
 // empty string; session_id, envelope_id, error, resolve_error and reply_id null; duplicate
-// false). claimed_at is a sender's lease, which no record dates; it is null.
+// false). claimed_at is a sender's lease, which no record dates; it is null. node_kind and
+// node_address are the row's: the address of the attempt's node, which its insert names and no
+// later write moves (migration 20261116102801).
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -366,7 +368,9 @@ func commentDeliveriesShadow(cut string) string {
 			when r.id is not null then (r.payload->>'reply_id')::uuid end as reply_id,
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
-		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate
+		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
+		d.node_kind as node_kind,
+		d.node_address as node_address
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
@@ -400,6 +404,8 @@ func commentDeliveriesShadow(cut string) string {
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
 //     duplicate false.
 //   - claimed_at: a sender's lease, null.
+//   - node_kind and node_address: the row's, the address of the attempt's node, which its insert
+//     names and no later write moves (migration 20261116102802).
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,
@@ -420,6 +426,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
 		d.connected_only as connected_only,
+		d.node_kind as node_kind,
+		d.node_address as node_address,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id

@@ -375,7 +375,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
-    spyOn(api, "listMyReplies"),
+    spyOn(api, "getMeInboxPage"),
   ];
   // Approval steps come from the issue read; the header does not read the projects.
   const listProjects = spyOn(api, "listProjects");
@@ -454,32 +454,40 @@ function stubThreadAndStaleApproval(): () => void {
     ],
   });
   answerRequests(
-    http.get("/api/v1/me/replies", () =>
+    http.get("/api/v1/me/inbox", () =>
       Response.json({
-        limit: 0,
-        offset: 0,
-        rows: [
+        as_of: "2026-09-11T00:00:00Z",
+        entries: [
           {
-            issue: { key: "CORE-1", title: issue.title },
-            kind: "comment",
-            project: "CORE",
-            read_through: "2026-09-10T00:00:00Z",
-            ref: "/issues/CORE-1/comments/comment-thread",
-            reply: {
-              author: { id: "session-1", kind: "session" },
-              created_at: "2026-09-11T00:00:00Z",
-              first_line: "A reply the reader has not read.",
-              id: "comment-reply",
-              kind: "reply",
+            moment: "2026-09-11T00:00:00Z",
+            node: { id: "comment-thread", kind: "comment" },
+            relations: [],
+            thread: {
+              issue: { key: "CORE-1", title: issue.title },
+              kind: "comment",
+              project: "CORE",
+              read_through: "2026-09-10T00:00:00Z",
+              ref: "/issues/CORE-1/comments/comment-thread",
+              reply: {
+                author: { id: "session-1", kind: "session" },
+                created_at: "2026-09-11T00:00:00Z",
+                first_line: "A reply the reader has not read.",
+                id: "comment-reply",
+                kind: "reply",
+              },
+              root_author: { id: "alice", kind: "user" },
+              subject: "A thread the reader began.",
+              thread_id: "comment-thread",
+              unread: true,
+              unread_count: 1,
+              version: 1,
             },
-            root_author: { id: "alice", kind: "user" },
-            subject: "A thread the reader began.",
-            thread_id: "comment-thread",
-            unread: true,
-            unread_count: 1,
-            version: 1,
           },
         ],
+        horizon: 1,
+        limit: 0,
+        offset: 0,
+        person: "alice",
         total: 1,
       })
     )

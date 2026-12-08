@@ -66,7 +66,7 @@ Every `read.ok` is true: no read of the sampler's own, which fails against the a
 
 ## The reads of one Dashboard seed
 
-`issue.json`, `asks-open.json`, `decisions.json`, `changes.json`, `coverage.json`, `results.json` and `my-replies.json` are reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the server at this branch's head answered the person the seed signs in as, `alice`.
+`issue.json`, `asks-open.json`, `decisions.json`, `changes.json`, `coverage.json` and `results.json` are reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the server at this branch's head answered the person the seed signs in as, `alice`.
 `tiles.test.ts` and `waiting-items.test.ts` read them.
 The stack is the end-to-end harness's, started as for `legion-issue/` above, at 2026-11-25T22:21Z.
 
@@ -85,7 +85,6 @@ get '/api/v1/issues/ACME-1/asks?state=open' > asks-open.json
 get /api/v1/issues/ACME-1/decisions > decisions.json
 get /api/v1/issues/ACME-1/coverage > coverage.json
 get /api/v1/issues/ACME-1/results > results.json
-get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
 ```
 
 `changes.json` is the comments of the spec, the read Dashboard finds a Change in, after one Change.
@@ -103,3 +102,27 @@ get "/api/v1/issues/ACME-1/comments?artifact=$DOC" > changes.json
 Each file is the answer as the server wrote it, formatted by `bunx biome format --write`.
 Where a row of the item table needs a case the seed does not hold (an approval by another person, a request on a plan), `waiting-items.test.ts` changes one member of a captured body.
 Rows V1 and V2 give node states in the shape of dispatch://INFRA-1253's tree read (a node's `id`, `block_id` and `state`), which no server of this `main` answers.
+
+## `me-inbox-unread.json`
+
+The reader's unread threads of the seed's issue, the read Dashboard makes of them (`dashboardRepliesQuery` in `useWaitingItems.ts`): `GET /api/v1/me/inbox?issue=ACME-1&state=unread`, the one read.
+`waiting-items.test.ts`, `waiting-timing.test.tsx` and `../issue-page/waiting-walk.test.tsx` read it.
+It is read after a second run of the same seed, so its threads' ids and times are that run's: no other file here names them, and each of its threads is newer than every item of the files above.
+
+The stack is the end-to-end harness's, started as for `legion-issue/` above, at `0b1de106545922600ffdcc21596d50a9627ab07b` with the merge of #4173's head in the working tree; its server listened from 2026-12-05T04:44:48Z.
+The seed ran as above, `resetDatabase()` and then `seedDashboard(await mainHolds())` in one spec outside the repository, at 2026-12-05T04:47:13Z.
+Playwright loads `@legion/contracts` from its built files, so `bun run build:contracts` ran first, and the spec's directory held a `package.json` of `{"type": "module"}`, so the spec and the repository's `e2e/` files load as ES modules.
+
+The read, at 2026-12-05T04:47:23Z, with `Dispatch-Trees: 1` as above:
+
+```sh
+COOKIE=$(mktemp)
+BASE="http://127.0.0.1:$DISPATCH_E2E_PORT"
+curl -sS -c "$COOKIE" -o /dev/null "$BASE/auth/_dev/signin?login=alice"
+curl -sS -b "$COOKIE" -H 'Dispatch-Trees: 1' "$BASE/api/v1/me/inbox?issue=ACME-1&state=unread" > me-inbox-unread.json
+```
+
+The answer is a `MeInboxResponse` of 3 entries, `total` 3, newest first, each holding its row as `thread`.
+The rows are the message thread the Legion daemon began (`Planning started.`, `root_author` `legion-daemon:ACME`), the planner's message thread (`The tiles read the results and the coverage.`) and the reader's comment thread (`Does the count drop as soon as I act?`).
+Each row carries `resolved_priority` and `priority_from`, both null: the issue inherits no priority.
+The file is the answer as the server wrote it, formatted by `bunx biome format --write`.

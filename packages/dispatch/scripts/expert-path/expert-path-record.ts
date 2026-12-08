@@ -333,8 +333,12 @@ export function validateRows(rows: readonly ReportRow[]): void {
       }
     }
   }
+  // A record written before the report read GET /api/v1/me/inbox holds no row of it. A record
+  // that holds one holds it for each cohort, as every other first-screen part.
+  const [oneReadStep, oneReadPart] = REQUEST_PARTS.meInbox;
+  const oneRead = rows.some((row) => row.step === oneReadStep && row.part === oneReadPart);
   const requiredParts = [
-    ...Object.values(REQUEST_PARTS),
+    ...Object.values(REQUEST_PARTS).filter((part) => oneRead || part !== REQUEST_PARTS.meInbox),
     ["delivery", DATABASE_PART],
     ["delivery", TURN_PART],
   ] as const;

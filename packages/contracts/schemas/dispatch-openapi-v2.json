@@ -885,6 +885,55 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/_test/writes/fail-between/{writer}": {
+      "put": {
+        "description": "Test hook: arm one failure for the next write of that writer, injected between its store write and its projection write, so both roll back.",
+        "operationId": "putApiV2TestWritesFailBetweenByWriter",
+        "parameters": [
+          {
+            "name": "writer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/writes/slow": {
       "post": {
         "description": "Test hook: {method, path, delay_ms} delays every keyed run of that method and path by delay_ms after its key is claimed, on the handler's own context; 0 disarms.",
@@ -27204,6 +27253,49 @@
         ],
         "type": "object"
       },
+      "AskOwnerDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "slug",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AskOwnerIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "assignee"
+        ],
+        "type": "object"
+      },
       "AskResolution": {
         "additionalProperties": false,
         "properties": {
@@ -27438,7 +27530,7 @@
           "document": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/InboxDocument"
+                "$ref": "#/components/schemas/AskOwnerDocument"
               },
               {
                 "type": "null"
@@ -27457,7 +27549,7 @@
           "issue": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/InboxIssue"
+                "$ref": "#/components/schemas/AskOwnerIssue"
               },
               {
                 "type": "null"
@@ -27668,7 +27760,7 @@
           "document": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/InboxDocument"
+                "$ref": "#/components/schemas/AskOwnerDocument"
               },
               {
                 "type": "null"
@@ -27687,7 +27779,7 @@
           "issue": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/InboxIssue"
+                "$ref": "#/components/schemas/AskOwnerIssue"
               },
               {
                 "type": "null"
@@ -27902,7 +27994,7 @@
           "document": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/InboxDocument"
+                "$ref": "#/components/schemas/AskOwnerDocument"
               },
               {
                 "type": "null"
@@ -27921,7 +28013,7 @@
           "issue": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/InboxIssue"
+                "$ref": "#/components/schemas/AskOwnerIssue"
               },
               {
                 "type": "null"
@@ -34571,6 +34663,7 @@
               "comment_block",
               "component",
               "constraint",
+              "delivery_attempt",
               "interaction",
               "issue",
               "lens",
@@ -34740,6 +34833,7 @@
               "comment_block",
               "component",
               "constraint",
+              "delivery_attempt",
               "interaction",
               "issue",
               "lens",
@@ -35004,49 +35098,6 @@
         "required": [
           "issue",
           "below_first"
-        ],
-        "type": "object"
-      },
-      "InboxDocument": {
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "project": {
-            "type": "string"
-          },
-          "slug": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "project",
-          "slug",
-          "name"
-        ],
-        "type": "object"
-      },
-      "InboxIssue": {
-        "additionalProperties": false,
-        "properties": {
-          "assignee": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "title",
-          "assignee"
         ],
         "type": "object"
       },
@@ -41574,6 +41625,22 @@
             "format": "date-time",
             "type": "string"
           },
+          "first_line": {
+            "type": "string"
+          },
+          "first_line_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
           "href": {
             "type": "string"
           },
@@ -41617,6 +41684,7 @@
           "kind",
           "id",
           "relations",
+          "first_line",
           "title",
           "created_at",
           "href"
@@ -46721,7 +46789,8 @@
       "VERSION_NOT_FOUND": 404,
       "VISIBILITY_NOT_ADMITTED": 400,
       "VISIBILITY_WIDER_THAN_PARENT": 400,
-      "WAIT_INPUT": 400
+      "WAIT_INPUT": 400,
+      "WRITER_INPUT": 400
     }
   }
 }

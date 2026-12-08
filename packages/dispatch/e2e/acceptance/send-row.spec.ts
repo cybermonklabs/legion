@@ -225,8 +225,8 @@ test("a live Send keeps its original row and text from the press to the stored m
     ["Oh My Pi", input("SEND_ROW_OMP")],
     ["Claude Code", input("SEND_ROW_CLAUDE")],
   ]) {
-    const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
-    const history = page.waitForResponse((response) => isReadFrom(response, path), {
+    const conversationPath = `/api/v1/agents/${encodeURIComponent(session)}/conversation`;
+    const history = page.waitForResponse((response) => isReadFrom(response, conversationPath), {
       timeout: 30_000,
     });
     await page.goto(new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href);
@@ -244,7 +244,8 @@ test("a live Send keeps its original row and text from the press to the stored m
       const { promise: released, resolve: release } = Promise.withResolvers<void>();
       const { promise: answering, resolve: answer } = Promise.withResolvers<void>();
       const { promise: postKey, resolve: identified } = Promise.withResolvers<string | null>();
-      const matcher = `**${path}`;
+      const messagesPath = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+      const matcher = `**${messagesPath}`;
       const body = `Reply only OK. Send row check ${n === 9 ? 8 : n}. ${suffix}`;
       await page.route(matcher, async (route) => {
         if (route.request().method() !== "POST") return route.fallback();
@@ -268,7 +269,7 @@ test("a live Send keeps its original row and text from the press to the stored m
         const posted = checkTag
           ? page.waitForResponse(
               async (response) =>
-                isPostTo(response, path) &&
+                isPostTo(response, messagesPath) &&
                 response.ok() &&
                 (await response.request().headerValue(IDEMPOTENCY_KEY_HEADER)) === key
             )
@@ -278,7 +279,7 @@ test("a live Send keeps its original row and text from the press to the stored m
         const readBeforeAnswer =
           n === 1
             ? page.waitForResponse(async (response) => {
-                if (!isReadFrom(response, path)) return false;
+                if (!isReadFrom(response, conversationPath)) return false;
                 const reads: AgentConversationRead[] = await response.json();
                 return reads.some(({ message }) => message.send_request_key === key);
               })

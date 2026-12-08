@@ -745,6 +745,15 @@ func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 	`, gate)
 }
 
+// holdGateAgentRoot holds an Agent thread's root, which is step 2 of that order, as a writer of it
+// holds the root: what names the hold. Its statement is not inboxwrite.RootLockStatement, since a
+// test that finds a writer waiting at the root by its statement's text needs the hold's text to be
+// another (storetest.WaitForStatementBehind).
+func holdGateAgentRoot(t *testing.T, database *store.Store, what, root string) gateHold {
+	t.Helper()
+	return holdGateRow(t, database, what, `select 1 from messages where id = $1 for no key update`, root)
+}
+
 // raceBehindGate starts first and second at once, each on a goroutine of its own (startRequest),
 // waits until both queue behind the row held holds, releases it, and answers what each answered,
 // with how many backends were queued behind the hold when it let them go. names says which request

@@ -25,6 +25,7 @@ GET /api/v1/agents/{session_id}/artifacts # #3125, one reference framework: the 
 POST /api/v1/agents/{session_id}/artifacts
 GET /api/v1/agents/{session_id}/artifacts/{slug}
 GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}
+GET /api/v1/agents/{session_id}/conversation # #4182, one inbox: everything delivered to a person, their threads and their mentions, as one query (post-freeze, awaiting /api/v2)
 GET /api/v1/agents/{session_id}/messages
 POST /api/v1/agents/{session_id}/messages
 DELETE /api/v1/artifacts/{id}
@@ -178,6 +179,7 @@ DELETE /api/v1/me/asks/{id}/snooze
 PUT /api/v1/me/asks/{id}/snooze
 GET /api/v1/me/documents/{id}/read
 PUT /api/v1/me/documents/{id}/read
+GET /api/v1/me/inbox # #4182, one inbox: everything delivered to a person, their threads and their mentions, as one query (post-freeze, awaiting /api/v2)
 POST /api/v1/me/inbox/dismiss
 POST /api/v1/me/inbox/read
 PUT /api/v1/me/issues/{key}/state

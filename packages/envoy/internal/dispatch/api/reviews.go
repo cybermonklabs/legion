@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -217,30 +218,40 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 		return fmt.Errorf("load open approval asks: %w", err)
 	}
 	for rows.Next() {
-		var id, artifactID, waitingOn string
-		var author, documents []byte
-		if err := rows.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		artifactID, request, err := scanOpenApprovalRequest(rows)
+		if err != nil {
 			return err
-		}
-		var actor model.Actor
-		if err := json.Unmarshal(author, &actor); err != nil {
-			return fmt.Errorf("decode approval ask author: %w", err)
-		}
-		request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
-		var named []model.AskApprovalDocument
-		if documents != nil {
-			if err := json.Unmarshal(documents, &named); err != nil {
-				return fmt.Errorf("decode approval ask documents: %w", err)
-			}
-		}
-		// One document is the document being read, which the chip already names; two or more are
-		// what it must spell out.
-		if len(named) > 1 {
-			request.documents = named
 		}
 		requests[artifactID] = request
 	}
 	return rows.Err()
+}
+
+// scanOpenApprovalRequest reads one row of openApprovalAsksFor's statement: the document's id and
+// its open request, the documents named only where the request names two or more.
+func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
+	var id, artifactID, waitingOn string
+	var author, documents []byte
+	if err := row.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		return "", openApprovalRequest{}, err
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(author, &actor); err != nil {
+		return "", openApprovalRequest{}, fmt.Errorf("decode approval ask author: %w", err)
+	}
+	request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
+	var named []model.AskApprovalDocument
+	if documents != nil {
+		if err := json.Unmarshal(documents, &named); err != nil {
+			return "", openApprovalRequest{}, fmt.Errorf("decode approval ask documents: %w", err)
+		}
+	}
+	// One document is the document being read, which the chip already names; two or more are
+	// what it must spell out.
+	if len(named) > 1 {
+		request.documents = named
+	}
+	return artifactID, request, nil
 }
 
 type approvalFacts struct {
@@ -750,11 +761,18 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		writeError(w, r, apicode.NotDocument, "only documents can be approved")
 		return
 	}
+	owner := ownerForArtifact(artifact)
 	// A closed owner takes no approval of any kind, a plan review included (createArtifactPlanReview),
 	// so it is refused before the refusals that name another route: the answer names the real
 	// blocker rather than a command that would be refused too.
-	owner := ownerForArtifact(artifact)
-	if err := s.requireOpenOwner(r.Context(), tx, owner); err != nil {
+	//
+	// A request opened on a project document, or on an issue nobody holds, waits on the project's
+	// default, which the one writer of its thread delivers it to (inboxwrite.PlanRecord): that
+	// project's owner lock is taken shared right after the owner's, in the owner check's own read
+	// (requireOpenOwnerStatusHoldingDefault), before the person the request reaches is read and
+	// anything is written, so a move of the default either committed already or waits for this
+	// request.
+	if _, err := s.requireOpenOwnerStatusHoldingDefault(r.Context(), tx, owner); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -865,9 +883,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// it (openAsk in api/asks.go): read here in the read phase, under the owner's lock, through
 	// the rule every read of that person shares, before the insert or the hand-back below is
 	// queued. Neither moves the person: a new request is handed to nobody, and a hand-back
-	// leaves the open request's asked_of, issue and document as they stand. The settled branch
-	// returned above answers no ask at all and so names nobody; every branch here has an open
-	// request, the one a hand-back puts back in front of the human.
+	// leaves the open request's asked_of, issue and document as they stand. A new request's
+	// thread delivers it to that person (openApprovalAsk). The settled branch returned above
+	// answers no ask at all and so names nobody; every branch here has an open request, the one a
+	// hand-back puts back in front of the human.
 	reached, askedOf := owner, (*string)(nil)
 	if open != nil {
 		reached, askedOf = ownerOf(open.IssueKey, open.ArtifactID), open.AskedOf
@@ -891,7 +910,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			return
 		}
 	} else {
-		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope); err != nil {
+		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, waitingOnPerson, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -975,9 +994,11 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 // request (approval.approved), so the human reads what the re-approval follows; a first request
 // carries none. The approval named is the first document's, the one the request was opened on.
 // createdAt is the transaction's now(), which the caller read with the approval before the write,
-// and scope the request's question map document, read beside it (approvalScope).
-// The event is filled in once Commit has run the write phase (queueLoggedEvent), and so is the
-// ask's OpenedEventID, which its caller takes from the event then.
+// and waiting the person the request reaches, which the caller read in its read phase: the
+// request's thread delivers it to them (inboxwrite.PlanRecord). scope is the request's question
+// map document, read beside it (approvalScope). The event is filled in once Commit has run the
+// write phase (queueLoggedEvent), and so is the ask's OpenedEventID, which its caller takes from
+// the event then.
 func (s *server) openApprovalAsk(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -988,7 +1009,7 @@ func (s *server) openApprovalAsk(
 	documents []model.AskApprovalDocument,
 	question string,
 	createdAt time.Time,
-	scope string,
+	waiting, scope string,
 ) (*model.Ask, *model.Event, error) {
 	// The request's id, drawn here as createAskBlock draws an ask block's, because the node goes
 	// in before the row; the node, its relations and the row are dated by createdAt, the
@@ -1054,6 +1075,16 @@ func (s *server) openApprovalAsk(
 		return nil, nil, err
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
+	// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign key is
+	// deferrable and initially deferred, migration 20261116140001), so user_threads_ask sees the
+	// marker when the insert below fires it: the store holds what this write states of the
+	// request, at its created_at.
+	if err := queueExec(ledger, `
+		insert into ask_tuples_stored (ask_id, tuples_stored_at)
+		values ($1, $2)
+	`, ask.ID, ask.CreatedAt); err != nil {
+		return nil, nil, err
+	}
 	if err := queueExec(ledger, `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, approval, created_at, node_kind, node_address)
 		values ($1, $2, $3, $4, $5, $6, false, 'high', null, 'approval', $7, $8, $9, $10)
@@ -1063,21 +1094,31 @@ func (s *server) openApprovalAsk(
 	// The request's own references and its parts - its question and its two review options -
 	// both named by the ask.opened below. They are planned against the ask this route writes,
 	// since the row holding it is queued above, and their statements are queued after that
-	// insert, which the rows of a part reference.
-	askChanges, err := s.queueNewAskReferences(ctx, tx, ledger, ask)
+	// insert, which the rows of a part reference; what they state in the store, out of the
+	// request's node queued above, waits for that event.
+	askChanges, indexed, err := s.queueNewAskReferences(ctx, tx, ledger, ask, nodes[0])
 	if err != nil {
 		return nil, nil, err
 	}
-	// The request's thread_logins are read by its event's insert, after the row's own insert and
-	// the user_threads trigger it fires.
+	// The requester takes part in the thread the request opens, and the request reaches the
+	// person the caller read, recorded right after its ask.opened as an ask's create records its
+	// asker (createAskFor). An opening write reads nothing to plan it.
+	inbox := inboxwrite.Opened(ask.ID, actor, ask.CreatedAt, owner.IssueKey, owner.ArtifactID, project).WaitingOn(waiting)
+	recording, err := inboxwrite.PlanRecord(ctx, tx, inbox)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The request's thread_logins are read by its event's insert, after the row's own insert,
+	// with the requester's own row, which the record queued after the event keeps.
 	event, err := s.queueLoggedEvent(ledger, owner.event(
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, scope),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
+	), events.ThreadLoginsOf(ask.ID, inbox.KeptLogins()...), "ask", ask.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	// The request's node learns the ask.opened that records it, and the requester follows the
-	// request it opened, both right after that event. The session's node is the request's
+	// request it opened, both right after that event, with what the references and the parts
+	// state and the request's record in its thread. The session's node is the request's
 	// author's, which the node write above wrote (graphstore.AuthorFacts), so the follow makes
 	// none and states its followed_by under that event in the statement after its own. Nothing
 	// before the event reads the follower row: its payload's logins are the thread's
@@ -1087,8 +1128,11 @@ func (s *server) openApprovalAsk(
 	follow := asks.PlanFollowNewAsk(ask.ID, actor, ask.CreatedAt)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		_, err := follow.Queue(b, graphstore.LatestEvent)
-		return err
+		if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
+			return err
+		}
+		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
+		return recording.Queue(b, graphstore.LatestEvent)
 	}); err != nil {
 		return nil, nil, err
 	}

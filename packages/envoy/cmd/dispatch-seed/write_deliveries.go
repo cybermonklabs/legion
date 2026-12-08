@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -250,9 +251,11 @@ func shuffle(random *rand.Rand, values []int) {
 // answer and a decline leave on the ask, as the routes leave it: the answer state on the ask's
 // node, under the delivery's own event, which the batch copies after its transitions, and the
 // asks row that projects it (asks.Settle, transitionAsk), and the ask's parts indexed again. It
-// writes no comment_deliveries or message_deliveries row, which the listener's own sends write,
-// and no delivered_to tuple, which the outbox's record of a send appends and no measured read
-// takes.
+// writes the delivered_to tuples the outbox appends when it records what it published an event to
+// (deliveredItemOf), and no comment_deliveries or message_deliveries row, which the listener's
+// own sends write. Without those tuples, the store census reads each session an event about a
+// comment or a message was published to as a row no tuple states (graphcensus's
+// published_destinations kind).
 //
 // Each event is the one Dispatch's own writer appends for its item (deliveryPayload), owned by the
 // item's owner and dated at the item's own time. Its seq follows the highest its owner carries,
@@ -308,6 +311,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
+			var delivered []graphstore.Tuple
 			for _, planned := range deliveries[from:to] {
 				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
 				if err != nil {
@@ -319,8 +323,16 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				}
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
+				itemKind, itemID, delivers := r.deliveredItemOf(planned)
 				for _, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
+					if delivers {
+						delivered = append(delivered, graphstore.Tuple{
+							FromKind: itemKind, FromID: itemID, Kind: graphstore.TupleDeliveredTo,
+							ToKind: graphstore.KindSession, ToID: session,
+							At: planned.at, Who: outboxWriter, SourceEvent: planned.id, Asserted: true,
+						})
+					}
 				}
 				issueKey, artifactID := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
@@ -328,8 +340,10 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 					string(encoded), true, planned.at, planned.at, destinations,
 				})
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
-			return err
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows)); err != nil {
+				return err
+			}
+			return graphstore.Write(ctx, tx, nil, delivered)
 		}); err != nil {
 		return err
 	}
@@ -337,6 +351,24 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		return fmt.Errorf("set the events sequence past the deliveries: %w", err)
 	}
 	return nil
+}
+
+// outboxWriter is who the outbox records as the writer of a delivered_to (outbox's graphWriter):
+// that an event reached a session is the outbox's fact and nobody's act.
+var outboxWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
+
+// deliveredItemOf is the node a delivery's event is about, as the outbox reads it off the event
+// (outbox's deliveredItem): the comment of a comment.created, the message of a message.created or
+// a message.answered. An ask's answer or decline is about no comment or message, so its event
+// reaches its sessions and the outbox states no tuple of it.
+func (r *seedRun) deliveredItemOf(planned delivery) (kind, id string, ok bool) {
+	switch planned.eventType {
+	case "comment.created":
+		return graphstore.KindComment, r.plan.comments[planned.item].ID, true
+	case "message.created", "message.answered":
+		return graphstore.KindMessage, r.plan.messages[planned.item].ID, true
+	}
+	return "", "", false
 }
 
 // ownerColumns is the issue_key and the artifact_id an event of owner carries, one of them null.

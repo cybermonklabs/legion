@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { issueAsk } from "../features/inbox/inbox-fixture";
+import { issueAsk, oneReadAnswer } from "../features/inbox/inbox-fixture";
 import { issue as issueFixture } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { eventRefreshTargets } from "./event-refresh";
-import { dismissedThreadsQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "./queries";
+import { issueQuery, meInboxDismissedQuery, meInboxQuery, openAsksQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { ApprovalGateLine, DispatchEvent, IssueDetails, MyRepliesResponse } from "./types";
+import type { ApprovalGateLine, DispatchEvent, IssueDetails, MeInboxResponse } from "./types";
 
 const VIEWER = "alice@example.com";
 const ISSUE_KEY = "CORE-1";
@@ -120,14 +120,16 @@ function projectUpdated(project: string) {
 
 const askRow = issueAsk({ approval_gate: APPROVAL_GATE });
 
-function threadPage(id: string, approvalGate = APPROVAL_GATE): MyRepliesResponse {
+/** One answer of the one read listing the reader's thread `id`, of project CORE, with its gate. */
+function threadPage(id: string, approvalGate = APPROVAL_GATE): MeInboxResponse {
   const row = replyRow(id, { approval_gate: approvalGate, project: "CORE" });
-  return { as_of: "2026-11-21T00:00:00Z", limit: 0, offset: 0, rows: [row], total: 1 };
+  return oneReadAnswer([row], { asOf: "2026-11-21T00:00:00Z" });
 }
 
-const EMPTY_THREADS: MyRepliesResponse = { ...threadPage("c1"), rows: [], total: 0 };
+const EMPTY_THREADS: MeInboxResponse = oneReadAnswer([], { asOf: "2026-11-21T00:00:00Z" });
 
-/** Check the three actual cache shapes: open asks, Inbox threads and paged Dismissed threads. */
+/** Check the three actual cache shapes: the open asks, the one read's Inbox answer of the reader's
+ *  threads, and its paged Dismissed view. */
 function refreshed(
   event: DispatchEvent,
   {
@@ -143,9 +145,9 @@ function refreshed(
   } = {}
 ) {
   const client = new QueryClient();
-  const asks = inboxQuery().queryKey;
-  const inbox = inboxThreadsQuery().queryKey;
-  const dismissed = dismissedThreadsQuery().queryKey;
+  const asks = openAsksQuery().queryKey;
+  const inbox = meInboxQuery().queryKey;
+  const dismissed = meInboxDismissedQuery().queryKey;
   try {
     const cachedAsk = askGate === null ? issueAsk() : { ...askRow, approval_gate: askGate };
     client.setQueryData(asks, empty ? [] : [cachedAsk]);
@@ -202,15 +204,17 @@ test("a plan version only refreshes gate reads that cannot rule out its artifact
 
 test("renewing an approval to add Verification refreshes Inbox threads of that issue", () => {
   expect(refreshed(ask("ask.edited", ISSUE_KEY))).toMatchObject(MOVED);
+  // The one read holds the reader's asks beside the thread rows, so it refreshes with the open
+  // asks (`oneReadTargets`).
   expect(refreshed(ask("ask.edited", "CORE-2"))).toMatchObject({
     asks: true,
     dismissed: false,
-    inbox: false,
+    inbox: true,
   });
   expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject({
     asks: true,
     dismissed: false,
-    inbox: false,
+    inbox: true,
   });
 });
 
@@ -220,11 +224,12 @@ test("ask.opened of an approval request refreshes both reads of rows of its issu
       MOVED
     );
   }
-  // The unfiltered ask read can gain a new ask even when that issue has no row yet.
+  // The unfiltered ask read can gain a new ask even when that issue has no row yet. The one read
+  // holds the reader's asks beside the thread rows, so it refreshes with them (`oneReadTargets`).
   expect(refreshed(ask("ask.opened", "CORE-2"))).toMatchObject({
     asks: true,
     dismissed: false,
-    inbox: false,
+    inbox: true,
   });
 });
 

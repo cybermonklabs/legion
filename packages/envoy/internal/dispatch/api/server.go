@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -221,6 +222,13 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// HorizonDB is the database the event horizon observes through (horizon): its observations,
+	// the reads beside them, its stall diagnosis and its write of the horizon it proved. Nil is
+	// the store's horizon pool (store.Pool.Horizon), with its fallback to the shared pool, which
+	// every deployment observes through: neither routes.BuildAppContext nor cmd/dispatch sets it.
+	// Only this package's tests set another, so a test that counts a request's statements can tell
+	// the horizon's own from the rest.
+	HorizonDB events.HorizonDB
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -283,11 +291,13 @@ type Deps struct {
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
 	DashboardEntry string
 	// BuildCommit is the legion commit this process was built from, which cmd/dispatch holds in
-	// its own `buildCommit` and the image build stamps (docker/Dockerfile's LEGION_COMMIT). It
-	// is hashed into every list validator (listETag), so two builds never answer one ETag for
-	// two bodies; a build nothing stamped - every `go test` binary, a devbox `go run` - leaves
-	// it empty, which is one identity for every such build and is why a deploy is what it is
-	// for rather than a key anything depends on being unique.
+	// its own `buildCommit`: the image build stamps it (docker/Dockerfile's LEGION_COMMIT), and so
+	// do the e2e harness's build (packages/dispatch/e2e/run-server.sh) and the CI steps that build
+	// that binary ahead of it, each with its checkout's commit. It is hashed into every list
+	// validator (listETag), so two builds never answer one ETag for two bodies; a build nothing
+	// stamped - every `go test` binary, a devbox `go run` - leaves it empty, which is one identity
+	// for every such build and is why a deploy is what it is for rather than a key anything
+	// depends on being unique.
 	BuildCommit string
 	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
 	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
@@ -1004,6 +1014,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
+	if deps.TestHooksEnabled {
+		s.failBetween = failpoint.NewArmed()
+	}
 	routes := s.routes()
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
@@ -1213,6 +1226,14 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
+	}
+	if s.failBetween != nil {
+		// Every request carries the fail-between set, so the writer it reaches finds whether a
+		// test armed it (failpoint.Planned); a server without test hooks carries none.
+		armed, inner := s.failBetween, handler
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			inner(w, r.WithContext(failpoint.With(r.Context(), armed)))
+		}
 	}
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
@@ -2670,13 +2691,24 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
 // it paid for the event alone.
 func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
+	return s.appendEventThen(ctx, tx, event, func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, stated, graphstore.LatestEvent)
+		return nil
+	})
+}
+
+// appendEventThen is appendEvent for an event the statements then queues follow under, in the
+// same batch: the event's append, then each statement then queues, which names the event's id as
+// the id sequence left it (graphstore.LatestEvent) and runs as the batch reaches it. A route that
+// writes as it goes sends the event and everything it causes as one round trip, so the statements
+// it causes run inside the transaction's id window without a round trip of their own between them.
+func (s *server) appendEventThen(ctx context.Context, tx pgx.Tx, event model.Event, then func(*store.WriteBatch) error) (model.Event, error) {
 	var appended model.Event
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
 			return err
 		}
-		graphstore.QueueCaused(b, stated, graphstore.LatestEvent)
-		return nil
+		return then(b)
 	})
 	return appended, err
 }

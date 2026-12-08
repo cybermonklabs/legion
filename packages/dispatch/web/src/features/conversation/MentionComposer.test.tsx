@@ -31,17 +31,17 @@ import {
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { openAsksQuery } from "../../api/queries";
 import type {
   Agent,
   AskRead,
   Comment,
-  InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
   ItemBlock,
   ItemBlocks,
   Message,
+  OpenAskRow,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
@@ -5110,12 +5110,12 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
   const user = userOnFakeClock();
   const landing = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
-  const read = Promise.withResolvers<InboxRow[]>();
+  const read = Promise.withResolvers<OpenAskRow[]>();
   const mutationKey = threadSendKey("comment-thread");
   const { queryClient, rerender, view } = renderComposer({ mutationKey });
   const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
   const asks = new QueryObserver(queryClient, {
-    queryKey: inboxQuery().queryKey,
+    queryKey: openAsksQuery().queryKey,
     initialData: [],
     queryFn: () => read.promise,
     staleTime: Infinity,

@@ -38,7 +38,7 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
 
 /**
  * The opened record of Threads (dispatch://INFRA-5704/spec#b-r-open, R9) over the server's answers
- * captured at the stack base (`fixtures/README.md`): the read mark, the boxes and the send (R11),
+ * captured at the head the fixtures' README names (`fixtures/README.md`): the read mark, the boxes and the send (R11),
  * the renderer its entries are drawn through, and the link of a record on text to its node (R8).
  */
 
@@ -53,7 +53,7 @@ function commentThread(words: string) {
 }
 
 /** The reader's remark, with the planner's reply and the Legion daemon's: a thread of the
- *  reader's unread set (`replies-limit-200.json`). */
+ *  reader's unread set (`me-inbox-unread-limit-200.json`). */
 const REMARK = commentThread("The list should name the daemon");
 /** The reader's comment on the spec's text, also of the unread set. */
 const TEXT = commentThread("Is a tie broken by the id?");
@@ -231,7 +231,7 @@ describe("the read mark (R9)", () => {
     const mark = answerThreadReads().mockResolvedValue(undefined);
     answerThreads();
     const drawn = drawThreads(threadsAt(REMARK.comment.id));
-    const later = "2026-11-26T12:00:00Z";
+    const later = "2026-12-05T04:47:00Z";
     try {
       const first = await watchedFoot(control);
       jest.useFakeTimers();

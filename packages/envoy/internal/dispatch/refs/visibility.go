@@ -194,13 +194,14 @@ func init() {
 		"ask_block":     resolvedKind(loadAskBlockNodes),
 		"comment_block": resolvedKind(loadCommentBlockNodes),
 		"message_block": resolvedKind(loadMessageBlockNodes),
-		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
+		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its four
 		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
 		// artifact's address rewrite does not reach them.
-		graphstore.KindPerson:  resolvedKind(loadStoreNodes),
-		graphstore.KindSession: resolvedKind(loadStoreNodes),
-		graphstore.KindRole:    resolvedKind(loadStoreNodes),
-		graphstore.KindPage:    resolvedKind(loadStoreNodes),
+		graphstore.KindPerson:          resolvedKind(loadStoreNodes),
+		graphstore.KindSession:         resolvedKind(loadStoreNodes),
+		graphstore.KindRole:            resolvedKind(loadStoreNodes),
+		graphstore.KindPage:            resolvedKind(loadStoreNodes),
+		graphstore.KindDeliveryAttempt: resolvedKind(loadStoreNodes),
 		// The kinds of cybermonklabs/legion#4193 the store holds alone, each registered in the commit
 		// that first writes a node of it (migration 20261123174710 writes the first two, the
 		// reasoning write of api the next three, and the going POST of api the last). A lens kind

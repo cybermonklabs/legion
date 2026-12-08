@@ -27,10 +27,11 @@ package api
 // delivery is sent, as for every node of these kinds (reasoning_write.go), and the reads answer
 // the new state at once, since every one of them reads the node's row.
 //
-// A block of an ask, a comment or a message is a node every read answers, and no node the store
-// holds: no writer, the backfill among them, writes a graph_nodes row for one, so every read
-// answers it live (refs.StoredStateAndVisibility). The state route refuses it every value, naming
-// why (itemBlockRefusal), and the settle refuses it as a node that is not proposed.
+// A block of an ask, a comment or a message is its item's: the item's index (refs.IndexItem)
+// writes the block's node at every write of the item, live while the item holds the block and gone
+// once it does not, and no other writer moves it, so a state written on it would stand only until
+// the item's next write. The state route refuses it every value, naming why (itemBlockRefusal), and
+// the settle refuses it as a node that is not proposed.
 //
 // A document's `:::ask` block is a node (`<ref_key>#<block id>`, dispatch://<KEY>/spec#b-<block id>
 // for the spec's). It marks the question's place in its document and is not a block of the ask's
@@ -115,15 +116,16 @@ func goneNotPermitted(target stateTarget) error {
 
 // itemBlockRefusal is the 409 NODE_STATE_NOT_WRITABLE of a write of asked on target, where target
 // is a block of an ask, a comment or a message, which a tuple names by its item's block kind
-// (refs.ItemKind.BlockKind, farEndOf) and the store holds no row of, so every read answers it
-// live; nil for any other node. With no row there is nothing for the write to move.
+// (refs.ItemKind.BlockKind, farEndOf); nil for any other node. The item's index writes such a
+// block's node at every write of the item, live while the item holds the block, so a state this
+// write stored would not stand.
 func itemBlockRefusal(target stateTarget, asked string) error {
 	item, _, _, isItemBlock := refs.ParseItemBlockNode(target.end.id)
 	if !isItemBlock || item.BlockKind() != target.end.kind {
 		return nil
 	}
 	return errorf(apicode.NodeStateNotWritable,
-		"the %s %s is %s and takes no %s: the store keeps no node of a block of an ask, a comment or a message, so every read answers such a block live and no write stores its state",
+		"the %s %s is %s and takes no %s: a block of an ask, a comment or a message is its item's, whose index writes the block's node live at every write of the item, so no write of its state stands",
 		target.kind, target.address, graphstore.StateLive, asked)
 }
 
@@ -379,10 +381,12 @@ func stateRefusal(target stateTarget, held, asked string) error {
 // or saying no ask holds the question yet (askHoldsState). Nothing is written. The node's kind
 // then decides for every other node (stateRefusal): the route writes proposed, overtaken and live
 // on any other node the store holds, and gone on a lens, a finding, a risk or a constraint alone,
-// and refuses settled and gone on any other node
-// with 409 NODE_STATE_NOT_WRITABLE. A node the store holds no row of is the same 409: a block of
-// an ask, a comment or a message, of which the store keeps none (itemBlockRefusal), and a node
-// written before the store existed that the backfill has not reached yet. A move into gone, which
+// and refuses settled and gone on any other node with 409 NODE_STATE_NOT_WRITABLE. A block of an
+// ask, a comment or a message is its item's, whose index (refs.IndexItem) writes the block's node
+// live at every write of the item, so a state written on it would not stand: the route reads it
+// under its item's block kind (farEndOf), finds no row, and refuses every value with that 409
+// (itemBlockRefusal). A node written before the store existed that the backfill has not reached
+// yet is the same 409, as a node the store holds no row of. A move into gone, which
 // the route makes on a lens, a finding, a risk or a constraint alone, is a person's alone
 // (goneNotPermitted), read off the credential and nothing under the node, since it takes the
 // node's whole part_of subtree with it. Any other move of the node into or out of proposed or

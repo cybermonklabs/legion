@@ -7,12 +7,13 @@ import { api } from "../../../api/client";
 import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
 import type {
   ArtifactBlock,
-  MyRepliesResponse,
+  MeInboxResponse,
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
+import { oneReadAnswer } from "../../inbox/inbox-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
@@ -85,14 +86,8 @@ const NAMES_ALONE = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]).join("");
 
 /** The replies read's answer (`dashboardRepliesQuery`): the reader's unread threads of the issue,
  *  `rows`, which the Threads control counts by Waiting on me's rule. */
-function unreadReplies(rows: readonly MyReplyRow[]): MyRepliesResponse {
-  return {
-    as_of: "2026-10-12T00:00:00Z",
-    limit: 0,
-    offset: 0,
-    rows: [...rows],
-    total: rows.length,
-  };
+function unreadReplies(rows: readonly MyReplyRow[]): MeInboxResponse {
+  return oneReadAnswer(rows);
 }
 
 /** The reader's unread thread `id`, which a person began, so it waits on the reader (R6). */
@@ -123,7 +118,7 @@ function answerReads() {
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
-    replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
+    replies: spyOn(api, "getMeInboxPage").mockResolvedValue(unreadReplies([])),
     results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
   };

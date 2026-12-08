@@ -97,6 +97,25 @@ var migrationFiles embed.FS
 // override them, deliberately and per pool (Pool.separate).
 const poolSizeParam = "pool_max_conns"
 
+// StoreMarkerWriterSetting is the session setting every connection of this build's pool carries,
+// `on`, as a startup parameter of the connection (Open), so it holds for the connection's whole
+// life and a RESET or a DISCARD returns it to `on`. It names the writer generation that keeps the
+// markers this build sets on its projection rows: a row whose node pair or side-table row says its
+// writer stated the row's facts in the node and tuple store (comment_deliveries, message_deliveries,
+// the block rows of a comment, a message and an ask, and their link rows; migrations 20261116102800
+// and 20261116140000), user_threads' marked_version and marked_seq (migration 20261116160000), and
+// the tuples_stored_at of user_agent_read, user_agent_state, user_agent_reply_read,
+// user_agent_thread_dismissed and user_ask_snooze (migration 20261116170000). An older build's
+// connections never carry it, and an update one of them makes to such a row is an update whose
+// facts that build did not state, so a trigger on each of those tables takes the marker off the
+// row it updates where the setting is not `on` (migrations 20261116150000, 20261116160000 and
+// 20261116170000): the row returns to its old arm and the backfill takes it again, as it takes a
+// row an older build inserts. user_threads' trigger also takes the marker off an update made
+// inside another trigger, whichever connection runs it. A process that updates those rows of this
+// build's on a connection of its own carries the setting too.
+// kept for one release: older-writer-unmark
+const StoreMarkerWriterSetting = "dispatch.store_marker_writer"
+
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
@@ -104,14 +123,14 @@ const DSNSetting = "DATABASE_URL"
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database. Its pool is PoolConfig's, so every connection it opens scans
 // timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
-// does; each also adds each statement and each wait for a connection a request makes to that
-// request's access-log line (requestTimer), and gives back a large statement's encoded arguments
-// when it returns to its pool (argumentReleaser). The pools Pool.separate copies from its
-// configuration do all four. A URL holding an "@" after its user part, where a password holding
-// an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
-// (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
-// URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
-// since Dispatch logs it.
+// does; each also carries StoreMarkerWriterSetting, adds each statement and each wait for a
+// connection a request makes to that request's access-log line (requestTimer), and gives back a
+// large statement's encoded arguments when it returns to its pool (argumentReleaser). The pools
+// Pool.separate copies from its configuration do all five. A URL holding an "@" after its user
+// part, where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting
+// alone before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the
+// database is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and
+// ConnConfig's parse answers too), since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
@@ -130,6 +149,8 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		return nil, err
 	}
 	config.MaxConns = sharedPoolSize
+	// kept for one release: older-writer-unmark
+	config.ConnConfig.RuntimeParams[StoreMarkerWriterSetting] = "on"
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -379,10 +400,11 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 
 // migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
 // connection that serves nothing else while it is held: prepareVersionTable and
-// applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on its own
-// hijacked connection. The auto-deployer (deploy/scripts/autodeploy.sh, schema_applied) polls the
-// same key before reading schema_migrations and reads only once a try of its own is granted, so a
-// migration in flight when it starts is waited out only if it ends inside the deployer's
+// applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on a pooled
+// connection, which it takes out of the pool for a build it owes. The auto-deployer
+// (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
+// schema_migrations and reads only once a try of its own is granted, so a migration in flight
+// when it starts is waited out only if it ends inside the deployer's
 // 60-second deadline. That read ends within those 60 seconds, since each try's own timeout is
 // the smaller of 60 seconds and the time the deadline leaves; a migration still holding the key
 // then is not waited out at all - that read fails and the deployer refuses to deploy rather than
@@ -505,10 +527,12 @@ const migrationUnlock = "select pg_advisory_unlock($1)"
 // hold the key never serves another caller and holds every later boot's migrations behind it.
 //
 // It passes pgmigrate.ResetSession, which runs between the unlock and the release: a migration's
-// own text can run a SET without LOCAL, and its stored code can call set_config(…, false), either
-// of which would otherwise stay on this pooled connection for the pool's next caller. The reset
-// runs DISCARD ALL, which also releases the session's advisory locks, so it must run after the
-// unlock has answered true, not before, or pg_advisory_unlock would have nothing to free.
+// own text can run a SET without LOCAL, its stored code can call set_config(…, false), and
+// applyNonTransactionalMigration pins the session itself (pgmigrate.PinSession) before it finds
+// its migration recorded, any of which would otherwise stay on this pooled connection for the
+// pool's next caller. The reset runs DISCARD ALL, which also releases the session's advisory
+// locks, so it must run after the unlock has answered true, not before, or pg_advisory_unlock
+// would have nothing to free.
 //
 // duty.ErrSessionClosed is logged at INFO: a boot cancelled inside the transaction has already
 // closed the connection, over its in-flight statement's failure or over BeginFunc's rollback on
@@ -535,7 +559,8 @@ func unlockMigrations(conn *pgxpool.Conn) {
 // test never moves it would bound nothing, as pgmigrate's lock watch says of the bound on the close
 // of its own connection. Its callers are this runner's own: a failed lock, which hands over the
 // connection it hijacked out of the pool (inMigrationLockTx, applyNonTransactionalMigration), and
-// freeKeyThenClose, which ends the concurrent build's own connection.
+// freeKeyThenClose, which ends the connection applyNonTransactionalMigration takes out of the pool
+// for a migration still owed or after a failed pin or check.
 func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
 	defer cancel()
@@ -725,47 +750,66 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 	return nil
 }
 
-// applyNonTransactionalMigration owns its connection so a cancellation or failed cleanup cannot
-// return a session-level advisory lock to the pool. Session and transaction advisory locks on the
-// same key conflict, so this excludes older runners and schema-version readers too. The key is held
-// until the statement and its separate version record finish, or the step fails, and then freed
-// before the connection is closed and the step returns (freeKeyThenClose). An unlock that does not
-// free it is an error of the step: joined to the step's own error, which errors.As and errors.Is
-// still find, so a lock timeout is still tried again and a cancelled boot still reads as cancelled;
-// or, after a step that succeeded, the step's error, so the boot fails naming the key, and the next
-// boot finds the version recorded once the closed session has ended and freed the key.
+// applyNonTransactionalMigration takes the runner's key on a pooled connection, by polling here too
+// (lockMigrations), and reads on it whether the migration is recorded. This is the site whose build
+// the polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
 //
-// This connection never goes back to the pool, so it needs no session reset: a migration's own SET
-// or its stored code's set_config(…, false) dies with the connection that freeKeyThenClose closes,
-// and reaches no later caller. A change that gave this connection back to the pool would have to
-// reset its session first, as inMigrationLockTx does through unlockMigrations
-// (pgmigrate.ResetSession), or that leftover would reach the pool's next caller.
+// A migration already recorded - one another runner recorded after the prepare read the table,
+// since migrateThrough skips every migration the prepare read as recorded - gives the key and the
+// connection back to the pool as inMigrationLockTx does (unlockMigrations): the unlock, then the
+// session reset that takes off what PinSession set, then the release. The boot's next step takes
+// that connection warm. Closed instead, it would leave the pool empty, and the boot would dial a
+// new connection for each marked migration it found so, one after another, each at whatever a dial
+// costs: through cmd/dispatch's TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm's
+// Postgres, three seconds slow to accept, a set of thirty-seven marked migrations closed this way
+// kept Migrate 112 s.
 //
-// The key is taken by polling here too (lockMigrations), and this is the site whose build the
-// polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
+// A migration still owed is applied on that connection, which the step then takes out of the pool
+// for good, so a cancellation or failed cleanup cannot return a session-level advisory lock to the
+// pool. Session and transaction advisory locks on the same key conflict, so this excludes older
+// runners and schema-version readers too. The key is held until the statement and its separate
+// version record finish, or the step fails, and then freed before the connection is closed and the
+// step returns (freeKeyThenClose). A failed pin or check ends the connection the same way: the key
+// it holds is freed, and the connection is closed rather than given back. An unlock that does not
+// free the key is an error of the step: joined to the step's own error, which errors.As and
+// errors.Is still find, so a lock timeout is still tried again and a cancelled boot still reads as
+// cancelled; or, after a step that succeeded, the step's error, so the boot fails naming the key,
+// and the next boot finds the version recorded once the closed session has ended and freed the key.
+// A connection taken out never goes back to the pool, so it needs no session reset: a migration's
+// own SET or its stored code's set_config(…, false) dies with the connection that
+// freeKeyThenClose closes, and reaches no later caller.
+//
+// A failed lock closes the connection out of the pool with no unlock, as inMigrationLockTx's failed
+// lock does: the key may have been granted on it, and no unlock can tell.
 func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	conn := pooled.Hijack()
+	conn := pooled.Conn()
 	if err := s.lockMigrations(ctx, conn); err != nil {
 		// As inMigrationLockTx's failed lock: the key may have been granted, and no unlock can
 		// tell, so the close alone ends it.
-		s.closeBounded(ctx, conn)
+		s.closeBounded(ctx, pooled.Hijack())
 		return err
 	}
+	// From here conn holds the key. Every return but the give-back of a recorded migration below
+	// takes conn out of the pool, frees the key on it and closes it (freeKeyThenClose).
+	givenBack := false
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, conn); keyErr != nil {
+		if givenBack {
+			return
+		}
+		if keyErr := s.freeKeyThenClose(ctx, pooled.Hijack()); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
 	// The check below and the version insert name schema_migrations without its schema.
 	// PinSession gives the session the values that RESET gives session_authorization, role and
-	// search_path, under which the census reads, whatever session the pooled connection this one
-	// was hijacked from brings, and bounds the check and the insert by the store's Timeout, as Pin
-	// bounds the transactional runner's. No restore follows: freeKeyThenClose closes the connection
-	// once the migration is recorded, so no later caller meets the pinned session.
+	// search_path, under which the census reads, whatever session the pooled connection brings,
+	// and bounds the check and the insert by the store's Timeout, as Pin bounds the transactional
+	// runner's. Either the reset that gives the connection back (unlockMigrations) or the close
+	// that ends it (freeKeyThenClose) follows, so no later caller meets the pinned session.
 	// ExecNonTransactional gives the session back the values it found on return, which are these,
 	// so the insert after it runs under them too, whatever the build's own code set.
 	if err := s.locking.PinSession(ctx, conn); err != nil {
@@ -779,6 +823,8 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	if applied {
+		givenBack = true
+		unlockMigrations(pooled)
 		return nil
 	}
 	if err := s.locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {

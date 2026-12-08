@@ -139,7 +139,7 @@ Project and Assignee. Each opens a list you can search, and every value in it ca
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
 reads 3 has three rows behind it, and picking it never empties the list.
 
-Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
+Type is the field that tells the kinds apart: Question, Decision, Approval, Threads and Agent
 message.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
@@ -182,6 +182,10 @@ people as you like; the button then names the one you picked, or how many.
   every project names a default assignee, so it shows an empty list.
 - Clear the filter to see every open ask.
 
+Your own asks are read with your threads, and anybody else's with every open ask at once, which
+Dispatch reads on every page; each pick in the filter, between one person and another, narrows
+what the Inbox holds and asks the server nothing.
+
 The **Assign to me** button is on an ask Dispatch names no person for, so no ask carries it while
 every project names a default assignee. Choosing it makes the issue yours, so the ask is in your
 own list, and your counts, from then on. An ask on a project document belongs to no issue and
@@ -207,12 +211,10 @@ who runs it. An ask on a project document, which belongs to no issue, matches th
 too. Capitals make no difference. The `f` key puts the focus in the box from anywhere on the
 page, and `Escape` there puts it back on the selected row, or on the first row when no row is selected.
 
-The box narrows the list the Inbox already holds, as the **Assignee** filter does: nothing is
-asked of the server again, so the sections, their counts and the keys that walk the list all
-follow what you typed. An ask the text hides drops out of the count of ticked asks and out of the
-snooze that acts on them, and keeps its tick for when it comes back. The credential requests above
-the list and the **Blocked on you** count are not narrowed. When no ask holds every word, the list
-reads **Nothing matches this text**.
+The box narrows the list the Inbox already holds: nothing is asked of the server again, so the sections, their counts and the keys that walk the list all follow what you typed.
+An ask the text hides drops out of the count of ticked asks and out of the snooze that acts on them, and keeps its tick for when it comes back.
+The credential requests above the list and the **Blocked on you** count are not narrowed.
+When no ask holds every word, the list reads **Nothing matches this text**.
 
 The text is part of the address too, as `?q=`, so a link carries what you searched for as well as
 whose asks you were looking at.
@@ -277,7 +279,7 @@ shift-click selects no text on the page.
 
 Two kinds of row in the Inbox are threads rather than questions:
 
-- A **Reply** row is a thread you wrote in — an ask, a comment thread, a message thread on an
+- A **Threads** row is a thread you wrote in — an ask, a comment thread, a message thread on an
   issue — that somebody else has written in since you last read it.
 - An **Agent message** row is a one-off message you sent an agent session that the session has
   answered.
@@ -314,8 +316,7 @@ If no row follows, focus moves to the nearest row before it that you did not act
 If no row remains, focus moves to the empty message.
 **Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
-The **Type** filter has a value for each kind, so **Reply** narrows the list to those threads
-alone, which is also what the address `/replies` opens.
+The **Type** filter has a value for each kind, so **Threads** narrows the list to those threads alone, which is also what the address `/replies` opens.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.

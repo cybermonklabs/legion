@@ -24,8 +24,8 @@ import {
   issueResultsQuery,
   issueStepsQuery,
   legionDaemonQuery,
-  myRepliesKey,
-  myRepliesOwnerQuery,
+  meInboxKey,
+  meInboxOwnerQuery,
   projectArchitectureSourcesQuery,
   projectIssuesQuery,
   referenceTargetsQuery,
@@ -273,8 +273,8 @@ const issueReaders = (key: string): QueryKey[] => [
   handoffsQuery(key).queryKey,
   ["subscribers", key],
   ["decisions", key],
-  myRepliesOwnerQuery({ issue: key }).queryKey,
-  [...myRepliesKey, "dashboard", key],
+  meInboxOwnerQuery({ issue: key }).queryKey,
+  [...meInboxKey, "dashboard", key],
   // The names of the references a page holds, one of them under the issue.
   referenceTargetsQuery([`dispatch://${key}/comment/c-1`, "dispatch://OPS-1"]).queryKey,
 ];
@@ -287,7 +287,7 @@ const documentReaders = (id: string): QueryKey[] => [
   ["subscribers", id],
   ["artifact-reviews", id],
   ["references", "questions", "artifact", id],
-  myRepliesOwnerQuery({ artifact: id }).queryKey,
+  meInboxOwnerQuery({ artifact: id }).queryKey,
   // A decisions document's comments, read through its issue's route (`useWaitingItems.ts`).
   ["comments", "CORE-9", { artifact: id }],
 ];
