@@ -26,6 +26,9 @@ plain steps after those five are queued, and the report runs in a second pool of
 (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own `continue-on-error` wait after
 the job pool's wait, so it overlaps the required checks without entering their verdict. Both waits
 come before the quality-report upload and check-run post, and before "Keep the bun test reports".
+On a pull request, the listing of its changed Go packages and the Bazel setup are plain steps after
+the report is queued, and the Gazelle check runs after the job pool's wait
+(#the-gazelle-check-of-a-pull-requests-go-packages).
 
 ## Why the quality report reads a worktree of HEAD
 
@@ -106,3 +109,36 @@ uv indents the command it records in the lock's header with spaces of its own (`
 The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group and needs no path filter.
 On a change that touches neither file it costs two file reads.
 `.github/scripts/check-azure-cli-lock.test.sh`, in the test job, holds each refusal, and runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+
+## The Gazelle check of a pull request's Go packages
+
+`.github/scripts/gazelle-changed-packages.sh` runs `bazel run --config=ci //:gazelle` on the checkout, in write mode, and fails when the BUILD.bazel of a Go package the pull request changes is not the one Gazelle writes.
+The fix it prints is the one command: run `bazel run //:gazelle` from the repository root and commit the BUILD.bazel files it writes.
+
+The packages are the directories of the `.go` files that `git diff --no-renames --name-only HEAD^1 HEAD` lists, each one that still exists in the checkout.
+`--no-renames` names both sides of a move, so a file moved out of a package checks the package it left as well as the one it joined.
+The root `BUILD.bazel` holds `gazelle:exclude` paths and globs, and they are applied to the changed files before the listing or setup.
+Each value and its descendant form use Git's `:(exclude,glob)` pathspecs: `**` matches zero or more directories, and an excluded directory's contents stay excluded.
+This leaves Go fixtures under `testdata`, sources under `node_modules`, and `tools/` and `packages/envoy/infra/`, which use their own Go workspaces, outside the check.
+HEAD is the merge commit GitHub builds the run on and HEAD^1 the base branch's commit under it, so the diff is the pull request's own change, and main's commits since the branch's base are no part of it.
+The step "Fetch the base commits the daemon API contract check, ShellCheck and the quality report read" fetches HEAD^1 one commit deep without blobs, and the diff compares trees alone, so the check fetches nothing.
+The checkout grafts HEAD's parents away, so the script reads them off `git cat-file commit HEAD`, as `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` does, and refuses a HEAD with fewer than two parents.
+
+After Gazelle, `git status --porcelain --untracked-files=all` over each of those packages' BUILD.bazel files lists both ways a change can lack Gazelle's output: a BUILD.bazel Gazelle edited, and one it wrote for a new package that has none.
+The check prints the diff and each new file whole.
+Gazelle writes the whole tree, and the check reads only those files, so a package on main that is already stale fails no pull request that leaves it alone.
+Staleness that two pull requests make only together, each passing on its own, is written by the next pull request that touches the package.
+Write mode and `git status`, not `-mode=diff`: at gazelle v0.54.0, `-mode=diff` exits 1 both when it finds a difference and on any failure (`cmd/gazelle/main.go`), so a Gazelle that failed would read as a difference, where here Gazelle's own failure fails the step as a failure.
+
+It runs on a pull request alone, never in a merge group: it is the pull request's own change it holds, and a merge group's HEAD is no merge ref of one pull request.
+It is a plain step, in neither pool and with no `continue-on-error`, so its exit status fails lint, and with it ci-ok.
+Gazelle writes into the checkout, which the pooled checks read (Biome's whole-tree check and the tree-wide scans among them), so the step runs after the job pool's wait, and before the quality report's, so it overlaps the report's end; the report reads its own worktree.
+
+The listing, `gazelle-changed-packages.sh --list`, is a plain step after the quality report is queued, and so is `.github/actions/setup-bazel`, which runs only where the listing names a package: a pull request that changes no covered `.go` file runs no Bazel and restores no Bazel cache.
+The setup comes after every step that runs `go`, since it writes `$GITHUB_ENV` and `$GITHUB_PATH`, and runs while the pool works, so its fetches and restores add nothing to the job's time but where they outlast the pool.
+If setup fails, the job stays failed and the Gazelle check does not run; when setup is skipped because no covered Go package changed, the check still prints that fact.
+It restores the two caches `.github/workflows/ci-caches.yaml`'s bazel job fills on main (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores), so Gazelle runs from a build Bazel already holds: 6 to 11 s, where Gazelle's build from an empty cache took 195 s.
+The step's 10 minutes are about three times that cold build.
+
+`.github/scripts/gazelle-changed-packages.test.sh`, in the test job, holds each verdict over fixture merge commits checked out as lint's checkout is, with a stand-in Bazel: a prepared change passes, a Go file added without its rule and a new package without its BUILD.bazel fail, a stale package the change leaves alone passes, a Gazelle that fails fails the check, a change with no covered `.go` file runs no Bazel, and a HEAD with one parent is refused.
+Excluded-file additions, deletions and moves run with a failing Bazel stand-in, so invoking Bazel would fail the case; mixed edits and moves across the exclusion boundary keep only the covered side.

@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessionanswers",
+    srcs = [
+        "latency.go",
+        "sessionanswers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "sessionanswers_test",
+    srcs = [
+        "answers_by_destination_test.go",
+        "answers_fixture_test.go",
+        "latency_test.go",
+        "main_query_test.go",
+        "parallel_rule_test.go",
+        "sessionanswers_test.go",
+        "statement_timing_test.go",
+    ],
+    embed = [":sessionanswers"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
