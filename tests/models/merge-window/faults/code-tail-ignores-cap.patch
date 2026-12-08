@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/tail.go
++++ b/packages/envoy/internal/dispatch/mergewindow/tail.go
+@@ -34,8 +34,6 @@
+ func TailRemovals(s Snapshot) TailPlan {
+ 	disorder := queueDisorder(s.Queue)
+ 	switch {
+-	case s.QueueCap == 0:
+-		return TailPlan{Refused: s.Repo + " has no queue cap"}
+ 	case s.Unread != "":
+ 		return TailPlan{Refused: s.Unread}
+ 	case disorder != "":

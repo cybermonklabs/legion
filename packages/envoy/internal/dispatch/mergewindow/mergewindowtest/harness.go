@@ -114,7 +114,9 @@ type GitHub struct {
 	publicationReadStatus, publicationReadFailures int
 	publicationAppReads                            int
 	// dequeued is Dequeues'.
-	dequeued []int
+	dequeued    []int
+	queueStates map[int]string // optional GitHub queue states; unset entries keep AWAITING_CHECKS
+	queueOrder  []int          // optional queue read order; nil keeps number order
 	// checkMintRepo, checkMintStatus, checkMintFailures and checkMintRetryAfter are
 	// RefuseCheckMints' and RefuseCheckMintsAfter's.
 	checkMintRepo                      string
@@ -468,6 +470,29 @@ func (c *CIRecords) Failed(head string, names ...string) {
 	c.states[head], c.absent[head], c.refused[head] = state, false, false
 }
 
+// Running gives head's record a run of ci-ok, the check the harness's repository requires, that
+// has not completed, as GitHub starts a pushed head's checks: a record present again, every check
+// of which is still running. A later Failed completes each of its runs.
+func (c *CIRecords) Running(head string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.states[head]
+	if state.Checks == nil {
+		state.Checks = map[string]cistore.Check{}
+	}
+	if _, known := state.Checks["ci-ok"]; !known {
+		c.next.CheckRunID++
+		state.Checks["ci-ok"] = cistore.Check{Name: "ci-ok", CheckRunID: c.next.CheckRunID}
+	}
+	for name, check := range state.Checks {
+		check.Status, check.Conclusion = "in_progress", ""
+		state.Checks[name] = check
+	}
+	state.Generation++
+	state.Owner, state.Repo, state.SHA = "o", "r", head
+	c.states[head], c.absent[head], c.refused[head] = state, false, false
+}
+
 // Absent makes head's record absent, as before the CI cycle reached it or after it expired.
 func (c *CIRecords) Absent(head string) {
 	c.mu.Lock()
@@ -702,6 +727,25 @@ func (h *Harness) PushUnread(n int, head string) bool {
 	return queued
 }
 
+// PushUnstacked is Push with the listener's successful read of no stack at the new head.
+// Push keeps its default of sending no stack observation.
+func (h *Harness) PushUnstacked(n int, head string) {
+	h.t.Helper()
+	h.mu.Lock()
+	h.heads[n].head = head
+	h.mu.Unlock()
+	var queued bool
+	h.GitHub.update(n, func(p *Pull) {
+		queued, p.Head, p.Queued, p.Stack = p.Queued, head, false, nil
+	})
+	payload := h.pr(n, "synchronize")
+	payload["stack_read"] = "true"
+	h.Deliver(payload)
+	if queued {
+		h.Refresh()
+	}
+}
+
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
 // then drive the same queue refresh the reconcile runner drives on its dedicated wake (Refresh).
 // Enqueue answers the head of the merge group the fake's queue reports for n (queueGroupHead).
@@ -710,6 +754,71 @@ func (h *Harness) Enqueue(n int) string {
 	return queueGroupHead(h.pr(n, "enqueued")["head_sha"].(string))
 }
 func (h *Harness) Dequeue(n int) { h.queue(n, false) }
+
+// ConfigureQueueCap reads the same repository setting the server gives its evaluator.
+func (h *Harness) ConfigureQueueCap(limit int) {
+	h.t.Helper()
+	raw := ""
+	if limit > 0 {
+		raw = fmt.Sprintf("%s=%d", Repo, limit)
+	}
+	caps, err := mergewindow.ParseQueueCaps(raw, h.Evaluator.Repos)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.Evaluator.QueueCaps = caps
+}
+
+// SetQueueState changes GitHub's state of an entry, without changing its queue membership.
+// A subsequent queue refresh reads the new state through the real reconcile.
+func (g *GitHub) SetQueueState(n int, state string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.queueStates == nil {
+		g.queueStates = map[int]string{}
+	}
+	g.queueStates[n] = state
+}
+
+// SetQueueOrder makes the next queue read report numbers in this order.
+// It changes no membership; nil restores the fake's default number order.
+func (g *GitHub) SetQueueOrder(numbers []int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.queueOrder = slices.Clone(numbers)
+}
+
+// queuePulls is the queue read's source order, with the fake's lock already held.
+func (g *GitHub) queuePulls() []Pull {
+	pulls := g.sorted()
+	if g.queueOrder != nil {
+		slices.SortStableFunc(pulls, func(a, b Pull) int {
+			return slices.Index(g.queueOrder, a.Number) - slices.Index(g.queueOrder, b.Number)
+		})
+	}
+	return pulls
+}
+
+// DequeueMutation performs a role's GitHub mutation, then delivers its dequeue event and
+// drives the queue refresh, as Dequeue does for an external queue move.
+func (h *Harness) DequeueMutation(n int) {
+	h.t.Helper()
+	token, err := h.client.Token(h.t.Context(), 1)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	body, status, _, err := h.client.GraphQL(h.t.Context(), token,
+		`mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}`,
+		map[string]any{"id": fmt.Sprintf("PR_%d", n)})
+	if err != nil || status != http.StatusOK {
+		h.t.Fatalf("dequeue #%d: status %d, %v: %s", n, status, err, body)
+	}
+	var result struct{ Errors []json.RawMessage }
+	if err := json.Unmarshal(body, &result); err != nil || len(result.Errors) != 0 {
+		h.t.Fatalf("dequeue #%d: %v: %s", n, err, body)
+	}
+	h.Dequeue(n)
+}
 
 func (h *Harness) queue(n int, queued bool) {
 	h.t.Helper()
@@ -1421,14 +1530,22 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var entries []any
-		for _, p := range g.sorted() {
+		for _, p := range g.queuePulls() {
 			if p.Queued {
 				var pull any = map[string]any{"number": p.Number, "headRefOid": p.Head}
 				if g.queuePullsHidden {
 					pull = nil
 				}
-				entries = append(entries, map[string]any{"headCommit": map[string]any{"oid": queueGroupHead(p.Head)}, "pullRequest": pull,
-					"position": len(entries) + 1, "state": "AWAITING_CHECKS"})
+				state := g.queueStates[p.Number]
+				if state == "" {
+					state = "AWAITING_CHECKS"
+				}
+				var group any
+				if state != mergewindow.QueuedState {
+					group = map[string]any{"oid": queueGroupHead(p.Head)}
+				}
+				entries = append(entries, map[string]any{"headCommit": group, "pullRequest": pull,
+					"position": len(entries) + 1, "state": state})
 			}
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},

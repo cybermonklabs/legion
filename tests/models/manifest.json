@@ -633,6 +633,11 @@
           "go_test": "stack-join-replay"
         },
         {
+          "name": "windowCapTailAndNeverReadAgreeWithTheModel",
+          "kind": "hold",
+          "go_test": "cap-tail-replay"
+        },
+        {
           "name": "entryRespectsCurrentDeep",
           "kind": "hold",
           "stage": "exhaustive",
@@ -2325,6 +2330,14 @@
           "module": "packages/envoy",
           "package": "./internal/dispatch/mergewindow",
           "run": "^TestStackJoinAgreesWithTheModel$"
+        },
+        {
+          "name": "cap-tail-replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/mergewindow",
+          "run": "^TestWindowCapTailAndNeverReadAgreeWithTheModel$",
+          "postgres": true,
+          "parallel": 1
         }
       ],
       "faults": [
@@ -2463,6 +2476,26 @@
           "name": "code-stack-join-skipped",
           "patch": "tests/models/merge-window/faults/code-stack-join-skipped.patch",
           "violates": "stackJoinAgreesWithTheModel"
+        },
+        {
+          "name": "code-tail-removes-building",
+          "patch": "tests/models/merge-window/faults/code-tail-removes-building.patch",
+          "violates": "windowCapTailAndNeverReadAgreeWithTheModel"
+        },
+        {
+          "name": "code-tail-ignores-cap",
+          "patch": "tests/models/merge-window/faults/code-tail-ignores-cap.patch",
+          "violates": "windowCapTailAndNeverReadAgreeWithTheModel"
+        },
+        {
+          "name": "code-cap-not-applied",
+          "patch": "tests/models/merge-window/faults/code-cap-not-applied.patch",
+          "violates": "windowCapTailAndNeverReadAgreeWithTheModel"
+        },
+        {
+          "name": "code-never-read-no-give-way",
+          "patch": "tests/models/merge-window/faults/code-never-read-no-give-way.patch",
+          "violates": "windowCapTailAndNeverReadAgreeWithTheModel"
         },
         {
           "name": "reconcile-dequeues",
