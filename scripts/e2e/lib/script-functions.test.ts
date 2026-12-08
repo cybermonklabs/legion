@@ -2,7 +2,12 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
+import {
+  expectNoMissingHelpers,
+  nameMissingHelpers,
+  scriptFunctions,
+  sourcedLibraries,
+} from "./script-functions";
 
 const dir = temporaryDirectory("script-functions-test");
 const path = join(dir, "fixture.sh");
@@ -34,6 +39,25 @@ describe("scriptFunctions", () => {
 
   test("a function the script does not define throws, naming the script", () => {
     expect(() => fn("absent")).toThrow(/fixture\.sh defines no absent\(\)/);
+  });
+});
+
+describe("sourcedLibraries", () => {
+  test("resolves libraries named from $root inside and outside scripts/e2e/lib", () => {
+    const fixture = join(dir, "sourced-libraries.sh");
+    writeFileSync(
+      fixture,
+      `#!/usr/bin/env bash
+. "$root/packages/envoy/scripts/lib/pg-url.sh"
+. "$root/scripts/e2e/lib/rig.sh"
+`
+    );
+    const libraries = sourcedLibraries(fixture);
+    expect(libraries).toContain(fixture);
+    expect(libraries).toContain(
+      join(import.meta.dir, "..", "..", "..", "packages/envoy/scripts/lib/pg-url.sh")
+    );
+    expect(libraries).toContain(join(import.meta.dir, "rig.sh"));
   });
 });
 
