@@ -44,6 +44,7 @@ func TestEachEmptyDiscoveryWritesTheHorizon(t *testing.T) {
 
 		var previous time.Time
 		for round := range 3 {
+			r.awaitEligibleSnapshot(t, active)
 			r.drain(t)
 			lines := r.horizons(t)
 			if len(lines) != 2 {
@@ -93,6 +94,7 @@ func TestEachEmptyDiscoveryWritesTheHorizon(t *testing.T) {
 		release(t, r.st, "anchor")
 		r.awaitCandidates(t, generation, 1)
 		r.drain(t)
+		r.awaitEligibleSnapshot(t, generation)
 		r.drain(t)
 		if lines := r.horizons(t); len(lines) != 1 {
 			t.Fatalf("before the stop got %d horizons; want one", len(lines))
@@ -253,6 +255,24 @@ func (r *horizonRig) awaitCandidates(t *testing.T, generation audit.SourceGenera
 	testwait.Eventually(t, "the committed rows below xmin", func() bool {
 		found, err := store.DiscoverAuditExport(t.Context(), r.pool, generation, auditexport.MaxIndexRows, nil)
 		return err == nil && len(found.Candidates) == want
+	})
+}
+
+// awaitEligibleSnapshot waits until the previous drain's discovery can set a horizon.
+// A later snapshot's xmax bounds that drain's xmax from above. Transactions in other
+// databases can hold xmin back, so wait until xmin covers that observed bound.
+func (r *horizonRig) awaitEligibleSnapshot(t *testing.T, generation audit.SourceGeneration) {
+	t.Helper()
+	observed, err := store.DiscoverAuditExport(t.Context(), r.pool, generation, auditexport.MaxIndexRows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, fmt.Sprintf("xmin to reach the observed xmax %d", observed.Xmax), func() (uint64, bool) {
+		found, err := store.DiscoverAuditExport(t.Context(), r.pool, generation, auditexport.MaxIndexRows, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found.Xmin, found.Xmin >= observed.Xmax
 	})
 }
 

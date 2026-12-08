@@ -16,6 +16,8 @@ body: |-
   exporter logs `audit export: horizon`, how far a generation's archive is complete, each time it
   confirms a generation's drain in a round, and `envoy-broker profiles check` prints each name's
   fingerprint.
+  The horizon test waits until PostgreSQL's xmin covers the prior discovery snapshot before
+  it requires progress, so a transaction in another test database cannot invalidate that premise.
   An airlock process schedules its evidence marks on a clock of its own, the wall clock, apart
   from the clock its connections' idle limits and its decisions read.
   `envoy-broker audit-evidence project --archive DIR --calls FILE --classes FILE --from T --to T
