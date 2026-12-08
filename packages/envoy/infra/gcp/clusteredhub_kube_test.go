@@ -18,6 +18,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("PULUMI_MONITOR") != "" && os.Getenv("ENVOY_DISPATCH_AWAIT_PROOF") == "1" {
+		if err := pulumi.RunErr(gcp.DispatchAwaitProofProgram); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	code := cmdtest.Main(m)
 	if err := natschart.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

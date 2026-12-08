@@ -1,0 +1,6 @@
+name: dispatch-await-proof
+description: Isolated real-component Deployment await experiment on kind.
+runtime:
+  name: go
+  options:
+    binary: ./dispatch-await-proof.test

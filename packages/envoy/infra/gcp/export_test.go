@@ -2,6 +2,10 @@ package gcp
 
 import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 
+// DispatchAwaitProofProgram is the real Kubernetes half's isolated Pulumi entry.
+// It is present only in the test binary, never in the component's public API.
+var DispatchAwaitProofProgram = dispatchAwaitProofProgram
+
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
 

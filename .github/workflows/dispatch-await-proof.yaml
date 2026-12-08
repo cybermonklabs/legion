@@ -1,0 +1,126 @@
+name: Dispatch Deployment await proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      kubernetes-sdk:
+        description: Kubernetes SDK and provider version in this disposable checkout
+        type: choice
+        required: true
+        default: '4.34.2'
+        options:
+          - '4.34.2'
+          - '4.35.0'
+
+permissions:
+  contents: read
+
+jobs:
+  await-proof:
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-await-proof.md#bounds-and-cost
+    timeout-minutes: 45
+    env:
+      SDK_VERSION: ${{ inputs.kubernetes-sdk }}
+      GOPROXY: https://proxy.golang.org|direct
+      GOFLAGS: -p=2
+      GOMAXPROCS: '2'
+      BUILDX_METADATA_PROVENANCE: disabled
+      DOCKER_BUILD_SUMMARY: 'false'
+    steps:
+      - name: Set the private fixture work directory
+        run: printf 'PROOF_WORK=%s/dispatch-await-proof\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install the pinned Pulumi CLI
+        uses: ./.github/actions/install-pulumi
+      - name: Compile the real-component program and HTTP fixture
+        run: bash .github/scripts/dispatch-await-proof.sh prepare
+      - name: Pull the fixture runtime base
+        uses: ./.github/actions/pull-test-images
+        with:
+          images: ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+      - name: Build the healthy fixture image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.PROOF_WORK }}/image
+          file: packages/envoy/infra/gcp/awaitproof/image/Dockerfile
+          target: healthy
+          load: true
+          provenance: false
+          tags: example.invalid/dispatch-await-proof/healthy:local
+      - name: Build the never-Ready fixture image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.PROOF_WORK }}/image
+          file: packages/envoy/infra/gcp/awaitproof/image/Dockerfile
+          target: never-ready
+          load: true
+          provenance: false
+          tags: example.invalid/dispatch-await-proof/never-ready:local
+      - name: Build the proxy-sidecar fixture image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.PROOF_WORK }}/image
+          file: packages/envoy/infra/gcp/awaitproof/image/Dockerfile
+          target: proxy
+          load: true
+          provenance: false
+          tags: example.invalid/dispatch-await-proof/proxy:local
+      - name: Create the isolated cluster and file-backend stack
+        run: bash .github/scripts/dispatch-await-proof.sh create
+      - name: Start pod and ReplicaSet history before Apply 1
+        continue-on-error: true
+        run: bash .github/scripts/dispatch-await-proof.sh start-history-healthy
+      # why: .github/ci-notes/dispatch-await-proof.md#the-two-apply-steps
+      - name: Apply 1 - healthy image
+        run: bash .github/scripts/dispatch-await-proof.sh apply-healthy
+      - name: Stop the Apply 1 observers by exact PID
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh stop-history-healthy
+      - name: Observe the healthy Apply without gating readiness
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh observe-healthy
+      - name: Start pod and ReplicaSet history before Apply 2
+        continue-on-error: true
+        run: bash .github/scripts/dispatch-await-proof.sh start-history-never-ready
+      - name: Apply 2 - new pods never Ready
+        run: bash .github/scripts/dispatch-await-proof.sh apply-never-ready
+      - name: Stop the Apply 2 observers by exact PID
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh stop-history-never-ready
+      - name: Observe the second Apply without gating readiness
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh observe-never-ready
+      - name: Clean up any remaining observer processes
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh cleanup-observers
+      - name: Destroy Pulumi resources and remove the stack
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh cleanup-pulumi
+      - name: Delete the kind cluster
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh cleanup-kind
+      - name: Keep the proof logs and redacted metadata
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-await-proof-kubernetes-${{ inputs.kubernetes-sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PROOF_WORK }}/evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove the private backend, home and generated program
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh cleanup-files
