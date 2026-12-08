@@ -220,12 +220,16 @@ func (w *watcher) finish(t testing.TB, key any) {
 		return
 	}
 	spent := !candidate.Began.Before(candidate.End)
-	of := now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String()
+	var of, what string
 	if spent {
+		// A spent wait's diagnostics neither record nor print What.
 		of = "after " + candidate.String()
+	} else {
+		of = now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String()
+		what = candidate.ownWait()
 	}
 	wait := Wait{
-		What:           candidate.ownWait(),
+		What:           what,
 		Began:          candidate.Began,
 		End:            candidate.End,
 		EndDescription: candidate.EndDescription,
