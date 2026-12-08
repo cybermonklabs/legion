@@ -1220,12 +1220,19 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	}
 }
 
-// A pull times its stall on the clock its connection's WithPullClock gave it: on a fake that
-// nothing moves, a pull whose server stops answering never calls itself stalled, however long the
-// machine waits. The control, a pull on the real clock behind the same frozen server, calls itself
-// stalled once two of its heartbeats are missed, which is the marker that the held pull's
-// heartbeats were missed on the machine's clock too. The held pull's stall is seen armed on the
-// fake first, so the row shows where the pull times it, and its Next answers only the cancel.
+// A pull times its stall on the clock its connection's WithPullClock gave it. A move of that
+// clock makes a silent pull call itself stalled. The held pull's fake never moves: its stall is
+// seen armed at twice its heartbeat before the server is frozen, and Next answers only the cancel.
+// The control has its own fake behind the same frozen server: its Next is still waiting
+// with that fake a nanosecond short of twice its heartbeat, and answers ErrSessionPullStalled once
+// the fake reaches it. So a pull on a fake does call itself stalled when its clock gets there, and
+// the held pull, whose clock that move left where it stood, has answered nothing by then.
+//
+// The control's pull starts only once the server is frozen. Pull asks nothing of the server: the
+// connection stays CONNECTED behind the freeze, and its subscribe and its pull request only go to
+// the connection's buffer, so the request waits in the relay and the server sends this pull
+// nothing, not even a heartbeat. A heartbeat heard after the move to just short of the deadline
+// would be stamped at that moment and put the stall past the deadline the row moves to.
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -1234,7 +1241,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	held := clocktest.New(time.Now())
+	held, control := clocktest.New(time.Now()), clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
 		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
@@ -1245,23 +1252,29 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 		consumers.pullHeartbeat = 200 * time.Millisecond
 		return consumers
 	}
-	onHeld, onReal := connect(WithPullClock(held)), connect()
+	onHeld, onControl := connect(WithPullClock(held)), connect(WithPullClock(control))
 	ctx := context.Background()
-	const heldSession, realSession = "ses_pull_on_held_clock", "ses_pull_on_real_clock"
+	const heldSession, controlSession = "ses_pull_on_held_clock", "ses_pull_on_control_clock"
 	if _, err := onHeld.Ensure(ctx, heldSession, []string{contracts.LegacyAgentSubject(heldSession)}, 0); err != nil {
 		t.Fatalf("ensure %s: %v", heldSession, err)
 	}
-	if _, err := onReal.Ensure(ctx, realSession, []string{contracts.LegacyAgentSubject(realSession)}, 0); err != nil {
-		t.Fatalf("ensure %s: %v", realSession, err)
+	if _, err := onControl.Ensure(ctx, controlSession, []string{contracts.LegacyAgentSubject(controlSession)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", controlSession, err)
 	}
-	heldPull, realPull := pullSession(t, onHeld, heldSession), pullSession(t, onReal, realSession)
+	heldPull := pullSession(t, onHeld, heldSession)
 	_, handed := nextUntilCancelled(t, heldPull, func(answered <-chan nextAnswer) {
 		t.Helper()
 		held.AwaitArmedAt(t, "the held pull's stall, twice its heartbeat on its pull clock", held.Now().Add(2*onHeld.pullHeartbeat))
 		thaw := server.Freeze(t)
 		defer thaw()
-		if _, err := realPull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullStalled) {
-			t.Fatalf("control: the pull on the real clock behind the frozen server answered %v, want ErrSessionPullStalled", err)
+		controlPull := pullSession(t, onControl, controlSession)
+		waited := testwait.Context(t)
+		stalled := runCall(func() (SessionMessage, error) { return controlPull.Next(waited) })
+		stallAt := control.Now().Add(2 * onControl.pullHeartbeat)
+		awaitArmedWhileRunning(t, control, stallAt, "control: the stall of the pull on its own clock, twice its heartbeat, to be armed", stalled)
+		endsOnlyAt(t, control, stallAt, "control: the stall of the pull on its own clock, twice its heartbeat", stalled.done)
+		if err := stalled.err; !errors.Is(err, ErrSessionPullStalled) {
+			t.Fatalf("control: the pull on its own clock behind the frozen server answered %v once that clock reached twice its heartbeat, want ErrSessionPullStalled", err)
 		}
 		select {
 		case got := <-answered:
