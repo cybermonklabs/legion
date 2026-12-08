@@ -1904,7 +1904,8 @@ The callers share these command operations:
 
 - `prepare --manifest M --history before-l|from-empty --builds D --witness W` prepares a database and writes its witness.
 
-- `probe --manifest M --witness W --release landed|plain|head --url U` checks a running application and adds its observation.
+- `probe --manifest M --witness W --release landed|plain|head --url U [--host H]` checks a running application and adds its observation.
+  `--host H` changes the HTTP request's `Host` without changing the connection destination set by `--url U`.
 
 - `finalize --manifest M --witness W` checks the final migration snapshot and all recorded failures.
 
