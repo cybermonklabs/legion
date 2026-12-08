@@ -105,6 +105,7 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
       if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
     },
     outcomeSaved: () => true,
+    commandRunning: () => false,
     answerWithdrawal: async () => {
       throw new Error("no Stop withdrew this Send");
     },
@@ -179,6 +180,7 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
         if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
       },
       outcomeSaved: () => true,
+      commandRunning: () => false,
       warn: () => undefined,
       answerWithdrawal: async () => undefined,
     });
@@ -250,6 +252,7 @@ test("a flush answers once the owed withdrawal of an attempt whose unaccepted pa
     dispatch: async () => client,
     append: () => undefined,
     outcomeSaved: () => true,
+    commandRunning: () => false,
     answerWithdrawal: async (_session, delivery) => {
       answered.push(delivery.id);
     },
@@ -332,6 +335,7 @@ test("a withdrawal a restart finished is asked of Dispatch by no later restart",
         entries.push(customEntry(type, data));
       },
       outcomeSaved: () => true,
+      commandRunning: () => false,
       answerWithdrawal: async (_session, delivery) => {
         answered.push(delivery.id);
       },

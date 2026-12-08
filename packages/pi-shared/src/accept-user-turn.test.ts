@@ -16,6 +16,7 @@ import {
 import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   acceptUserTurn,
+  actOnAttempt,
   type QueuedRecovery,
   recoverReservations,
   resetUserTurnAcceptsForTests,
@@ -509,6 +510,7 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
   const waited: Promise<void>[] = [];
   const recovery = {
     state,
+    commandRunning: () => false,
     actorId: SESSION,
     dispatch: async () =>
       ({
@@ -573,6 +575,7 @@ test("native-only recovery checks server outcomes but never hands an unwritten t
   let session = SESSION;
   const input = {
     state,
+    commandRunning: () => false,
     actorId: session,
     dispatch: async () => {
       session = "another-session";
@@ -684,6 +687,7 @@ test("a confirmation refusal preserves its native reservation while a final reco
     } as unknown as DispatchClient;
     const input = {
       state,
+      commandRunning: () => false,
       actorId: SESSION,
       dispatch: async () => client,
       recovery: {
@@ -754,6 +758,7 @@ test("configuration, persistence and handoff failures cannot masquerade as final
     } as unknown as DispatchClient;
     const input = {
       state,
+      commandRunning: () => false,
       actorId: SESSION,
       dispatch: async () => {
         if (stage === "configuration" && failing) throw failure;
@@ -1018,6 +1023,7 @@ function reservedSession(input: {
     recover: () =>
       recoverReservations({
         state: reservations.state,
+        commandRunning: () => false,
         actorId: SESSION,
         dispatch: async () => client,
         recovery:
@@ -1089,6 +1095,7 @@ for (const recovered of ["200", "RECOVER_NO_ACCEPTANCE"] as const) {
       await accepting.promise;
       await recoverReservations({
         state: reservations.state,
+        commandRunning: () => false,
         actorId: SESSION,
         dispatch: async () => client,
         recovery: {
@@ -1289,6 +1296,7 @@ test("a recovery pass that overlaps another queues on the attempt and reads the 
     await recovering.promise;
     await recoverReservations({
       state: session.state,
+      commandRunning: () => false,
       actorId: SESSION,
       dispatch: async () => {
         throw new Error("a queued step asks only once its turn comes");
@@ -1427,6 +1435,7 @@ test("a final recovery refusal keeps the frame's card, and a pass reports it, wh
       },
     },
     actorId: SESSION,
+    commandRunning: () => false,
     dispatch: async () => client,
     recovery: { kind: "native-only" },
     warn: (_id, error) => {
@@ -1509,6 +1518,7 @@ test("a settled unaccepted path still confirms its native write, retrying a fail
   const pass = () =>
     recoverReservations({
       state,
+      commandRunning: () => false,
       actorId: SESSION,
       dispatch: async () => client,
       recovery: { kind: "native-only" },
@@ -1528,4 +1538,34 @@ test("a settled unaccepted path still confirms its native write, retrying a fail
   await pass();
   expect(calls).toEqual(["recover", "accept", "written", "written"]);
   expect(reserved.size).toBe(0);
+});
+
+test("a queued recovery reads the required running-command predicate only under its owner", async () => {
+  const key = `${MESSAGE}#1`;
+  const reservations = memoryReservations([key]);
+  const release = Promise.withResolvers<void>();
+  let running = false;
+  const reads: boolean[] = [];
+  const ended: Promise<void>[] = [];
+  const owner = actOnAttempt(key, () => release.promise);
+  try {
+    await recoverReservations({
+      state: reservations.state,
+      actorId: SESSION,
+      dispatch: async () => { throw new Error("a running command must not recover"); },
+      recovery: { kind: "native-only" },
+      commandRunning: () => { reads.push(running); return running; },
+      queued: (step) => ended.push(step.ended),
+      warn: (_id, error) => { throw error; },
+    });
+    expect(ended).toHaveLength(1);
+    expect(reads).toEqual([]);
+    running = true;
+  } finally {
+    release.resolve();
+    await owner;
+  }
+  await Promise.all(ended);
+  expect(reads).toEqual([true]);
+  expect([...reservations.reserved]).toEqual([key]);
 });

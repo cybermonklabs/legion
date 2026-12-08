@@ -2,6 +2,13 @@
 import { describe, test } from "bun:test";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
+  advanceOrderState,
+  type AttemptOrder,
+  formatOrderStep,
+  initialOrderState,
+  nextOrderSteps,
+} from "@legion/pi-shared/attempt-table";
+import {
   cellCover,
   formatSelectedOrder,
   ordersFor,
@@ -31,5 +38,26 @@ describe("Oh My Pi attempt-order cell cover", () => {
         }
       });
     }
+  }
+});
+
+describe("Oh My Pi native confirmation ownership witnesses", () => {
+  const accepted = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
+  for (const [name, labels] of [
+    ["a live native write waits behind frame recovery", [...accepted, "redeliver@0.1", "write@0.1"]],
+    ["startup confirmation owns the attempt before a returned frame", [...accepted, "write@0.1", "restart@0.1", "redeliver@1.1"]],
+  ] as const) {
+    test(name, async () => {
+      const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
+      let state = initialOrderState();
+      const order: AttemptOrder[number][] = [];
+      for (const label of labels) {
+        const step = nextOrderSteps(state, variant).steps.find((next) => formatOrderStep(next) === label);
+        if (step === undefined) throw new Error(`Illegal witness step ${label}`);
+        order.push(step);
+        state = advanceOrderState(state, step, variant);
+      }
+      await runOrder(order, await PiOrderDriver.start("plain", directories()));
+    });
   }
 });

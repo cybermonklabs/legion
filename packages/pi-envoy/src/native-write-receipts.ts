@@ -7,6 +7,7 @@ import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type AcceptedUserTurnDelivery,
+  actOnAttempt,
   confirmWrite,
   type QueuedRecovery,
   recoverReservations,
@@ -88,6 +89,8 @@ export class NativeWriteReceipts {
       readonly append: (session: string, type: string, data: unknown) => void;
       // Dispatch hears of an attempt's native write only once its command outcome is saved.
       readonly outcomeSaved: (address: CommandAddress) => boolean;
+      /** Whether a live command still owns this receipt's attempt. Read inside recovery's owner. */
+      readonly commandRunning: (address: CommandAddress) => boolean;
       readonly warn: (error: unknown) => void;
       /** Posts on the attempt of `delivery`, as the session `session`, the Stop's error reply of a
        *  Send whose withdrawal's answer is owed, and resolves once Dispatch holds it. Its caller
@@ -494,15 +497,22 @@ export class NativeWriteReceipts {
       return;
     }
     if (receipt.state !== "written") return;
-    await confirmWrite(
-      () => this.options.dispatch(receipt.address.session_id),
-      receipt.address.session_id,
-      receipt.address.message_id,
-      receipt.address.attempt
+    await actOnAttempt(
+      handledAttemptKey(receipt.address.message_id, receipt.address.attempt),
+      async () => {
+        // A frame or a queued recovery may have settled the receipt before this action began.
+        if (receipt.state !== "written" || !this.options.outcomeSaved(receipt.address)) return;
+        await confirmWrite(
+          () => this.options.dispatch(receipt.address.session_id),
+          receipt.address.session_id,
+          receipt.address.message_id,
+          receipt.address.attempt
+        );
+        receipt.state = "confirmed";
+        receipt.dirty = true;
+        this.persist(receipt);
+      }
     );
-    receipt.state = "confirmed";
-    receipt.dirty = true;
-    this.persist(receipt);
   }
 
   /** Recovers the attempt of `receipt` alone, as one action on its owner (`recoverReservations`),
@@ -518,6 +528,7 @@ export class NativeWriteReceipts {
       actorId: address.session_id,
       dispatch: () => this.options.dispatch(address.session_id),
       recovery: { kind: "native-only" },
+      commandRunning: () => this.options.commandRunning(address),
       state,
       withdrawals,
       warn: (_message, error) => this.options.warn(error),

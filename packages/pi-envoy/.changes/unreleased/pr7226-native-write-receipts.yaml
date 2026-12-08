@@ -23,6 +23,10 @@ body: |-
   A withdrawn Send whose Stop answer never reached Dispatch gets the error reply once when Dispatch holds it accepted and unsettled. The answer is owed at once after a restart, or 65 seconds after this process recorded the withdrawal. Startup, a heartbeat or a frame whose request starts after that finishes it. If recovery finds no acceptance, the ordinary accept supplies the answer, including for a Send Dispatch never accepted before recovery. A settled attempt gets nothing, and a final refusal retires the reservation without a card. Once finished, its record says so and a later restart asks Dispatch nothing more of it.
   A slash input a Stop withdrew from the host's queue never gets a recovered command reply after a heartbeat or a restart.
   When Dispatch answers that a reply or a host error already settled a Send, Pi posts the native write it saw, so a turn the agent has shows as written.
+  Startup command recovery and returned frames share one in-flight reply under the attempt owner. They read the latest saved command outcome and leave a saved withdrawal to its Stop recovery, even when a crash left the command unfinished.
+  Restored unwritten Sends remain eligible for Stop before a new handoff, unless a saved write, command record or live host hold already accounts for them.
+  Native receipt confirmation waits for the attempt owner without delaying the native observation callback. A malformed targeted frame also reads saved state and live holds under that owner before it may post an error.
+  Every recovery caller supplies a running-command predicate, read only after its step acquires the owner.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

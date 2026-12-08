@@ -472,7 +472,7 @@ async function bootDirectSession(
   query: string,
   options: {
     readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
-    readonly replyRefusal?: (count: number) => Response | undefined;
+    readonly replyRefusal?: (count: number, body: unknown) => Response | undefined | Promise<Response | undefined>;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
@@ -586,7 +586,7 @@ async function bootDirectSession(
         // dispatch-http.ts), so the reply would fail and the session would post its failure as a
         // second reply after the row had read the first.
         const key = new Headers(init?.headers).get("Idempotency-Key");
-        const refusal = options.replyRefusal?.(replies.length);
+        const refusal = await options.replyRefusal?.(replies.length, replies.at(-1)?.body);
         if (refusal !== undefined) {
           if (key !== null) refusal.headers.set("Idempotency-Key", key);
           return refusal;
@@ -2290,13 +2290,13 @@ describe("the live view's stop", () => {
   test("a Stop while a second frame recovers a Send Oh My Pi already has leaves it alone, and its write receipt posts", async () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();
-    let written = false;
+    let written = 0;
     const slug = "handled-attempt";
     const { agent, delivered, emit, sends } = await bootStop(slug, {
       abort: () => undefined,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
-        if (url.pathname.endsWith("/written")) written = true;
+        if (url.pathname.endsWith("/written")) written++;
         else if (url.pathname.endsWith("/recover")) {
           recovering.resolve();
           await recovered.promise;
@@ -2328,10 +2328,13 @@ describe("the live view's stop", () => {
       });
       await emit("agent_end");
       expect(answers("stop-reply")).toEqual([stopped]);
-      await until("the Send's write receipt", () => written);
+      expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("written");
+      expect(written).toBe(0);
     } finally {
       recovered.resolve();
     }
+    await until("the Send's write receipt after recovery", () => written === 1);
+    expect(written).toBe(1);
     await until("the second frame to settle", () => relayAnswers(again).includes("done"));
     expect(sends).toHaveLength(1);
   });
@@ -2730,15 +2733,217 @@ describe("the live view's stop", () => {
     expect(fixture.deliveries).toEqual([]);
   });
 
-  // As in the row above, but Oh My Pi writes the Send while the second frame's recovery is open,
-  // and Dispatch computed that recovery's answer before the Send's write receipt reached it: the
-  // attempt accepted and unwritten. Oh My Pi has written the Send by the time that answer comes,
-  // and the Send's turn has ended, so the frame hands Oh My Pi nothing again: whether the Send's
-  // write receipt is confirmed by then or still on its way, the Send is written once.
-  // The picture leaves the live context before that answer arrives. Neither saved write outcome
-  // needs to load it again just to discard it.
+  test("a restored unwritten Send is withdrawn while its recovery answer is held", async () => {
+    const recovering = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    const host = createQueuedInputHost();
+    const slug = "restored-stop-eligibility";
+    let held = true;
+    const restored = await bootStop(slug, {
+      ...host,
+      entries: [
+        { type: "custom", customType: HANDLED_ATTEMPT_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 } },
+        { type: "custom", customType: WRITE_RESERVATION_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true } },
+        { type: "custom", customType: NATIVE_WRITE_RECEIPT_ENTRY, data: { session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1, state: "accepted" } },
+      ],
+      dispatch: async (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        if (held) {
+          recovering.resolve();
+          await recovered.promise;
+        }
+        return keyedLayer(() => Response.json({
+          ...storedAttempt(1, "steer"), body: DIRECT_MESSAGE_BODY,
+          write_receipt: "pending", ...(held ? {} : { answered: true }),
+        }), { judged: () => true })(url, init);
+      },
+    });
+    await watch();
+    await restored.emit("agent_start");
+    restored.agent.push(directDispatchEnvelope("steer", slug), `_INBOX.${slug}`);
+    try {
+      await settled("the restored frame's recovery", recovering.promise);
+      await interrupt(running(), "restored-stop-answer");
+      await restored.emit("agent_end");
+      expect(answers("restored-stop-answer")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
+    } finally {
+      held = false;
+      recovered.resolve();
+    }
+    for (const suffix of ["first", "later"]) {
+      const inbox = `_INBOX.${slug}.${suffix}`;
+      restored.agent.push(directDispatchEnvelope("steer", `${slug}-${suffix}`), inbox);
+      await until("the withdrawn restored frame to settle", () => relayAnswers(inbox).includes("done"));
+      await restored.heartbeat();
+    }
+    expect(restored.inputs).toEqual([]);
+    expect(restored.sends).toEqual([]);
+    expect(host.queued).toEqual([]);
+    expect(restored.replies).toEqual([]);
+  });
+
+  for (const route of ["startup", "returned spent", "returned pending"] as const) {
+    test(`a restored withdrawn command leaves its Stop answer to withdrawal recovery through ${route}`, async () => {
+      const slug = `withdrawn-command-${route.replaceAll(" ", "-")}`;
+      const recovery = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const state = route === "returned pending" ? "pending" : "spent";
+      let replies = () => 0;
+      const restored = await bootDirectSession(slug, {
+        entries: [
+          { type: "custom", customType: HANDLED_ATTEMPT_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 } },
+          { type: "custom", customType: WRITE_RESERVATION_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true } },
+          { type: "custom", customType: NATIVE_WRITE_RECEIPT_ENTRY, data: { session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1, state: "withdrawn" } },
+          { type: "custom", customType: COMMAND_RECEIPT_ENTRY, data: {
+            session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1, state,
+            ...(state === "pending" ? { body: "/example", mode: "steer", confirmed_at_ms: Date.now() } : {}),
+          } },
+        ],
+        sendUserInput: async () => { throw new Error("a withdrawn command reached the host"); },
+        replyRefusal: (_count, body) =>
+          route !== "startup" && typeof body === "object" && body !== null && "body" in body
+            ? Response.json({ code: "INVALID_REPLY", message: "reply did not post" }, { status: 400 })
+            : undefined,
+        dispatch: async (url, init) => {
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          recovery.resolve();
+          await release.promise;
+          return keyedLayer(() => Response.json({
+            ...storedAttempt(1, "steer"), body: "/example", write_receipt: "pending",
+            ...(replies() > 0 ? { answered: true } : {}),
+          }), { judged: () => true })(url, init);
+        },
+      });
+      // Only successful Stop posts count as a Dispatch outcome. Failed legacy command posts do not.
+      replies = () => restored.replies.filter(({ body }) =>
+        typeof body === "object" && body !== null && "error" in body
+      ).length;
+      try {
+        await settled("the restored withdrawal's recovery", recovery.promise);
+        await settle();
+        if (route !== "startup") {
+          restored.agent.push(directDispatchEnvelope("steer", slug), `_INBOX.${slug}`);
+          await settle();
+        }
+      } finally {
+        release.resolve();
+      }
+      await until("withdrawal recovery and returned command to finish", () =>
+        restored.fixture.entries.some(({ customType, data }) =>
+          customType === NATIVE_WRITE_RECEIPT_ENTRY && typeof data === "object" && data !== null &&
+          "answered" in data && data.answered === true
+        )
+      );
+      await settle();
+      const attempts = restored.replies.length;
+      expect(restored.replies.slice(route === "startup" ? 0 : attempts - 1)).toEqual([stopWithdrewReply]);
+      expect(restored.replies.filter(({ body }) =>
+        typeof body === "object" && body !== null && "body" in body
+      )).toHaveLength(0);
+      for (const suffix of ["again", "later"]) {
+        const inbox = `_INBOX.${slug}.${suffix}`;
+        restored.agent.push(directDispatchEnvelope("steer", `${slug}-${suffix}`), inbox);
+        await until("the withdrawn command frame to settle", () => relayAnswers(inbox).includes("done"));
+        await restored.heartbeat();
+      }
+      expect(restored.replies).toEqual([stopWithdrewReply]);
+      expect(restored.inputs).toEqual([]);
+      expect(restored.sends).toEqual([]);
+    });
+  }
+
+  test("a returned pending slash frame joins the held startup command reply", async () => {
+    const posting = Promise.withResolvers<void>();
+    const posted = Promise.withResolvers<void>();
+    const slug = "pending-command-recovery-owner";
+    const restored = await bootDirectSession(slug, {
+      entries: [{ type: "custom", customType: COMMAND_RECEIPT_ENTRY, data: {
+        session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1, state: "pending",
+        body: "/example", mode: "steer", confirmed_at_ms: Date.now(),
+      } }],
+      sendUserInput: async () => { throw new Error("a recovered pending command ran"); },
+      replyRefusal: async () => {
+        posting.resolve();
+        await posted.promise;
+        return undefined;
+      },
+    });
+    try {
+      await settled("the startup reply at HTTP", posting.promise);
+      restored.agent.push(directDispatchEnvelope("steer", slug), `_INBOX.${slug}`);
+      await settle();
+      expect(restored.replies).toHaveLength(1);
+    } finally {
+      posted.resolve();
+    }
+    await until("the joined command frame to settle", () => relayAnswers(`_INBOX.${slug}`).includes("done"));
+    for (const suffix of ["again", "later"]) {
+      const inbox = `_INBOX.${slug}.${suffix}`;
+      restored.agent.push(directDispatchEnvelope("steer", `${slug}-${suffix}`), inbox);
+      await until("the answered command frame to settle", () => relayAnswers(inbox).includes("done"));
+      await restored.heartbeat();
+    }
+    expect(restored.replies).toHaveLength(1);
+    expect(restored.inputs).toEqual([]);
+    expect(restored.sends).toEqual([]);
+  });
+
+  for (const evidence of ["fresh", "reserved", "written", "confirmed", "withdrawn", "command", "host-held"] as const) {
+    test(`a malformed Pi frame reads ${evidence} evidence under the attempt owner before refusing`, async () => {
+      const host = createQueuedInputHost();
+      const address = { session_id: session, message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+      const entries: unknown[] = evidence === "fresh" || evidence === "host-held" ? [] : [
+        { type: "custom", customType: HANDLED_ATTEMPT_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 } },
+        { type: "custom", customType: WRITE_RESERVATION_ENTRY, data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true } },
+        ...(evidence === "reserved" || evidence === "command" ? [] : [
+          { type: "custom", customType: NATIVE_WRITE_RECEIPT_ENTRY, data: { ...address, state: evidence, ...(evidence === "withdrawn" ? { answered: true } : {}) } },
+        ]),
+        ...(evidence === "command" ? [
+          { type: "custom", customType: COMMAND_RECEIPT_ENTRY, data: { ...address, state: "answered" } },
+        ] : []),
+      ];
+      const slug = `malformed-pi-owner-${evidence}`;
+      const restored = await bootStop(slug, {
+        ...host, entries,
+        accept: () => ({ accepted: true, writeReceipt: evidence === "written" ? "written" : "pending" }),
+      });
+      if (evidence === "host-held") {
+        restored.agent.push(directDispatchEnvelope("steer", `${slug}-valid`));
+        await restored.delivered(1);
+      }
+      await settle();
+      const initial = restored.replies.length;
+      const release = Promise.withResolvers<void>();
+      const owner = actOnAttempt(handledAttemptKey(DIRECT_MESSAGE_ID, 1), () => release.promise);
+      const inbox = `_INBOX.${slug}`;
+      const envelope = JSON.parse(directDispatchEnvelope("steer", slug));
+      const payload = JSON.parse(envelope.payload);
+      // Retain the reply address, but omit the stored message fields required by its schema.
+      payload.event.payload = { id: DIRECT_MESSAGE_ID, body: DIRECT_MESSAGE_BODY };
+      envelope.payload = JSON.stringify(payload);
+      restored.agent.push(JSON.stringify(envelope), inbox);
+      try {
+        await settle();
+        expect(restored.replies.slice(initial)).toEqual([]);
+      } finally {
+        release.resolve();
+        await owner;
+      }
+      await until("the malformed Pi frame to settle", () => relayAnswers(inbox).includes("done"));
+      expect(restored.replies.slice(initial).map(({ body }) => body)).toEqual(evidence === "fresh" ? [{
+        actor: { id: session, kind: "session" }, attempt: 1,
+        error: "Invalid Dispatch targeted delivery frame",
+      }] : []);
+      expect(restored.inputs).toHaveLength(evidence === "host-held" ? 1 : 0);
+    });
+  }
+
+  // Oh My Pi writes while the second frame holds recovery. The receipt is saved locally, but
+  // its confirmation waits for that owned recovery to end. Neither a confirmed receipt nor
+  // one still awaiting its HTTP answer permits a second handoff or another picture read.
   for (const receipt of ["confirmed", "written"] as const) {
-    test(`a second frame of a Send Oh My Pi wrote while the frame's recovery was open, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten and the write receipt is ${receipt === "confirmed" ? "confirmed" : "still on its way"}`, async () => {
+    test(`a second frame of a Send Oh My Pi wrote while the frame's recovery was open, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten and the write receipt after recovery is ${receipt === "confirmed" ? "confirmed" : "still on its way"}`, async () => {
       const recovering = Promise.withResolvers<void>();
       const recovered = Promise.withResolvers<void>();
       const confirming = Promise.withResolvers<void>();
@@ -2746,12 +2951,14 @@ describe("the live view's stop", () => {
       const slug = `handled-attempt-written-${receipt}`;
       const picture = holdDispatchPicture(slug);
       let pictureReads = 0;
+      let writtenPosts = 0;
       const host = createQueuedInputHost();
       const { agent, delivered, emit, fixture, inputs } = await bootStop(slug, {
         ...host,
         accept: () => ({ accepted: true, body: picture.body, writeReceipt: "pending" }),
         dispatch: async (url, init) => {
           if (url.pathname.endsWith("/written")) {
+            writtenPosts++;
             confirming.resolve();
             if (receipt === "written") await confirmed.promise;
           } else if (url.pathname.endsWith("/recover")) {
@@ -2797,15 +3004,16 @@ describe("the live view's stop", () => {
             content: [{ type: "text", text: picture.body }],
           },
         });
-        await settled("the Send's write receipt to reach Dispatch", confirming.promise);
-        if (receipt === "confirmed") {
-          await until(
-            "the Send's write receipt to be confirmed",
-            () => JSON.parse(readFileSync(record, "utf8")).state === "confirmed"
-          );
-        } else expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("written");
+        expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("written");
+        expect(writtenPosts).toBe(0);
         shownPictures(session).clear();
         recovered.resolve();
+        await settled("the Send's write receipt to reach Dispatch after recovery", confirming.promise);
+        if (receipt === "confirmed") {
+          await until("the Send's write receipt to be confirmed",
+            () => JSON.parse(readFileSync(record, "utf8")).state === "confirmed");
+        } else expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("written");
+        confirmed.resolve();
         await until(
           "the second frame to settle, or to hand the Send to Oh My Pi again",
           () => relayAnswers(again).some((answer) => answer !== "received") || inputs.length > 1
@@ -2814,6 +3022,9 @@ describe("the live view's stop", () => {
         recovered.resolve();
         confirmed.resolve();
       }
+      await until("the released write receipt to be confirmed",
+        () => JSON.parse(readFileSync(record, "utf8")).state === "confirmed");
+      expect(writtenPosts).toBe(1);
       expect(pictureReads).toBe(2);
       expect(inputs).toHaveLength(1);
       expect(fixture.userMessages).toEqual([]);

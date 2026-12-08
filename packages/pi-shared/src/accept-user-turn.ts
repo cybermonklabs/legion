@@ -353,9 +353,7 @@ function isNoAcceptance(error: unknown): boolean {
  * card reads that record as its action on the attempt (`UserTurnWithdrawals`). These posts do not
  * take it: a BTW's reply, which answers an attempt no accept, recovery or handoff acts on; Oh My
  * Pi's moved-Send reply (`replyToMovedSend`), which goes out as a relay closes and must not hold
- * up the returned copies of its frame; and Oh My Pi's reply to a command a restart interrupted
- * (`recoverInterruptedCommands`), which the plugin's own record of the command (`ownedCommands`)
- * keeps every other path from answering. The owner covers one action at a time, never a wait for
+ * up the returned copies of its frame. The owner covers one action at a time, never a wait for
  * something that needs the same attempt (a host's queue, a Stop, a picture, the person): between
  * a frame's accept and its frame's end the frame's claim (`frameHandoffs`) says the handoff is
  * that frame's, while the owner is free. Each host process bundles one copy of this module, so the
@@ -626,7 +624,7 @@ export async function recoverReservations(options: {
   readonly withdrawals?: UserTurnWithdrawals;
   /** Whether a live command holds this attempt. Read only inside its owned recovery step, so a
    *  command that started while the step waited is left to its running frame too. */
-  readonly commandRunning?: (key: string) => boolean;
+  readonly commandRunning: (key: string) => boolean;
   readonly warn: (messageId: string, error: unknown) => void;
   /** Hears of each step that waits behind another action on its attempt. */
   readonly queued?: (step: QueuedRecovery) => void;
@@ -672,7 +670,7 @@ async function recoveryStep(
   // Another path may have settled the attempt, or accepted it for a frame still on its way.
   if (
     (frameHandoffs.has(key) && !withdrawn()) ||
-    options.commandRunning?.(key) === true ||
+    options.commandRunning(key) ||
     !state.receiptAttempts().includes(key)
   )
     return;
