@@ -3788,14 +3788,14 @@ test("?assignee=everyone lists every open question, the document ones included",
   }
 });
 
-test("?assignee=unassigned lists nothing, and the two rows nobody was handed are their project's", async () => {
+test("?assignee=unassigned lists nothing, and the two rows without explicit recipients are their project's", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const unheld = renderInbox("/?assignee=unassigned");
   try {
-    // Every question reaches somebody - the person it was handed to, its issue's assignee, else
+    // Every question reaches somebody - its explicit recipient, its issue's assignee, else
     // its project's default - so the filter for what nobody holds keeps no row at all.
     expect(await screen.findByText("Nothing matches this filter")).toBeTruthy();
     expect(rowIds()).toEqual([]);

@@ -245,7 +245,7 @@ const READS = {
   steps: { key: issueStepsQuery("CORE-1").queryKey },
   summary: { key: issueSummaryQuery("CORE-1").queryKey },
   // The Reply-thread card's reads (`askThreadQuery`, `GET /asks/{id}`), each cut to the fields
-  // the rules read: an open question on CORE-1 nobody handed on, one handed on, one answered, an
+  // the rules read: an open question on CORE-1 with no explicit recipient, one with one, one answered, an
   // open one on CORE-9, one on another project's issue, and one on a project document of CORE and
   // of another project.
   thread: {
@@ -714,7 +714,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
-  // An assignee write moves the questions nobody has handed on from one person to another, and
+  // An assignee write moves the questions without explicit recipients from one person to another, and
   // every reader's Inbox read holds every open question of the issue, so a test against the rows
   // she holds finds every list it moves. An Inbox holding no row of the issue has nothing to move
   // whoever the event names - nobody, as a server mid-deploy writes it, or the reader herself -
@@ -1466,8 +1466,8 @@ const rules: Record<string, Rule> = {
   },
   // The Reply-thread card draws a question's Asked-of badge from its thread, which never goes
   // stale on its own: an assignee move reads again the thread of each open question of the issue
-  // nobody handed on, and no thread of another issue, a question handed on or one answered.
-  "an assignee move refreshes the Reply-thread reads of the issue's open questions nobody handed on":
+  // without an explicit recipient, and no thread of another issue, a named question or one answered.
+  "an assignee move refreshes the Reply-thread reads of the issue's open questions without explicit recipients":
     {
       event: event(
         "issue.updated",
@@ -1497,9 +1497,9 @@ const rules: Record<string, Rule> = {
     },
   // A reader the event does not name still holds, in her one unfiltered Inbox read, every open
   // question she can see with the person it waits on, which her assignee filter and the Asked-of
-  // badge read. A question the default decides - nobody handed it on, and nobody holds its issue
+  // badge read. A question the default decides - no explicit recipient, and nobody holds its issue
   // or it is on a project document - changes person in her list too.
-  "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question on an issue nobody holds":
+  "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question without an explicit recipient on an unassigned issue":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1594,9 +1594,9 @@ const rules: Record<string, Rule> = {
     },
   // The issue page and the document page draw the same Asked-of badge from their own ask lists,
   // each row with the person the server resolved for it: a list of the project holding a
-  // question nobody handed on reads again. The document list's key and rows do not name its
-  // project, so it reads again whichever project's document it is.
-  "a project's default assignee moving refreshes the issue and document ask lists holding a question nobody handed on":
+  // question without an explicit recipient reads again. The document list's key and rows do not
+  // name its project, so it reads again whichever project's document it is.
+  "a project's default assignee moving refreshes the issue and document ask lists holding a question without an explicit recipient":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1607,7 +1607,7 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "asks", "askThreads", "docAsks"],
       spares: ["otherProjectAsks", "docBlocks", "ask", "detail", "inboxThreads"],
     },
-  "a project's default assignee moving leaves alone the ask lists whose every question was handed on":
+  "a project's default assignee moving leaves alone the ask lists whose questions all have explicit recipients":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1623,8 +1623,8 @@ const rules: Record<string, Rule> = {
       spares: ["asks", "askThreads", "docAsks", "otherProjectAsks"],
     },
   // An answered or closed question's card draws no Asked-of badge, so a list whose every question
-  // nobody handed on is answered holds nothing the move changes.
-  "a project's default assignee moving leaves alone the ask lists whose every question nobody handed on is answered":
+  // without an explicit recipient is answered holds nothing the move changes.
+  "a project's default assignee moving leaves alone the ask lists whose every question without an explicit recipient is answered":
     {
       event: event(
         "settings.project_default_assignee.updated",
@@ -1638,8 +1638,8 @@ const rules: Record<string, Rule> = {
       spares: ["asks", "askThreads", "docAsks", "otherProjectAsks"],
     },
   // The Inbox's Reply-thread card draws the same badge from the question's thread: a thread of
-  // the project's open question nobody handed on reads again, on an issue or on a project
-  // document, and a thread of another project's, of a question handed on or of one answered does
+  // the project's open question without an explicit recipient reads again, on an issue or on a project
+  // document, and a thread of another project's, of a named question or of one answered does
   // not. A thread does not say who holds its issue, so CORE-9's reads again too.
   "a project's default assignee moving refreshes the Reply-thread reads of the questions it carries and no other":
     {

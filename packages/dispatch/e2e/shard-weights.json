@@ -2753,7 +2753,7 @@
         "an issue shows its spec's task list and its children counted, on its page, in the list and on the board @pr": 3.68
       },
       "project-default-assignee.e2e.ts": {
-        "a question on an issue nobody holds follows its project's default assignee between two open Inboxes": 5.84,
+        "a question without an explicit recipient on an unassigned issue follows its project's default assignee between two open Inboxes": 5.84,
         "issue and document pages follow a default move: a question's Asked-of badge names the new default on the issue page and on the document page": 6.4
       },
       "project.e2e.ts": {
