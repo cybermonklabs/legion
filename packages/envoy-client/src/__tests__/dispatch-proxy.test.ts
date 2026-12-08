@@ -628,6 +628,11 @@ function jsonAnswer(value: unknown, status = 200, headers: Record<string, string
 
 /** The issue list the stand-in answers. */
 const ISSUES = [{ key: "DSP-1", title: "Native workspace", status: "in_progress" }];
+/** The Prometheus text the stand-in answers for `/metrics`. */
+const METRICS = `# HELP dispatch_requests_total Requests served by Dispatch.
+# TYPE dispatch_requests_total counter
+dispatch_requests_total 7
+`;
 /** Dispatch's own refusals of a read, with its own codes. */
 const FORBIDDEN = {
   code: "PROJECT_SCOPE",
@@ -637,11 +642,11 @@ const NOT_FOUND = { code: "NOT_FOUND", error: "issue DSP-404 not found" };
 
 /**
  * A Dispatch that records each request (method, path, query, headers and body bytes) and each
- * answer it gives (the path and the headers it sent), and answers by path: the issue list, a
- * binary document version of 1 MiB and 7 bytes, a 302 to a host that does not resolve and one to
- * its own issue list, its own 403 and 404, a 201 for the comment POST, and on `DEAD_FIRST` a 401
- * `BROKER_TOKEN_NOT_ACTIVE` for the first request and for any request that presents that
- * request's token again (`dispatch-dead-token.test.ts`'s `deadFirst`).
+ * answer it gives (the path and the headers it sent), and answers by path: the issue list,
+ * Prometheus text for GET `/metrics`, a binary document version of 1 MiB and 7 bytes, a 302 to a
+ * host that does not resolve and one to its own issue list, its own 403 and 404, a 201 for the
+ * comment POST, and on `DEAD_FIRST` a 401 `BROKER_TOKEN_NOT_ACTIVE` for the first request and for
+ * any request that presents that request's token again (`dispatch-dead-token.test.ts`'s `deadFirst`).
  */
 function standInDispatch() {
   const received: Received[] = [];
@@ -661,6 +666,14 @@ function standInDispatch() {
     if (method === "POST" && path === COMMENTS) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
+      });
+    }
+    if (method === "GET" && path === "/metrics") {
+      return new Response(METRICS, {
+        headers: {
+          "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+          "X-Dispatch-Test": "kept",
+        },
       });
     }
     if (path === "/api/v1/issues") return jsonAnswer(ISSUES);
@@ -1055,6 +1068,39 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
+test("sends GET /metrics, with and without a query, with the broker token and a new proof for /metrics, and gives back Dispatch's answer unchanged", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const query = "?name[]=dispatch_requests_total";
+
+  for (const search of ["", query]) {
+    const answer = await rawRequest(run.socket, rawGet(`/metrics${search}`));
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual(Buffer.from(METRICS));
+    expect(answer.headers["content-type"]).toBe("text/plain; version=0.0.4; charset=utf-8");
+    expect(answer.headers["x-dispatch-test"]).toBe("kept");
+  }
+
+  expect(dispatch.received).toHaveLength(2);
+  expect(dispatch.received.map((asked) => [asked.method, asked.path, asked.query])).toEqual([
+    ["GET", "/metrics", ""],
+    ["GET", "/metrics", query],
+  ]);
+  const token = broker.tokens()[0] ?? "no trade";
+  const jtis = dispatch.received.map((asked) => {
+    expect(asked.headers.authorization).toBe(`DPoP ${token}`);
+    const claims = jwtPart(asked.headers.dpop ?? "", 1);
+    expect(claims.htm).toBe("GET");
+    expect(claims.htu).toBe(`${dispatch.url}/metrics`);
+    expect(claims.ath).toBe(accessTokenHash(token));
+    expect(typeof claims.jti).toBe("string");
+    return claims.jti;
+  });
+  expect(jtis[0]).not.toBe(jtis[1]);
+  expect((await finish(run)).code).toBe(0);
+});
+
 test("names the command in the User-Agent of a request whose tool names none, and sends a tool's own on", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -1286,11 +1332,12 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
   }
 
   // A read whose query holds a %2F, a read whose @ and // are data in its path and its query, and
-  // the keyed comment POST. The stand-in serves no route under /dispatch, so each answer is its
-  // own 404.
+  // GET /metrics and the keyed comment POST. The stand-in serves no route under /dispatch, so
+  // each answer is its own 404.
   const sent = [
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
+    rawGet("/metrics"),
     keyedComment(COMMENTS),
   ];
   for (const request of sent) {
@@ -1299,6 +1346,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
   expect(dispatch.received.map((asked) => [asked.method, asked.path, asked.query])).toEqual([
     ["GET", "/dispatch/api/v1/issues", "?project=DSP&q=a%2Fb"],
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
+    ["GET", "/dispatch/metrics", ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
   ]);
   // Each reached the stand-in's own host, with a proof for the URL it was sent to.
@@ -2213,6 +2261,10 @@ function refusedRequests(): readonly RefusedRequest[] {
     },
     // A write outside /api/v1, which dispatch api does not send either.
     { what: "POST /healthz", send: sent("POST", "/healthz", json, body) },
+    { what: "POST /metrics", send: sent("POST", "/metrics", json, body) },
+    { what: "GET /metrics/x", send: sent("GET", "/metrics/x"), names: "api" },
+    { what: "GET /metrics/", send: sent("GET", "/metrics/"), names: "api" },
+    { what: "GET /livez", send: sent("GET", "/livez"), names: "api" },
     { what: "GET /healthz", send: sent("GET", "/healthz"), names: "api" },
     { what: "GET /", send: sent("GET", "/"), names: "api" },
     { what: "GET /apix", send: sent("GET", "/apix"), names: "api" },
@@ -2294,6 +2346,21 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "api",
     },
     {
+      what: "GET /api/../metrics",
+      send: written(rawGet("/api/../metrics")),
+      names: "api",
+    },
+    {
+      what: "GET /%2e%2e/metrics",
+      send: written(rawGet("/%2e%2e/metrics")),
+      names: "api",
+    },
+    {
+      what: "GET /api/%2e%2e/metrics",
+      send: written(rawGet("/api/%2e%2e/metrics")),
+      names: "api",
+    },
+    {
       what: "GET /api/v1/./issues",
       send: written(rawGet("/api/v1/./issues")),
       names: "api",
@@ -2318,6 +2385,10 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect(answer.headers["content-type"] ?? "", what).toStartWith("application/json");
     const { code, error } = refusalOf(answer);
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
+    if (what === "GET /livez") {
+      expect(error).toContain("/api/");
+      expect(error).toContain("/metrics");
+    }
     // The command to use where a dispatch command sends the request, and none where none does.
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
@@ -2643,6 +2714,8 @@ test("dispatch proxy --help says what the proxy does and how a tool calls it", a
     "--socket",
     "--dry-run",
     "DISPATCH_PROXY_SOCKET",
+    "GET /api/...",
+    "GET /metrics",
     "Idempotency-Key",
     "AskGate",
     "--unix-socket",

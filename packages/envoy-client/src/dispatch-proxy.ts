@@ -20,11 +20,11 @@ import { hasErrnoCode, messageFor } from "./errors";
 /**
  * `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1-R6): a local
  * proxy to Dispatch for the life of one command. It listens on a unix socket, sends a GET under
- * `/api/` and a comment POST that carries an `Idempotency-Key` to the Dispatch server this
- * session's `dispatch` command resolves, with the session's one broker credential, and gives back
- * Dispatch's answer as Dispatch sent it. `dispatch-cli.ts` resolves the server, the session and
- * the credential as every spec command does, then calls {@link runDispatchProxy}; the parse of its
- * arguments and its help are `dispatch-proxy-command.ts`'s.
+ * `/api/` or of `/metrics`, and a comment POST that carries an `Idempotency-Key` to the Dispatch
+ * server this session's `dispatch` command resolves, with the session's one broker credential,
+ * and gives back Dispatch's answer as Dispatch sent it. `dispatch-cli.ts` resolves the server,
+ * the session and the credential as every spec command does, then calls {@link runDispatchProxy};
+ * the parse of its arguments and its help are `dispatch-proxy-command.ts`'s.
  *
  * The standard practice it follows: a local authenticating proxy holds the credential and signs
  * each request, so a tool holds none and the broker sees one client for the session, which trades
@@ -90,7 +90,7 @@ const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" }
 
 /** What the proxy sends, as each of its refusals of a request says it. */
 const SENDS =
-  "The proxy sends a GET whose path starts with /api/, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
+  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
 /** The headers of one hop that are copied neither way (RFC 9110, section 7.6.1), beside the
  *  ones a `Connection` header names. */
@@ -391,11 +391,16 @@ function elsewhereRefusal(target: string, path: string): string | undefined {
   return `${SENDS} The target ${JSON.stringify(target)} reaches another route than the one it names (a dot segment, a backslash, a # or a control character). Name the route's own path, or read it with dispatch api.`;
 }
 
+/** Whether a GET to `path`, below Dispatch's own path, is one the proxy sends. */
+function sendsGet(path: string): boolean {
+  return path.startsWith("/api/") || path === "/metrics";
+}
+
 /**
  * Why the proxy sends no `method` to `path`, the path of the URL it would send below Dispatch's
- * own path, naming the dispatch command to use instead; undefined for the two kinds of request it
- * sends (R2, R5): a GET under `/api/`, and the comment POST that carries an `Idempotency-Key`. A
- * write names the first command of its row of `WRITE_ROUTES` (`writeRoute`,
+ * own path, naming the dispatch command to use instead; undefined for the three kinds of request
+ * it sends (R2, R5): a GET under `/api/` or of `/metrics`, and the comment POST that carries an
+ * `Idempotency-Key`. A write names the first command of its row of `WRITE_ROUTES` (`writeRoute`,
  * dispatch-commands/api.ts), and a write under `/api/v1` (`API_ROUTE_PATTERN`, `dispatch api`'s
  * own route rule) that no row holds names `dispatch api`, which sends it outside a session whose
  * AskGate reviews Dispatch writes. The rest of that command's path rule (`apiPathProblem`)
@@ -405,9 +410,9 @@ function elsewhereRefusal(target: string, path: string): string | undefined {
 function methodRefusal(method: string, path: string, key: string | undefined): string | undefined {
   const quoted = JSON.stringify(path);
   if (method === "GET") {
-    return path.startsWith("/api/")
+    return sendsGet(path)
       ? undefined
-      : `${SENDS} ${quoted} is outside /api/. Read a route of /api/v1 with dispatch api --path <path>.`;
+      : `${SENDS} ${quoted} is neither under /api/ nor /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
   }
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
@@ -433,21 +438,22 @@ const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
 /**
  * Why the proxy sends nothing to `url`, the URL it built for a request, checked whole as it would
  * send it: undefined only where its origin is Dispatch's, its path is under Dispatch's own path
- * `base` and `/api/`, it has no fragment, and its path holds no {@link ENCODED_SEPARATOR}. An
- * empty fragment counts too: `hash` reads it as no fragment, and `href` keeps its `#`, which a
- * URL holds nowhere else. Dispatch's server decodes a `%2F` before it routes a path that no API
- * route takes, so `/api/%2F..%2Fmetrics` is `/metrics` there.
+ * `base` and is a GET path under `/api/` or of `/metrics`, it has no fragment, and its path holds
+ * no {@link ENCODED_SEPARATOR}. An empty fragment counts too: `hash` reads it as no fragment, and
+ * `href` keeps its `#`, which a URL holds nowhere else. Dispatch's server decodes a `%2F` before
+ * it routes a path that no API route takes, so `/api/%2F..%2Fmetrics` is `/metrics` there.
  */
 function outboundRefusal(url: URL, dispatch: URL, base: string): string | undefined {
   if (
     url.origin === dispatch.origin &&
-    url.pathname.startsWith(`${base}/api/`) &&
+    url.pathname.startsWith(base) &&
+    sendsGet(url.pathname.slice(base.length)) &&
     !url.href.includes("#") &&
     !ENCODED_SEPARATOR.test(url.pathname)
   ) {
     return undefined;
   }
-  return `${SENDS} The URL it would send for ${JSON.stringify(url.pathname.slice(base.length))} is outside /api/ of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
+  return `${SENDS} The URL it would send for ${JSON.stringify(url.pathname.slice(base.length))} is neither under /api/ nor /metrics of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
 }
 
 /** The names a `Connection` header lists, each a header of this hop alone. */
