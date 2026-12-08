@@ -432,8 +432,8 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 // A round over live roles asks each role, and the ask starts a turn of the role's session before
 // the round's read, so a confirmation a person gave before that round is no consent to it: the
 // round keeps the pod again and tells nobody again. The pod ends by its idle release instead, once
-// a person confirms after the last turn, as the notice says (noReaderNotice: "confirm once the pod
-// is idle").
+// a person confirms after the last turn, as the controller's skill says
+// (skill://legion-controller/references/workspace-notices.md, "confirm once the pod is idle").
 //
 //   - a_round_over_live_roles_keeps_the_pod: the controller's round keeps a pod no path can read; a
 //     person confirms; the implementer's turn stands for the next round's ask reaching its session;

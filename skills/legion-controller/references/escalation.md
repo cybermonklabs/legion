@@ -47,8 +47,7 @@ The daemon did not replace the pod, even if its drift breaks the pod.
 If the read found work, ask what to do with that work only if the answer needs a person.
 If the launcher still cannot read the disk, follow “Carrying unpushed work out of an issue's pod” in cybermonklabs/legion's `docs/kubernetes.md`.
 Do not use `replace_pod` to retry an unchanged permanent read failure.
-If no reader of the pod can read its disk, the daemon sends `workspace-no-reader` in place of `update-stalled`, and its `reason` names the waiting launches.
-Read `skill://legion-controller/references/workspace-notices.md` for it.
+For `workspace-no-reader`, read `skill://legion-controller/references/workspace-notices.md#workspace-no-reader`.
 
 If the round is still open, act on each hold that `reason` names:
 

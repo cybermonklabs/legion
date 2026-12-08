@@ -1,6 +1,7 @@
 # The steps of a wake's routing
 
-Read this when `skill://legion-architect/references/wake-routing.md` sends you here; its table names the wake each section here answers.
+Read this when `skill://legion-architect/references/wake-routing.md` sends you here.
+Its entries name the wake each section here answers.
 
 ## A lost session
 
@@ -19,16 +20,17 @@ On `volume-near-full`, sort the bytes by where they are:
 
 ## A pod no reader can read
 
-On `workspace-no-reader`, the daemon keeps a pod of the issue that no reader could read.
-What the notice shows, which facts of the issue stay, and what the controller does, are in `skill://legion-controller/references/workspace-notices.md#workspace-no-reader`: read it first.
+On `workspace-no-reader`, the daemon keeps a pod of the issue.
+What the notice says, what ends the hold, what the records hold and how a confirmation works are in `skill://legion-controller/references/workspace-notices.md#workspace-no-reader`: read it first.
 
 1. Find each pod by its name and its UID.
    The notice names the UID, and a claim of the issue in `read_record` gives both (`locator.sandbox.name`, `locator.sandbox.podUid`).
 
-2. Where no role shim of the pod was asked to read it, ask no person.
-   Ask the controller to resume one role of the issue in that pod, other than the reviewer, as "An agent of your tree that needs an action" in `skill://legion-architect/references/operations.md` says, because no shim was asked.
+2. Where the notice says that no role shim of the pod was asked, or names work that an earlier read found, ask no person.
+   Where no role of the issue other than the reviewer runs in the pod, ask the controller to resume one, other than the reviewer, as "An agent of your tree that needs an action" in `skill://legion-architect/references/operations.md` says.
+   Where the notice names work, tell a role of the issue in the pod to push it to `legion/<KEY>`.
 
-3. Where a role's shim refused the read, open one `dispatch ask` on your root, its question's first line `Pod release of <KEY>`.
+3. Where the notice says that the role shims of the pod cannot read the workspace, and names no work, open one `dispatch ask` on your root, its question's first line `Pod release of <KEY>`.
    Name each pod by its name and UID, and quote the read that failed from the notice's `reason`.
    Say that a deletion of the pod's disk can lose work that nobody can trace.
    Say how to keep that work first: “Carrying unpushed work out of an issue's pod” in cybermonklabs/legion's `docs/kubernetes.md`.
@@ -46,14 +48,12 @@ What the notice shows, which facts of the issue stay, and what the controller do
    EOF
    ```
 
-   On `Can't`, tell nobody: the pods stay.
+   On `Can't`, or on an answer that asks to keep the pod or to carry its work out first, tell nobody: the pods stay.
 
 5. Never confirm the release, and never delete the pod or its Sandbox yourself.
-   The controller confirms only on a person's `Done`, and it never deletes the pod or its Sandbox either.
-   An answer that asks to keep the pod, or to carry its work out first, lets nothing go.
-   The controller decides when to confirm, and whether to confirm again or to ask again, so ask the person nothing more for the same pod.
+   Ask the person nothing more for the same pod: the controller decides whether to confirm, to confirm again or to ask again.
 
-6. A new pod UID of the issue comes with a new notice, and takes these steps again.
+6. On a notice for a different pod UID, repeat these steps.
 
 ## An owner-step
 

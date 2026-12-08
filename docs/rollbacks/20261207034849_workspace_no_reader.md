@@ -3,12 +3,9 @@
 ## Rolling back the release that keeps a pod no path can read until a person confirms
 
 This release's migration `20261207034849_workspace_no_reader.up.sql` adds the reason `workspace_no_reader` to the reason check of `idle_release_declines`.
-A decline for that reason is an idle release, the close of a left pod, or an update round over a drift that does not break the pod, whose read of the issue's workspace found no role shim that answers the read and no launcher that makes it.
-The daemon keeps such a pod, and does not read it again on a timer, until a role of the issue starts a turn or a process again, the pod is replaced, or a person confirms that its workspace may go.
-The migration adds the table `workspace_no_reader_observations`, one row for each pod of an issue that no path could read: the act that read it, the reader evidence, when the read began, the two outbox rows that told the issue's architect and the project's controller, and how each of those rows ended.
-It adds the table `workspace_release_confirmations`, one row for each confirmation a person gave: the pod, who asked (the operator or the controller), the person, the reference to that person's word, the reason, when the daemon took it, the start row and the turn start of the issue's claims when it was taken, and the last act that used it.
-The daemon deletes no row of either table.
-This release also queues notices of the kind `workspace-no-reader`, a `notice` row to the architect and a `controller_notice` row to the controller.
+It adds the tables `workspace_no_reader_observations` and `workspace_release_confirmations`.
+For the no-reader rules and the fields of these records, see [A pod no reader can read](../kubernetes.md#a-pod-no-reader-can-read).
+The outbox kinds affected by this rollback are `notice` and `controller_notice`, with notice kind `workspace-no-reader`.
 
 The release before knows two reasons: it reads a decline of any other reason over a pod with a live role as a decline for unpushed work, which only a role's act ends, and over a pod with no live role as no decline at all.
 It reads neither table.
@@ -49,4 +46,4 @@ The header of `20261207034849_workspace_no_reader.up.sql` carries this same bloc
 The way back deletes each unsent `workspace-no-reader` notice and controller notice, which the release before does not decode.
 It writes each `workspace_no_reader` decline as `workspace_unread`, which the release before reads as a failed read and reads again after an hour, and it writes the reason check again as `20261123050533_idle_release_keeps_no_workspace` wrote it.
 It drops the two tables and deletes this migration's version row, so the roll forward applies the migration again, with both tables empty.
-After the roll forward, the daemon tells the architect and the controller again of each pod that no path can read, since no observation names it, and a person confirms it again.
+After the roll forward, follow [A pod no reader can read](../kubernetes.md#a-pod-no-reader-can-read) for notices and confirmations.

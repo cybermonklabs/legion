@@ -4674,16 +4674,15 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // and reads it on no timer, and tells the issue's architect and the project's controller once for
 // the pod, in two rows written with the store's record of that read (store's
 // workspace_no_reader_observations): a Notice to the owning architect and a ControllerNotice of the
-// same kind and words, and no copy of either to anyone else. Its Reason names the issue, the pod,
-// the act, the read that failed and its evidence, and then one of three cases (internal/daemon's
-// noReaderNotice). Where the decline on record keeps work an earlier read of the pod found, it
-// names that work and says that the store refuses a confirmation until a role pushes it
-// (store.Store.ConfirmPodRelease). Where no role shim was asked, it says that a role other than
-// the reviewer started in the pod reads the workspace through its shim, so the pod goes after a
-// clean read, and that a person confirms only where that read also finds no reader. Where a role's
-// shim refused the read, it says that the pod stays until a person confirms that its workspace may
-// go. In the last two cases it says how a person confirms, which lets the act go on. When each row
-// ends, the daemon writes how on that record: delivered, or why not (internal/daemon's
+// same kind and words, and no copy of either to anyone else. Its Reason says the facts of that read
+// and no rule (internal/daemon's noReaderNotice): the issue, the pod, the act, which of two cases
+// the evidence shows, a role's shim that refused the read or no role shim asked, and the evidence
+// of each reader; where the decline on record keeps work an earlier read of the pod found, that
+// work; that the daemon reads the pod on no timer, and again after a start or a turn of a role of
+// the issue; and that both are told once. It then names where the rules of such a pod and the
+// steps of each reader are written: skill://legion-controller/references/workspace-notices.md for
+// the controller, and docs/kubernetes.md, "A pod no reader can read", for an operator. When each
+// row ends, the daemon writes how on that record: delivered, or why not (internal/daemon's
 // noReaderNoticeEnded). No earlier release decodes it, so the way back of migration 20261207034849
 // deletes its unsent rows.
 //
@@ -4761,15 +4760,12 @@ var validNoticeKinds = []NoticeKind{
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice is the notice of an issue pod that no path can read, which the daemon
-// keeps (validNoticeKinds says when it is written). The notice names one of three cases: the
-// decline keeps work an earlier read of the pod found, and the store refuses a confirmation until a
-// role pushes it; no role shim was asked, and a role other than the reviewer started in the pod
-// reads the workspace through its shim, so the pod goes after a clean read; or a role's shim
-// refused the read, and the pod stays until a person confirms that its workspace may go. It goes to
-// the owning architect as a Notice and to the project's controller as a ControllerNotice, one row
-// each, and it is no notice of a pod's disk that a controller copy follows (internal/daemon's
-// diskNotice): the controller has its own row. No earlier release decodes it, so the way back of
-// migration 20261207034849 deletes its unsent rows.
+// keeps (validNoticeKinds says when it is written). It says which of two cases the evidence shows, a
+// role's shim that refused the read or no role shim asked, and the work an earlier read of the pod
+// found, where the decline keeps such work. It goes to the owning architect as a Notice and to the
+// project's controller as a ControllerNotice, one row each, and it is no notice of a pod's disk
+// that a controller copy follows (internal/daemon's diskNotice): the controller has its own row. No
+// earlier release decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),

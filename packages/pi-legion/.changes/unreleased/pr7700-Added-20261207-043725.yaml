@@ -1,17 +1,9 @@
 kind: Added
 body: |-
   The controller's `legion` tool has the operation `confirm_pod_release` (`issue`, `pod_uid`, `reason`, `confirmed_by`, `source`).
-  It records a person's confirmation that the workspace of an issue pod no reader can read may go, and the daemon then releases, closes or replaces that pod.
-  The controller calls it only after it read a person's affirmative answer in Dispatch that names the pod's UID, for each exact pod UID that answer names, with that person and the answer's reference, and never on a notice alone.
-  The daemon refuses it while a role of the issue is in a turn (`POD_IN_TURN`), so the controller confirms once the pod is idle.
-  Where the pod's hold reads `workspace_no_reader` or `unowned_workspace_no_reader` again for the same pod after a confirmation, a start or a turn ended that confirmation.
-  The controller then confirms again from the same answer only where the ask's `Done` also covered the work a role writes in the pod after the answer, and otherwise asks the person again.
-  It decides this from the hold and not from the confirmation's `usedAct`, which names the act the confirmation let through and not that the act took the pod.
   An older daemon answers the operation's route 404, and the tool says so.
-  The `legion-controller` and `legion-architect` skills say how each handles the new `workspace-no-reader` notice.
-  Where a role's shim refused the read, the owning architect asks the person in Dispatch, and the controller records the answer.
-  Where no shim was asked, the architect asks the controller to start one role of the issue in the pod first, and the controller asks the person only where the read through that role also finds no reader.
-  The controller also asks the person where the architect's copy of the notice ended with no delivery, a failed forward included.
+  The `legion-controller` skill says how the controller handles the new `workspace-no-reader` notice, when it confirms and when it confirms again (`skill://legion-controller/references/workspace-notices.md#workspace-no-reader`).
+  The `legion-architect` skill gives the architect's own steps on that notice, and links there for every fact of the notice, the hold and the confirmation.
 time: 2026-12-07T04:37:25Z
 custom:
     Issue: pr7700

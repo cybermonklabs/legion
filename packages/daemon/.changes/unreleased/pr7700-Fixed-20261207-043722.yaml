@@ -1,16 +1,7 @@
 kind: Fixed
 body: |-
-  An issue pod whose role shims are older than the daemon's `workspace-work` read no longer stays for ever.
-  Before, an idle release, the close of a left pod and an update round over a drift that does not break the pod each read the workspace through such a shim, failed with `Unknown command: workspace-work`, kept the pod under `workspace_unread` and read it again each hour, so the pod kept its old image and its old size with no end.
-  The daemon now knows such a shim by the `response` frame in which Oh My Pi refuses the read, never by the words in it, and it sends that connection no second `workspace-work` frame.
-  It then reads through the pod's launcher where the launcher's hello says `readsWorkspace`: a clean read lets the act go on, and a read that finds work keeps the pod, as before.
-  All roles of a pod run one image, so after such a refusal the daemon asks the shim of no other role of the pod.
-  A refusal inside a `workspace-work-result` frame, a read that runs out of time and a pod with no ready launcher stay ordinary failed reads: the pod keeps `workspace_unread` and is read again after an hour.
-  Where no reader of the pod can read it, the daemon keeps the pod under `workspace_no_reader` (`unowned_workspace_no_reader` where no role of the issue runs), tells the issue's architect and the project's controller once, makes no hourly read, and keeps the pod until a read through a role started in it lets it go or a person confirms that its workspace may go.
-  The hold's detail says what the read shows: it begins `the role shims of pod <uid> cannot read the workspace: ` where a role's shim refused the read, and `no role shim of pod <uid> was asked to read the workspace: ` where no shim was asked, since no role process runs in the pod or the read went through the reviewer and no other role process runs there.
-  The notice says the same, and where no shim was asked it says that a start of one role of the issue in the pod reads the workspace through that role's shim, so the controller starts one role first and a person is asked only where that read also finds no reader.
-  A read that finds no reader keeps the work that an earlier read of the same pod found, so such a pod with no live role stays held as `unowned_unpushed_work`, and the notice names that work.
-  A round over a drift that breaks the pod keeps its own rule.
+  Fixed the repeated workspace reads that kept issue pods on an old image and size after `Unknown command: workspace-work`.
+  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read) describes reader selection, holds and operator steps.
 time: 2026-12-07T04:37:22Z
 custom:
     Issue: pr7700

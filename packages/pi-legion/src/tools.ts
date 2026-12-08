@@ -1187,29 +1187,17 @@ export function createLegionTool(deps: {
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
         "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
         "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
-        "Where no path of the pod can read its disk, you get a workspace-no-reader notice in place of update-stalled, " +
-        "and no timer reads the pod again. " +
+        "For workspace-no-reader, read skill://legion-controller/references/workspace-notices.md#workspace-no-reader. " +
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
-        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records that a person lets the workspace " +
-        "of an issue pod go. The daemon keeps a pod when no path of the pod can read its workspace, and it tells you " +
-        "once, with a workspace-no-reader notice that names the pod uid. It does not delete that pod until a person " +
-        "confirms. Call confirm_pod_release only after you read a person's affirmative answer in Dispatch that names " +
-        "that pod, and never because of a notice alone. Call it once for each exact pod uid: confirmed_by is that " +
-        "person, and source is the reference to the answer, such as dispatch://<KEY>/ask/<id>. A confirmation can " +
-        "lose work that nobody can find again. The daemon records the confirmation with your session and its own " +
-        "time, and the next release of that pod goes on under it while no role of the issue starts or starts a turn. " +
-        "The confirmation does not stop a role and does not end a turn. The answer is the issue's records: each read " +
-        "of a pod that no path could read, with the record of its two notices, and each confirmation. usedAt and " +
-        "usedAct of a confirmation name the last act it let through, at that act's decision: they do not show that the " +
-        "act took the pod. The same request again answers the first record. The daemon refuses a pod that is not the " +
-        "issue's pod now (POD_UID_MISMATCH), a pod that it does not keep for this cause (POD_NOT_NO_READER: a read " +
-        "that found work, or a read that failed for another cause, keeps the pod, and so does work that an earlier read " +
-        "of the same pod found, until a role pushes it), a request while a role of the issue is in a turn, whose work " +
-        "can write to the disk (POD_IN_TURN: confirm once the pod is idle), an empty field (MISSING_FIELD), an issue of " +
-        "another project (ISSUE_OF_ANOTHER_PROJECT), and a request while the runtime cannot say which pod the issue " +
-        "has (POD_UNREAD). A daemon older than this operation has no route for it. Each refusal records nothing. " +
+        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation of a pod's release. " +
+        "All five arguments are required. pod_uid is the exact pod UID. confirmed_by names the person. " +
+        "source references the person's answer, such as dispatch://<KEY>/ask/<id>. " +
+        "Before this operation, read skill://legion-controller/references/workspace-notices.md#workspace-no-reader. " +
+        "That reference gives the confirmation rules, record fields and recovery steps. " +
+        "Refusal codes include POD_UID_MISMATCH, POD_NOT_NO_READER, POD_IN_TURN, MISSING_FIELD, " +
+        "ISSUE_OF_ANOTHER_PROJECT and POD_UNREAD. An older daemon has no route for this operation. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
