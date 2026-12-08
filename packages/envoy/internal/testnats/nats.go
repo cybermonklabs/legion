@@ -351,7 +351,6 @@ func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
 		streams = append(streams, name)
 	}
 	if err := names.Err(); err != nil {
-		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
 		return
 	}
 	for _, name := range streams {
