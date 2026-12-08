@@ -124,8 +124,9 @@ func (w *heldScanWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.up
 // roleWatcher) and puts in its place a new one named name, watching through the jetstream handle
 // wrap makes of the old one's, feeding the same cache, built with options, and started. The
 // replacement starts with its own unread watcher state, even if the cache was already warm.
-// Callers replace during setup, before starting readers that rely on the replacement. Unlike the
-// role watcher (store.WithRoleClaimWatch), interest and session watchers take no kvwatch.Option.
+// Callers replace during setup, before starting readers that rely on the replacement.
+// The interest and session registry constructors expose no watcher-option API like
+// store.WithRoleClaimWatch. This helper passes caller-supplied kvwatch.Option values to kvwatch.New.
 // The field is read and written under the lock owner's other readers of it hold (watcherGuard),
 // and the old watcher is ended outside that lock, as the session package's own swap does (useKV).
 func replaceWatcher(t *testing.T, owner any, field, name string, wrap func(jetstream.KeyValue) jetstream.KeyValue, options ...kvwatch.Option) {
