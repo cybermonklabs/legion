@@ -355,7 +355,10 @@ func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
 		return
 	}
 	for _, name := range streams {
-		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		deleteCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := js.DeleteStream(deleteCtx, name)
+		cancel()
+		if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
 		}
 	}
