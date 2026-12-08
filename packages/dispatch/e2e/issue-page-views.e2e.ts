@@ -3,7 +3,7 @@
  *  another session change or delete a node through the API while the page is open, so the live
  *  update and the refetch it starts must reach the page */
 /*
- * INFRA-6968's browser rows: A1 to A29 and A31 of the design's part 8 (A30 is in
+ * INFRA-6968's browser rows: A1 to A29, A31 and A32 of the design's part 8 (A30 is in
  * `issue-page-acts.multiprocess.e2e.ts`) - the new issue page's
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
  * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
@@ -251,9 +251,9 @@ import {
   answerAsOther,
   askQuestions,
   type BlockPlace,
+  blockOf,
   commentAsOther,
   type Drawing,
-  deleteDecisions,
   drawingName,
   drawnCount,
   firstDrawing,
@@ -6685,11 +6685,11 @@ function verificationGone(seed: ViewsSeed): readonly GoneCase[] {
   ];
 }
 
-/** B12's cases in Decisions on the copy of the seed's parent: R a decision another session wrote
- *  or one of the copy's own, deleted - the first that waits for review, the last the unfolded foot
- *  draws without room for its predecessor at R's top, a short final decision with that room,
- *  and the one the words filter leaves - and R an open question another person answers under
- *  the open questions' filter. Each size writes its own range fixture and answers its own asks. */
+/** B12's cases in Decisions on the copy of the seed's parent: R a decision another session wrote,
+ *  deleted - the first that waits for review, a tall final decision the unfolded foot draws with
+ *  no room for its short predecessor at R's top, a short final decision with that room, and the
+ *  one the words filter leaves - and R an open question another person answers under the open
+ *  questions' filter. Each size writes its own range fixtures and answers its own asks. */
 async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly GoneCase[]> {
   const decision = (word: string) =>
     ownRows(() => writeDecisions(copy, [`Decision ${word} of another session`], 20));
@@ -6697,10 +6697,13 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
   const word = ownWord();
   const alone = decision(word);
   const roomWord = ownWord();
+  const endWord = ownWord();
   const filler = Array.from({ length: 300 }, (_unused, at) => `word${at}`).join(" ");
-  // Untied decisions go to the foot, newest first. Write the short R before its two long supports
-  // so both precede it. Either support can be the tall predecessor; assert membership and R's
-  // final place without relying on the supports' equal-time order.
+  // Untied decisions go to the foot, newest first, so each range fixture writes its R first and
+  // what precedes R after it. The room fixture's short R goes before its two long supports, either
+  // of which can be the tall predecessor; the no-room fixture's tall R goes before its one short
+  // predecessor. Each case asserts its foot's membership and R's final place without relying on
+  // the order of decisions written at the same time.
   const roomLast = ownRows(() => writeDecisions(copy, [`Decision ${roomWord} last`], null));
   const room = ownRows(() =>
     writeDecisions(
@@ -6709,6 +6712,8 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       null
     )
   );
+  const endLast = ownRows(() => writeDecisions(copy, [`Decision ${endWord} last ${filler}`], null));
+  const endBefore = ownRows(() => writeDecisions(copy, [`Decision ${endWord} preceding`], null));
   const [among, only] = size.touch ? [90, 100] : [91, 101];
   const question = (part: number) => `Which way does part ${part} of the views go?`;
   const answered = await questionNode(copy, question(among));
@@ -6716,7 +6721,6 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
   const yours = (scope: Locator) => indexEntry(scope, "yours");
   const open = (scope: Locator) => indexEntry(scope, "open_questions");
   const openOnly = "?state=open_questions";
-  let footLast = "";
   let openLast = "";
   return [
     {
@@ -6732,15 +6736,33 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
     },
     {
       lands: "before",
-      line: yours,
-      name: "R, the last decision the unfolded foot draws, deleted by another session",
+      line: (scope) => indexEntry(scope, "agents"),
+      name: "R, a tall final decision the unfolded foot draws, deleted with no room for its short predecessor at R's top",
+      prepare: async () => {
+        await endLast.prepare();
+        await endBefore.prepare();
+      },
       range: "end",
       reach: async (page, at) => {
-        footLast = (await unfoldedFoot(page, at)).at(-1) ?? "";
-        return atTheEnd(page, footLast);
+        const rows = await unfoldedFoot(page, at);
+        expect(
+          [...rows].sort(),
+          "the no-room fixture's foot does not hold exactly its two decisions"
+        ).toEqual([...endLast.nodes(), ...endBefore.nodes()].sort());
+        expect(rows.at(-1), "the no-room fixture's tall R is not the final row").toBe(
+          ownNode(endLast)
+        );
+        return atTheEnd(page, ownNode(endLast));
       },
-      remove: () => deleteDecisions(copy, [footLast]),
-      search: "",
+      remove: endLast.takeBack,
+      search: `?q=${endWord}`,
+      undo: async () => {
+        try {
+          await endBefore.takeBack();
+        } finally {
+          await endLast.takeBack();
+        }
+      },
       view: "decisions",
     },
     {
@@ -8006,4 +8028,239 @@ test("A29 at a cold load with the processor slowed four times, the layout shift 
     failures,
     `views whose layout shifts or whose rows move, whose landing row is out of view, whose rows are not all drawn within the load's bound, or whose last row find-in-page does not find, at a cold load with the processor slowed four times:\n${failures.join("\n")}`
   ).toEqual([]);
+});
+
+// Row A32 (the design's part 8 at version 104, plan version 114's Task 3; open case 2b of part
+// 3.3; the architect's rulings, dispatch://INFRA-6968/comment/37b74da9-a2ed-4bd5-8f13-da0d63ed0e72
+// and dispatch://INFRA-6968/comment/a5d5eb73-df0e-44de-a006-2a9bb3de6062): between two of the
+// page's reads, another session's one write lands above and below the reader's row R in Spec,
+// and adds above R as much as it takes below it, so the body keeps its height. R is statement 11,
+// a statement of the group with no parent and not its first. The write adds a statement that
+// becomes the first of R's group and deletes one of the same words, which the row wrote below R.
+// Once the page has drawn it, the element that had the focus still has it, R is the element it
+// was, R's top is within 4 px of where it stood, and the page's `window.scrollBy` calls from the
+// write to the read add up to what changed above R, the added statement's height: that sum is the
+// hold's own move (`hold-where-it-stands.ts`), which keeps R in place. Its negative control is the
+// head before the fix, `8d0e4d7f`. At `abd2353a` the group was drawn again under a new key and R
+// with it, the focus fell to the page's body, and R's new element brought itself on screen by a
+// scroll of 40,171 px at 390×844 and 16,815 px at 1440×900 (Job `e2e-rows-6scgd`). The reader
+// presses R's state word, outside its words: a press on a statement's words puts the caret in
+// them (`issue-page-j.e2e.ts`), and a row being edited starts no hold.
+
+/** How far, in px, R may stand from its top before the write once the page has drawn it, and the
+ *  page's scrolls from what changed above R (row A32). */
+const WRITE_PLACE_PX = 4;
+
+/** The key on the page's window under which `recordWindowScrolls` keeps each scroll's move. */
+const WINDOW_SCROLLS = "a32WindowScrolls";
+
+/** Puts a recorder on the page's `window.scrollBy` (row A32): each call's move down the page, its
+ *  `top` or its `y`, goes into a list on the window, and the browser's own scroll still runs. The
+ *  page reads `window.scrollBy` at each scroll it makes (`readers-place.ts`'s `moveTheBox`), so
+ *  every scroll from here on goes through the recorder. */
+async function recordWindowScrolls(page: Page): Promise<void> {
+  await page.evaluate((key) => {
+    const moves: number[] = [];
+    Reflect.set(window, key, moves);
+    const native = window.scrollBy.bind(window);
+    window.scrollBy = ((x?: ScrollToOptions | number, y?: number) => {
+      if (typeof x === "number") {
+        moves.push(y ?? 0);
+        native(x, y ?? 0);
+      } else {
+        moves.push(x?.top ?? 0);
+        native(x);
+      }
+    }) as typeof window.scrollBy;
+  }, WINDOW_SCROLLS);
+}
+
+/** How far the page's `window.scrollBy` calls have moved it down since `recordWindowScrolls`, in
+ *  px, once two reads a poll apart agree; NaN where the page holds no recorder. */
+function windowScrollsSum(page: Page): Promise<number> {
+  return settledValue("the page's window.scrollBy calls since the recorder went on", () =>
+    page.evaluate((key) => {
+      const moves: unknown = Reflect.get(window, key);
+      return Array.isArray(moves)
+        ? Math.round(moves.reduce((sum: number, move: unknown) => sum + Number(move), 0))
+        : Number.NaN;
+    }, WINDOW_SCROLLS)
+  );
+}
+
+/** A group of Spec's statements as row A32 reads it: whether it stands under a parent, and the
+ *  node of each of its statements, in their order. */
+interface SpecGroupReading {
+  readonly parented: boolean;
+  readonly statements: readonly string[];
+}
+
+/** The group of Spec's statements that draws the statement `id`, once two reads a poll apart
+ *  agree; null where Spec draws no statement of `id`. */
+function specGroupHolding(page: Page, id: string): Promise<SpecGroupReading | null> {
+  return settledValue(`the group of Spec's statements that holds ${id}`, () =>
+    page.evaluate((node) => {
+      const row = document.querySelector(
+        `[data-spec-body] [data-spec-statement][data-node-id="${CSS.escape(node)}"]`
+      );
+      const group = row?.closest("[data-spec-group]");
+      if (group === null || group === undefined) return null;
+      const statements = group.querySelectorAll("[data-spec-statement]");
+      return {
+        parented: group.hasAttribute("data-parent-id"),
+        statements: [...statements].map((one) => one.getAttribute("data-node-id") ?? ""),
+      };
+    }, id)
+  );
+}
+
+/** Row A32 in `seed`'s Spec at `size`: a statement written below R, R pressed, and another
+ *  session's one write that adds a statement first in R's group and deletes that one. Answers
+ *  each of the row's four clauses that does not hold, named with the size; a setup that does not
+ *  hold - no R, no press, a write never drawn - fails at once. */
+async function equalWriteFailures(page: Page, seed: ViewsSeed, size: ViewSize): Promise<string[]> {
+  const where = `spec at ${sizeName(size)}`;
+  const id = seed.statements[10] ?? "";
+  const words = `Statement ${ownWord()} of another session stands on a row of its own.`;
+  const belowR = { after: `block:${requirementBlockId(30)}` };
+  const own: { above?: Written; below?: Written } = {};
+  try {
+    await openView(page, seed, "spec", { key: seed.key });
+    await settleAfter(page, async () => {
+      own.below = await writeStatements(seed, belowR, [words]);
+      const nodes = own.below.nodes;
+      await expect
+        .poll(() => drawnCount(page, nodes), {
+          message: `${where}: the page does not draw the statement another session wrote below R`,
+          timeout: SEED_ROWS_MS,
+        })
+        .toBe(1);
+    });
+    const below = own.below?.nodes[0] ?? "";
+    await turnWheel(page);
+    const drawing = await firstDrawing(page, await underTheRow(page, id));
+    expect(drawing, `${where}: the view draws no R`).not.toBeNull();
+    const r = drawing as Drawing;
+    const group = await specGroupHolding(page, id);
+    const statements = group?.statements ?? [];
+    expect(
+      group?.parented,
+      `${where}: R stands in no group of the statements that hang under no parent`
+    ).toBe(false);
+    expect(
+      statements.indexOf(id),
+      `${where}: R stands first in its group of statements, or in no group`
+    ).toBeGreaterThan(0);
+    expect(
+      statements.indexOf(below),
+      `${where}: the statement another session deletes does not stand below R in R's group`
+    ).toBeGreaterThan(statements.indexOf(id));
+    expect(
+      await pressRow(page, size, r, { within: "[data-spec-state]" }),
+      `${where}: R draws no state word on the screen to press`
+    ).not.toBeNull();
+    const pressed = await readRows(page, r);
+    expect(sameDrawing(pressed.focused, r), `${where}: the press put no focus on R`).toBe(true);
+    expect(
+      pressed.drawing !== null && !offScreen(pressed.drawing, pressed),
+      `${where}: R does not stand on the screen once the reader has pressed it`
+    ).toBe(true);
+    await recordWindowScrolls(page);
+    const held = await page.evaluateHandle(
+      (node) => ({
+        focused: document.activeElement,
+        row: document.querySelector(
+          `[data-spec-body] [data-spec-statement][data-node-id="${CSS.escape(node)}"]`
+        ),
+      }),
+      id
+    );
+    const before = await readRows(page, r);
+    const aboveR = { before: `block:${blockOf(statements[0] ?? "")}` };
+    await settleAfter(page, async () => {
+      own.above = await writeStatements(seed, aboveR, [words], [below]);
+      const nodes = own.above.nodes;
+      await expect
+        .poll(async () => [await drawnCount(page, nodes), await drawnCount(page, [below])], {
+          message: `${where}: the page does not draw the write's statement above R and its delete`,
+          timeout: SEED_ROWS_MS,
+        })
+        .toEqual([1, 0]);
+    });
+    const after = await readRows(page, r);
+    const kept = await settledValue("the focus and R's element after the write", () =>
+      held.evaluate((had, node) => {
+        const active = document.activeElement;
+        const holder = active?.closest("[data-node-row]")?.getAttribute("data-node-id");
+        const row = document.querySelector(
+          `[data-spec-body] [data-spec-statement][data-node-id="${CSS.escape(node)}"]`
+        );
+        return {
+          focus: had.focused?.isConnected === true && active === had.focused,
+          now: holder ?? active?.tagName ?? "nothing",
+          row: had.row?.isConnected === true && row === had.row,
+        };
+      }, id)
+    );
+    await held.dispose();
+    const scrolled = await windowScrollsSum(page);
+    const above = own.above?.nodes[0] ?? "";
+    const now = await specGroupHolding(page, id);
+    expect(
+      now?.statements[0],
+      `${where}: the statement another session wrote does not stand first in R's group`
+    ).toBe(above);
+    expect(after.drawing, `${where}: the write took R off the page`).not.toBeNull();
+    const moved = Math.round((after.drawing?.docTop ?? 0) - (before.drawing?.docTop ?? 0));
+    const pitch = await pitchOf(page, above, now?.statements[1] ?? "");
+    // What changed above R is the added statement's room, give or take a line of a statement the
+    // write numbered anew: each statement above R takes the number after its own, and a wider
+    // number can wrap its first line.
+    expect(
+      moved > 0 && moved < 2 * pitch,
+      `${where}: the write moved R ${moved} px down the document, not about the ${pitch} px its statement above R takes`
+    ).toBe(true);
+    const named = `${where}, R ${drawingName(r)}`;
+    const shift = Math.round(((after.drawing?.top ?? 0) - (before.drawing?.top ?? 0)) * 10) / 10;
+    const failures: string[] = [];
+    if (!kept.focus) {
+      failures.push(
+        `${named}: the element that had the focus before the write lost it, to ${kept.now}`
+      );
+    }
+    if (!kept.row) {
+      failures.push(`${named}: R was drawn again: the element it had before the write is gone`);
+    }
+    if (Math.abs(shift) > WRITE_PLACE_PX) {
+      failures.push(
+        `${named}: R stood at ${before.drawing?.top} px before the write and at ${after.drawing?.top} px after it, ${shift} px off`
+      );
+    }
+    if (Math.abs(scrolled - moved) > WRITE_PLACE_PX) {
+      failures.push(
+        `${named}: the page's window.scrollBy calls from the write to the read add up to ${scrolled} px, and what changed above R is ${moved} px`
+      );
+    }
+    return failures;
+  } finally {
+    await own.above?.remove?.();
+    await own.below?.remove?.();
+  }
+}
+
+// SLOW(>=2s): the views seed, then at 390 px and at 1440 px Spec loaded, a statement written below
+// R and waited on until the page drew it, R pressed, and another session's one write that adds a
+// statement above R and deletes that one, waited on until the page drew it.
+test("A32 in Spec, by touch and with a mouse, another session's one write of equal height lands above and below R, a statement added first in R's group and one of the same words deleted below R: the element that had the focus keeps it, R is not drawn again, R's top stays within 4 px and the page's window.scrollBy calls add up to the added statement's height @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      failures.push(...(await equalWriteFailures(page, seed, size)));
+    });
+  }
+  expect(failures, "a write of equal height around R moved R or drew it again:").toEqual([]);
 });

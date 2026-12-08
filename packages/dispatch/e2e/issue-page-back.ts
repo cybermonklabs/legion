@@ -19,7 +19,9 @@
  * document. A write that cannot be taken back - an ask, which stays once asked, an answer, a
  * reply, and a comment's delete, which keeps the comment's row as its deleted line - goes to a
  * copy of the seed's parent the row writes for itself (`issue-page-views-seed.ts`'s
- * `writeViewsCopy`), and so do the decisions a row writes and deletes.
+ * `writeViewsCopy`), and so do the decisions a row writes and deletes. Row A32 reads the view's
+ * rows and writes the seed's spec through the same helpers: its one write of another session adds
+ * a statement above the reader's row and deletes, in the same edit, one the row wrote below it.
  */
 
 import { expect, type Page } from "@playwright/test";
@@ -448,14 +450,17 @@ async function awaitBlocks(
 }
 
 /** Writes the blocks `markdown` gives, one for each of `count` new ids, into `kind`'s document of
- *  `seed` at `at`, as the planner, and waits until the server's read holds them; taking them back
- *  deletes them and waits until it holds none. */
+ *  `seed` at `at`, as the planner, in one edit that deletes the blocks of `deleted` too, and waits
+ *  until the server's read holds the new blocks and none of `deleted`. Taking the new blocks back
+ *  deletes those the read still holds, since another write may have deleted some of them (row
+ *  A32's), and waits until it holds none. */
 async function writeBlocks(
   seed: ViewsSeed,
   kind: BlockKind,
   at: BlockPlace,
   count: number,
-  markdown: (block: string, index: number) => string
+  markdown: (block: string, index: number) => string,
+  deleted: readonly string[] = []
 ): Promise<Written> {
   const issue = await getIssue(seed.key);
   const artifact =
@@ -466,40 +471,51 @@ async function writeBlocks(
   await editArtifact(
     artifact,
     {
-      ops: [{ ...at, markdown: `${blocks.map(markdown).join("\n\n")}\n`, op: "insert" }],
+      ops: [
+        { ...at, markdown: `${blocks.map(markdown).join("\n\n")}\n`, op: "insert" },
+        ...deleted.map((block) => ({ block, op: "delete" as const })),
+      ],
       summary: "Another session writes while the reader is away",
     },
     asPlanner
   );
   await awaitBlocks(seed.key, kind, blocks, true);
+  if (deleted.length > 0) await awaitBlocks(seed.key, kind, deleted, false);
   return {
     nodes: blocks.map((block) => blockNodeId(slug, block)),
     remove: async () => {
+      const held = await heldBlocks(seed.key, kind);
+      const left = blocks.filter((block) => held.has(block));
+      if (left.length === 0) return;
       await editArtifact(
         artifact,
         {
-          ops: blocks.map((block) => ({ block, op: "delete" })),
+          ops: left.map((block) => ({ block, op: "delete" })),
           summary: "Another session takes its rows away",
         },
         asPlanner
       );
-      await awaitBlocks(seed.key, kind, blocks, false);
+      await awaitBlocks(seed.key, kind, left, false);
     },
   };
 }
 
-/** Statements the planner writes into the spec of `seed` at `at`, one for each of `words`. */
+/** Statements the planner writes into the spec of `seed` at `at`, one for each of `words`; the
+ *  same edit deletes the statements of `gone` (their nodes), so one read of the page draws both
+ *  changes (row A32). */
 export function writeStatements(
   seed: ViewsSeed,
   at: BlockPlace,
-  words: readonly string[]
+  words: readonly string[],
+  gone: readonly string[] = []
 ): Promise<Written> {
   return writeBlocks(
     seed,
     "statement",
     at,
     words.length,
-    (block, index) => `:::requirement{#${block}}\n${words[index]}\n:::`
+    (block, index) => `:::requirement{#${block}}\n${words[index]}\n:::`,
+    gone.map(blockOf)
   );
 }
 
@@ -551,22 +567,6 @@ export async function writeDecisions(
     )
     .toBe(words.length);
   return written;
-}
-
-/** Deletes the spec's decisions of `nodes` of the copy `seed`, as the planner, and waits until
- *  the server's decisions read holds none of them. */
-export async function deleteDecisions(seed: ViewsSeed, nodes: readonly string[]): Promise<void> {
-  const artifact = (await getIssue(seed.key)).primary_artifact_id ?? "";
-  const blocks = nodes.map(blockOf);
-  await editArtifact(
-    artifact,
-    {
-      ops: blocks.map((block) => ({ block, op: "delete" })),
-      summary: "Another session takes a decision away",
-    },
-    asPlanner
-  );
-  await awaitBlocks(seed.key, "decision", blocks, false);
 }
 
 /** A pass the recorder records against the check of node `node` of `seed`, which takes it out of
