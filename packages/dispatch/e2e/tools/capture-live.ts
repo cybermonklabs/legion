@@ -26,12 +26,13 @@
  * date, the head it ran at with whether its working copy held uncommitted changes, and each frame
  * shape it captured and did not). It stops the stack and its Postgres and removes every path it
  * made, whatever the run's outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started
- * ignoring (`e2e/signal-ignores.ts`). A command line it cannot read prints the usage and exits
- * 2; a run that fails exits 1.
+ * ignoring (`e2e/signal-ignores.ts`). A command line it cannot read, and an `--out` outside the
+ * repository, whose formatter lays out what it writes, print the usage and exit 2; a run that
+ * fails exits 1.
  */
 
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -44,8 +45,9 @@ import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
 
-const usage = "usage: bun e2e/tools/capture-live.ts --out <dir>";
+const usage = "usage: bun e2e/tools/capture-live.ts --out <dir in the repository>";
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+const repository = resolve(dispatchPackage, "../..");
 
 /** How long a frame the capture asked for may take: the server answers a subscribe at once and
  *  relays an event within a second, and a heartbeat comes every 15 s (`StreamHeartbeat`), so
@@ -56,7 +58,13 @@ function readArguments(): string {
   try {
     const { values } = parseArgs({ options: { out: { type: "string" } }, strict: true });
     if (values.out === undefined || values.out === "") throw new Error(usage);
-    return resolve(values.out);
+    // The repository's formatter lays the files out (`biome format`, below), and it reads only
+    // paths in the repository: on one outside it, its ignore-file walk stops the process.
+    const out = resolve(values.out);
+    const within = relative(repository, out);
+    if (within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within))
+      throw new Error(usage);
+    return out;
   } catch {
     console.error(usage);
     process.exit(2);

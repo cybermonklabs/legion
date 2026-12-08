@@ -474,6 +474,7 @@ Three commands in this package read and check the shapes:
 
 `e2e/tools/capture-live.ts` starts its own `ci` stack on the binaries provider and removes an inherited `DATABASE_URL` from the environment it passes to `startStacks`.
 It never replaces the database that variable names in the caller's shell.
+It refuses an `--out` outside the repository and exits 2: the repository's formatter, `biome format`, lays out the files it writes and reads only paths in the repository.
 
 ## Projects
 
