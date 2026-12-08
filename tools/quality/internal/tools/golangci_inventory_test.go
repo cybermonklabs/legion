@@ -24,7 +24,6 @@ import (
 // each capture, and each shape's README its working directory and what go list printed.
 const golangciCaptureRoot = "/legion/scratch/tmp/golist-capture.B6YAQl"
 
-// golangciOff is a call over patterns of module outside any workspace, as the captures were made.
 func golangciOff(module string, patterns ...string) golangciCall {
 	return golangciCall{Module: module, Patterns: patterns, GoWork: "off"}
 }
@@ -49,8 +48,6 @@ func golangciShapes(t *testing.T, shapes ...string) string {
 	return root
 }
 
-// golangciCaptured is golangciInventoryOf testdata/golist/<capture>, read as go list's answer to
-// call in the directory the capture was made under, for the changed files.
 func golangciCaptured(t *testing.T, capture string, call golangciCall, files ...string) ([]golangciCall, []string, error) {
 	t.Helper()
 	list, err := os.ReadFile(filepath.Join("testdata", "golist", filepath.FromSlash(capture)))
@@ -75,8 +72,6 @@ func golangciBoth(t *testing.T, root, capture string, call golangciCall, files .
 	return calls, unread, err
 }
 
-// golangciRequireInventory fails the test unless an inventory kept the calls want and named the
-// files unread, with no error.
 func golangciRequireInventory(t *testing.T, calls []golangciCall, unread []string, err error, want []golangciCall, wantUnread ...string) {
 	t.Helper()
 	if err != nil {
@@ -87,8 +82,6 @@ func golangciRequireInventory(t *testing.T, calls []golangciCall, unread []strin
 	}
 }
 
-// golangciRequireUnreadable fails the test unless err is a side that could not be read, whose
-// reason names each of parts.
 func golangciRequireUnreadable(t *testing.T, err error, parts ...string) {
 	t.Helper()
 	var unreadable *run.Unreadable
@@ -102,8 +95,6 @@ func golangciRequireUnreadable(t *testing.T, err error, parts ...string) {
 	}
 }
 
-// golangciHeadCalls plans a change whose every file is modified, as golangciChanged's is, and
-// returns its head side and that side's calls.
 func golangciHeadCalls(t *testing.T, env run.Env, changes []gitx.Change) (run.Side, []golangciCall) {
 	t.Helper()
 	side := run.Side{Name: "head", Root: env.HeadRoot}

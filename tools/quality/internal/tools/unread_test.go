@@ -139,8 +139,6 @@ const (
 	golangciTaggedProgram = "app/cmd/tidy/main_e2e_test.go"
 )
 
-// golangciE2E is a test file of the package pkg that only the e2e tag builds, whose one test
-// holds body.
 func golangciE2E(pkg, body string) string {
 	return "//go:build e2e\n\npackage " + pkg + "\n\nimport \"testing\"\n\nfunc TestTagged(t *testing.T) {" + body + "}\n"
 }
@@ -176,9 +174,6 @@ func golangciChanged(t *testing.T, base, head map[string]string) (run.Env, []git
 	return env, changes
 }
 
-// golangciTagOnlyChange is a change that drops the error of os.Remove in the program and edits
-// the one file of the package tagged, which the default build tags leave out whole. With
-// module, it changes the module's go.mod too, which selects the whole module.
 func golangciTagOnlyChange(t *testing.T, module bool) (run.Env, []gitx.Change) {
 	t.Helper()
 	head := map[string]string{golangciProgram: golangciDropped, golangciTagOnly: golangciE2E("tagged", " t.Log(\"tagged\") ")}
