@@ -6,7 +6,7 @@
 import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
@@ -51,6 +51,7 @@ import {
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
+import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelDelivery,
   type ChannelDeliveryPath,
@@ -579,6 +580,123 @@ for (const refusal of [
     expect(requests).toEqual([])
     expect(mod.calls).toEqual([])
   })
+}
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  for (const recovered of ["accepted", "refused"] as const) {
+    test(`failed fallback retirement gives ${host} neither a card nor native input before recovery is ${recovered}`, async () => {
+      const directory = receiptDirectories()
+      const file = userTurnStateFile(directory, SESSION)
+      const backup = `${file}.saved`
+      const key = `${MESSAGE}#1`
+      const requests: string[] = []
+      const cards: string[] = []
+      const posted: string[] = []
+      const native: string[] = []
+      let confirmNative: ((row: string) => Promise<void>) | undefined
+      let first = true
+      const answer = { ...accepted("stored words"), write_receipt: "pending" }
+      const client = {
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          throw new DispatchServiceError(
+            recovered === "accepted" ? "RECOVER_NO_ACCEPTANCE" : "ACCEPT_ALREADY_ACCEPTED",
+            409,
+            "this session has no acceptance",
+          )
+        },
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return answer
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...answer, write_receipt: "written" }
+        },
+      } as unknown as DispatchClient
+      const dispatch = async () => {
+        if (!first) return client
+        first = false
+        // Acceptance has durably reserved the attempt, but deleting that reservation cannot
+        // replace the state file. Keep its actual bytes for the restart and recovery below.
+        await rename(file, backup)
+        await mkdir(file)
+        return undefined
+      }
+      const input = {
+        directory,
+        link: fakeMod({}).link,
+        dispatch,
+        inbox: async (line: Parameters<NonNullable<UserTurnRouterOptions["inbox"]>>[0]) => {
+          native.push(line.content)
+          return "taken" as const
+        },
+      }
+      const routerFor = (session: Harness): UserTurnRouter =>
+        host === "Claude Code"
+          ? session.nativeRouter
+          : createCodexUserTurnRouter({
+              sessionId: () => SESSION,
+              state: session.state,
+              dispatch,
+              nativeAdmission: { ready: () => true, held: () => false },
+              reply: async (_delivery, result) => {
+                posted.push(result.error ?? result.body ?? "")
+              },
+              deliver: async (item) => {
+                native.push(item.content)
+                if (confirmNative === undefined) throw new Error("the native write has no receipt")
+                await confirmNative("native-row")
+              },
+              expect: (_text, _id, receipt) => {
+                if (receipt.receipt === "unwritten") confirmNative = receipt.confirmWrite
+              },
+              ask: async () => {
+                throw new Error("a plain Send has no side question")
+              },
+              warn: (line) => session.warnings.push(line),
+            })
+      const session = await harness(input)
+      const router = routerFor(session)
+      const channel = paneChannel({ ...session, nativeRouter: router }, cards, posted)
+      let outcome: unknown
+      try {
+        outcome = await sendOf(channel).catch((error: unknown) => error)
+      } finally {
+        await rm(file, { recursive: true })
+        await rename(backup, file)
+      }
+      expect(outcome).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+      expect(cards).toEqual([])
+      expect(native).toEqual([])
+      expect(posted).toEqual([])
+      expect(requests).toEqual([])
+      expect(session.state.canRecover(key)).toBe(true)
+      expect((await readUserTurnState(file)).receipt_states).toEqual([[key, "reserved"]])
+
+      await sendOf(channel)
+      await router.recover()
+      const resumed = await harness(input)
+      const resumedRouter = routerFor(resumed)
+      await resumedRouter.recover()
+      expect(session.state.receiptAttempts()).toEqual([])
+      expect(resumed.state.receiptAttempts()).toEqual([])
+      expect(posted).toEqual([])
+      if (recovered === "refused") {
+        expect(cards).toHaveLength(1)
+        expect(native).toEqual([])
+        expect(requests).toEqual(["recover"])
+        expect(resumed.state.canRecover(key)).toBe(false)
+      } else {
+        await sendOf(channel)
+        await sendOf(paneChannel({ ...resumed, nativeRouter: resumedRouter }, cards, posted))
+        expect(cards).toEqual([])
+        expect(native).toEqual(["stored words"])
+        expect(requests).toEqual(["recover", "accept", "written"])
+        expect(resumed.state.receiptConfirmed(key)).toBe(true)
+      }
+    })
+  }
 }
 
 test("an accept that answers ambiguously, throws, times out or lacks a body defers without a card or native action", async () => {

@@ -788,6 +788,62 @@ test("configuration, persistence and handoff failures cannot masquerade as final
   }
 });
 
+for (const stage of ["no Dispatch", "configuration", "recipient", "token refusal"] as const) {
+  test(`failed fallback reservation retirement defers the frame after ${stage}`, async () => {
+    const failure = new Error("the reservation could not be retired");
+    const session = host();
+    const retiring = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const key = `${MESSAGE}#1`;
+    const rendered = renderInbound(personSends("frame words"), SESSION, DIRECT);
+    if (rendered.delivery === undefined) throw new Error("the fixture has no direct delivery");
+    const fallback = acceptUserTurn({
+      ...session,
+      rendered,
+      checkRecipient: () => {
+        if (stage === "recipient") throw new Error("the recipient moved");
+      },
+      dispatch: async () => {
+        if (stage === "configuration") throw new Error("configuration could not be read");
+        if (stage === "no Dispatch") return undefined;
+        return {
+          acceptMessageDelivery: async () => {
+            throw new DispatchServiceError("UNAUTHORIZED", 401, "the first token check refused");
+          },
+        } as unknown as DispatchClient;
+      },
+      retireReservation: async () => {
+        retiring.resolve();
+        await release.promise;
+        throw failure;
+      },
+    }).catch((error: unknown) => error);
+    await retiring.promise;
+    let ownerReleased = false;
+    const next = actOnAttempt(key, () => {
+      ownerReleased = true;
+    });
+    try {
+      expect(ownerReleased).toBe(false);
+    } finally {
+      release.resolve();
+    }
+    const outcome = await fallback;
+    await next;
+    expect(outcome).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+    expect((outcome as Error).cause).toBe(failure);
+    expect(session.refusals).toEqual([
+      {
+        delivery: rendered.delivery,
+        error: failure,
+        reason: "failed",
+      },
+    ]);
+    expect(session.recorded.has(key)).toBe(true);
+    expect(ownerReleased).toBe(true);
+  });
+}
+
 // A server without write receipts leaves no receipt to recover, so its answer retires the
 // reservation: a failure to record that is this session's own, and leaves the frame unresolved.
 test("local receipt persistence cannot turn an accepted or recovered turn into a final refusal", async () => {

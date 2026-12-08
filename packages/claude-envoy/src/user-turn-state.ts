@@ -132,7 +132,8 @@ export interface UserTurnState {
   confirmCommand(key: string): Promise<void>
   canRecover(key: string): boolean
   /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
-   *  the attempt for good, or a server without write receipts accepted it. */
+   *  the attempt for good, or a server without write receipts accepted it. Restores the reservation
+   *  in memory if its deletion cannot be persisted. */
   retireReservation(key: string): Promise<void>
   hostQueued(key: string): boolean
   queuedAtHost(key: string): Promise<void>
@@ -324,9 +325,16 @@ export function userTurnState(
       return write()
     },
     canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
-    retireReservation(key) {
-      if (!receipts.delete(key)) return settled
-      return write()
+    async retireReservation(key) {
+      const previous = receipts.get(key)
+      if (previous === undefined) return settled
+      receipts.delete(key)
+      try {
+        await write()
+      } catch (error) {
+        receipts.set(key, previous)
+        throw error
+      }
     },
     hostQueued: (key) => hostQueued.has(key),
     queuedAtHost(key) {

@@ -4,10 +4,10 @@
  * turned out to be.
  */
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { stopAnswerOwed } from "@legion/pi-shared/accept-user-turn"
+import { actOnAttempt, stopAnswerOwed } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -413,6 +413,36 @@ test("a failed receipt-state write remains recoverable and retries persistence",
   await state.confirmReceipt(key)
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
+
+for (const lifecycle of ["reserved", "written", "confirmed"] as const) {
+  test(`failed reservation retirement restores the ${lifecycle} state until deletion persists`, async () => {
+    const file = userTurnStateFile(commandState(), `failed-retirement-${lifecycle}`)
+    const backup = `${file}.saved`
+    const key = "message#1"
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle(key)
+    if (lifecycle === "written") await state.recordNativeWrite(key)
+    if (lifecycle === "confirmed") await state.confirmReceipt(key)
+    await rename(file, backup)
+    await mkdir(file)
+    try {
+      await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
+      expect(state.canRecover(key)).toBe(lifecycle !== "confirmed")
+      expect(state.nativeWritten(key)).toBe(lifecycle === "written")
+      expect(state.receiptConfirmed(key)).toBe(lifecycle === "confirmed")
+      expect((await readUserTurnState(backup)).receipt_states).toEqual([[key, lifecycle]])
+    } finally {
+      await rm(file, { recursive: true })
+      await rename(backup, file)
+    }
+    await actOnAttempt(key, () => state.retireReservation(key))
+    expect(state.canRecover(key)).toBe(false)
+    expect(state.nativeWritten(key)).toBe(false)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
+    expect((await readUserTurnState(file)).receipt_states).toBeUndefined()
+  })
+}
 
 test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a file without it holds none", async () => {
   const file = userTurnStateFile(commandState(), "withdrawn")

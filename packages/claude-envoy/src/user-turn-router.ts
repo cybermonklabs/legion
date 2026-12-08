@@ -685,7 +685,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         } catch (error) {
           forgetRow(started.expected)
           if (!(error instanceof ComposerSendRefused)) throw error
-          await posted(delivery, post(delivery, { error: error.message }))
+          await post(delivery, { error: error.message })
           return "refused"
         }
         if (row !== undefined) record(row, turn.messageId)
@@ -780,7 +780,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
     stopAnswerDue: state.stopAnswerDue,
-    answer: (delivery) => posted(delivery, postHeld(delivery, { error: STOP_WITHDREW_SEND })),
+    answer: (delivery) => postHeld(delivery, { error: STOP_WITHDREW_SEND }),
     answered: state.confirmReceipt,
   }
 

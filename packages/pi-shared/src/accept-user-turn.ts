@@ -771,6 +771,12 @@ export function acceptUserTurn(
   }
 ): Promise<AcceptedUserTurnDelivery | undefined>;
 export function acceptUserTurn(
+  options: UserTurnAcceptOptions & {
+    readonly receiptConfirmed?: undefined;
+    readonly withdrawals: UserTurnWithdrawals;
+  }
+): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined>;
+export function acceptUserTurn(
   options: UserTurnAcceptOptions & { readonly withdrawals: UserTurnWithdrawals }
 ): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined>;
 export function acceptUserTurn(
@@ -982,21 +988,20 @@ async function answeredTurn(
   return accepted;
 }
 
-/** Keeps the frame's card: retires its reservation and reports `error`, or the failure to retire
- *  it. */
+/** Keeps the frame's card only after retiring its reservation; a failed retirement leaves the
+ *  frame unresolved so recovery cannot later duplicate the card's work. */
 async function keptCard(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
   error?: unknown
 ): Promise<undefined> {
-  let failure = error;
   try {
     await options.retireReservation(key);
   } catch (retiring) {
-    failure = retiring;
+    return unresolved(options, delivery, retiring);
   }
-  if (failure !== undefined) warnUnaccepted(options, delivery, failure);
+  if (error !== undefined) warnUnaccepted(options, delivery, error);
   return undefined;
 }
 
