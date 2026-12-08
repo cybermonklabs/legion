@@ -71,11 +71,20 @@ const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
  *  `wraps`). Keyed by the registry's own ids, so a typo or a column with no rendering fails to
  *  compile. Everything else about a column — whether it filters, what a row files under, what
  *  it groups by, how wide it starts and how narrow it may go — comes from `COLUMNS` in the
- *  model, so the two never disagree. A row's own checkbox tells `onMark` the row it marks. */
+ *  model, so the two never disagree. A row's own checkbox tells `onMark` the row it marks.
+ *
+ *  The Issues list across projects (`across`) draws a row only from the fields its refresh rule
+ *  reads the row's page again for (`features/issues-list/list-refresh.ts`, `DISPLAY_FIELDS`), so
+ *  no cell goes stale between two events: its key draws no unread mark, its title no open asks,
+ *  progress, route or parent, and its holder is named from the registry's cache, with no poll
+ *  and no running state (`ClaimChip`'s `live`). The title of its first row carries the Element
+ *  Timing its first screen is read by (`issues-list-first-row`, `e2e/issues-list-speed-page.ts`),
+ *  on the element that holds the text. */
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
-  wrapTitles: boolean
+  wrapTitles: boolean,
+  across: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -157,7 +166,7 @@ const renderings = (
               </>
             )}
           </Link>
-          {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
+          {!across && issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
             <UnreadDot />
           ) : null}
         </span>
@@ -179,26 +188,29 @@ const renderings = (
           <span
             className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
             title={wrapTitles ? row.original.issue.title : undefined}
+            {...(across && row.index === 0 ? { elementtiming: "issues-list-first-row" } : {})}
           >
             {row.original.issue.title}
           </span>
         </Link>
-        <span className="flex flex-wrap items-center gap-1">
-          {row.original.issue.open_asks > 0 ? (
-            <AttentionBadge count={row.original.issue.open_asks} />
-          ) : null}
-          <ProgressChips progress={row.original.issue.progress} />
-          <UnreachableRouteMarker issue={row.original.issue} />
-          {row.original.issue.parent ? (
-            <Link
-              className={`text-xs ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
-              {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
-            >
-              {row.original.issue.parent}
-            </Link>
-          ) : null}
-        </span>
+        {across ? null : (
+          <span className="flex flex-wrap items-center gap-1">
+            {row.original.issue.open_asks > 0 ? (
+              <AttentionBadge count={row.original.issue.open_asks} />
+            ) : null}
+            <ProgressChips progress={row.original.issue.progress} />
+            <UnreachableRouteMarker issue={row.original.issue} />
+            {row.original.issue.parent ? (
+              <Link
+                className={`text-xs ${linkText} ${linkHoverText}`}
+                to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
+                {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
+              >
+                {row.original.issue.parent}
+              </Link>
+            ) : null}
+          </span>
+        )}
       </div>
     ),
   },
@@ -262,7 +274,9 @@ const renderings = (
   claim: {
     header: "Claimed by",
     accessorFn: (item) => item.claimedBy,
-    cell: ({ row }) => <ClaimChip claim={row.original.issue.claim} wraps={wrapTitles} />,
+    cell: ({ row }) => (
+      <ClaimChip claim={row.original.issue.claim} live={!across} wraps={wrapTitles} />
+    ),
   },
   asks: {
     header: "Open asks",
@@ -315,8 +329,8 @@ export type ListingColumnId = "project" | "advances" | "moved";
  * The listing columns a table of `listing` has, `titled` when its caller gives each priority's
  * title:
  *
- * - Project, on a listing of no project (an `advances` listing, the work of every project); a
- *   project's own table would name that one project on every row.
+ * - Project, on a listing of no project (an `advances` listing, the work of every project, and the
+ *   Issues list across projects); a project's own table would name that one project on every row.
  * - Advances, where the titles are given: a title is the only name a reader knows a priority by,
  *   and without them the column could name each priority only by its id.
  * - Moved there, on a listing that asks for the move (`moved`): no other listing is answered with
@@ -325,7 +339,7 @@ export type ListingColumnId = "project" | "advances" | "moved";
 export function listingColumns(listing: IssueListing, titled: boolean): ListingColumnId[] {
   const scoped = "advances" in listing;
   return [
-    ...(scoped ? (["project"] as const) : []),
+    ...(scoped || "across" in listing ? (["project"] as const) : []),
     ...(titled ? (["advances"] as const) : []),
     ...(scoped && listing.moved === true ? (["moved"] as const) : []),
   ];
@@ -433,12 +447,13 @@ export type IssueTableWidths = Readonly<Partial<Record<IssueTableColumnId, Issue
 export const ROW_ACTIONS_WIDTH = 104;
 
 /** The one column no reader can hide or show (`enableHiding: false`): the row's checkbox, which
- *  `x` selects with. A layout that names what it opens with keeps it whatever it names. */
+ *  `x` selects with. A layout that names what it opens with keeps it whatever it names, on a
+ *  table that selects. */
 const ALWAYS_SHOWN: ColumnId = "select";
 
 /** Each layout `issueTableLayout` built, by its listing columns, the columns it opens with (or
- *  none, for a project's opening set), the widths it names, the row's actions' width and the
- *  columns it pins. */
+ *  none, for a project's opening set), the widths it names, the row's actions' width, the
+ *  columns it pins and whether its rows are selected. */
 const layouts = new Map<string, LayoutColumns>();
 
 /**
@@ -455,21 +470,27 @@ const layouts = new Map<string, LayoutColumns>();
  * wide as what it holds (`fits`); and `pins` the columns pinned at the left of a desktop's box in
  * place of the registry's (`LayoutPins.wide`), where the registry's would count a column the
  * table opens hidden. A project's table names none of them; each fault list of the priorities
- * page and a priority's work table name their own. Built once for each set and kept, since the
- * stored layout is read again whenever this object changes (`useTableLayout`).
+ * page and a priority's work table name their own. A table whose rows no reader selects
+ * (`selects: false`, the Issues list across projects) has no checkbox column at all. Built once
+ * for each set and kept, since the stored layout is read again whenever this object changes
+ * (`useTableLayout`).
  */
 export function issueTableLayout(
   columns: readonly ListingColumnId[],
   opens?: readonly IssueTableColumnId[],
   widths: IssueTableWidths = {},
   actions = ROW_ACTIONS_WIDTH,
-  pins?: readonly IssueTableColumnId[]
+  pins?: readonly IssueTableColumnId[],
+  selects = true
 ): LayoutColumns {
-  const name = `${columns.join(" ")}|${opens === undefined ? "*" : opens.join(" ")}|${JSON.stringify(widths)}|${actions}|${pins === undefined ? "*" : pins.join(" ")}`;
+  const name = `${columns.join(" ")}|${opens === undefined ? "*" : opens.join(" ")}|${JSON.stringify(widths)}|${actions}|${pins === undefined ? "*" : pins.join(" ")}|${selects}`;
   const built = layouts.get(name);
   if (built !== undefined) return built;
   const listing = LISTING_COLUMNS.filter(({ id }) => columns.includes(id));
-  const ids = [...ISSUE_TABLE_COLUMNS.ids, ...listing.map(({ id }) => id)];
+  const ids = [
+    ...ISSUE_TABLE_COLUMNS.ids.filter((id) => selects || id !== ALWAYS_SHOWN),
+    ...listing.map(({ id }) => id),
+  ];
   const shown = new Set<string>(opens);
   const named = Object.entries(widths).flatMap(([id, width]) =>
     width === undefined ? [] : [[id, width] as const]
@@ -523,9 +544,9 @@ export function issueTableLayout(
   return layout;
 }
 
-/** The List's columns, and a scoped table's listing columns beside them (`issueTableLayout`).
- *  `onMark` is told the row a row's own checkbox marks; it is a dependency of the columns, so a
- *  caller hands a stable one. */
+/** The List's columns, and a scoped table's listing columns beside them (`issueTableLayout`),
+ *  each column of the registry the layout holds. `onMark` is told the row a row's own checkbox
+ *  marks; it is a dependency of the columns, so a caller hands a stable one. */
 export function useIssueTableColumns(
   userState: UserState | undefined,
   compact: boolean,
@@ -534,9 +555,14 @@ export function useIssueTableColumns(
    *  each column may be drawn at, its `widths` included. */
   layout: LayoutColumns,
   {
+    across = false,
     priorityTitles,
     wrapTitles = false,
   }: {
+    /** The Issues list across projects (`IssuesTable`'s listing `{ across }`): the server
+     *  sorts, filters and groups its rows, so no header sorts, filters or groups them, and each
+     *  cell draws only what the list's refresh rule keeps current (`renderings`). */
+    readonly across?: boolean;
     /** Each priority's title by its id, in the order the priorities read answers them, which is
      *  the one order: the Advances column names each priority by its place in this map (`#3`)
      *  with its title. One this map does not hold, a priority deleted since it was read, is
@@ -548,41 +574,43 @@ export function useIssueTableColumns(
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles);
+    const rendering = renderings(userState, onMark, wrapTitles, across);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
       title: priorityTitles?.get(id),
     });
-    const registered = COLUMNS.map((column): ColumnDef<Item> => {
-      const picks = column.filter?.kind === "picks" ? column.filter : undefined;
-      return {
-        ...rendering[column.id],
-        id: column.id,
-        size: column.size,
-        minSize:
-          (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
-          layout.minimums?.[column.id] ??
-          COLUMN_MIN[column.id],
-        enableResizing: column.id !== "select",
-        enableSorting: column.sortable !== false,
-        enableColumnFilter: column.filter !== undefined,
-        enableGrouping: picks?.group !== undefined,
-        ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
-        ...(column.filter === undefined ? {} : { filterFn: picks ? inPicks : "includesString" }),
-        meta: {
-          ...(column.filter?.kind === "text" ? { text: true } : {}),
-          ...(picks?.order === undefined ? {} : { order: picks.order }),
-          ...(picks?.show === undefined ? {} : { show: picks.show }),
-          ...(picks?.always === undefined ? {} : { always: picks.always }),
-          // A column of set width that gives Title its room may narrow below its header's words
-          // on one line, so they wrap there beside the filter rather than be cut, the column no
-          // narrower than they need (`wrappedHeaders`); where the column is as wide as one line,
-          // they stand on one.
-          ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
-        },
-      };
-    });
+    const registered = COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
+      (column): ColumnDef<Item> => {
+        const picks = column.filter?.kind === "picks" ? column.filter : undefined;
+        return {
+          ...rendering[column.id],
+          id: column.id,
+          size: column.size,
+          minSize:
+            (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
+            layout.minimums?.[column.id] ??
+            COLUMN_MIN[column.id],
+          enableResizing: column.id !== "select",
+          enableSorting: !across && column.sortable !== false,
+          enableColumnFilter: !across && column.filter !== undefined,
+          enableGrouping: !across && picks?.group !== undefined,
+          ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
+          ...(column.filter === undefined ? {} : { filterFn: picks ? inPicks : "includesString" }),
+          meta: {
+            ...(column.filter?.kind === "text" ? { text: true } : {}),
+            ...(picks?.order === undefined ? {} : { order: picks.order }),
+            ...(picks?.show === undefined ? {} : { show: picks.show }),
+            ...(picks?.always === undefined ? {} : { always: picks.always }),
+            // A column of set width that gives Title its room may narrow below its header's words
+            // on one line, so they wrap there beside the filter rather than be cut, the column no
+            // narrower than they need (`wrappedHeaders`); where the column is as wide as one line,
+            // they stand on one.
+            ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          },
+        };
+      }
+    );
     const listing = LISTING_COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
       (column): ColumnDef<Item> => ({
         ...column.rendering(priorityOf),
@@ -598,5 +626,5 @@ export function useIssueTableColumns(
     // Beside the title, which is what a reader reads a row of every project's issues by.
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles, across]);
 }

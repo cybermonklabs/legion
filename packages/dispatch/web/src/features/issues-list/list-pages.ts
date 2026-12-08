@@ -3,7 +3,12 @@ import { useCallback, useRef, useState } from "react";
 import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { boardMovesSettled } from "../../api/queries";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { issuesListQueryKey, type ListAddress, listParameters } from "./list-declaration";
+import {
+  issuesListQueryKey,
+  type ListAddress,
+  listParameters,
+  listParameterValues,
+} from "./list-declaration";
 import type { ListIssue } from "./list-order";
 
 export const ISSUE_LIST_PAGE_SIZE = 100;
@@ -11,18 +16,17 @@ export const ISSUE_LIST_PAGE_SIZE = 100;
 /** Values come from the declaration, including Mine/Triage's fixed filters. The v2 document
  *  checks each parameter's type; no v1 list or unbounded read serves this feature. */
 export function issueListPageQuery(address: ListAddress, offset: number) {
-  const parameters = new URLSearchParams(
-    listParameters(address).map(([key, value]) => [key, value])
-  );
+  const parameters = listParameters(address);
+  const values = (name: string) => listParameterValues(parameters, name);
   const query: ListIssuesV2Query = {
-    project: parameters.getAll("project"),
-    status: parameters.getAll("status"),
-    priority: parameters.getAll("priority"),
-    label: parameters.getAll("label"),
-    without_label: parameters.getAll("without_label"),
-    assignee: parameters.getAll("assignee"),
-    ...(parameters.has("pinned") ? { pinned: true } : {}),
-    ...(parameters.has("group") ? { group: address.group } : {}),
+    project: values("project"),
+    status: values("status"),
+    priority: values("priority"),
+    label: values("label"),
+    without_label: values("without_label"),
+    assignee: values("assignee"),
+    ...(values("pinned").length > 0 ? { pinned: true } : {}),
+    ...(values("group").length > 0 ? { group: address.group } : {}),
     sort: address.sort,
     limit: ISSUE_LIST_PAGE_SIZE,
     offset,

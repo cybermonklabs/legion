@@ -22,6 +22,7 @@ import {
   CREDENTIALS_PATH,
   INBOX_PATH,
   ISSUE_PATH,
+  ISSUES_LIST_PATH,
   MACHINE_LOGIN_PATH,
   PERSON_PATH,
 } from "./app-route-paths";
@@ -180,7 +181,7 @@ test("T8: no two page entries share a module and a component: one entry for each
   ).toEqual([]);
 });
 
-test("T9: the literal paths equal the constants of app-route-paths.ts that app.tsx named", () => {
+test("T9: the literal paths equal the constants of app-route-paths.ts that the app names them by", () => {
   const pathsOf = (id: RouteId) => entries.find((entry) => entry.id === id)?.paths;
   expect({
     "agent-artifact": pathsOf("agent-artifact"),
@@ -188,6 +189,7 @@ test("T9: the literal paths equal the constants of app-route-paths.ts that app.t
     answers: pathsOf("answers"),
     inbox: pathsOf("inbox"),
     issue: pathsOf("issue"),
+    issues: pathsOf("issues"),
     "machine-login": pathsOf("machine-login"),
     person: pathsOf("person"),
   }).toEqual({
@@ -196,6 +198,7 @@ test("T9: the literal paths equal the constants of app-route-paths.ts that app.t
     answers: [ANSWERS_PATH],
     inbox: [INBOX_PATH, CREDENTIALS_PATH],
     issue: [ISSUE_PATH],
+    issues: [ISSUES_LIST_PATH],
     "machine-login": [MACHINE_LOGIN_PATH],
     person: [PERSON_PATH],
   });

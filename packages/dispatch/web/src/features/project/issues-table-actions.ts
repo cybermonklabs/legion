@@ -33,7 +33,7 @@ import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../write
 import { plainWrite, useWrites } from "../writes/write-store";
 import { IN_WORK_STATUSES, statusText } from "./board-model";
 import type { TableAction } from "./issues-table-action-storage";
-import { type IssueListing, listingName } from "./issues-table-data";
+import { listingName, type WholeListing } from "./issues-table-data";
 import { WRITES_IN_FLIGHT } from "./issues-table-limits";
 import {
   buildItems,
@@ -184,7 +184,7 @@ export function useIssueTableActions({
   items,
   clearSelection,
 }: {
-  listing: IssueListing;
+  listing: WholeListing;
   issues: readonly IssueSummary[];
   items: readonly Item[];
   clearSelection: () => void;

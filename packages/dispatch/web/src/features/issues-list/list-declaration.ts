@@ -159,6 +159,14 @@ export function listParameters(address: ListAddress): ListParameter[] {
   return parameters;
 }
 
+/** The values `parameters` holds under the server's parameter `name`, in their canonical order:
+ *  what a repeatable parameter sends, and at most one value for any other. The pairs are read
+ *  here, not through a `URLSearchParams`: they are a request's, and this feature reads and writes
+ *  its address through `lib/page-address.ts` alone (`components/one-definition.test.ts`). */
+export function listParameterValues(parameters: readonly ListParameter[], name: string): string[] {
+  return parameters.flatMap(([key, value]) => (key === name ? [value] : []));
+}
+
 /** GET /api/v2/issues reads one 100-row page; the same ordered pairs identify its query. */
 export function listPageParameters(address: ListAddress, offset: number): ListParameter[] {
   return [...listParameters(address), ["offset", String(offset)]];

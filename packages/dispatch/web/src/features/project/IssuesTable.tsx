@@ -1,14 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
   DataTable,
   type DataTableNames,
+  type DataTableState,
   HAND_OFF_CONTAINER,
   HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
+  type ServerGroup,
   useDataTable,
 } from "../../components/DataTable";
 import type { FilterChip } from "../../components/filter-chips";
@@ -31,9 +41,15 @@ import {
   focusVisibleRing,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { controlSet, type ListGrouping } from "../issues-list/list-declaration";
+import { ISSUES_KEYS } from "../issues-list/list-keys";
+import { type ListIssue, listGroupValue } from "../issues-list/list-order";
+import { useIssueListPages } from "../issues-list/list-pages";
+import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { statusText } from "./board-model";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
@@ -48,13 +64,17 @@ import {
   useIssueTableColumns,
 } from "./issues-table-columns";
 import {
+  type AcrossListing,
   answeredWhole,
   type IssueListing,
+  listingName,
   listsQueued,
   useIssueTableItems,
+  type WholeListing,
 } from "./issues-table-data";
 import {
   ALL_ROWS,
+  buildItems,
   clearPicked,
   compareGroups,
   facetCounts,
@@ -125,6 +145,128 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
   testId: "issues-table-pager",
 };
 
+/** What the Issues list's controls draw their options from (`IssuesTable`'s `controls`): the rows
+ *  the list holds, which offer their labels and assignees, and the projects the reader may see,
+ *  which are the project filter's options (`features/issues-list/IssuesListControls.tsx`). */
+export interface AcrossHeld {
+  readonly rows: readonly ListIssue[];
+  readonly visibleProjects: readonly string[] | null;
+}
+
+/** The columns the Issues list across projects shows, and no other column of the registry: each
+ *  row's priority, key, title, project, status, labels, holder (Claimed by) and age (Created),
+ *  each a field the list's refresh rule reads the row's page again for
+ *  (`features/issues-list/list-refresh.ts`). The list draws no control that shows another column,
+ *  and no checkbox, since no reader selects its rows. */
+const ACROSS_OPENS = [
+  "priority",
+  "key",
+  "title",
+  "project",
+  "status",
+  "labels",
+  "claim",
+  "created",
+] as const satisfies readonly IssueTableColumnId[];
+
+/** The columns pinned at the left of a desktop's box: the registry's, but the checkbox the list
+ *  has none of. */
+const ACROSS_PINS = ["priority", "key", "title"] as const satisfies readonly IssueTableColumnId[];
+
+/** The Issues list's one stored layout, whatever its view: a column a reader widens is wider in
+ *  every view. */
+const ACROSS_LAYOUT_KEY = "issues-list";
+
+/** The Issues list's own words: the List's row attributes, and its keys in the Issues scope
+ *  (`features/issues-list/list-keys.ts`), with the two that open the row in hand. No reader
+ *  selects its rows, so it registers no key that marks one. */
+const ACROSS_TABLE_NAMES: DataTableNames = {
+  groupAttribute: ISSUE_GROUP_ATTRIBUTE,
+  keymap: {
+    next: ISSUES_KEYS.next,
+    open: { id: "open", keys: "o", label: "Open issue" },
+    openOnEnter: { id: "open-enter", keys: "Enter", label: "Open the focused issue" },
+    previous: ISSUES_KEYS.previous,
+    scope: "issues",
+  },
+  linkAttribute: ISSUE_LINK_ATTRIBUTE,
+  rowAttribute: ISSUE_ROW_ATTRIBUTE,
+};
+
+/** The client's part of the view of a table the server orders: none, since no client row model
+ *  sorts, filters, groups or pages a row the server answered (`DataTable`'s `serverOrder`). */
+const SERVER_VIEW: DataTableState = {
+  columnFilters: [],
+  globalFilter: "",
+  grouping: [],
+  pagination: { pageIndex: 0, pageSize: ALL_ROWS },
+  sorting: [],
+};
+
+/** What a server-ordered table does with a change of the client's view, and with a row's own
+ *  mark: nothing, since it keeps no client view and draws no checkbox. */
+const KEEP_NOTHING = () => {};
+
+/** The rows a table action has just changed, of a table that has no table action. */
+const NOTHING_MOVED: ReadonlySet<string> = new Set();
+
+/** Each priority's name as the list's controls name it (`list-declaration.ts`), by the value the
+ *  server groups by: a digit, or `none`. */
+const PRIORITY_NAMES: ReadonlyMap<string, string> = new Map(
+  controlSet.filters.flatMap((filter) =>
+    filter.key === "priority"
+      ? filter.options.map(({ label, value }) => [value, label] as const)
+      : []
+  )
+);
+
+/** The heading the Issues list draws where the server's grouping begins a group: the group's
+ *  name, as the list's controls name its value, and the value `data-list-group` carries, which is
+ *  the value the server groups by (`listGroupValue`): a project's key, a status, or a priority's
+ *  digit or `none`. */
+function acrossGroup(issue: Item["issue"], group: Exclude<ListGrouping, "none">): ServerGroup {
+  const value = listGroupValue(issue, group);
+  if (group === "priority") {
+    const digit = value === null ? "none" : String(value);
+    return { label: PRIORITY_NAMES.get(digit) ?? digit, value: digit };
+  }
+  const word = String(value);
+  return { label: group === "status" ? statusText(word) : word, value: word };
+}
+
+/**
+ * A table of issues: a project's, or the work advancing one priority, which it reads whole and
+ * narrows, sorts, groups and pages itself (`WholeIssuesTable`); or the Issues list across
+ * projects, which reads a page at a time what the server filters, groups and orders
+ * (`AcrossIssuesTable`). A listing of either kind draws the one table component and its rows.
+ * `layout`, `priorityTitles` and `stateKey` are a whole listing's alone, and `controls` the
+ * Issues list's alone.
+ */
+export function IssuesTable({
+  controls,
+  listing,
+  ...props
+}: Omit<ComponentProps<typeof WholeIssuesTable>, "listing"> & {
+  /** What this table lists: one project's issues, the issues advancing one priority, which
+   *  belong to no project, or the issues of every project the reader may see
+   *  (`issues-table-data.ts`). */
+  listing: IssueListing;
+  /** The Issues list's controls, drawn above its rows in every state, told what their options
+   *  come from: the rows the list holds and the projects the reader may see. */
+  controls?: (held: AcrossHeld) => ReactNode;
+}): ReactNode {
+  return "across" in listing ? (
+    <AcrossIssuesTable
+      controls={controls}
+      empty={props.empty}
+      label={props.label}
+      listing={listing}
+    />
+  ) : (
+    <WholeIssuesTable {...props} listing={listing} />
+  );
+}
+
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
@@ -140,7 +282,7 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  * labels the reader opened is the table's (`OpenedLabelsContext`), since a row the window stops
  * drawing loses its own state.
  */
-export function IssuesTable({
+function WholeIssuesTable({
   empty,
   label,
   layout: ownLayout,
@@ -185,7 +327,7 @@ export function IssuesTable({
   };
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
-  listing: IssueListing;
+  listing: WholeListing;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
    *  Given, the table has the Advances column, which names each priority a row advances by its
    *  place in that order and its title (`#3`, `PriorityChip`); unset, it has none
@@ -868,6 +1010,122 @@ export function IssuesTable({
             />
           )}
         </>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * The Issues list across projects (`{ across }`): the issues of every project the reader may see,
+ * a page at a time, in the order, the groups and the narrowing the server gives them
+ * (`useIssueListPages`). Its groups, in this order, each on a line of its own: Controls (the
+ * caller's `controls`: the view, the filters, the grouping and the order, drawn in every state),
+ * Notices (a read that failed, with its retry) and Table (the rows, in their own box that scrolls
+ * sideways with its key columns pinned at the left, the data-table exception of the Layout rule
+ * in `web/src/AGENTS.md`, and the name of a group over its first row). While its first page is
+ * out, its loading state stands in the table's place. It reads the next page when the rows the
+ * box shows come within 20 of the last row it holds and a page follows (`DataTable`'s
+ * `onNearEnd`), and on no timer. It draws no status bar, no count and no pager: the server's
+ * `total` says only whether a page follows. No reader selects its rows, and no table action
+ * writes from it.
+ */
+function AcrossIssuesTable({
+  controls,
+  empty,
+  label,
+  listing,
+}: {
+  controls: ((held: AcrossHeld) => ReactNode) | undefined;
+  empty: string | undefined;
+  label: string | undefined;
+  listing: AcrossListing;
+}): ReactNode {
+  const name = label ?? "Issues";
+  const pages = useIssueListPages(listing.across);
+  const text = useAgentText();
+  const openedLabels = useOpenedGroups();
+  const columnsLayout = issueTableLayout(
+    listingColumns(listing, false),
+    ACROSS_OPENS,
+    undefined,
+    0,
+    ACROSS_PINS,
+    false
+  );
+  const layout = useTableLayout(tableStorageKey(ACROSS_LAYOUT_KEY), columnsLayout);
+  const columns = useIssueTableColumns(
+    undefined,
+    layout.responsive.compact,
+    KEEP_NOTHING,
+    columnsLayout,
+    { across: true }
+  );
+  const grouping = listing.across.group;
+  const model = useDataTable<Item>({
+    columns,
+    getRowId: (item) => item.issue.key,
+    layout,
+    names: ACROSS_TABLE_NAMES,
+    onColumnFiltersChange: KEEP_NOTHING,
+    onGlobalFilterChange: KEEP_NOTHING,
+    onGroupingChange: KEEP_NOTHING,
+    onPaginationChange: KEEP_NOTHING,
+    onSortingChange: KEEP_NOTHING,
+    rows: buildItems(pages.items, text.label),
+    serverOrder: {
+      group: grouping === "none" ? undefined : (item) => acrossGroup(item.issue, grouping),
+    },
+    state: SERVER_VIEW,
+    viewKey: listingName(listing),
+  });
+  // A page after the first that failed leaves the rows before it on the screen, under the
+  // notice of its failure, whose retry reads the failed page alone (`useIssueListPages`).
+  const held = pages.items.length > 0;
+  return (
+    <section aria-label={name} className="space-y-3" {...TABLE_FRAME_MARK}>
+      <div className="space-y-3" ref={layout.attachAbove}>
+        {controls?.({ rows: pages.items, visibleProjects: pages.visibleProjects })}
+        {pages.isError ? (
+          <p className={dangerText} role="alert">
+            {held ? "Could not load more issues." : ISSUES_NOT_LOADED}{" "}
+            <button onClick={() => void pages.refetch()} type="button">
+              Retry loading issues
+            </button>
+          </p>
+        ) : null}
+      </div>
+      {pages.state === "loading" ? <LoadingSkeleton label="Loading issues" /> : null}
+      {held || pages.state === "empty" ? (
+        <OpenedLabelsContext.Provider value={openedLabels}>
+          <DataTable
+            empty={empty ?? "No issues match these filters."}
+            filterCounts={EMPTY_FACETS}
+            hasMore={pages.hasMore}
+            label={`${name} table`}
+            model={model}
+            noun={ISSUE_TABLE_NOUN}
+            onNearEnd={pages.loadNext}
+            onOpenFilterChange={KEEP_NOTHING}
+            openFilter={undefined}
+            // The server groups the rows, and the table draws each group's name itself
+            // (`serverOrder`), so no line of it is a group of the client's.
+            renderGroup={() => null}
+            renderRow={({ row, index, measure }) => (
+              <IssueRow
+                across
+                busy={false}
+                index={index}
+                measure={measure}
+                moved={NOTHING_MOVED}
+                onStartNext={undefined}
+                row={row}
+              />
+            )}
+            scrollTestId="issues-table-scroll"
+            size="compact"
+            stackColumn="title"
+          />
+        </OpenedLabelsContext.Provider>
       ) : null}
     </section>
   );

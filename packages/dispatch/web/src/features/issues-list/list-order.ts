@@ -2,7 +2,12 @@ import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import type { ListIssuesV2Page } from "../../api/client";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { type ListAddress, type ListGrouping, listParameters } from "./list-declaration";
+import {
+  type ListAddress,
+  type ListGrouping,
+  listParameters,
+  listParameterValues,
+} from "./list-declaration";
 
 export type ListIssue = NonNullable<ListIssuesV2Page["items"]>[number];
 export type ListMembership = Readonly<
@@ -139,17 +144,16 @@ export function listIssuePredicate(
   address: ListAddress,
   reader: ListReader
 ): (issue: ListMembership) => boolean {
-  const parameters = new URLSearchParams(
-    listParameters(address).map(([key, value]) => [key, value])
-  );
-  const included = parameters.getAll("label").map(labelPattern);
-  const excluded = parameters.getAll("without_label").map(labelPattern);
-  const selectedAssignee = (parameters.get("assignee") ?? "").replace(SERVER_SPACE, "");
+  const parameters = listParameters(address);
+  const values = (name: string) => listParameterValues(parameters, name);
+  const included = values("label").map(labelPattern);
+  const excluded = values("without_label").map(labelPattern);
+  const selectedAssignee = (values("assignee")[0] ?? "").replace(SERVER_SPACE, "");
   const assignee = selectedAssignee === "me" ? reader.signedInLogin : selectedAssignee;
   const login = assignee === undefined ? undefined : listLogin(assignee);
-  const inProjects = listProjectFilter(parameters.getAll("project"));
-  const statuses = parameters.getAll("status");
-  const priorities = parameters.getAll("priority");
+  const inProjects = listProjectFilter(values("project"));
+  const statuses = values("status");
+  const priorities = values("priority");
   return (issue) => {
     const project = issueProject(issue.key);
     if (reader.visibleProjects !== null && !reader.visibleProjects.includes(project)) return false;
