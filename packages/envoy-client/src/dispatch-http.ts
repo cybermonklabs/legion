@@ -2360,12 +2360,17 @@ export class DispatchClient {
    *  stays about that size plus one item. `signal` aborts the request beside the client's own
    *  deadline, so a caller with a shorter deadline of its own does not leave it running. At a
    *  cut the answer can omit `items` and `total` together and names both in `read.absent`.
+   *  `commandOutcomes` also includes failed accepted commands with a recorded outcome or recognized
+   *  stopped receipt. Without it, a failed accepted command is left out unless its message reached
+   *  the session another way.
+   *  This read stays on v1: older Dispatch ignores `command_outcomes` there but rejects it on v2.
    *  A server older than the route answers 404. */
   async sessionAnswers(
     sessionID: string,
     options: {
       readonly since?: string;
       readonly maxChars?: number;
+      readonly commandOutcomes?: boolean;
       readonly signal?: AbortSignal;
     } = {},
     read: AsOfRead = {}
@@ -2378,6 +2383,9 @@ export class DispatchClient {
       {
         ...(options.since === undefined ? {} : { since: options.since }),
         ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
+        ...(options.commandOutcomes === undefined
+          ? {}
+          : { command_outcomes: options.commandOutcomes }),
       },
       read,
       options.signal

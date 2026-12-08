@@ -4,7 +4,14 @@ import {
   type DispatchApiClient,
   type WriteBounds,
 } from "../../api/client";
-import type { AnswerAskInput, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  AskRewriteAnswer,
+  Comment,
+  CreateCommentInput,
+} from "../../api/types";
 
 /** An answer recorded by Dispatch. */
 export type AskAnswered = (askId: string) => void;
@@ -17,6 +24,8 @@ export const answerAsk = (id: string, input: AnswerAskInput, bounds: WriteBounds
   api.answerAsk(id, input, bounds);
 export const declineAsk = (id: string, input: DeclineAskInput, bounds: WriteBounds): Promise<Ask> =>
   api.declineAsk(id, input, bounds);
+export const rewriteAsk = (id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> =>
+  api.rewriteAsk(id, bounds);
 export const getAskThread = (id: string, reader: DispatchApiClient): Promise<AskRead> =>
   reader.getAsk(id);
 export const createReply = (

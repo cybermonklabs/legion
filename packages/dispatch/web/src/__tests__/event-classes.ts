@@ -43,7 +43,7 @@ export const EVENT_CLASS_RULES: Readonly<Record<EventClass, string>> = {
     "a document of an issue made, renamed, removed or retired: the issue's summary and the issue's panel",
   "document version":
     "a document's new version: its issue's summary, and each cited block it changed",
-  "ask edit": "a write of an ask's own words or anchor: that ask's read",
+  "ask edit": "a write of an ask's own words, anchor or rewrite state: that ask's read",
   "ask answer": "an answer, a resolution or a review that settles an ask: that ask's read",
   "ask recipient": "a change of whom an ask reaches or who follows it: that ask's read",
   "comment edit":
@@ -87,6 +87,8 @@ export const EVENT_TYPE_CLASSES: Readonly<
   "ask.handed_back": ["ask recipient", ...MOVES_EDGES],
   "ask.opened": ["ask edit", ...MOVES_EDGES],
   "ask.resolved": ["ask answer", ...MOVES_EDGES],
+  "ask.rewrite_failed": ["ask edit"],
+  "ask.rewriting": ["ask edit"],
   "block.invalid": ["access change"],
   "block.repaired": ["access change"],
   "child.added": ["backlink change"],
