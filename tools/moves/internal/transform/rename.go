@@ -35,11 +35,15 @@ type renamePair struct {
 	oldName, newName     string
 }
 
-// textNeedle is one string a file_rename rewrites in its non_go_targets. A tree path is followed
-// by '.' in a sibling file's name (asks.go beside asks/), which is no reference to it.
+// textNeedle is one string a file_rename or a module_merge rewrites in its non_go_targets. A tree
+// path is followed by '.' in a sibling file's name (asks.go beside asks/), which is no reference
+// to it. importPath marks a module_merge's folded module path: one with no dot in its first
+// element is also an ordinary word, which a target name, a label's package element, a file name
+// or prose can equal, so rewriteText rewrites it only as an importpath value.
 type textNeedle struct {
-	old, new string
-	treePath bool
+	old, new   string
+	treePath   bool
+	importPath bool
 }
 
 // renameTree moves every tracked path under each source to its destination, rewrites Go imports
@@ -560,10 +564,12 @@ func nameByte(b byte) bool {
 
 // rewriteText replaces each needle in content where it starts and ends at a path boundary: the
 // byte before it continues no name ('/' does not), and the byte after continues no name either,
-// or is '.' that does not begin a sibling file's suffix the tree holds. Text that already reads
-// the new form is left alone, so a second application changes nothing. The ranges keep, in
-// order, are the relative specifiers of a TypeScript or JavaScript file, which only the specifier
-// pass rewrites: they are copied as they are, and no needle reaches into one.
+// or is '.' that does not begin a sibling file's suffix the tree holds. An importPath needle with
+// no dot in its first element matches only where importpathValue holds; dotted module paths keep
+// the general path-boundary rule. Text that already reads the new form is left alone, so a second
+// application changes nothing. The ranges keep, in order, are the relative specifiers of a
+// TypeScript or JavaScript file, which only the specifier pass rewrites: they are copied as they
+// are, and no needle reaches into one.
 func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span) []byte {
 	var out bytes.Buffer
 	for i := 0; i < len(content); {
@@ -590,6 +596,9 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 			if end < len(content) && nameByte(content[end]) {
 				continue
 			}
+			if n.importPath && dotless(n.old) && !importpathValue(content, i, end) {
+				continue
+			}
 			if end < len(content) && content[end] == '.' && n.treePath {
 				suffix := end + 1
 				for suffix < len(content) && (nameByte(content[suffix]) || content[suffix] == '.') {
@@ -613,4 +622,41 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 		}
 	}
 	return out.Bytes()
+}
+
+// dotless reports whether module path p has no dot in its first element.
+func dotless(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return !strings.Contains(first, ".")
+}
+
+// importpathValue reports whether content[start:end] is the value of a quoted importpath
+// attribute, whole or followed by '/': the one place a Bazel file names a Go import path as a
+// string of its own. The byte before start is a single or double quote, and the byte at end is '/'
+// or that same quote. The opening quote follows '=' after the key importpath, with spaces or tabs
+// around '=' and no name byte before the key.
+func importpathValue(content []byte, start, end int) bool {
+	if start == 0 || end >= len(content) {
+		return false
+	}
+	quote := content[start-1]
+	if quote != '"' && quote != '\'' || content[end] != '/' && content[end] != quote {
+		return false
+	}
+	j := skipBlanks(content, start-1)
+	if j == 0 || content[j-1] != '=' {
+		return false
+	}
+	j = skipBlanks(content, j-1)
+	const key = "importpath"
+	k := j - len(key)
+	return k >= 0 && string(content[k:j]) == key && (k == 0 || !nameByte(content[k-1]))
+}
+
+// skipBlanks is the offset before the spaces and tabs that end content[:j].
+func skipBlanks(content []byte, j int) int {
+	for j > 0 && (content[j-1] == ' ' || content[j-1] == '\t') {
+		j--
+	}
+	return j
 }

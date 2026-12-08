@@ -87,7 +87,7 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	var needles []textNeedle
 	for _, p := range pairs {
 		prefixes = append(prefixes, p.oldImport)
-		needles = append(needles, textNeedle{old: p.oldImport, new: p.newImport})
+		needles = append(needles, textNeedle{old: p.oldImport, new: p.newImport, importPath: true})
 	}
 	hits, err := r.Grep(ctx, tree, prefixes, nil)
 	if err != nil {

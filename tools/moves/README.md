@@ -212,6 +212,7 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
   Nested module roots are allowed.
   Files stay in their directories: module `example.com/old` in `a` becomes `example.com/root/a`.
   Go imports throughout the tree and references in `non_go_targets` get the new module prefix.
+  A folded module path with no dot in its first element, such as `census`, is also an ordinary word, so in `non_go_targets` it is rewritten only as an `importpath` value, exact or followed by `/`.
   Where old module paths overlap, the longest prefix wins.
   Go strings that are not imports stay unchanged.
 

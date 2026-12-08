@@ -343,6 +343,58 @@ func TestModuleMergeImports(t *testing.T) {
 	if got := testrepo.Read(t, f.dir, "unselected.txt"); got != f.files["unselected.txt"] {
 		t.Fatalf("unselected text changed: %s", got)
 	}
+	t.Run("module path with no dot", func(t *testing.T) {
+		// A module path with no dot in its first element is also a word: a target name, a label's
+		// package element, a file name and prose can equal it. Only an importpath value names the
+		// module there; each %[1]s marks one, and every other census stays as it is.
+		const build = `go_library(
+    name = "census",
+    srcs = ["census.go"],
+    importpath = "%[1]s",
+    visibility = ["//tools/quality/internal/census:__pkg__"],
+    deps = [":census", "//tools/quality/internal/census:all_files"],
+)
+
+go_library(name = "x", importpath = "%[1]s/internal/x")
+
+go_test(name = "census_test", embed = [":census"], importpath="%[1]s")
+
+go_test(name = "quoted_test", importpath='%[1]s/internal/x')
+
+go_library(
+    name = "quality_census",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/census",
+    data = ["//e2e:__tests__/census-scripts.test.ts"],
+    go_importpath = "census",
+)
+
+# e2e/__tests__/census-scripts.test.ts runs the census's scripts group.
+`
+		const docs = "Package %s holds the version; the census module keeps its name.\n"
+		files := maps.Clone(f.files)
+		files["scripts/nats-census/go.mod"] = "module census\n\ngo 1.24.0\n"
+		files["scripts/nats-census/census.go"] = "package census\n\nimport \"census/internal/x\"\n\nconst Name = \"census\"\n\nvar X = x.X\n"
+		files["scripts/nats-census/internal/x/x.go"] = "package x\n\nconst X = 1\n"
+		files["scripts/nats-census/BUILD.bazel"] = fmt.Sprintf(build, "census")
+		files["docs/modules.md"] = fmt.Sprintf(docs, "example.com/fold/special/lib")
+		m := f.m
+		m.Sources = slices.Concat(f.m.Sources, []string{"scripts/nats-census"})
+		m.NonGoTargets = slices.Concat(f.m.NonGoTargets, []string{"scripts/nats-census/BUILD.bazel", "docs"})
+		m.Writes = slices.Concat(f.m.Writes, []string{"scripts/nats-census", "docs"})
+		files[manifest.RegistryDir+"/"+moduleMergeID+"/manifest.json"] = mapJSON(t, m)
+		c := f
+		c.dir = testrepo.Init(t, files)
+		c.run(t, "apply", "-C", c.dir, moduleMergeID)
+		if got, want := testrepo.Read(t, c.dir, "scripts/nats-census/BUILD.bazel"), fmt.Sprintf(build, "example.com/root/scripts/nats-census"); got != want {
+			t.Fatalf("non-Go references to the dotless module:\ngot:\n%s\nwant:\n%s", got, want)
+		}
+		if got, want := testrepo.Read(t, c.dir, "docs/modules.md"), fmt.Sprintf(docs, "example.com/root/a/nested/lib"); got != want {
+			t.Fatalf("unquoted dotted reference = %q, want %q", got, want)
+		}
+		census := testrepo.Read(t, c.dir, "scripts/nats-census/census.go")
+		testrepo.Contains(t, "dotless import", census, `import "example.com/root/scripts/nats-census/internal/x"`)
+		testrepo.Contains(t, "dotless ordinary string", census, `const Name = "census"`)
+	})
 	t.Run("refusals leave checkout untouched", func(t *testing.T) {
 		cases := []struct {
 			name, want string
