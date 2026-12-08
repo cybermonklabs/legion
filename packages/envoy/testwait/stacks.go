@@ -365,7 +365,10 @@ func dumpStacks(name, when string, traces []string) string {
 	printed, printedGoroutines, size := 1, 1, 0
 	cutGroups, cutGoroutines := 0, 0
 	for i, group := range groups {
-		var text strings.Builder
+		// A group prints a line naming its goroutines where it has more than one, then its first
+		// goroutine's trace and a blank line. Its size is counted before any of it is written, so a
+		// group past the bound is never copied.
+		header := ""
 		if n := len(group.goroutines); n > 1 {
 			ids := make([]string, 0, min(n, groupIDs))
 			for _, g := range group.goroutines[:min(n, groupIDs)] {
@@ -375,11 +378,11 @@ func dumpStacks(name, when string, traces []string) string {
 			if n > groupIDs {
 				more = fmt.Sprintf(" and %d more", n-groupIDs)
 			}
-			fmt.Fprintf(&text, "testwait: the stack below is that of %d goroutines: %s%s\n", n, strings.Join(ids, " "), more)
+			header = fmt.Sprintf("testwait: the stack below is that of %d goroutines: %s%s\n", n, strings.Join(ids, " "), more)
 		}
-		text.WriteString(group.goroutines[0].trace)
-		text.WriteString("\n\n")
-		if size+text.Len() > stackBound {
+		stack := group.goroutines[0].trace
+		length := len(header) + len(stack) + len("\n\n")
+		if size+length > stackBound {
 			// This group and every later one are cut, though a later one might fit: the stacks
 			// printed stay the first groups in owner order.
 			cutGroups = len(groups) - i
@@ -388,8 +391,10 @@ func dumpStacks(name, when string, traces []string) string {
 			}
 			break
 		}
-		out.WriteString(text.String())
-		size += text.Len()
+		out.WriteString(header)
+		out.WriteString(stack)
+		out.WriteString("\n\n")
+		size += length
 		printed++
 		printedGoroutines += len(group.goroutines)
 	}
