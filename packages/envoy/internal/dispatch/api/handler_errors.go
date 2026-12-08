@@ -421,8 +421,10 @@ func logHandlerError(r *http.Request, level slog.Level, message string, err erro
 	if site := handlerSite(); site != "" {
 		args = append(args, "site", site)
 	}
-	if route := accesslog.RouteOf(r.Context()); route != "" {
-		args = append(args, "route", route)
+	if r != nil {
+		if route := accesslog.RouteOf(r.Context()); route != "" {
+			args = append(args, "route", route)
+		}
 	}
 	slog.Log(context.Background(), level, message, args...)
 }
@@ -445,6 +447,9 @@ func init() {
 		(*server).writeV2DecodeError,
 		(*server).writeUploadNoTokenError,
 		(*server).writeStatusChangeRefusal,
+		(*server).writeRoundTrip,
+		(*server).refuseStatusChangeKey,
+		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
 	} {
 		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true

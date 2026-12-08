@@ -365,6 +365,10 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 		{http.MethodGet, "/api/v1/whoami", "", "broker lookup"},
 		{http.MethodGet, "/api/v1/whoami", "", "query decoder"},
 		{http.MethodGet, "/api/v1/whoami", "", "status change"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-round-trip", "round trip"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-status-key", "status key"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-keyed", "keyed"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-keyed-status", "keyed status"},
 	} {
 		name := sent.method + " " + sent.pattern + ", " + sent.forward
 		t.Run(name, func(t *testing.T) {
@@ -394,6 +398,14 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 					served.writeV2DecodeError(w, r, failure)
 				case "status change":
 					served.writeStatusChangeRefusal(w, r, failure, nil)
+				case "round trip":
+					served.writeRoundTrip(w, r, "", failure)
+				case "status key":
+					served.refuseStatusChangeKey(w, r, failure, nil)
+				case "keyed":
+					served.refuseKeyed(w, r, keyedRoute{}, failure, nil)
+				case "keyed status":
+					served.refuseKeyed(w, r, served.statusChangeKeyedRoute(), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)
 			}

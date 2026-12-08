@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -151,7 +152,7 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 		slog.Info("dispatch: repaired the asks of closed and reopened issues", repair.LogArgs()...)
 	}
 	if err != nil && ctx.Err() == nil {
-		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", err)...)
+		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", docs.LoggedError(err))...)
 	}
 	if began.IsZero() {
 		return markedSince, retry
@@ -248,7 +249,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 		}
 		repair, err := s.repairIssueAsksOf(ctx, issueKey)
 		if err != nil {
-			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", err)
+			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
 			unrepaired = append(unrepaired, issueKey)
 			continue

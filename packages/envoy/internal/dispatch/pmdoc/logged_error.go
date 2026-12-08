@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"errors"
-	"log/slog"
-)
+import "errors"
 
 // refusalClasses are the particular refusals RefusalClass names a refusal of a document by, the
 // most particular first. Each sentinel's message is the program's own words, never a document's.
@@ -36,16 +33,6 @@ func TypeRefusal[E error](class string) Refusal {
 		_, held := errors.AsType[E](err)
 		return held
 	}}
-}
-
-// LoggedError logs document refusals by class, leaving out the document text their messages quote.
-// Caller-defined refusals supplement this package's classes; other errors retain their messages.
-// Errors returned to the writer remain unchanged.
-func LoggedError(err error, refusals ...Refusal) slog.Value {
-	if class := RefusalClass(err, refusals...); class != "" {
-		return slog.StringValue(class)
-	}
-	return slog.AnyValue(err)
 }
 
 // RefusalClass returns the first matching particular class, then a caller's class, then ErrSchema.

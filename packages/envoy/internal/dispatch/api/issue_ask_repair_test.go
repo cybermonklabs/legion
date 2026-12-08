@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -809,6 +811,57 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	}
 	if !reflect.DeepEqual(retry, []string{failing.Key}) {
 		t.Fatalf("the second pass carries %v, want the failed issue %s alone", retry, failing.Key)
+	}
+}
+
+// A real closed-issue sweep preserves its document refusal for the caller, but neither the
+// per-issue log nor the interval's joined-error log may contain the refused enum value.
+func TestAnAskRepairRefusalIsLoggedWithoutDocumentText(t *testing.T) {
+	// Not parallel: captureLogs replaces the default logger through logtest.SetDefault.
+	const address = "person-7@example.com"
+	ctx := context.Background()
+	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	registerTwoBuilds(t, f.database)
+	issue := createInteractionIssue(t, f.handler, "PRIV", "Repair an unreadable document", "Before.\n")
+	askID := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	corruptDocument(t, f.database, f.deps, issue.PrimaryArtifactID, func(ctx context.Context, database *store.Store, artifactID string) error {
+		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+			callout := crdt.NewYXmlElement("callout")
+			fragment.InsertElement(transaction, len(fragment.Children()), callout)
+			callout.SetAttributeValue(transaction, pmdoc.BlockIDAttr, "repair-private-value")
+			callout.SetAttributeValue(transaction, "kind", address)
+			callout.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
+			return nil
+		})
+	})
+	closer := model.Actor{Kind: "user", ID: "alice"}
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+
+	if _, err := RepairIssueAsks(ctx, f.deps, nil); !errors.Is(err, docs.ErrDocNewerContent) || !strings.Contains(err.Error(), address) {
+		t.Fatalf("repair returned %v, want the full newer-content refusal quoting the stored value", err)
+	}
+	logs := captureLogs(t)
+	since, retry := f.served.repairIssueAsksOnTick(ctx, nil, nil)
+	if since == nil || !slices.Equal(retry, []string{issue.Key}) {
+		t.Fatalf("the failed interval returned since=%v retry=%v, want its window and the unreadable issue", since, retry)
+	}
+	for _, message := range []string{
+		"dispatch: repair the asks of an issue",
+		"dispatch: repair the asks of closed and reopened issues",
+	} {
+		lines := logs.Lines(message)
+		if strings.Count(lines, "\n") != 1 {
+			t.Fatalf("repair log for %q = %q, want one record; all logs:\n%s", message, lines, logs.String())
+		}
+		if strings.Contains(lines, address) {
+			t.Errorf("repair log for %q contains document text:\n%s", message, lines)
+		}
+		if want := fmt.Sprintf("error=%q", pmdoc.ErrUnknownElement.Error()); !strings.Contains(lines, want) {
+			t.Errorf("repair log for %q = %q, want the refusal class %s", message, lines, want)
+		}
+	}
+	if ask := readBlockAsk(t, f.handler, askID); ask.State != "open" {
+		t.Fatalf("the refused repair left the ask %s, want its original open state", ask.State)
 	}
 }
 
