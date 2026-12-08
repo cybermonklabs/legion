@@ -698,10 +698,11 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 // dismisses naming inbox_dismissed=1 and one that does not naming no field or 0. Beside them, a
 // reply under an Agent row whose root holds no unread reply and one under a root that holds two
 // each dismiss one thread and name 1, where the Agent statement's last insert counts reply rows,
-// 0 and 2; and a person's reply in a thread nobody else wrote in dismisses none and names 0. The
-// write's line is the drive's last line of a request that is no read: a drive's seeding writes
-// come before its write, and its Inbox reads are reads. No line carries an id or a text the test
-// seeded.
+// 0 and 2; and a person's reply in a thread nobody else wrote in dismisses none and names 0, as
+// does a reply in a Reply thread and one under an Agent row the person had already dismissed,
+// whose thread stays dismissed: it was not in the Inbox. The write's line is the drive's last line
+// of a request that is no read: a drive's seeding writes come before its write, and its Inbox
+// reads are reads. No line carries an id or a text the test seeded.
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	f := newOwnDismissFixture(t)
@@ -710,6 +711,9 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 		drive func(*testing.T) ownWrite
 		// want is the field the write's line names, and empty for no field or inbox_dismissed=0.
 		want string
+		// dismissedBefore is a row whose thread the person dismissed before the write, which
+		// leaves it dismissed.
+		dismissedBefore bool
 	}
 	var rows []ownWriteRow
 	for _, row := range ownDismissInventory(f) {
@@ -752,6 +756,27 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "The soak test passed.", "reply_to": root.ID}, "alice")
 				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
 			}},
+		ownWriteRow{name: "a person's reply in a Reply thread they had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+			drive: func(t *testing.T) ownWrite {
+				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
+				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Rehearsed on Monday.", "reply_to": root.ID}, "bob")
+				f.requireInboxThread(t, root.ID)
+				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissReplyPrefix+root.ID); dismissed != 1 {
+					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
+				}
+				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
+				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
+			}},
+		ownWriteRow{name: "a reply under an Agent row the person had already dismissed", want: "inbox_dismissed=0", dismissedBefore: true,
+			drive: func(t *testing.T) ownWrite {
+				root, answer := agentThread(t, f.handler, "btw", "Can you tag the release?", "Tagged it.")
+				f.requireInboxThread(t, root.ID)
+				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissAgentPrefix+root.ID); dismissed != 1 {
+					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
+				}
+				reply := ownDismissAgentReplyAt(t, f.handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
+				return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt, agent: true}
+			}},
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -781,9 +806,15 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				if fields := strings.Fields(line); !slices.Contains(fields, "caller_kind=user") || !slices.Contains(fields, "caller="+written.person) {
 					t.Fatalf("the drive's last write is not %s's own: %s", written.person, line)
 				}
-				if row.want == "inbox_dismissed=0" {
+				switch {
+				case row.dismissedBefore:
+					if mark := projectedDismissal(t, f.database, written); mark == nil ||
+						slices.Contains(threadsInState(t, f.handler, written.person, myRepliesStateInbox), written.rootID) {
+						t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.person, written.rootID, mark)
+					}
+				case row.want == "inbox_dismissed=0":
 					requireNoOwnDismissal(t, f, written)
-				} else {
+				default:
 					requireOwnDismissal(t, f, written)
 				}
 				requireInboxFields(t, line, row.want)
