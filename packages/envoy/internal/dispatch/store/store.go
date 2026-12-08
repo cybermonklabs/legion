@@ -276,11 +276,13 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 
 // MigrateOptions changes one MigrateSet invocation, never the store's defaults.
 type MigrateOptions struct {
-	// IndexBuildTimeout bounds each lock wait of a concurrent index build and the drop of its
-	// INVALID leftover. Zero keeps the store's bound, pgmigrate.IndexBuildLockTimeout (five
-	// minutes) for a Store Open returns. Migration-lock tooling uses one second only for its
-	// additional retry proof; ordinary safety runs omit it. Nonzero values follow
-	// pgmigrate.Locking's whole-millisecond limits. The transactional timeout and clock are unchanged.
+	// IndexBuildTimeout bounds each lock wait of a marked concurrent index build or drop, and of
+	// the drop of a build's INVALID leftover. Zero keeps the store's bound,
+	// pgmigrate.IndexBuildLockTimeout (five minutes) for a Store Open returns. Migration-lock
+	// tooling uses one second only for the failed process of its additional retry proof of a
+	// concurrent build or drop. Ordinary safety runs and the proof's fresh process omit it.
+	// Nonzero values follow pgmigrate.Locking's whole-millisecond limits. The transactional
+	// timeout and clock are unchanged.
 	IndexBuildTimeout time.Duration
 }
 

@@ -3460,6 +3460,11 @@ The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified m
 It still follows dependencies inside every argument and resolves other call forms normally.
 An unresolved function still keeps every existing table and reports the fallback reason.
 A relation name that the release builds at run time keeps every existing table.
+The reader resolves the index of a marked `DROP INDEX CONCURRENTLY IF EXISTS` by its exact name, quoting and schema included, so an index of that name in another schema is not its target.
+A target that exists gives the drop `SHARE UPDATE EXCLUSIVE` on the index's table.
+A target name that resolves to a relation other than an index keeps every existing table and reports the fallback reason.
+Where the schema holds no relation of the target's name, the drop requests no lock of its own, but the statement still runs in every run.
+Its other effects, such as the SQL of a DDL event trigger that it fires, still give their existing tables through the reader and the first run's locks, and those tables get their runs and verdicts as any other.
 A table that the migration creates gets no session.
 The log lists the selector's inputs and the tables it kept.
 Each kept table gets two runs, each with fresh runner processes:
@@ -3487,7 +3492,15 @@ The job judges each added migration by four rules and reports five verdicts, sin
 
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe, whose own `lock_timeout` is 500 ms, times out, also while the migration holds a granted lock until its transaction ends.
 
-A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement in the migration, else the runner's five seconds (`pgmigrate.LockTimeout`), or a concurrent build's five minutes.
+The rules read a lock on an index, a TOAST table or an owned sequence as a lock on its table.
+One lock is read on the index instead: a marked concurrent drop's `ACCESS EXCLUSIVE` on its own target index.
+Every observation of that lock must find the index dead (`pg_index.indislive` false) or gone, in the same query that reads the lock.
+That is the drop's last `ACCESS EXCLUSIVE`, on an index that no session can use any more (above).
+A live or unknown state in any observation keeps the lock on the table, and no later dead observation moves it.
+A commit audit record of the lock reads no state, so it also keeps the lock on the table.
+Every other lock on an index stays on its table: another mode on the target, any lock on another index, and every index lock of a migration that is not a marked concurrent drop.
+
+A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement in the migration, else the runner's five seconds (`pgmigrate.LockTimeout`), or a concurrent build's or drop's five minutes (`pgmigrate.IndexBuildLockTimeout`).
 A `reset`, a `set … to default`, a `discard`, a `set_config` call, a dynamic `execute`, or called code that can change `lock_timeout`, leaves the bound of each later request unknown until a later `set`.
 Each failure names the migration, the table, the lock mode and the rule, with its remedy:
 `set local lock_timeout = '500ms'` in the migration, before the statement, for the write bound, and one transaction per table, or a table of its own, for the other three rules.
@@ -3498,9 +3511,20 @@ three attempts, a failed exit and no row in `schema_migrations`, then, once the 
 A transactional migration takes that proof from a holder run whose holders outlasted every attempt.
 Where the release's reads and writes block none of its statements, the proof's session blocks the statement where the migration's shape allows, and otherwise holds `ACCESS EXCLUSIVE` on a table that the migration touches.
 That lock can block the runner's first lock, before any of the migration's SQL is sent, and the log then names the first-lock phase and does not claim that the migration's SQL ran.
-A concurrent index build's proof holds a writer on its table, and that proof alone gives the build a lock bound of one second (`apply --index-build-timeout`), so its three attempts take seconds.
-Every safety run keeps production's five-minute bound (`pgmigrate.IndexBuildLockTimeout`), and the log names both bounds.
-So the proof shows the attempts, the drop of the INVALID index and the restart, and it does not measure production's five-minute wait.
+A concurrent build's proof, and the proof of a concurrent drop whose target exists, hold a writer on the index's table.
+The proof of a concurrent drop whose target is absent holds `ACCESS EXCLUSIVE` on an existing table that the statement's other effects touch, so their SQL waits inside the drop's attempts.
+In these proofs, only the failed process gets a lock bound of one second (`apply --index-build-timeout`), so its three attempts take seconds.
+The log names the phase, `index-build` or `concurrent-drop`, with the bound that the failed process ran under.
+Every safety run, and the proof's fresh process, keeps production's five-minute bound (`pgmigrate.IndexBuildLockTimeout`), and the log names both bounds.
+A build's proof shows the attempts, the drop of the INVALID index and the restart.
+It completes when the commit audit reads the version's record, the index build's event audit reads the finished `CREATE INDEX`, and no INVALID index is left.
+A drop's proof of an existing target shows that the failed process left the original index, by its OID, in place and possibly INVALID.
+It completes when the commit audit reads the version's record and the catalog holds the target neither by its name nor by its original OID.
+Where the reader and the first run find no existing table that an absent target's statement touches, the job takes no retry proof.
+The log then says that the whole statement, with any code it called, applied and recorded its complete version.
+Where the reader finds no other effect of that statement either, each completed run must leave the schema unchanged.
+Where the reader and the first run find existing effects of that statement but no supported SQL blocker distinct from the runner's preparation of its version table, the retry proof fails.
+No proof measures production's five-minute wait.
 
 From `packages/envoy`, `go run ./cmd/dispatch-migration-locks check --database-url <url> [--repository <dir>] [--summary <file>]` checks the checkout at `<dir>` (default `.`), which needs `origin/main` and the release tags fetched.
 `<url>` names a PostgreSQL 18 server, on which the check creates the databases it needs and drops them at its end, and a change that adds no migration needs none.

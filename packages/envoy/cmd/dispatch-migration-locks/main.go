@@ -30,9 +30,9 @@
 // starts, and an unheld run, each in a fresh apply child. With a session holding a lock through
 // every attempt, the check also proves the runner's three bounded attempts, naming the phase each
 // timed out in (the runner's first lock, before any of the migration's SQL is sent; the
-// migration's SQL; or a concurrent build) and its effective bound, its failed exit, no partial row,
-// and a fresh process running the migration's SQL and committing it on the same database once the
-// lock is released.
+// migration's SQL; a concurrent build; or a concurrent drop) and its effective bound, its failed
+// exit, no partial row, and a fresh process running the migration's SQL and committing it on the
+// same database once the lock is released.
 // It reads nothing of any production deployment: production can lag the base, drift from it or
 // serve another build, which stay the rollout's checks.
 //
@@ -147,7 +147,7 @@ func runApply(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	set := flags.String("set", "", "a directory whose migrations/ holds the set to apply")
 	databaseURL := flags.String("database-url", "", "the database's URL (default: $"+childURLVariable+")")
-	indexBuildTimeout := flags.Duration("index-build-timeout", 0, "a concurrent index build's lock bound for this invocation alone; zero keeps production's")
+	indexBuildTimeout := flags.Duration("index-build-timeout", 0, "a concurrent index build's or drop's lock bound for this invocation alone; zero keeps production's")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
