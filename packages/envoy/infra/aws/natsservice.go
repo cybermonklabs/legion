@@ -2,6 +2,7 @@
 package aws
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -189,7 +190,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if err != nil {
 		return nil, err
 	}
-	taskGroup := pulumi.StringOutput{}
+	var taskGroup pulumi.StringOutput
 	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
@@ -237,7 +238,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	// task injects, the tailnet client's; the task role writes the service's own two file systems
 	// and opens ECS Exec's channels. A task starts only once its roles may do what it does.
 	var roleWaits []pulumi.Resource
-	executionRole := pulumi.StringOutput{}
+	var executionRole pulumi.StringOutput
 	if args.ExecutionRoleArn != nil {
 		executionRole = args.ExecutionRoleArn.ToStringOutput()
 	} else {
@@ -252,7 +253,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		}
 		executionRole, roleWaits = role.Arn, append(append(roleWaits, waits...), read)
 	}
-	taskRole := pulumi.StringOutput{}
+	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
 		taskRole = args.TaskRoleArn.ToStringOutput()
 	} else {
@@ -274,10 +275,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		taskRole, roleWaits = role.Arn, append(append(roleWaits, waits...), write, exec)
 	}
 
-	region := pulumi.String(args.Region).ToStringOutput()
-	if args.Region == "" {
-		region = providerRegion(ctx, invoke)
-	}
+	region := resolveRegion(ctx, args.Region, invoke)
 	definitions := pulumi.All(logGroup.Name, args.TailnetClientSecretArn, region).ApplyT(func(v []any) string {
 		logGroupName, tailnetSecretArn, region := v[0].(string), v[1].(string), v[2].(string)
 		return rendering.NatsContainerDefinitions(rendering.NatsContainers{
@@ -333,10 +331,8 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	cluster := pulumi.StringOutput{}
-	if args.ClusterArn != nil {
-		cluster = args.ClusterArn.ToStringOutput()
-	} else if cluster, err = newCluster(ctx, name, tags(name), child); err != nil {
+	cluster, err := resolveCluster(ctx, name, args.ClusterArn, tags(name), child)
+	if err != nil {
 		return nil, err
 	}
 
@@ -422,15 +418,15 @@ func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
 	}
 	return natsSettings{
 		launch:              launch,
-		cloudMapServiceName: or(args.CloudMapServiceName, name),
-		cloudMapLogicalName: or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
-		family:              or(args.Family, name),
-		logGroupName:        or(args.LogGroupName, "/ecs/"+name),
-		filterPrefix:        or(args.MetricFilterLogicalNamePrefix, name),
-		cpu:                 or(args.Cpu, "512"),
-		memory:              or(args.Memory, "1024"),
-		platformVersion:     or(args.PlatformVersion, "LATEST"),
-		metricNamespace:     or(args.MetricNamespace, "Envoy/"+name),
+		cloudMapServiceName: cmp.Or(args.CloudMapServiceName, name),
+		cloudMapLogicalName: cmp.Or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
+		family:              cmp.Or(args.Family, name),
+		logGroupName:        cmp.Or(args.LogGroupName, "/ecs/"+name),
+		filterPrefix:        cmp.Or(args.MetricFilterLogicalNamePrefix, name),
+		cpu:                 cmp.Or(args.Cpu, "512"),
+		memory:              cmp.Or(args.Memory, "1024"),
+		platformVersion:     cmp.Or(args.PlatformVersion, "LATEST"),
+		metricNamespace:     cmp.Or(args.MetricNamespace, "Envoy/"+name),
 		logRetentionDays:    orInt(args.LogRetentionDays, defaultLogRetentionDays),
 	}, nil
 }

@@ -80,14 +80,6 @@ func (t fargateTask) args() *ecs.TaskDefinitionArgs {
 // no retention.
 const defaultLogRetentionDays = 30
 
-// or is v, or def when v is empty.
-func or(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
-}
-
 // orInt is *v, or def when v is nil.
 func orInt(v *int, def int) int {
 	if v == nil {
@@ -108,8 +100,12 @@ func checkBothOrNeither(a string, aGiven bool, b string, bGiven bool) error {
 	return nil
 }
 
-// providerRegion is the region of the aws provider the component was given, read through it:
-// invoke carries the component, whose providers the read takes.
-func providerRegion(ctx *pulumi.Context, invoke pulumi.InvokeOption) pulumi.StringOutput {
+// resolveRegion is the region the consumer gives, or, when it gives none, the region of the aws
+// provider the component was given, read through it: invoke carries the component, whose providers
+// the read takes.
+func resolveRegion(ctx *pulumi.Context, given string, invoke pulumi.InvokeOption) pulumi.StringOutput {
+	if given != "" {
+		return pulumi.String(given).ToStringOutput()
+	}
 	return awssdk.GetRegionOutput(ctx, awssdk.GetRegionOutputArgs{}, invoke).Region()
 }

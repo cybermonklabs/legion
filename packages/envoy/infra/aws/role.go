@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"regexp"
 	"strconv"
 	"strings"
@@ -103,11 +104,8 @@ func newTaskRole(ctx *pulumi.Context, logicalName string, s roleSettings, manage
 ) (*iam.Role, []pulumi.Resource, error) {
 	args := &iam.RoleArgs{
 		AssumeRolePolicy: pulumi.String(ecsTasksTrustPolicy),
-		Path:             pulumi.String(s.path),
+		Path:             pulumi.String(cmp.Or(s.path, "/")),
 		Tags:             tags,
-	}
-	if s.path == "" {
-		args.Path = pulumi.String("/")
 	}
 	if s.boundary != nil {
 		args.PermissionsBoundary = s.boundary
