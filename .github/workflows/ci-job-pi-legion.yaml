@@ -169,15 +169,16 @@ jobs:
       # $RUNNER_TEMP/go-test-events for each batch of rig.test.ts's kept-notice row (rig.sh's
       # label_texts sets LABEL_TEXTS_EVENTS on a runner), beside their wrapper rows and spans. That
       # row runs only where it finds the pinned Oh My Pi and Docker, and says UNKNOWN and runs no
-      # batch elsewhere, so the check and the upload run where that directory exists: a run that
-      # ran no batch keeps nothing, and one that ran a binary but kept no events fails the check.
+      # batch elsewhere. label-texts.sh marks each batch in $RUNNER_TEMP/label-texts-batches before
+      # it runs a binary of it, so this step reads the marks: no batch marked keeps nothing and skips
+      # the check and the upload, a marked batch whose events directory is gone fails the step
+      # naming the batch, and a marked batch with the directory runs both, where one that ran a
+      # binary but kept no events fails the check (.github/scripts/label-texts-kept.sh).
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: See whether a label-texts run kept go test events
         id: go-test-events
         if: always()
-        run: |
-          if [ -d "$RUNNER_TEMP/go-test-events" ]; then kept=true; else kept=false; fi
-          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/label-texts-kept.sh >> "$GITHUB_OUTPUT"
       - name: Check the job kept go test events
         if: always() && steps.go-test-events.outputs.kept == 'true'
         uses: ./.github/actions/go-test-events-check

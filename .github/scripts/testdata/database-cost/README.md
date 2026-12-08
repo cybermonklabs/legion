@@ -1,7 +1,6 @@
 # The fixtures of database_cost.py and test_assertions.go
 
 These files are the inputs of the harness rows M5 of the db-cost plan of #7215 (its Appendix B, items 1 to 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
-They were captured, or cut from captures, on 2026-12-05.
 Each section below names a directory, where its files came from, the exact command that made them, and what was cut or changed.
 The last section lists every file.
 
@@ -17,18 +16,22 @@ The last section lists every file.
 
 ## Historical reader trees
 
-Historical reports read their workflow graph and module paths from the tree that the run tested, not from the current checkout. The harness unpacks each run's `tree.tar.gz` into its scratch directory and uses it as `--repo` for that run's reports, checks and collection. Synthetic runs still use the current checkout. The existing golden files and their numerical values are unchanged.
+Historical reports read their workflow graph, local actions and module paths from the tree that the run tested, not from the current checkout. The harness unpacks each run's `tree.tar.gz` into its scratch directory and uses it as `--repo` for that run's reports, checks and collection. Synthetic runs still use the current checkout.
 
 - `run-47304795518/tree.tar.gz`: every member is copied byte-for-byte with `git show f3f6e061f920ef824361ed5f8a89dcd0a8d0f435:<path>`, from that merge-group run's head tree.
 - `run-47502597145/tree.tar.gz`: every member is copied byte-for-byte with `git show 371cd2dc2e15ed011109042f84af6819ff0663bb:<path>`. That tree is the clean result of `git merge-tree --write-tree 600918f74c58ded2a1a087812bc1ab1ac8c289af 762c16fec856a42d052e5bb61207ac46e4c3af20`, the main tip and head that the pull-request run tested (the checkout log is described under main-tip below).
 
-Each archive contains only the inputs that the `Repo` class and its callers read in `.github/scripts/database_cost.py`. These are `.github/workflows/ci.yaml` and every local workflow its jobs call; the module files `packages/daemon/go.mod` and `packages/envoy/go.mod`, with `packages/envoy/infra/go.mod` and `tools/go.mod`; `.github/ci-gates/pi-legion.py` and `.github/scripts/ci_job_reads.py` for the gate's package list; `packages/pi-legion/scripts/skill-scenarios/rig.test.ts` for the batch inventory; and `packages/envoy/internal/dispatch/legionfacts/plans_test.go` for the seed inventory. The first archive also holds `packages/envoy/scripts/backend-count.sh`, from the same head, for the harness's planted unlisted-script case. Workflow scripts that contain no `go-test-events` marker cannot affect the unlisted-script check and are omitted; probes for `go.mod` in non-module directories find no file in the source trees either.
+Each archive contains only the inputs that the `Repo` class and its callers read in `.github/scripts/database_cost.py`. These are `.github/workflows/ci.yaml` and every local workflow its jobs call; the action.yml of every local action (`uses: ./<dir>`) a step of those workflows uses, and of every local action one of those uses in turn, which restore_steps reads for the cache restores among a composite's steps; the module files `packages/daemon/go.mod` and `packages/envoy/go.mod`, with `packages/envoy/infra/go.mod` and `tools/go.mod`; `.github/ci-gates/pi-legion.py` and `.github/scripts/ci_job_reads.py` for the gate's package list; `packages/pi-legion/scripts/skill-scenarios/rig.test.ts` for the batch inventory; and `packages/envoy/internal/dispatch/legionfacts/plans_test.go` for the seed inventory. The first archive also holds `packages/envoy/scripts/backend-count.sh`, from the same head, for the harness's planted unlisted-script case. Workflow scripts that contain no `go-test-events` marker cannot affect the unlisted-script check and are omitted; probes for `go.mod` in non-module directories find no file in the source trees either.
+
+The action.yml members were added on 2026-12-08, each `git show <the archive's commit>:.github/actions/<name>/action.yml`, byte for byte, beside the members already there, which are unchanged: 24 in the first archive (architecture-check, bun-test-reports-upload, ci-ok-report, go-cpu-report, go-cpu-start, go-test-events-check, go-test-events-upload, harness-times-upload, install-changie, install-claude-code, install-crane, install-docker-plugin, install-elan, install-gotestsum, install-helm, install-jj, install-model-tools, install-omp, install-pulumi, install-uv, private-names-packed-plugin, pull-test-images, setup-bun, spec-check), 26 in the second (those and install-tmux and install-zsh), and 2 in b14-exact's (ci-ok-report and setup-bun). Each is every local action its workflows reach, but those that `ci-job-tool-fallback.yaml` uses as `./base/.github/actions/<name>`: they name a second checkout the job makes at run time, which no tree holds, so the reader reads them as unknown local actions.
 
 The coherent fixture is deliberately a combination of historical job metadata and instrumented pod captures, as the harness header describes. Only its scratch copy of the first tree overlays `packages/envoy/internal/dispatch/legionfacts/plans_test.go` with the existing `test-assertions/plans_test.seed-spans.go.txt`: source commit `1bc551a4be300810e9be52a76733701d20704421`, Git blob `c5eae32198ac91a048d7eaa3fbe3052e73d5ca6b`. This preserves the eight seed rows measured by the pod captures. The untouched historical-run cases keep the file from `f3f6e061`; neither archive contains the overlay.
 
 Archive members have their source bytes, sorted by path, with uid/gid 0 and mtime `2026-12-05 00:00:00Z`; GNU tar format and `gzip -n -9` make the packing reproducible. They are packed so checks over the current tree do not interpret historical workflow citations and module files as current code.
 
-The graph regression is in the called workflows: #7113 removed the trailing `private-names` jobs and their `needs` edges from `docs-site.yaml` and `ci-job-claude-envoy.yaml`. Replacing only the fixture's caller `ci.yaml` with today's file leaves the historical values 395 and 387 unchanged. Replacing those two called workflows as well reproduces the M5ak golden mismatch, docs 395→389 and claude-envoy 387→379.
+The graph regression is in the called workflows: #7113 removed the trailing `private-names` jobs and their `needs` edges from `docs-site.yaml` and `ci-job-claude-envoy.yaml`.
+Replacing only the fixture's caller `ci.yaml` does not replace those called workflows.
+Historical reports must use the pinned called workflows too, or their work paths lose those jobs.
 
 
 ## run-47304795518
@@ -53,6 +56,7 @@ Downloaded on 2026-12-05 (GitHub keeps the artifacts 90 days from 2026-12-04).
 | 144949691747 | envoy-go (skip counter) | the whole artifact: its 30 wrapper rows, backend-count-mcoVVQ.jsonl, route-adopter.jsonl and cpu/runner |
 
 - log-144949691747.txt: the log of the skip counter's job, downloaded on 2026-12-05 with its escape sequences (`gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144949691747/logs`, the call Appendix B and S4.1 name), copied byte for byte, its leading byte order mark kept. It is named as `.github/scripts/testdata/go-cpu/` names its logs, since the repository's .gitignore keeps out `*.log`; database_cost.test.sh copies it into each run it puts together as job-144949691747.log, the name database_cost.py collect writes and its report reads.
+- restore-JOB.txt, one for each of the 13 jobs 144949690855, 144949691160, 144949691239, 144949691689, 144949691807, 144949692005, 144949692014, 144949692043, 144949692073, 144949692132, 144949692203, 144949692270 and 144949692324: the group of that job's actions/cache/restore step, cut on 2026-12-08 from its log as `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/JOB/logs` served it, from its `##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9` line to its `Cache restored from key:` line, byte for byte, as lines 488 to 515 of log-144949691747.txt are the skip counter's: lines 732-760 of 144949690855's log, 505-539 of 144949691160's, 508-538 of 144949691239's, 482-505 of 144949691689's, 475-500 of 144949691807's, 446-475 of 144949692005's, 442-475 of 144949692014's, 443-467 of 144949692043's, 487-513 of 144949692073's, 446-470 of 144949692132's, 438-466 of 144949692203's, 448-478 of 144949692270's and 464-494 of 144949692324's. Each job's page shows that step ran, and each restored an entry of a restore key. database_cost.test.sh puts each into the coherent run, and historical_job into its run of the job, as job-JOB.log: a job the reader measures needs its cache restore read, and each log holds no checkout, so it names no main tip.
 - bun-test-reports-144949690855/packages/pi-legion/test.xml: from `gh run download 47304795518 -R cybermonklabs/legion -n bun-test-reports-144949690855 -D <dir>` (job 144949690855, pi-legion), the report cut to the kept-notice testcase (its `line` attribute is 6448), the testsuite "a kept notice" around it, the testsuite of rig.test.ts around that with its properties, and the root. The attributes of the root and of the outer testsuite, such as `tests`, keep the whole report's figures. The report's other files (test.xml.exit, test.xml.run and the score report) are not kept.
 
 ## pr6868-skip-counter
@@ -168,9 +172,20 @@ RUNNER_TEMP=<dir> GOFLAGS=-exec=<repo>/.github/scripts/go-cpu-exec.py \
 
 It exited 0, printing that the harness passed, after 530 s.
 
-- job-log.txt: its stdout, each line prefixed by a time in the form of a GitHub job log (`2026-12-05T01:38:06.3347912Z `, then the line), after the byte order mark such a log starts with. The run printed no times, so each is derived from the control events: a line that names a case with events is 0.05 s before that case's first event, any other line 0.05 s after the last event of the latest case with events, and each line at least 0.1 ms after the one before it. database_cost.test.sh copies it into its runs as the skip counter job's job-144949691747.log (the .gitignore keeps out `*.log`).
+- job-log.txt: its stdout, each line prefixed by a time in the form of a GitHub job log (`2026-12-05T01:38:06.3347912Z `, then the line), after the byte order mark such a log starts with. The run printed no times, so each is derived from the control events: a line that names a case with events is 0.05 s before that case's first event, any other line 0.05 s after the last event of the latest case with events, and each line at least 0.1 ms after the one before it. database_cost.test.sh puts it into its coherent run as the skip counter job's job-144949691747.log (the .gitignore keeps out `*.log`), after lines 488 to 515 of run-47304795518/log-144949691747.txt, that job's own cache restore step's group, byte for byte, so the job's log shows its restore as the run did.
 - go-test-events/controls/database-skips.test.sh/: each control case's go test events and span files, as the run wrote them.
 - go-test-events/cpu/: the run's 26 wrapper rows.
+
+## b14-exact
+
+The exact cache hit of fixture B14: job 147136319002, `docs / build`, of pull-request run 47964434462, attempt 1, head 1f286a743b18257bc0c3dd0a20a271f80b9170ac, read on 2026-12-08.
+
+- log-147136319002.txt: lines 1 and 683 to 708 of `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/147136319002/logs`, byte for byte: the log's first line, with its byte order mark, and the group of its `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9` step to its `Cache restored from key:` line, whose key is the step's `key:`.
+- jobs-page-1.json: that job alone, as `gh api repos/cybermonklabs/legion/actions/jobs/147136319002` gave it, cut to the fields under run-47304795518 above, with `total_count` 1. Its own `started_at` is 1 s before its first step and its `completed_at` 4 s after its last.
+- run.json: `gh api repos/cybermonklabs/legion/actions/runs/47964434462/attempts/1`, cut to the fields collect keeps, with `head_branch` written `legion/ACME-7830`: the branch is named for a private issue key.
+- tree.tar.gz: `.github/workflows/ci.yaml` and `.github/workflows/docs-site.yaml`, and the two local actions they reach, `.github/actions/ci-ok-report/action.yml` and `.github/actions/setup-bun/action.yml`, each `git show 1f286a743b18257bc0c3dd0a20a271f80b9170ac:<path>`, the run's head (its merge commit is not reproduced), packed as the trees above are, with files alone and no directory members.
+
+B14's hit on a fallback key is run-47304795518/log-144949691747.txt, and its job with no restore step is text-checks (144949691690) in the coherent run. database_cost.test.sh makes its other restore logs (a miss, a miss under fail-on-cache-miss, no restore line, no restore group) from that log with tools.py restore-variant, from the text of src/restoreImpl.ts of actions/cache at 55cc8345: no CI run printed them, and no captured log shows a miss. It makes too, from the same job's page and log, the cases no CI run gave it: the job cancelled in its restore step (the job and that step cancelled, each later step but its post steps and `Complete job` skipped, as a jobs page shows a cancelled job), with that step's lines whole or with no restore line; the log gone, with no collected.json; and the restore step taken off the page.
 
 ## run-47502597145
 
@@ -178,8 +193,9 @@ The two runs of the measured head H0″ (762c16fec856a42d052e5bb61207ac46e4c3af2
 
 - attempts.tar.gz: the two directories `attempt-1/` and `attempt-2/` packed in one file (453 files, 52 MB unpacked), which database_cost.test.sh unpacks into its own directory. They are packed because unpacked they pass 6 MB. The sources, both read on 2026-12-05:
   - attempt 2: `.github/scripts/database_cost.py collect --run 47502597145 --attempt 2 --into <dir>`, which printed `collect: run 47502597145 attempt 2: 105 jobs, 40 go test events artifacts`; the same directory is packed as h0pp-run-47502597145-attempt-2.tar.gz on the measurement's Dispatch issue.
-  - attempt 1: its jobs pages alone, `gh api 'repos/cybermonklabs/legion/actions/runs/47502597145/attempts/1/jobs?per_page=30&page=<p>'` for each page 1 to 4, kept as jobs-a1-page-<p>.json. The reader takes only each job's run time from a second attempt.
+  - attempt 1: its jobs pages alone, `gh api 'repos/cybermonklabs/legion/actions/runs/47502597145/attempts/1/jobs?per_page=30&page=<p>'` for each page 1 to 4, kept as jobs-a1-page-<p>.json. The reader takes only each job's work time from a second attempt, from its first step's start to its last step's end.
 - What was cut: each jobs page keeps `total_count`, each job `id`, `run_id`, `run_attempt`, `name`, `head_sha`, `status`, `conclusion`, `started_at`, `completed_at` and `steps`, and each step `name`, `status`, `conclusion`, `number`, `started_at` and `completed_at`, as under run-47304795518. Attempt 2 keeps run.json, drops collected.json (so a job whose artifact is not kept is read as not collected), and keeps the artifacts of the jobs of S6's table in the plan, and of `envoy-go-race-docs (leg 3)`, which passes 480 s in attempt 2 alone, but for `daemon-go (leg 2)`, `envoy-go-race (leg 5)` and `envoy-go-race (leg 6)`: their span files (20.3, 11.5 and 14.5 MB, the stores' migrations) would take the packed file past 6 MB, and the document lists those jobs as not read. Each kept job keeps, of each of its event files, the events of the packages of users.txt below, or of every package where the file holds none of them (so each file and package its steps name is there), with no output event; the wrapper rows and span files of the packages it keeps; and, for pi-legion, its bun report's test.xml with the testcase of the reader's RIG_BATCHES alone. The skip counter's job (`envoy-go (skip counter)`) is kept whole with its log, since its steps name its control cases. Every kept event, row and span is as collected.
+- Attempt 2 is a diagnostic fixture, incomplete on purpose: of the job logs it keeps the skip counter's alone (job-145628982745.log), so the cache restore of each other kept job, which its page shows ran, is required evidence it lacks, and `database_cost.py check` names each such restore as not read, beside the missing readings of the jobs whose artifacts it does not keep (row M5ak).
 - users.txt: the lines of the users.txt that the run's document was written with (102 packages, from `.github/scripts/database-users.sh --rule`) whose package a kept job ran: 43, in its order.
 - dispositions.tsv: the dispositions row M5ak gives, from the proposed dispositions of the cost candidates of database-cost.md version 1 (the artifact cut-candidates-tsv of the measurement's Dispatch issue): #7111 carries each cost of packages/daemon/internal/admit on `daemon-go (leg 3)`, in lines of four fields, which hold for every part; #6073 carries the `template` part of each cost of a packages/envoy package on `envoy-go (race-impossible)` and `envoy-go (alone)` (Open's template and the filled templates cloned from it, and not a corpus template that a storetest.OpenFrom callback builds), in lines of five fields.
 
@@ -324,10 +340,14 @@ The input of the M5ab rows of `.github/scripts/test_assertions.test.sh`, which c
 
 The size of each file in bytes.
 
+- b14-exact/jobs-page-1.json (5356)
+- b14-exact/log-147136319002.txt (1789)
+- b14-exact/run.json (313)
+- b14-exact/tree.tar.gz (21494)
 - c3a/database-cost/none-12954.jsonl (6030)
 - c6a/database-cost/none-44491.jsonl (2574)
-- golden/database-cost-m5ak.md (53178)
-- golden/database-cost.md (59513)
+- golden/database-cost-m5ak.md (53242)
+- golden/database-cost.md (73797)
 - main-tip/checkout-600918f7.txt (1622)
 - main-tip/checkout-other-tip.txt (1622)
 - pod-b3/pg16.2-bgwriter.tsv (60)
@@ -632,11 +652,24 @@ The size of each file in bytes.
 - run-47304795518/jobs-page-2.json (91460)
 - run-47304795518/jobs-page-3.json (61908)
 - run-47304795518/jobs-page-4.json (69149)
+- run-47304795518/restore-144949690855.txt (2090)
+- run-47304795518/restore-144949691160.txt (2601)
+- run-47304795518/restore-144949691239.txt (2262)
+- run-47304795518/restore-144949691689.txt (1720)
+- run-47304795518/restore-144949691807.txt (1885)
+- run-47304795518/restore-144949692005.txt (2239)
+- run-47304795518/restore-144949692014.txt (2575)
+- run-47304795518/restore-144949692043.txt (1803)
+- run-47304795518/restore-144949692073.txt (2003)
+- run-47304795518/restore-144949692132.txt (1803)
+- run-47304795518/restore-144949692203.txt (2154)
+- run-47304795518/restore-144949692270.txt (2323)
+- run-47304795518/restore-144949692324.txt (2282)
 - run-47304795518/run.json (367)
-- run-47304795518/tree.tar.gz (342454)
+- run-47304795518/tree.tar.gz (365174)
 - run-47502597145/attempts.tar.gz (4701608)
 - run-47502597145/dispositions.tsv (3724)
-- run-47502597145/tree.tar.gz (354745)
+- run-47502597145/tree.tar.gz (378929)
 - run-47502597145/users.txt (1989)
 - test-assertions/plans_test.f3f6e061.go.txt (38842)
 - test-assertions/plans_test.seed-spans.go.txt (39448)

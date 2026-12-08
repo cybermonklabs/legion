@@ -1,6 +1,6 @@
 ## Suites over 8 minutes and each cost on them
 
-A suite is a ci.yaml job; its work path is its longest chain of job run times through needs:, with changes left out, each job's run time the slower of its runs in this attempt and in the second attempt where one is given. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.
+A suite is a ci.yaml job; its work path is its longest chain of job times through needs:, with changes left out, each job's time its work, from its first step's start to its last step's end, the slower of its runs in this attempt and in the second attempt where one is given. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.
 
 Each job over the bar that holds database work is one of two kinds. Database work decides it when its time less its whole database wall share, carried costs included, is at most 480 s: its other costs are taken largest first while the time that decides (its time, or its after time at the last kept cut), less the wall share that open pull requests carry and the costs taken since, passes 480 s. Otherwise other work holds it over the bar: each other cost whose wall share is at least its line, the larger of 15 s and the difference between its two runs, is taken, and each smaller one is below its run-to-run spread. A carried cost (a disposition that starts with `carried`) and the tests' subject (one that starts with `what the test checks`) are passed over on both kinds.
 
@@ -10,65 +10,65 @@ A cost is a package's clones, templates, seeds, migrations, scratch Dispatch boo
 
 | suite | work path s | jobs over the bar | over the bar |
 | --- | --- | --- | --- |
-| ci-ok | 949.00 | ci-ok (949 s) | yes |
-| lint | 943.00 | lint (943 s) | yes |
-| envoy-go-race | 909.00 | envoy-go-race (leg 5) (571 s), envoy-go-race (leg 4) (588 s), envoy-go-race (leg 6) (909 s) | yes |
-| envoy-go-race-api | 899.00 | envoy-go-race-api (leg 3) (673 s), envoy-go-race-api (leg 2) (899 s), envoy-go-race-api (leg 1) (543 s) | yes |
-| daemon-go | 788.00 | daemon-go (leg 2) (547 s), daemon-go-race (leg 3) (788 s), daemon-go (leg 3) (564 s), daemon-go-race (leg 1) (656 s), daemon-go-race (leg 2) (638 s) | yes |
+| ci-ok | 947.00 | ci-ok (947 s) | yes |
+| lint | 942.00 | lint (942 s) | yes |
+| envoy-go-race | 908.00 | envoy-go-race (leg 5) (570 s), envoy-go-race (leg 4) (588 s), envoy-go-race (leg 6) (908 s) | yes |
+| envoy-go-race-api | 898.00 | envoy-go-race-api (leg 3) (672 s), envoy-go-race-api (leg 2) (898 s), envoy-go-race-api (leg 1) (542 s) | yes |
+| daemon-go | 787.00 | daemon-go (leg 2) (546 s), daemon-go-race (leg 3) (787 s), daemon-go (leg 3) (563 s), daemon-go-race (leg 1) (655 s), daemon-go-race (leg 2) (637 s) | yes |
 | pi-legion | 704.00 | pi-legion (704 s) | yes |
-| envoy-go | 704.00 | envoy-go (race-impossible) (492 s), envoy-go (alone) (611 s), envoy-go (leg 3) (704 s) | yes |
-| envoy-go-race-docs | 647.00 | envoy-go-race-docs (leg 1) (535 s), envoy-go-race-docs (leg 2) (647 s), envoy-go-race-docs (leg 3) (483 s) | yes |
-| dispatch-memory | 625.00 | dispatch-memory (625 s) | yes |
-| envoy-go-build | 595.00 | envoy-go-build (595 s) | yes |
-| dispatch-two-builds | 534.00 | dispatch-two-builds (534 s) | yes |
-| envoy-go-claim-model | 433.00 |  | no |
-| dispatch-browser-pr | 408.00 |  | no |
-| docs | 395.00 |  | no |
-| claude-envoy | 387.00 |  | no |
+| envoy-go | 703.00 | envoy-go (race-impossible) (491 s), envoy-go (alone) (610 s), envoy-go (leg 3) (703 s) | yes |
+| envoy-go-race-docs | 646.00 | envoy-go-race-docs (leg 1) (534 s), envoy-go-race-docs (leg 2) (646 s), envoy-go-race-docs (leg 3) (482 s) | yes |
+| dispatch-memory | 624.00 | dispatch-memory (624 s) | yes |
+| envoy-go-build | 594.00 | envoy-go-build (594 s) | yes |
+| dispatch-two-builds | 533.00 | dispatch-two-builds (533 s) | yes |
+| envoy-go-claim-model | 432.00 |  | no |
+| dispatch-browser-pr | 406.00 |  | no |
+| docs | 393.00 |  | no |
+| claude-envoy | 385.00 |  | no |
 | text-checks | 373.00 |  | no |
-| worker-image | 346.00 |  | no |
-| envoy-session-stall | 335.00 |  | no |
+| worker-image | 345.00 |  | no |
+| envoy-session-stall | 334.00 |  | no |
 | dispatch-multiprocess | 298.00 |  | no |
-| step-models-chain | 282.00 |  | no |
-| listener-server-change | 232.00 |  | no |
-| envoy-infra-build | 193.00 |  | no |
-| typecheck | 188.00 |  | no |
+| step-models-chain | 281.00 |  | no |
+| listener-server-change | 231.00 |  | no |
+| envoy-infra-build | 192.00 |  | no |
+| typecheck | 187.00 |  | no |
 | broker-multiprocess | 179.00 |  | no |
-| plugin-pack | 177.00 |  | no |
-| private-names-port | 115.00 |  | no |
-| ci-filters | 86.00 |  | no |
-| tooling-checks | 74.00 |  | no |
-| pi-shared | 54.00 |  | no |
-| pi-legion-build | 38.00 |  | no |
-| conflicts-script | 24.00 |  | no |
-| priority-conflicts | 7.00 |  | no |
-| pr-title | 6.00 |  | no |
-| changelog-fragments | 5.00 |  | no |
+| plugin-pack | 176.00 |  | no |
+| private-names-port | 114.00 |  | no |
+| ci-filters | 85.00 |  | no |
+| tooling-checks | 73.00 |  | no |
+| pi-shared | 53.00 |  | no |
+| pi-legion-build | 37.00 |  | no |
+| conflicts-script | 23.00 |  | no |
+| priority-conflicts | 6.00 |  | no |
+| pr-title | 5.00 |  | no |
+| changelog-fragments | 4.00 |  | no |
 
 ### Jobs over the bar
 
 | job | this run s | second run s | time s | database wall share s | without database work s | kind | line s |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| envoy-go-race / envoy-go-race (leg 5) | 571.00 | 411.00 | 571.00 | not read: its database costs are not read | not read: its database costs are not read | not read: its database costs are not read |  |
-| envoy-go-race / envoy-go-race (leg 4) | 588.00 | 549.00 | 588.00 | 50.79 | 537.21 | other work holds | 39.00 |
-| envoy-go-race / envoy-go-race (leg 6) | 909.00 | 690.00 | 909.00 | not read: its database costs are not read | not read: its database costs are not read | not read: its database costs are not read |  |
-| envoy-go-race-api / envoy-go-race-api (leg 3) | 673.00 | 518.00 | 673.00 | 183.95 | 489.05 | other work holds | 155.00 |
-| envoy-go-race-api / envoy-go-race-api (leg 2) | 832.00 | 899.00 | 899.00 | 216.11 | 682.89 | other work holds | 67.00 |
-| envoy-go-race-api / envoy-go-race-api (leg 1) | 543.00 | 537.00 | 543.00 | 208.27 | 334.73 | database work decides |  |
-| daemon-go / daemon-go (leg 2) | 519.00 | 547.00 | 547.00 | not read: its database costs are not read | not read: its database costs are not read | not read: its database costs are not read |  |
-| daemon-go / daemon-go-race (leg 3) | 769.00 | 788.00 | 788.00 | 44.53 | 743.47 | other work holds | 19.00 |
-| daemon-go / daemon-go (leg 3) | 564.00 | 524.00 | 564.00 | 379.94 | 184.06 | database work decides |  |
-| daemon-go / daemon-go-race (leg 1) | 656.00 | 544.00 | 656.00 | 39.59 | 616.41 | other work holds | 112.00 |
-| daemon-go / daemon-go-race (leg 2) | 638.00 | 610.00 | 638.00 | 29.75 | 608.25 | other work holds | 28.00 |
+| envoy-go-race / envoy-go-race (leg 5) | 570.00 | 410.00 | 570.00 | not read: its database costs are not read | not read: its database costs are not read | not read: its database costs are not read |  |
+| envoy-go-race / envoy-go-race (leg 4) | 588.00 | 548.00 | 588.00 | 50.79 | 537.21 | other work holds | 40.00 |
+| envoy-go-race / envoy-go-race (leg 6) | 908.00 | 689.00 | 908.00 | not read: its database costs are not read | not read: its database costs are not read | not read: its database costs are not read |  |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | 672.00 | 517.00 | 672.00 | 183.95 | 488.05 | other work holds | 155.00 |
+| envoy-go-race-api / envoy-go-race-api (leg 2) | 831.00 | 898.00 | 898.00 | 216.11 | 681.89 | other work holds | 67.00 |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | 542.00 | 536.00 | 542.00 | 208.27 | 333.73 | database work decides |  |
+| daemon-go / daemon-go (leg 2) | 518.00 | 546.00 | 546.00 | not read: its database costs are not read | not read: its database costs are not read | not read: its database costs are not read |  |
+| daemon-go / daemon-go-race (leg 3) | 767.00 | 787.00 | 787.00 | 44.53 | 742.47 | other work holds | 20.00 |
+| daemon-go / daemon-go (leg 3) | 563.00 | 523.00 | 563.00 | 379.94 | 183.06 | database work decides |  |
+| daemon-go / daemon-go-race (leg 1) | 655.00 | 543.00 | 655.00 | 39.59 | 615.41 | other work holds | 112.00 |
+| daemon-go / daemon-go-race (leg 2) | 637.00 | 609.00 | 637.00 | 29.75 | 607.25 | other work holds | 28.00 |
 | pi-legion / pi-legion | 704.00 | 621.00 | 704.00 | 12.02 | 691.98 | other work holds | 83.00 |
-| envoy-go / envoy-go (race-impossible) | 488.00 | 492.00 | 492.00 | 190.78 | 301.22 | database work decides |  |
-| envoy-go / envoy-go (alone) | 611.00 | 600.00 | 611.00 | 132.88 | 478.12 | database work decides |  |
-| envoy-go / envoy-go (leg 3) | 698.00 | 704.00 | 704.00 | 148.43 | 555.57 | other work holds | 15.00 |
-| envoy-go-race-docs / envoy-go-race-docs (leg 1) | 535.00 | 517.00 | 535.00 | 58.03 | 476.97 | database work decides |  |
-| envoy-go-race-docs / envoy-go-race-docs (leg 2) | 499.00 | 647.00 | 647.00 | 37.56 | 609.44 | other work holds | 148.00 |
-| envoy-go-race-docs / envoy-go-race-docs (leg 3) | 483.00 | 463.00 | 483.00 | 28.14 | 454.86 | database work decides |  |
-| dispatch-memory / dispatch-memory | 614.00 | 625.00 | 625.00 | 5.26 | 619.74 | other work holds | 15.00 |
-| dispatch-two-builds / dispatch-two-builds | 533.00 | 534.00 | 534.00 | 17.61 | 516.39 | other work holds | 15.00 |
+| envoy-go / envoy-go (race-impossible) | 487.00 | 491.00 | 491.00 | 190.78 | 300.22 | database work decides |  |
+| envoy-go / envoy-go (alone) | 610.00 | 599.00 | 610.00 | 132.88 | 477.12 | database work decides |  |
+| envoy-go / envoy-go (leg 3) | 698.00 | 703.00 | 703.00 | 148.43 | 554.57 | other work holds | 15.00 |
+| envoy-go-race-docs / envoy-go-race-docs (leg 1) | 534.00 | 516.00 | 534.00 | 58.03 | 475.97 | database work decides |  |
+| envoy-go-race-docs / envoy-go-race-docs (leg 2) | 498.00 | 646.00 | 646.00 | 37.56 | 608.44 | other work holds | 148.00 |
+| envoy-go-race-docs / envoy-go-race-docs (leg 3) | 482.00 | 462.00 | 482.00 | 28.14 | 453.86 | database work decides |  |
+| dispatch-memory / dispatch-memory | 613.00 | 624.00 | 624.00 | 5.26 | 618.74 | other work holds | 15.00 |
+| dispatch-two-builds / dispatch-two-builds | 532.00 | 533.00 | 533.00 | 17.61 | 515.39 | other work holds | 15.00 |
 
 ### Database costs on envoy-go-race / envoy-go-race (leg 5)
 
@@ -76,27 +76,27 @@ A cost is a package's clones, templates, seeds, migrations, scratch Dispatch boo
 | --- | --- | --- | --- | --- | --- | --- |
 | not read: the run holds no go test events of this job |  |  |  |  | not read | TBD |
 
-envoy-go-race / envoy-go-race (leg 5): its runs took 571.00 s here and 411.00 s in the second attempt, so its time is 571.00 s; its database costs are not read, so its kind and what remains are not known.
+envoy-go-race / envoy-go-race (leg 5): its runs took 570.00 s here and 410.00 s in the second attempt, so its time is 570.00 s; its database costs are not read, so its kind and what remains are not known.
 
 ### Database costs on envoy-go-race / envoy-go-race (leg 4)
 
 | package | cost | part | seconds | wall share s | S6 outcome | disposition |
 | --- | --- | --- | --- | --- | --- | --- |
-| packages/envoy/internal/dispatch/delivery | migrations | template | 19.28 | 19.28 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/delivery | seeds | test database | 13.67 | 13.67 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/delivery | clones | test database | 36.26 | 11.23 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/store/storetest | clones | test database | 4.89 | 4.79 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/cipher/natscallout | migrations | template | 0.68 | 0.68 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/store/storetest | seeds | template | 0.45 | 0.45 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/store/storetest | templates | template | 0.42 | 0.42 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/cipher/natscallout | clones | test database | 0.13 | 0.07 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/store/storetest | templates | corpus template | 0.07 | 0.07 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/delivery | templates | template | 0.06 | 0.06 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/cipher/natscallout | drops | test database | 0.05 | 0.03 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/cipher/natscallout | templates | template | 0.03 | 0.03 | below the job's run-to-run spread (line 39.00 s) | TBD |
-| packages/envoy/internal/dispatch/delivery | migrations | test database | 0.01 | 0.01 | below the job's run-to-run spread (line 39.00 s) | TBD |
+| packages/envoy/internal/dispatch/delivery | migrations | template | 19.28 | 19.28 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/delivery | seeds | test database | 13.67 | 13.67 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/delivery | clones | test database | 36.26 | 11.23 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/store/storetest | clones | test database | 4.89 | 4.79 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/cipher/natscallout | migrations | template | 0.68 | 0.68 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/store/storetest | seeds | template | 0.45 | 0.45 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/store/storetest | templates | template | 0.42 | 0.42 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/cipher/natscallout | clones | test database | 0.13 | 0.07 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/store/storetest | templates | corpus template | 0.07 | 0.07 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/delivery | templates | template | 0.06 | 0.06 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/cipher/natscallout | drops | test database | 0.05 | 0.03 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/cipher/natscallout | templates | template | 0.03 | 0.03 | below the job's run-to-run spread (line 40.00 s) | TBD |
+| packages/envoy/internal/dispatch/delivery | migrations | test database | 0.01 | 0.01 | below the job's run-to-run spread (line 40.00 s) | TBD |
 
-envoy-go-race / envoy-go-race (leg 4): other work holds it over the bar: its runs took 588.00 s here and 549.00 s in the second attempt, so its time is 588.00 s; without all 50.79 s of its database wall share it would still take 537.21 s, over 480 s. Its line is 39.00 s, the larger of 15 s and the 39.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 588.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 50.79 s below its line and 537.21 s not database work.
+envoy-go-race / envoy-go-race (leg 4): other work holds it over the bar: its runs took 588.00 s here and 548.00 s in the second attempt, so its time is 588.00 s; without all 50.79 s of its database wall share it would still take 537.21 s, over 480 s. Its line is 40.00 s, the larger of 15 s and the 40.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 588.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 50.79 s below its line and 537.21 s not database work.
 
 ### Database costs on envoy-go-race / envoy-go-race (leg 6)
 
@@ -104,7 +104,7 @@ envoy-go-race / envoy-go-race (leg 4): other work holds it over the bar: its run
 | --- | --- | --- | --- | --- | --- | --- |
 | not read: the run holds no go test events of this job |  |  |  |  | not read | TBD |
 
-envoy-go-race / envoy-go-race (leg 6): its runs took 909.00 s here and 690.00 s in the second attempt, so its time is 909.00 s; its database costs are not read, so its kind and what remains are not known.
+envoy-go-race / envoy-go-race (leg 6): its runs took 908.00 s here and 689.00 s in the second attempt, so its time is 908.00 s; its database costs are not read, so its kind and what remains are not known.
 
 The table "Tests on envoy-go-race whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 
@@ -120,7 +120,7 @@ The table "Tests on envoy-go-race whose spans explain less than half their elaps
 | packages/envoy/internal/dispatch/api | templates | template | 0.13 | 0.13 | below the job's run-to-run spread (line 155.00 s) | TBD |
 | packages/envoy/internal/dispatch/api | drops | test database | 0.40 | 0.06 | below the job's run-to-run spread (line 155.00 s) | TBD |
 
-envoy-go-race-api / envoy-go-race-api (leg 3): other work holds it over the bar: its runs took 673.00 s here and 518.00 s in the second attempt, so its time is 673.00 s; without all 183.95 s of its database wall share it would still take 489.05 s, over 480 s. Its line is 155.00 s, the larger of 15 s and the 155.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 673.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 183.95 s below its line and 489.05 s not database work.
+envoy-go-race-api / envoy-go-race-api (leg 3): other work holds it over the bar: its runs took 672.00 s here and 517.00 s in the second attempt, so its time is 672.00 s; without all 183.95 s of its database wall share it would still take 488.05 s, over 480 s. Its line is 155.00 s, the larger of 15 s and the 155.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 672.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 183.95 s below its line and 488.05 s not database work.
 
 ### Database costs on envoy-go-race-api / envoy-go-race-api (leg 2)
 
@@ -136,7 +136,7 @@ envoy-go-race-api / envoy-go-race-api (leg 3): other work holds it over the bar:
 | packages/envoy/internal/dispatch/api | templates | template | 0.22 | 0.22 | below the job's run-to-run spread (line 67.00 s) | TBD |
 | packages/envoy/internal/dispatch/api | drops | test database | 0.30 | 0.04 | below the job's run-to-run spread (line 67.00 s) | TBD |
 
-envoy-go-race-api / envoy-go-race-api (leg 2): other work holds it over the bar: its runs took 832.00 s here and 899.00 s in the second attempt, so its time is 899.00 s; without all 216.11 s of its database wall share it would still take 682.89 s, over 480 s. Its line is 67.00 s, the larger of 15 s and the 67.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 770.63 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 87.74 s below its line and 682.89 s not database work.
+envoy-go-race-api / envoy-go-race-api (leg 2): other work holds it over the bar: its runs took 831.00 s here and 898.00 s in the second attempt, so its time is 898.00 s; without all 216.11 s of its database wall share it would still take 681.89 s, over 480 s. Its line is 67.00 s, the larger of 15 s and the 67.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 769.63 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 87.74 s below its line and 681.89 s not database work.
 
 ### Database costs on envoy-go-race-api / envoy-go-race-api (leg 1)
 
@@ -152,7 +152,7 @@ envoy-go-race-api / envoy-go-race-api (leg 2): other work holds it over the bar:
 | packages/envoy/internal/dispatch/api | drops | test database | 0.32 | 0.04 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/api | migrations | test database | 0.10 | 0.01 | no cost needed | TBD |
 
-envoy-go-race-api / envoy-go-race-api (leg 1): the time that decides is the slower of its chains in the two runs, 543.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template) (134.45 s of wall). Taking each cost marked take brings it to 408.55 s. Database work decides it: its runs took 543.00 s here and 537.00 s in the second attempt, so its time is 543.00 s; without all 208.27 s of its database wall share it would take 334.73 s, at most 480 s.
+envoy-go-race-api / envoy-go-race-api (leg 1): the time that decides is the slower of its chains in the two runs, 542.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template) (134.45 s of wall). Taking each cost marked take brings it to 407.55 s. Database work decides it: its runs took 542.00 s here and 536.00 s in the second attempt, so its time is 542.00 s; without all 208.27 s of its database wall share it would take 333.73 s, at most 480 s.
 
 The table "Tests on envoy-go-race-api whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 
@@ -162,21 +162,21 @@ The table "Tests on envoy-go-race-api whose spans explain less than half their e
 | --- | --- | --- | --- | --- | --- | --- |
 | not read: the run holds no go test events of this job |  |  |  |  | not read | TBD |
 
-daemon-go / daemon-go (leg 2): its runs took 519.00 s here and 547.00 s in the second attempt, so its time is 547.00 s; its database costs are not read, so its kind and what remains are not known.
+daemon-go / daemon-go (leg 2): its runs took 518.00 s here and 546.00 s in the second attempt, so its time is 546.00 s; its database costs are not read, so its kind and what remains are not known.
 
 ### Database costs on daemon-go / daemon-go-race (leg 3)
 
 | package | cost | part | seconds | wall share s | S6 outcome | disposition |
 | --- | --- | --- | --- | --- | --- | --- |
 | packages/daemon/internal/daemon | clones | test database | 75.63 | 21.35 | take | TBD |
-| packages/daemon/internal/daemon | migrations | test database | 22.26 | 13.68 | below the job's run-to-run spread (line 19.00 s) | TBD |
-| packages/daemon/internal/daemon | seeds | test database | 5.96 | 5.46 | below the job's run-to-run spread (line 19.00 s) | TBD |
-| packages/daemon/internal/daemon | migrations | template | 2.08 | 2.08 | below the job's run-to-run spread (line 19.00 s) | TBD |
-| packages/daemon/internal/daemon | drops | test database | 4.08 | 1.82 | below the job's run-to-run spread (line 19.00 s) | TBD |
-| packages/daemon/internal/daemon | templates | template | 0.09 | 0.09 | below the job's run-to-run spread (line 19.00 s) | TBD |
-| packages/daemon/internal/daemon | drops | template | 0.05 | 0.05 | below the job's run-to-run spread (line 19.00 s) | TBD |
+| packages/daemon/internal/daemon | migrations | test database | 22.26 | 13.68 | below the job's run-to-run spread (line 20.00 s) | TBD |
+| packages/daemon/internal/daemon | seeds | test database | 5.96 | 5.46 | below the job's run-to-run spread (line 20.00 s) | TBD |
+| packages/daemon/internal/daemon | migrations | template | 2.08 | 2.08 | below the job's run-to-run spread (line 20.00 s) | TBD |
+| packages/daemon/internal/daemon | drops | test database | 4.08 | 1.82 | below the job's run-to-run spread (line 20.00 s) | TBD |
+| packages/daemon/internal/daemon | templates | template | 0.09 | 0.09 | below the job's run-to-run spread (line 20.00 s) | TBD |
+| packages/daemon/internal/daemon | drops | template | 0.05 | 0.05 | below the job's run-to-run spread (line 20.00 s) | TBD |
 
-daemon-go / daemon-go-race (leg 3): other work holds it over the bar: its runs took 769.00 s here and 788.00 s in the second attempt, so its time is 788.00 s; without all 44.53 s of its database wall share it would still take 743.47 s, over 480 s. Its line is 19.00 s, the larger of 15 s and the 19.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 766.65 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 23.18 s below its line and 743.47 s not database work.
+daemon-go / daemon-go-race (leg 3): other work holds it over the bar: its runs took 767.00 s here and 787.00 s in the second attempt, so its time is 787.00 s; without all 44.53 s of its database wall share it would still take 742.47 s, over 480 s. Its line is 20.00 s, the larger of 15 s and the 20.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 765.65 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 23.18 s below its line and 742.47 s not database work.
 
 ### Database costs on daemon-go / daemon-go (leg 3)
 
@@ -208,7 +208,7 @@ daemon-go / daemon-go-race (leg 3): other work holds it over the bar: its runs t
 | packages/daemon/internal/workflow | templates | template | 0.04 | 0.04 | no cost needed | TBD |
 | packages/daemon/internal/supervise | drops | template | 0.03 | 0.03 | no cost needed | TBD |
 
-daemon-go / daemon-go (leg 3): the time that decides is the slower of its chains in the two runs, 564.00 s; less the 137.06 s of wall share that open pull requests carry, 426.94 s. It is within 480 s: no cost is needed. Database work decides it: its runs took 564.00 s here and 524.00 s in the second attempt, so its time is 564.00 s; without all 379.94 s of its database wall share it would take 184.06 s, at most 480 s. With each cost it takes taken it would still take 564.00 s, over 480 s: 137.06 s carried, 0.00 s the tests' subject, 242.88 s it need not take and 184.06 s not database work.
+daemon-go / daemon-go (leg 3): the time that decides is the slower of its chains in the two runs, 563.00 s; less the 137.06 s of wall share that open pull requests carry, 425.94 s. It is within 480 s: no cost is needed. Database work decides it: its runs took 563.00 s here and 523.00 s in the second attempt, so its time is 563.00 s; without all 379.94 s of its database wall share it would take 183.06 s, at most 480 s. With each cost it takes taken it would still take 563.00 s, over 480 s: 137.06 s carried, 0.00 s the tests' subject, 242.88 s it need not take and 183.06 s not database work.
 
 ### Database costs on daemon-go / daemon-go-race (leg 1)
 
@@ -222,7 +222,7 @@ daemon-go / daemon-go (leg 3): the time that decides is the slower of its chains
 | packages/daemon/internal/daemon | templates | template | 0.09 | 0.09 | below the job's run-to-run spread (line 112.00 s) | TBD |
 | packages/daemon/internal/daemon | drops | template | 0.04 | 0.04 | below the job's run-to-run spread (line 112.00 s) | TBD |
 
-daemon-go / daemon-go-race (leg 1): other work holds it over the bar: its runs took 656.00 s here and 544.00 s in the second attempt, so its time is 656.00 s; without all 39.59 s of its database wall share it would still take 616.41 s, over 480 s. Its line is 112.00 s, the larger of 15 s and the 112.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 656.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 39.59 s below its line and 616.41 s not database work.
+daemon-go / daemon-go-race (leg 1): other work holds it over the bar: its runs took 655.00 s here and 543.00 s in the second attempt, so its time is 655.00 s; without all 39.59 s of its database wall share it would still take 615.41 s, over 480 s. Its line is 112.00 s, the larger of 15 s and the 112.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 655.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 39.59 s below its line and 615.41 s not database work.
 
 ### Database costs on daemon-go / daemon-go-race (leg 2)
 
@@ -236,7 +236,7 @@ daemon-go / daemon-go-race (leg 1): other work holds it over the bar: its runs t
 | packages/daemon/internal/daemon | drops | template | 0.07 | 0.07 | below the job's run-to-run spread (line 28.00 s) | TBD |
 | packages/daemon/internal/daemon | templates | template | 0.04 | 0.04 | below the job's run-to-run spread (line 28.00 s) | TBD |
 
-daemon-go / daemon-go-race (leg 2): other work holds it over the bar: its runs took 638.00 s here and 610.00 s in the second attempt, so its time is 638.00 s; without all 29.75 s of its database wall share it would still take 608.25 s, over 480 s. Its line is 28.00 s, the larger of 15 s and the 28.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 638.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 29.75 s below its line and 608.25 s not database work.
+daemon-go / daemon-go-race (leg 2): other work holds it over the bar: its runs took 637.00 s here and 609.00 s in the second attempt, so its time is 637.00 s; without all 29.75 s of its database wall share it would still take 607.25 s, over 480 s. Its line is 28.00 s, the larger of 15 s and the 28.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 637.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 29.75 s below its line and 607.25 s not database work.
 
 The table "Tests on daemon-go whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 
@@ -273,7 +273,7 @@ The table "Tests on pi-legion whose spans explain less than half their elapsed" 
 | packages/envoy/internal/dispatch/api | templates | template | 0.23 | 0.23 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/docs | templates | template | 0.07 | 0.07 | carried part | carried by #6073 (ACME-6363) |
 
-envoy-go / envoy-go (race-impossible): the time that decides is the slower of its chains in the two runs, 492.00 s; less the 18.36 s of wall share that open pull requests carry, 473.64 s. It is within 480 s: no cost is needed. Database work decides it: its runs took 488.00 s here and 492.00 s in the second attempt, so its time is 492.00 s; without all 190.78 s of its database wall share it would take 301.22 s, at most 480 s. With each cost it takes taken it would still take 492.00 s, over 480 s: 18.36 s carried, 0.00 s the tests' subject, 172.42 s it need not take and 301.22 s not database work.
+envoy-go / envoy-go (race-impossible): the time that decides is the slower of its chains in the two runs, 491.00 s; less the 18.36 s of wall share that open pull requests carry, 472.64 s. It is within 480 s: no cost is needed. Database work decides it: its runs took 487.00 s here and 491.00 s in the second attempt, so its time is 491.00 s; without all 190.78 s of its database wall share it would take 300.22 s, at most 480 s. With each cost it takes taken it would still take 491.00 s, over 480 s: 18.36 s carried, 0.00 s the tests' subject, 172.42 s it need not take and 300.22 s not database work.
 
 ### Database costs on envoy-go / envoy-go (alone)
 
@@ -294,7 +294,7 @@ envoy-go / envoy-go (race-impossible): the time that decides is the slower of it
 | packages/envoy/internal/dispatch/api | clones | test database | 2.28 | 2.28 | take | TBD |
 | packages/envoy/internal/dispatch/api | migrations | corpus template | 1.80 | 1.80 | take | TBD |
 | packages/envoy/internal/dispatch/docs | seeds | template | 1.50 | 1.50 | carried part | carried by #6073 (ACME-6363) |
-| packages/envoy/internal/dispatch/docs | clones | test database | 0.84 | 0.84 | take | TBD |
+| packages/envoy/internal/dispatch/docs | clones | test database | 0.84 | 0.84 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/outbox | clones | test database | 0.46 | 0.46 | no cost needed | TBD |
 | packages/envoy/cmd/dispatch | clones | test database | 0.40 | 0.40 | no cost needed | TBD |
 | packages/envoy/cmd/cipher | migrations | template | 0.27 | 0.27 | carried part | carried by #6073 (ACME-6363) |
@@ -320,7 +320,7 @@ envoy-go / envoy-go (race-impossible): the time that decides is the slower of it
 | packages/envoy/cmd/cipher | templates | template | 0.02 | 0.02 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/cmd/cipher | drops | test database | 0.01 | 0.01 | no cost needed | TBD |
 
-envoy-go / envoy-go (alone): the time that decides is the slower of its chains in the two runs, 611.00 s; less the 61.34 s of wall share that open pull requests carry, 549.66 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template) (65.01 s of wall). Taking each cost marked take brings it to 479.73 s. Database work decides it: its runs took 611.00 s here and 600.00 s in the second attempt, so its time is 611.00 s; without all 132.88 s of its database wall share it would take 478.12 s, at most 480 s. With each cost it takes taken it would still take 541.07 s, over 480 s: 61.34 s carried, 0.00 s the tests' subject, 1.61 s it need not take and 478.12 s not database work.
+envoy-go / envoy-go (alone): the time that decides is the slower of its chains in the two runs, 610.00 s; less the 61.34 s of wall share that open pull requests carry, 548.66 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template) (65.01 s of wall). Taking each cost marked take brings it to 479.57 s. Database work decides it: its runs took 610.00 s here and 599.00 s in the second attempt, so its time is 610.00 s; without all 132.88 s of its database wall share it would take 477.12 s, at most 480 s. With each cost it takes taken it would still take 540.91 s, over 480 s: 61.34 s carried, 0.00 s the tests' subject, 2.45 s it need not take and 477.12 s not database work.
 
 ### Database costs on envoy-go / envoy-go (leg 3)
 
@@ -413,7 +413,7 @@ envoy-go / envoy-go (alone): the time that decides is the slower of its chains i
 | packages/envoy/internal/dispatch/evals/independent | seeds | test database | 0.14 | 0.00 | below the job's run-to-run spread (line 15.00 s) | TBD |
 | packages/envoy/cmd/dispatch-seed | seeds | test database | 0.01 | 0.00 | below the job's run-to-run spread (line 15.00 s) | TBD |
 
-envoy-go / envoy-go (leg 3): other work holds it over the bar: its runs took 698.00 s here and 704.00 s in the second attempt, so its time is 704.00 s; without all 148.43 s of its database wall share it would still take 555.57 s, over 480 s. Its line is 15.00 s, the larger of 15 s and the 6.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 704.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 148.43 s below its line and 555.57 s not database work.
+envoy-go / envoy-go (leg 3): other work holds it over the bar: its runs took 698.00 s here and 703.00 s in the second attempt, so its time is 703.00 s; without all 148.43 s of its database wall share it would still take 554.57 s, over 480 s. Its line is 15.00 s, the larger of 15 s and the 5.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 703.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 148.43 s below its line and 554.57 s not database work.
 
 The table "Tests on envoy-go whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 
@@ -425,7 +425,7 @@ The table "Tests on envoy-go whose spans explain less than half their elapsed" i
 | packages/envoy/internal/dispatch/docs | clones | test database | 39.08 | 12.87 | take | TBD |
 | packages/envoy/internal/dispatch/docs | templates | template | 0.13 | 0.13 | no cost needed | TBD |
 
-envoy-go-race-docs / envoy-go-race-docs (leg 1): the time that decides is the slower of its chains in the two runs, 535.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/docs migrations (template) (45.03 s of wall). Taking each cost marked take brings it to 477.10 s. Database work decides it: its runs took 535.00 s here and 517.00 s in the second attempt, so its time is 535.00 s; without all 58.03 s of its database wall share it would take 476.97 s, at most 480 s.
+envoy-go-race-docs / envoy-go-race-docs (leg 1): the time that decides is the slower of its chains in the two runs, 534.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/docs migrations (template) (45.03 s of wall). Taking each cost marked take brings it to 476.10 s. Database work decides it: its runs took 534.00 s here and 516.00 s in the second attempt, so its time is 534.00 s; without all 58.03 s of its database wall share it would take 475.97 s, at most 480 s.
 
 ### Database costs on envoy-go-race-docs / envoy-go-race-docs (leg 2)
 
@@ -435,7 +435,7 @@ envoy-go-race-docs / envoy-go-race-docs (leg 1): the time that decides is the sl
 | packages/envoy/internal/dispatch/docs | clones | test database | 31.21 | 9.82 | below the job's run-to-run spread (line 148.00 s) | TBD |
 | packages/envoy/internal/dispatch/docs | templates | template | 0.07 | 0.07 | below the job's run-to-run spread (line 148.00 s) | TBD |
 
-envoy-go-race-docs / envoy-go-race-docs (leg 2): other work holds it over the bar: its runs took 499.00 s here and 647.00 s in the second attempt, so its time is 647.00 s; without all 37.56 s of its database wall share it would still take 609.44 s, over 480 s. Its line is 148.00 s, the larger of 15 s and the 148.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 647.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 37.56 s below its line and 609.44 s not database work.
+envoy-go-race-docs / envoy-go-race-docs (leg 2): other work holds it over the bar: its runs took 498.00 s here and 646.00 s in the second attempt, so its time is 646.00 s; without all 37.56 s of its database wall share it would still take 608.44 s, over 480 s. Its line is 148.00 s, the larger of 15 s and the 148.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 646.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 37.56 s below its line and 608.44 s not database work.
 
 ### Database costs on envoy-go-race-docs / envoy-go-race-docs (leg 3)
 
@@ -445,7 +445,7 @@ envoy-go-race-docs / envoy-go-race-docs (leg 2): other work holds it over the ba
 | packages/envoy/internal/dispatch/docs | clones | test database | 34.43 | 10.05 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/docs | templates | template | 0.05 | 0.05 | no cost needed | TBD |
 
-envoy-go-race-docs / envoy-go-race-docs (leg 3): the time that decides is the slower of its chains in the two runs, 483.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/docs migrations (template) (18.04 s of wall). Taking each cost marked take brings it to 464.96 s. Database work decides it: its runs took 483.00 s here and 463.00 s in the second attempt, so its time is 483.00 s; without all 28.14 s of its database wall share it would take 454.86 s, at most 480 s.
+envoy-go-race-docs / envoy-go-race-docs (leg 3): the time that decides is the slower of its chains in the two runs, 482.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/docs migrations (template) (18.04 s of wall). Taking each cost marked take brings it to 463.96 s. Database work decides it: its runs took 482.00 s here and 462.00 s in the second attempt, so its time is 482.00 s; without all 28.14 s of its database wall share it would take 453.86 s, at most 480 s.
 
 The table "Tests on envoy-go-race-docs whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 
@@ -457,7 +457,7 @@ The table "Tests on envoy-go-race-docs whose spans explain less than half their 
 | packages/envoy/cmd/dispatch | clones | test database | 3.30 | 1.27 | below the job's run-to-run spread (line 15.00 s) | TBD |
 | packages/envoy/cmd/dispatch | templates | template | 0.03 | 0.03 | below the job's run-to-run spread (line 15.00 s) | TBD |
 
-dispatch-memory / dispatch-memory: other work holds it over the bar: its runs took 614.00 s here and 625.00 s in the second attempt, so its time is 625.00 s; without all 5.26 s of its database wall share it would still take 619.74 s, over 480 s. Its line is 15.00 s, the larger of 15 s and the 11.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 625.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 5.26 s below its line and 619.74 s not database work.
+dispatch-memory / dispatch-memory: other work holds it over the bar: its runs took 613.00 s here and 624.00 s in the second attempt, so its time is 624.00 s; without all 5.26 s of its database wall share it would still take 618.74 s, over 480 s. Its line is 15.00 s, the larger of 15 s and the 11.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 624.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 5.26 s below its line and 618.74 s not database work.
 
 The table "Tests on dispatch-memory whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 
@@ -468,7 +468,7 @@ The table "Tests on dispatch-memory whose spans explain less than half their ela
 | packages/envoy/cmd/dispatch | templates | corpus template | 16.02 | 16.02 | take | TBD |
 | packages/envoy/cmd/dispatch | clones | test database | 1.59 | 1.59 | below the job's run-to-run spread (line 15.00 s) | TBD |
 
-dispatch-two-builds / dispatch-two-builds: other work holds it over the bar: its runs took 533.00 s here and 534.00 s in the second attempt, so its time is 534.00 s; without all 17.61 s of its database wall share it would still take 516.39 s, over 480 s. Its line is 15.00 s, the larger of 15 s and the 1.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 517.98 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 1.59 s below its line and 516.39 s not database work.
+dispatch-two-builds / dispatch-two-builds: other work holds it over the bar: its runs took 532.00 s here and 533.00 s in the second attempt, so its time is 533.00 s; without all 17.61 s of its database wall share it would still take 515.39 s, over 480 s. Its line is 15.00 s, the larger of 15 s and the 1.00 s between its two runs: each cost whose wall share is at least its line is taken, and each smaller one is below its run-to-run spread. With each cost it takes taken it would still take 516.98 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 1.59 s below its line and 515.39 s not database work.
 
 The table "Tests on dispatch-two-builds whose spans explain less than half their elapsed" is in `m5ak-detail.txt`, beside this document.
 

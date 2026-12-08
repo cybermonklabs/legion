@@ -20,33 +20,77 @@ This document is written by `.github/scripts/database_cost.py report`, and `data
 | span lines | 5471 |
 | second attempt | not given |
 | jobs in the second attempt | not given |
+| users SHA-256 | 9afa68bb6c3bad656bcd40b1dca22e59f9282c08386d4cfd3d6038f145f81c77 |
+| users made at | not read: no --users-head given, and the file names no head |
 
 ### The commit each job checked out
 
 | job | commit | first parent |
 | --- | --- | --- |
+| dispatch-memory / dispatch-memory | not read: the log shows no checkout | not read: the checkout is no merge commit |
 | envoy-go / envoy-go (skip counter) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| pi-legion / pi-legion | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go / envoy-go (leg 5) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go / envoy-go (leg 2) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go / envoy-go (leg 3) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go / envoy-go (leg 4) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go-race / envoy-go-race (leg 5) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| envoy-go-race / envoy-go-race (leg 6) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| daemon-go / daemon-go (leg 2) | not read: the log shows no checkout | not read: the checkout is no merge commit |
+| daemon-go / daemon-go (leg 1) | not read: the log shows no checkout | not read: the checkout is no merge commit |
 
-A job whose log the run does not hold is not listed: collect reads only the logs of the changes job and the skip counter's.
+A job whose log the run does not hold is not listed: collect reads only the logs of the changes job, the skip counter's, each job's whose cache restore step may have run and each job's its --log names.
 
 ### The jobs read
 
 | job | suite | go test events | bun report | log |
 | --- | --- | --- | --- | --- |
 | text-checks / text-checks | text-checks | downloaded | no | no |
-| dispatch-memory / dispatch-memory | dispatch-memory | downloaded | no | no |
+| dispatch-memory / dispatch-memory | dispatch-memory | downloaded | no | yes |
 | envoy-go / envoy-go (skip counter) | envoy-go | downloaded | no | yes |
-| pi-legion / pi-legion | pi-legion | downloaded | yes | no |
-| envoy-go-race-api / envoy-go-race-api (leg 3) | envoy-go-race-api | downloaded | no | no |
-| envoy-go-race-api / envoy-go-race-api (leg 1) | envoy-go-race-api | downloaded | no | no |
-| envoy-go / envoy-go (leg 5) | envoy-go | downloaded | no | no |
-| envoy-go / envoy-go (leg 2) | envoy-go | downloaded | no | no |
-| envoy-go / envoy-go (leg 3) | envoy-go | downloaded | no | no |
-| envoy-go / envoy-go (leg 4) | envoy-go | downloaded | no | no |
-| envoy-go-race / envoy-go-race (leg 5) | envoy-go-race | downloaded | no | no |
-| envoy-go-race / envoy-go-race (leg 6) | envoy-go-race | downloaded | no | no |
-| daemon-go / daemon-go (leg 2) | daemon-go | downloaded | no | no |
-| daemon-go / daemon-go (leg 1) | daemon-go | downloaded | no | no |
+| pi-legion / pi-legion | pi-legion | downloaded | yes | yes |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | envoy-go-race-api | downloaded | no | yes |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | envoy-go-race-api | downloaded | no | yes |
+| envoy-go / envoy-go (leg 5) | envoy-go | downloaded | no | yes |
+| envoy-go / envoy-go (leg 2) | envoy-go | downloaded | no | yes |
+| envoy-go / envoy-go (leg 3) | envoy-go | downloaded | no | yes |
+| envoy-go / envoy-go (leg 4) | envoy-go | downloaded | no | yes |
+| envoy-go-race / envoy-go-race (leg 5) | envoy-go-race | downloaded | no | yes |
+| envoy-go-race / envoy-go-race (leg 6) | envoy-go-race | downloaded | no | yes |
+| daemon-go / daemon-go (leg 2) | daemon-go | downloaded | no | yes |
+| daemon-go / daemon-go (leg 1) | daemon-go | downloaded | no | yes |
+
+### The workload each job's workflow gives it
+
+| job | variable | counts | value |
+| --- | --- | --- | --- |
+| daemon-go / daemon-go (leg 2) | LEGION_RUN_FUZZ_ITERS | fuzz iterations | unset: the Go source's own count |
+| daemon-go / daemon-go (leg 1) | LEGION_RUN_FUZZ_ITERS | fuzz iterations | unset: the Go source's own count |
+
+Each variable of each job read that its workflow, its job or a step of it that ran sets, valued for the run's event (The run): an empty value leaves the count the Go source holds. The cuts list the same for the jobs each of their runs measures.
+
+### Cache restores of the run's jobs
+
+| job | step | required | key | restore keys | fail on miss | outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+| text-checks / text-checks | none | yes |  |  |  | no restore step |
+| dispatch-memory / dispatch-memory | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-test-Linux-ARM64-go1.27.3 | go-envoy-test-Linux-ARM64- | false | hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go / envoy-go (skip counter) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-test-Linux-ARM64-go1.27.3 | go-envoy-test-Linux-ARM64- | false | hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| pi-legion / pi-legion | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-daemon-Linux-X64-go1.27.3 | go-daemon-Linux-X64- | false | hit on a fallback key: go-daemon-Linux-X64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-race-Linux-ARM64-go1.27.3 | go-envoy-race-Linux-ARM64- | false | hit on a fallback key: go-envoy-race-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-race-Linux-ARM64-go1.27.3 | go-envoy-race-Linux-ARM64- | false | hit on a fallback key: go-envoy-race-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go / envoy-go (leg 5) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-test-Linux-ARM64-go1.27.3 | go-envoy-test-Linux-ARM64- | false | hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go / envoy-go (leg 2) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-test-Linux-ARM64-go1.27.3 | go-envoy-test-Linux-ARM64- | false | hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go / envoy-go (leg 3) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-test-Linux-ARM64-go1.27.3 | go-envoy-test-Linux-ARM64- | false | hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go / envoy-go (leg 4) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-test-Linux-ARM64-go1.27.3 | go-envoy-test-Linux-ARM64- | false | hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go-race / envoy-go-race (leg 5) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-race-Linux-ARM64-go1.27.3 | go-envoy-race-Linux-ARM64- | false | hit on a fallback key: go-envoy-race-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| envoy-go-race / envoy-go-race (leg 6) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-envoy-race-Linux-ARM64-go1.27.3 | go-envoy-race-Linux-ARM64- | false | hit on a fallback key: go-envoy-race-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| daemon-go / daemon-go (leg 2) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-daemon-Linux-X64-go1.27.3 | go-daemon-Linux-X64- | false | hit on a fallback key: go-daemon-Linux-X64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+| daemon-go / daemon-go (leg 1) | actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 | yes | go-daemon-Linux-X64-go1.27.3 | go-daemon-Linux-X64- | false | hit on a fallback key: go-daemon-Linux-X64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78 |
+
+Each cache restore of each job the document measures (it reads the job's go test events), which is required, and of each other job whose log the run holds or collect asked for, read from its step's group of the log as the pinned actions print it (actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9, actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9, actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e): an exact hit names the step's key, a hit on a fallback key an entry of one of its restore keys, and a miss is read only where the log prints one. Only a step the jobs page shows skipped reads `did not run`; a step it shows started, whatever its conclusion, reads what the log shows, and an outcome the log does not show, a step the page does not show and a local action whose steps the reader cannot read all read `not read`, a lack where the restore is required. Each measured job whose workflow job has no restore step is listed too.
 
 Sources: the go test events of each job; the row `.github/scripts/go-cpu-exec.py` writes for each test binary, with the Postgres checkpoint counters it read before and after the binary; the span lines `packages/envoy/testdbcost` writes for each create, drop, migration, seed, template preparation, rename and take of a ready clone a test helper makes, and for each migration a store or pgmigrate applies; and the readings a test takes of a server it starts itself. A reading is of a test binary's execution: the go test run of a package's binary with every copy of itself it starts.
 
@@ -56,7 +100,7 @@ A background clone (the columns background clones and background clone s) is a c
 
 A scratch Dispatch's boot (the column scratch boot s, and the cost scratch Dispatch boots) is the span of key `daemon scratch dispatch` that scratchDispatch.start in packages/daemon/internal/daemon writes around a scratch Dispatch's first start: the child's boot, with its migration of an empty database, which the test waits for. It is not in the migration seconds, and it ends no seed: the build of the binary between the database's create and the launch is counted nowhere.
 
-Both sides of a cut are pull-request runs. On a pull request daemon-go runs 8 kept-property seeds and 2,000 fuzz iterations, against 30 seeds and the full fuzz run in a merge group (its workflow, .github/workflows/ci-job-daemon-go.yaml).
+The workload of each job read is its workflow's, valued for the run's event (the workload table above): LEGION_KEPT_PROPERTY_RUNS sets daemon-go-race's kept-property seeds and LEGION_RUN_FUZZ_ITERS daemon-go's fuzz iterations, and an unset or empty value leaves the Go source's own count.
 
 The recorder's own cost: the wrapper's readings and their seconds are above; each span is one append of one line, and sends no statement to any server.
 
@@ -264,7 +308,7 @@ Each lack `database_cost.py check` names; while any is here, check exits 1.
 
 ## Suites over 8 minutes and each cost on them
 
-A suite is a ci.yaml job; its work path is its longest chain of job run times through needs:, with changes left out, each job's run time the slower of its runs in this attempt and in the second attempt where one is given. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.
+A suite is a ci.yaml job; its work path is its longest chain of job times through needs:, with changes left out, each job's time its work, from its first step's start to its last step's end, the slower of its runs in this attempt and in the second attempt where one is given. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.
 
 Each job over the bar that holds database work is one of two kinds. Database work decides it when its time less its whole database wall share, carried costs included, is at most 480 s: its other costs are taken largest first while the time that decides (its time, or its after time at the last kept cut), less the wall share that open pull requests carry and the costs taken since, passes 480 s. Otherwise other work holds it over the bar: each other cost whose wall share is at least its line, the larger of 15 s and the difference between its two runs, is taken, and each smaller one is below its run-to-run spread. A carried cost (a disposition that starts with `carried`) and the tests' subject (one that starts with `what the test checks`) are passed over on both kinds.
 
@@ -274,25 +318,25 @@ A cost is a package's clones, templates, seeds, migrations, scratch Dispatch boo
 
 | suite | work path s | jobs over the bar | over the bar |
 | --- | --- | --- | --- |
-| envoy-go | 915.00 | envoy-go (leg 5) (915 s), envoy-go (leg 3) (716 s) | yes |
-| envoy-go-race | 842.00 | envoy-go-race (leg 6) (842 s) | yes |
-| envoy-go-race-api | 675.00 | envoy-go-race-api (leg 3) (675 s), envoy-go-race-api (leg 1) (539 s) | yes |
-| daemon-go | 519.00 | daemon-go (leg 2) (519 s) | yes |
+| envoy-go | 912.00 | envoy-go (leg 5) (912 s), envoy-go (leg 3) (712 s) | yes |
+| envoy-go-race | 838.00 | envoy-go-race (leg 6) (838 s) | yes |
+| envoy-go-race-api | 672.00 | envoy-go-race-api (leg 3) (672 s), envoy-go-race-api (leg 1) (535 s) | yes |
 | dispatch-memory | 513.00 | dispatch-memory (513 s) | yes |
+| daemon-go | 513.00 | daemon-go (leg 2) (513 s) | yes |
 | pi-legion | 498.00 | pi-legion (498 s) | yes |
-| text-checks | 361.00 |  | no |
+| text-checks | 360.00 |  | no |
 
 ### Jobs over the bar
 
 | job | this run s | second run s | time s | database wall share s | without database work s | kind | line s |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| envoy-go / envoy-go (leg 5) | 915.00 | not read: no second attempt given | 915.00 | 1169.00 | -254.00 | database work decides |  |
-| envoy-go / envoy-go (leg 3) | 716.00 | not read: no second attempt given | 716.00 | 1.35 | 714.65 | other work holds | not read: no second attempt given |
-| envoy-go-race / envoy-go-race (leg 6) | 842.00 | not read: no second attempt given | 842.00 | 5.71 | 836.29 | other work holds | not read: no second attempt given |
-| envoy-go-race-api / envoy-go-race-api (leg 3) | 675.00 | not read: no second attempt given | 675.00 | 7.02 | 667.98 | other work holds | not read: no second attempt given |
-| envoy-go-race-api / envoy-go-race-api (leg 1) | 539.00 | not read: no second attempt given | 539.00 | 13.35 | 525.65 | other work holds | not read: no second attempt given |
-| daemon-go / daemon-go (leg 2) | 519.00 | not read: no second attempt given | 519.00 | 1.35 | 517.65 | other work holds | not read: no second attempt given |
+| envoy-go / envoy-go (leg 5) | 912.00 | not read: no second attempt given | 912.00 | 1169.00 | -257.00 | database work decides |  |
+| envoy-go / envoy-go (leg 3) | 712.00 | not read: no second attempt given | 712.00 | 1.35 | 710.65 | other work holds | not read: no second attempt given |
+| envoy-go-race / envoy-go-race (leg 6) | 838.00 | not read: no second attempt given | 838.00 | 5.71 | 832.29 | other work holds | not read: no second attempt given |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | 672.00 | not read: no second attempt given | 672.00 | 7.02 | 664.98 | other work holds | not read: no second attempt given |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | 535.00 | not read: no second attempt given | 535.00 | 13.35 | 521.65 | other work holds | not read: no second attempt given |
 | dispatch-memory / dispatch-memory | 513.00 | not read: no second attempt given | 513.00 | 0.00 | 513.00 | other work holds | not read: no second attempt given |
+| daemon-go / daemon-go (leg 2) | 513.00 | not read: no second attempt given | 513.00 | 1.35 | 511.65 | other work holds | not read: no second attempt given |
 | pi-legion / pi-legion | 498.00 | not read: no second attempt given | 498.00 | 12.49 | 485.51 | other work holds | not read: no second attempt given |
 
 ### Database costs on envoy-go / envoy-go (leg 5)
@@ -304,7 +348,7 @@ A cost is a package's clones, templates, seeds, migrations, scratch Dispatch boo
 | packages/envoy/internal/dispatch/legionfacts | clones | test database | 0.21 | 0.21 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/legionfacts | templates | template | 0.08 | 0.08 | no cost needed | TBD |
 
-envoy-go / envoy-go (leg 5): the time that decides is its chain in this run, 915.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/legionfacts seeds (test database) (1159.49 s of wall). Taking each cost marked take brings it to -244.49 s. Database work decides it: its run took 915.00 s here and no second attempt is given, so its time is 915.00 s; without all 1169.00 s of its database wall share it would take -254.00 s, at most 480 s.
+envoy-go / envoy-go (leg 5): the time that decides is its chain in this run, 912.00 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/legionfacts seeds (test database) (1159.49 s of wall). Taking each cost marked take brings it to -247.49 s. Database work decides it: its run took 912.00 s here and no second attempt is given, so its time is 912.00 s; without all 1169.00 s of its database wall share it would take -257.00 s, at most 480 s.
 
 ### Database costs on envoy-go / envoy-go (leg 3)
 
@@ -316,7 +360,7 @@ envoy-go / envoy-go (leg 5): the time that decides is its chain in this run, 915
 | packages/envoy/internal/cipher/store/storetest | templates | template | 0.14 | 0.14 | not read: no line | TBD |
 | packages/envoy/internal/cipher/store/storetest | drops | template | 0.08 | 0.06 | not read: no line | TBD |
 
-envoy-go / envoy-go (leg 3): other work holds it over the bar: its run took 716.00 s here and no second attempt is given, so its time is 716.00 s; without all 1.35 s of its database wall share it would still take 714.65 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 716.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 1.35 s whose line is not read and 714.65 s not database work.
+envoy-go / envoy-go (leg 3): other work holds it over the bar: its run took 712.00 s here and no second attempt is given, so its time is 712.00 s; without all 1.35 s of its database wall share it would still take 710.65 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 712.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 1.35 s whose line is not read and 710.65 s not database work.
 
 ### Tests on envoy-go whose spans explain less than half their elapsed
 
@@ -343,7 +387,7 @@ And 3 more such tests under 1 s each, 0.15 s in all.
 | packages/envoy/internal/dispatch/store | seeds | test database | 0.03 | 0.03 | not read: no line | TBD |
 | packages/envoy/internal/dispatch/store | drops | test database | 0.02 | 0.02 | not read: no line | TBD |
 
-envoy-go-race / envoy-go-race (leg 6): other work holds it over the bar: its run took 842.00 s here and no second attempt is given, so its time is 842.00 s; without all 5.71 s of its database wall share it would still take 836.29 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 842.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 5.71 s whose line is not read and 836.29 s not database work.
+envoy-go-race / envoy-go-race (leg 6): other work holds it over the bar: its run took 838.00 s here and no second attempt is given, so its time is 838.00 s; without all 5.71 s of its database wall share it would still take 832.29 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 838.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 5.71 s whose line is not read and 832.29 s not database work.
 
 ### Tests on envoy-go-race whose spans explain less than half their elapsed
 
@@ -361,7 +405,7 @@ And 0 more such tests under 1 s each, 0.00 s in all.
 | packages/envoy/internal/dispatch/api | clones | test database | 0.18 | 0.09 | not read: no line | TBD |
 | packages/envoy/internal/dispatch/api | templates | template | 0.06 | 0.06 | not read: no line | TBD |
 
-envoy-go-race-api / envoy-go-race-api (leg 3): other work holds it over the bar: its run took 675.00 s here and no second attempt is given, so its time is 675.00 s; without all 7.02 s of its database wall share it would still take 667.98 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 675.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 7.02 s whose line is not read and 667.98 s not database work.
+envoy-go-race-api / envoy-go-race-api (leg 3): other work holds it over the bar: its run took 672.00 s here and no second attempt is given, so its time is 672.00 s; without all 7.02 s of its database wall share it would still take 664.98 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 672.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 7.02 s whose line is not read and 664.98 s not database work.
 
 ### Database costs on envoy-go-race-api / envoy-go-race-api (leg 1)
 
@@ -372,7 +416,7 @@ envoy-go-race-api / envoy-go-race-api (leg 3): other work holds it over the bar:
 | packages/envoy/internal/dispatch/api | clones | test database | 0.08 | 0.08 | not read: no line | TBD |
 | packages/envoy/internal/dispatch/api | templates | template | 0.07 | 0.07 | not read: no line | TBD |
 
-envoy-go-race-api / envoy-go-race-api (leg 1): other work holds it over the bar: its run took 539.00 s here and no second attempt is given, so its time is 539.00 s; without all 13.35 s of its database wall share it would still take 525.65 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 539.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 13.35 s whose line is not read and 525.65 s not database work.
+envoy-go-race-api / envoy-go-race-api (leg 1): other work holds it over the bar: its run took 535.00 s here and no second attempt is given, so its time is 535.00 s; without all 13.35 s of its database wall share it would still take 521.65 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 535.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 13.35 s whose line is not read and 521.65 s not database work.
 
 ### Tests on envoy-go-race-api whose spans explain less than half their elapsed
 
@@ -381,25 +425,6 @@ envoy-go-race-api / envoy-go-race-api (leg 1): other work holds it over the bar:
 | envoy-go-race-api / envoy-go-race-api (leg 1) | packages/envoy/internal/dispatch/api | 1796436174607971812-33543 | TestTheDeliveryHistoryAnswersTheDeliveryRoutes | 13.55 | 6.43 |
 | envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | TestIssueDetailOpenAsksCarryLastReply | 7.49 | 0.09 |
 | envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | TestIssueDetailCarriesOpenAsks | 7.34 | 0.09 |
-
-And 0 more such tests under 1 s each, 0.00 s in all.
-
-### Database costs on daemon-go / daemon-go (leg 2)
-
-| package | cost | part | seconds | wall share s | S6 outcome | disposition |
-| --- | --- | --- | --- | --- | --- | --- |
-| packages/daemon/internal/store | migrations | test database | 1.28 | 1.28 | not read: no line | TBD |
-| packages/daemon/internal/store | clones | test database | 0.04 | 0.04 | not read: no line | TBD |
-| packages/daemon/internal/store | seeds | test database | 0.02 | 0.02 | not read: no line | TBD |
-| packages/daemon/internal/store | drops | test database | 0.01 | 0.01 | not read: no line | TBD |
-
-daemon-go / daemon-go (leg 2): other work holds it over the bar: its run took 519.00 s here and no second attempt is given, so its time is 519.00 s; without all 1.35 s of its database wall share it would still take 517.65 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 519.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 1.35 s whose line is not read and 517.65 s not database work.
-
-### Tests on daemon-go whose spans explain less than half their elapsed
-
-| job | package | binary | test | elapsed s | span s |
-| --- | --- | --- | --- | --- | --- |
-| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld | 5.79 | 0.66 |
 
 And 0 more such tests under 1 s each, 0.00 s in all.
 
@@ -434,6 +459,25 @@ dispatch-memory / dispatch-memory: other work holds it over the bar: its run too
 | dispatch-memory / dispatch-memory | packages/envoy/cmd/dispatch | dispatch-memory.jsonl 1796376702.681 | TestAnAsksTextIsWeighedBeforeItIsRendered | 4.61 | 0.00 |
 
 And 1 more such tests under 1 s each, 0.08 s in all.
+
+### Database costs on daemon-go / daemon-go (leg 2)
+
+| package | cost | part | seconds | wall share s | S6 outcome | disposition |
+| --- | --- | --- | --- | --- | --- | --- |
+| packages/daemon/internal/store | migrations | test database | 1.28 | 1.28 | not read: no line | TBD |
+| packages/daemon/internal/store | clones | test database | 0.04 | 0.04 | not read: no line | TBD |
+| packages/daemon/internal/store | seeds | test database | 0.02 | 0.02 | not read: no line | TBD |
+| packages/daemon/internal/store | drops | test database | 0.01 | 0.01 | not read: no line | TBD |
+
+daemon-go / daemon-go (leg 2): other work holds it over the bar: its run took 513.00 s here and no second attempt is given, so its time is 513.00 s; without all 1.35 s of its database wall share it would still take 511.65 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 513.00 s, over 480 s: 0.00 s carried, 0.00 s the tests' subject, 1.35 s whose line is not read and 511.65 s not database work.
+
+### Tests on daemon-go whose spans explain less than half their elapsed
+
+| job | package | binary | test | elapsed s | span s |
+| --- | --- | --- | --- | --- | --- |
+| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld | 5.79 | 0.66 |
+
+And 0 more such tests under 1 s each, 0.00 s in all.
 
 ### Database costs on pi-legion / pi-legion
 
@@ -471,11 +515,23 @@ Each side's time is the slower of its runs; a cut whose after time is not lower 
 
 A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists the cut job's own service log over its tests where its resolved workflow and job give it a Postgres service. When both resolve and give it no Postgres service, the server cell names `not applicable` and the workflow file and job, leaving the service WAL value blank, never 0. An unresolved workflow or job does not establish inapplicability, so missing service readings still fail `check`. Jobs with their own Postgres service still need valid service readings. The second table lists each binary of the cut's package in that job with each of its servers' log during its window and the number of the job's other binaries on that server. Every binary window still needs its server's WAL readings, including for a job with no own Postgres service. Each figure is the whole server's log, and none is summed with another window or with the job's figure. This changes no historical missing reading, failed run or trial verdict.
 
+A cut measures a job only where it is a measurement, the run lacks none of the evidence its steps and executions call for, and each of its executions of the package ran its binary (not cached, no `[no test files]`, a build that did not fail): report and check refuse any other. Its verdict counts only where kept's comparison of each before attempt with each after attempt finds no lost test, new skip or failure or changed result; otherwise the cut is not a measurement, and check names each difference.
+
+A cut that --trial names is declared a whole-suite trial, one that changes every test database (the plan's WAL_LOG and tmpfs trials); the reader takes the declaration as given and does not read which packages the change reaches. Every job of its runs that ran a package of users.txt is affected, each measured as the cut's job is over every such package and read on both runs of each side by its work time, from its first step's start to its last step's end, the slower run a side's. It is kept only where the affected jobs' after less before sums to below 0 and no job newly crosses 480 s (at most 480 s before, over it after), both decided on the unrounded times the table shows to two decimals; a side with one run, or a run with no measured run, or no go test events, of an affected job, refuses.
+
+The attempts of the cuts give each run's event and head and, for a whole re-run, the jobs it ran that no cut reads there and their runner-minutes, by the same work time; the measured jobs give each job's workload for that run's event and the tests and subtests of the packages it measures that reached a result; and the cache restores give each measured job's restore outcomes, as the method's table reads them. check fails on any of them that is not read.
+
 ### Cuts
 
 | cut | package | job | main tip | before run 1 s | before run 2 s | after run 1 s | after run 2 s | before s | after s | job before s | job after s | verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | none |  |  |  |  |  |  |  |  |  |  |  |  |
+
+### Whole-suite trials
+
+| cut | job | before run 1 s | before run 2 s | after run 1 s | after run 2 s | before s | after s | after less before s | crosses 480 s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| none |  |  |  |  |  |  |  |  |  |
 
 ### WAL trial job totals
 
@@ -488,6 +544,24 @@ A cut that --wal-trial names is a WAL trial. For each run of each side, the firs
 | cut | side | run | binary | server | server WAL bytes | other binaries on the server |
 | --- | --- | --- | --- | --- | --- | --- |
 | none |  |  |  |  |  |  |
+
+### The attempts of the cuts
+
+| cut | side | run | event | head SHA | re-run jobs no cut reads | their runner minutes |
+| --- | --- | --- | --- | --- | --- | --- |
+| none |  |  |  |  |  |  |
+
+### The measured jobs of the cuts
+
+| cut | side | run | job | workload | tests | subtests |
+| --- | --- | --- | --- | --- | --- | --- |
+| none |  |  |  |  |  |  |
+
+### Cache restores of the cuts' measured jobs
+
+| cut | side | run | job | step | key | restore keys | fail on miss | outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| none |  |  |  |  |  |  |  |  |
 
 ## Carried costs
 

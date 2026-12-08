@@ -84,6 +84,8 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     (".github/scripts/go-cpu-exec.py", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each test binary "
                                        "through it where LABEL_TEXTS_EVENTS is set, as `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` "
                                        f"sets it on a runner: the kept-notice row's two batches in {at('pi-legion', 'Test pi-legion')}"),
+    (".github/scripts/label-texts-kept.sh", f"{at('pi-legion', 'See whether a label-texts run kept go test events')} "
+                                            "runs it on the batches `packages/pi-legion/scripts/skill-scenarios/label-texts.sh#mark_batch` marks"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
   + install_jj("pi-legion") + install_omp("pi-legion") + setup_go("pi-legion", f"{DAEMON}/go.mod")

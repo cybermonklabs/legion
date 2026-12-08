@@ -1,0 +1,31 @@
+2026-12-04T09:34:39.0773477Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-12-04T09:34:39.0774007Z with:
+2026-12-04T09:34:39.0774256Z   path: ~/go/pkg/mod
+~/.cache/go-build
+
+2026-12-04T09:34:39.0774720Z   key: go-envoy-test-Linux-ARM64-go1.27.3
+2026-12-04T09:34:39.0775400Z   restore-keys: go-envoy-test-Linux-ARM64-
+2026-12-04T09:34:39.0775830Z   enableCrossOsArchive: false
+2026-12-04T09:34:39.0776366Z   fail-on-cache-miss: false
+2026-12-04T09:34:39.0776621Z   lookup-only: false
+2026-12-04T09:34:39.0776917Z env:
+2026-12-04T09:34:39.0777223Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T09:34:39.0777685Z   GOFLAGS: -exec=/home/runner/work/legion/legion/.github/scripts/go-cpu-exec.py
+2026-12-04T09:34:39.0778143Z   JOB_TIMEOUT_MINUTES: 38
+2026-12-04T09:34:39.0778738Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-12-04T09:34:39.0779625Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-12-04T09:34:39.0780211Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-12-04T09:34:39.0780527Z   GOTOOLCHAIN: local
+2026-12-04T09:34:39.0780758Z ##[endgroup]
+2026-12-04T09:34:39.3412324Z Cache hit for restore-key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78
+2026-12-04T09:34:40.5083925Z Received 104857600 of 1106174721 (9.5%), 99.9 MBs/sec
+2026-12-04T09:34:41.5126139Z Received 272629760 of 1106174721 (24.6%), 129.7 MBs/sec
+2026-12-04T09:34:42.5147916Z Received 490733568 of 1106174721 (44.4%), 155.6 MBs/sec
+2026-12-04T09:34:43.5155795Z Received 671088640 of 1106174721 (60.7%), 159.7 MBs/sec
+2026-12-04T09:34:44.5201111Z Received 880803840 of 1106174721 (79.6%), 167.7 MBs/sec
+2026-12-04T09:34:45.5169596Z Received 1052770304 of 1106174721 (95.2%), 167.1 MBs/sec
+2026-12-04T09:34:45.8514331Z Received 1106174721 of 1106174721 (100.0%), 166.3 MBs/sec
+2026-12-04T09:34:45.8516611Z Cache Size: ~1055 MB (1106174721 B)
+2026-12-04T09:34:45.8582427Z [command]/usr/bin/tar -xf /home/runner/work/_temp/9d51201f-d105-4636-9a2a-6b7bdf42dca4/cache.tzst -P -C /home/runner/work/legion/legion --use-compress-program unzstd
+2026-12-04T09:35:03.8986715Z Cache restored successfully
+2026-12-04T09:35:03.9425848Z Cache restored from key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78

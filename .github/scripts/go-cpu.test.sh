@@ -23,7 +23,10 @@
 # packages/envoy/testdbcost/pgcounters/main_test.go); this script unsets the four variables and
 # GO_CPU_PG_COUNTERS at its start, so no other case reads a server or runs a pg-counters. M4i holds
 # .github/scripts/pg-service-readings.py, which reads a job's own service with the wrapper's reader
-# right before the job's first test and right after its last, to that same stand-in.
+# right before the job's first test and right after its last, to that same stand-in. M4j holds
+# .github/scripts/label-texts-kept.sh, which tells the pi-legion job whether the label-texts.sh
+# batches it marked in its RUNNER_TEMP kept their go test events, over RUNNER_TEMPs of its own, and
+# runs label-texts.sh itself in a git label of its own, with no built binary, for the marks it writes.
 #
 # The binaries of every case but W12 and M4f are small bash and Python programs written here, so
 # those cases need no Go. W12 builds a scratch module with the go on PATH, with a build cache, a
@@ -930,6 +933,52 @@ check "a phase that is neither before nor after is a usage error, exit 2, and wr
   "$(is "$status:$([ -e "$d/usage" ] && echo wrote || echo none)" 2:none)"
 run env -u RUNNER_TEMP "$service_readings" before
 check "with no RUNNER_TEMP it exits 2" "$(is "$status" 2)"
+
+echo "case M4j: label-texts-kept.sh: no batch marked keeps nothing, a marked batch whose events directory is gone fails naming it, and a marked batch with the directory is kept; label-texts.sh marks a batch before it runs a binary of it, and only with LABEL_TEXTS_EVENTS set"
+kept_reader="$script_dir/label-texts-kept.sh"
+d="$work/m4j"
+mkdir -p "$d/unmarked" "$d/lost" "$d/kept/go-test-events"
+printf 'positive\ncontrol\n' > "$d/lost/label-texts-batches"
+printf 'positive\ncontrol\n' > "$d/kept/label-texts-batches"
+run env RUNNER_TEMP="$d/unmarked" "$kept_reader"
+check "with no batch marked it exits 0 and prints kept=false alone" "$(is "$status:$(cat "$work/stdout")" 0:kept=false)"
+run env RUNNER_TEMP="$d/lost" "$kept_reader"
+check "with two batches marked and no go-test-events directory it exits 1 and prints no kept= line" \
+  "$(is "$status:$(grep -c '^kept=' "$work/stdout" || true)" 1:0)"
+check "... naming each batch on stderr" \
+  "$(is "$(grep -c -e 'batch positive ' "$work/stderr" || true):$(grep -c -e 'batch control ' "$work/stderr" || true)" 1:1)"
+run env RUNNER_TEMP="$d/kept" "$kept_reader"
+check "with the batches marked and the directory there it exits 0 and prints kept=true alone" "$(is "$status:$(cat "$work/stdout")" 0:kept=true)"
+run env -u RUNNER_TEMP "$kept_reader"
+check "with no RUNNER_TEMP it exits 2 and prints nothing on stdout" "$(is "$status:$(cat "$work/stdout")" 2:)"
+# The marks' writer: label-texts.sh in a label of its own (the three test files it requires, in one
+# commit) marks the batch on its binary-run path before it looks for the binary, so a batch that
+# meant to keep events and ran no binary at all still fails the reader's step; without
+# LABEL_TEXTS_EVENTS it marks nothing, and the reader keeps nothing.
+label="$d/label"
+entry="$label/packages/pi-legion/scripts/skill-scenarios/label-texts.sh"
+mkdir -p "$(dirname "$entry")" "$label/packages/daemon/internal/workflow" "$label/packages/daemon/internal/daemon" \
+  "$label/packages/daemon/internal/api" "$d/bin" "$d/marked" "$d/plain"
+cp "$script_dir/../../packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$entry"
+for test in workflow/rig_world_test.go daemon/rig_launch_test.go api/rig_plan_test.go; do
+  echo 'package stand_in' > "$label/packages/daemon/internal/$test"
+done
+echo '{}' > "$d/request.json"
+git -C "$label" init -q
+git -C "$label" add -A
+git -C "$label" -c user.name=m4j -c user.email=m4j@example.invalid commit -qm label
+run env RIG_TEXTS_BIN="$d/bin" LABEL_TEXTS_EVENTS="$d/marked/go-test-events" LABEL_TEXTS_BATCH=positive \
+  RUNNER_TEMP="$d/marked" bash "$entry" world "$d/request.json" "$d/answer.json"
+check "label-texts.sh world with LABEL_TEXTS_EVENTS set and no built binary exits 1, having marked its batch once" \
+  "$(is "$status:$(cat "$d/marked/label-texts-batches" 2>/dev/null)" 1:positive)"
+run env RUNNER_TEMP="$d/marked" "$kept_reader"
+check "... and the reader fails that run, naming the batch" \
+  "$(is "$status:$(grep -c -e 'batch positive ' "$work/stderr" || true)" 1:1)"
+run env -u LABEL_TEXTS_EVENTS RIG_TEXTS_BIN="$d/bin" RUNNER_TEMP="$d/plain" bash "$entry" world "$d/request.json" "$d/answer.json"
+check "without LABEL_TEXTS_EVENTS it marks no batch, and the reader keeps nothing" \
+  "$(is "$status:$([ -e "$d/plain/label-texts-batches" ] && echo marked || echo none)" 1:none)"
+run env RUNNER_TEMP="$d/plain" "$kept_reader"
+check "... printing kept=false" "$(is "$status:$(cat "$work/stdout")" 0:kept=false)"
 
 # The cases of go-cpu-runner.py.
 runner="$script_dir/go-cpu-runner.py"

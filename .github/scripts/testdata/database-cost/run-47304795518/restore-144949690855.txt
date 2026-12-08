@@ -1,0 +1,29 @@
+2026-12-04T09:30:24.8527009Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-12-04T09:30:24.8527323Z with:
+2026-12-04T09:30:24.8527504Z   path: ~/go/pkg/mod
+~/.cache/go-build
+
+2026-12-04T09:30:24.8527734Z   key: go-daemon-Linux-X64-go1.27.3
+2026-12-04T09:30:24.8527959Z   restore-keys: go-daemon-Linux-X64-
+2026-12-04T09:30:24.8528177Z   enableCrossOsArchive: false
+2026-12-04T09:30:24.8528387Z   fail-on-cache-miss: false
+2026-12-04T09:30:24.8528574Z   lookup-only: false
+2026-12-04T09:30:24.8528738Z env:
+2026-12-04T09:30:24.8528923Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T09:30:24.8529175Z   JOB_TIMEOUT_MINUTES: 40
+2026-12-04T09:30:24.8529399Z   LEGION_TEST_OMP: /home/runner/work/_temp/omp/bin/omp
+2026-12-04T09:30:24.8529641Z   GOTOOLCHAIN: local
+2026-12-04T09:30:24.8529809Z ##[endgroup]
+2026-12-04T09:30:25.1555634Z Cache hit for restore-key: go-daemon-Linux-X64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78
+2026-12-04T09:30:26.4397861Z Received 54525952 of 1162784299 (4.7%), 51.9 MBs/sec
+2026-12-04T09:30:27.4369139Z Received 222298112 of 1162784299 (19.1%), 105.9 MBs/sec
+2026-12-04T09:30:28.4372932Z Received 402653184 of 1162784299 (34.6%), 127.9 MBs/sec
+2026-12-04T09:30:29.4423364Z Received 570425344 of 1162784299 (49.1%), 135.9 MBs/sec
+2026-12-04T09:30:30.4396758Z Received 738197504 of 1162784299 (63.5%), 140.7 MBs/sec
+2026-12-04T09:30:31.4396364Z Received 918552576 of 1162784299 (79.0%), 145.9 MBs/sec
+2026-12-04T09:30:32.4393193Z Received 1061158912 of 1162784299 (91.3%), 144.5 MBs/sec
+2026-12-04T09:30:33.1940687Z Received 1162784299 of 1162784299 (100.0%), 142.9 MBs/sec
+2026-12-04T09:30:33.1942163Z Cache Size: ~1109 MB (1162784299 B)
+2026-12-04T09:30:33.2029074Z [command]/usr/bin/tar -xf /home/runner/work/_temp/acadd060-9d63-4112-bffa-4cd3987cf7f2/cache.tzst -P -C /home/runner/work/legion/legion --use-compress-program unzstd
+2026-12-04T09:31:00.9832509Z Cache restored successfully
+2026-12-04T09:31:01.1764510Z Cache restored from key: go-daemon-Linux-X64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78

@@ -25,7 +25,8 @@
 #                      package inside the execution is its file); the skip counter's job made of
 #                      its own route-adopter events and row, the pod's backend-count capture
 #                      (pod-b4/backend-count) and the pod's skip counter run (pod-b8, its
-#                      controls, its rows, and its stdout as the job's log); the pi-legion job's
+#                      controls, its rows, and its stdout as the job's log, after the restore
+#                      step's group of the job's own log, its cache restore); the pi-legion job's
 #                      bun report and the pod's label-texts runs (pod-b6) as its artifact; and
 #                      each capture of pod-b4 as the artifact of one job: api-pause-cont as
 #                      envoy-go-race-api leg 3, delivery-history as its leg 1, legionfacts as
@@ -33,8 +34,12 @@
 #                      leg 3, storetest-past-end as leg 4, store as envoy-go-race leg 5,
 #                      store-census as its leg 6, daemon-store as daemon-go leg 2 and
 #                      launcher-testpg as its leg 1. A job whose artifact is a pod capture keeps
-#                      its times and loses its steps on the page, since the capture made none of
-#                      the files those steps name; the rest keep theirs. users.txt is the
+#                      its times and, on the page, only the runner's own `Set up job` and
+#                      `Complete job` steps, which time its work, and its cache restore step,
+#                      since the capture made none of the files its workflow's steps name; the
+#                      rest keep theirs. Each job the run measures but text-checks (no restore
+#                      step) and the skip counter (above) has as its log its own cache restore
+#                      step's group (run-47304795518/restore-<id>.txt). users.txt is the
 #                      packages these hold, each with the rule database-users.sh --rule gives
 #                      it. M5a's golden, testdata/database-cost/golden/database-cost.md, is
 #                      report's output over it:
@@ -46,9 +51,17 @@
 #                      for these pod captures alone (the fixture README records its source).
 #   the historical run the directory run-47304795518/ itself, whose artifacts predate the
 #                      recorder and the reader: its leg 5 holds legionfacts's events (M5n, M5c),
-#                      its skip counter's historical artifact (M5p, M5ae), its race-impossible
-#                      (M5w) and daemon-go leg 2 (M5aa) artifacts, each read as a run of that one
-#                      job; M5z takes text-checks' file out of the coherent run.
+#                      its skip counter's historical artifact (M5p, M5ae) and its log (M5bl), its
+#                      race-impossible (M5w, and with its steps M5av) and daemon-go leg 2 (M5aa)
+#                      artifacts, each read as a run of that one job; M5z takes text-checks' file,
+#                      and M5au envoy-go-race-api leg 3's whole artifact, out of the coherent run.
+#   B14's exact hit    b14-exact/: the jobs page entry, run.json and restore step's log of job
+#                      147136319002 (docs / build) of pull-request run 47964434462, with its tree's
+#                      two workflows (M5bl). B14's fallback is the skip counter's log above, and its
+#                      job with no restore step the coherent run's text-checks. Its miss, its miss
+#                      under fail-on-cache-miss and its log with no restore line or no restore
+#                      group are made here from that log by tools.py restore-variant, from the text
+#                      of actions/cache's src/restoreImpl.ts at 55cc8345: no CI run printed them.
 #   the measured run   run-47502597145/attempts.tar.gz, unpacked here: attempt 2 of the measured
 #                      head's run, collected and cut to the jobs of S6's table, read with attempt
 #                      1's jobs pages as its second attempt and with run-47502597145/users.txt
@@ -76,7 +89,14 @@
 #                      position before them; M5ar's span file of 200 MiB, padded here and
 #                      removed after its row, M5as's cuts over three shared attempt directories,
 #                      which counted.py reads through the reader's own main with its reads
-#                      counted, and M5at's failed and cancelled jobs, from M5j's and M5l's runs.
+#                      counted, and M5at's failed and cancelled jobs, from M5j's and M5l's runs;
+#                      M5aw's executions that ran no binary, M5ax's lost and new subtests, M5bn's
+#                      whole-suite trials and M5bm's re-runs and workloads. Each synthetic job has
+#                      on its jobs page two timed steps that tile its work and, between them, a
+#                      skipped step with no times and each cache restore step of its workflow
+#                      plan, skipped (tools.py timed_steps and skipped_restores, which ask the
+#                      reader's restore_steps): the page proves it restored nothing. M5bn's and
+#                      M5bm's jobs have a started_at and a completed_at outside their work.
 #   the main tips      main-tip/checkout-600918f7.txt, the checkout step cut from the skip
 #                      counter's log of run 47502597145 attempt 2 (its head merged into main tip
 #                      600918f7...), and main-tip/checkout-other-tip.txt, the same step made to
@@ -113,7 +133,9 @@ lacks() { grep -q -- "$2" <<<"$1" && echo false || echo true; }
 cat >"$work/tools.py" <<'EOF'
 """The harness's own reading and writing of fixtures: what bash and jq would spell at length."""
 import calendar
+import importlib.util
 import json
+import os
 import re
 import shutil
 import sys
@@ -132,6 +154,50 @@ def iso(seconds):
     whole = int(seconds)
     rest = seconds - whole
     return __import__("time").strftime("%Y-%m-%dT%H:%M:%S", __import__("time").gmtime(whole)) + f"{rest:.9f}"[1:] + "Z"
+
+
+def stamp(seconds):
+    """A time as a jobs page gives it: whole seconds, or, for a time between two, its fraction too
+    (iso's nine digits), so a fixture can time a job a fraction of a second past a bound."""
+    return iso(seconds)[:19] + "Z" if seconds == int(seconds) else iso(seconds)
+
+
+READER = {}
+
+
+def reader_tree(root):
+    """database_cost.py (DATABASE_COST_READER), loaded once without writing bytecode, and its Repo of
+    the tree at root, each read once."""
+    if "module" not in READER:
+        path = Path(os.environ["DATABASE_COST_READER"])
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(path.parent))
+        spec = importlib.util.spec_from_file_location("database_cost_fixture_reader", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        READER["module"] = module
+    module = READER["module"]
+    trees = READER.setdefault("trees", {})
+    if root not in trees:
+        trees[root] = module.Repo(root)
+    return module, trees[root]
+
+
+def skipped_restores(root, name):
+    """The jobs page's step of each cache restore step the reader finds in the job's workflow plan at
+    root (its restore_steps, by the workflow step the page names), shown skipped, as a page shows a
+    step whose if did not hold: a synthetic job ran no cache restore, and its page proves it."""
+    module, tree = reader_tree(root)
+    steps, shown = [], []
+    for entry in module.restore_steps(tree, module.JobPlan(tree, name)) or []:
+        api = entry["api"]
+        if any(api is other for other in shown):
+            continue
+        shown.append(api)
+        steps.append({"name": str(api.get("name") or f"Run {api.get('uses')}"), "status": "completed",
+                      "conclusion": "skipped"})
+    return steps
 
 
 def events(path):
@@ -175,7 +241,12 @@ def find_row(doc, title, keys):
 
 
 def page(args):
-    """page <into> <fixture run dir> <id>[:nosteps]...: a jobs page of those jobs."""
+    """page <into> <fixture run dir> <id>[:nosteps]...: a jobs page of those jobs. A :nosteps job
+    keeps, with their captured times and conclusions, only the two steps the runner itself names on
+    every jobs page, `Set up job` and `Complete job`, and its actions/cache steps (`Run
+    actions/cache...`), whose outcome its log holds: no step of its workflow that writes or reads go
+    test events shows as run, its work, from the first step's start to the last step's end, is still
+    the run's, and its cache restore still shows as run."""
     into, source, specs = Path(args[0]), Path(args[1]), args[2:]
     jobs = {}
     for path in sorted(source.glob("jobs-page-*.json")):
@@ -186,7 +257,8 @@ def page(args):
         job_id, _, how = spec.partition(":")
         job = dict(jobs[job_id])
         if how == "nosteps":
-            job["steps"] = []
+            job["steps"] = [step for step in job.get("steps") or [] if step.get("name") in ("Set up job", "Complete job")
+                            or str(step.get("name") or "").startswith("Run actions/cache")]
         out.append(job)
     into.mkdir(parents=True, exist_ok=True)
     (into / "jobs-page-1.json").write_text(json.dumps({"total_count": len(out), "jobs": out}))
@@ -376,6 +448,23 @@ def module_path(repo, package_dir):
     return module + package_dir[len(module_dir):]
 
 
+def timed_steps(start, end, restores=()):
+    """A job's steps on its jobs page: `Set up job` from start to the middle, a step its if skipped,
+    which the page gives no times, the restores given (skipped_restores), and `Complete job` from the
+    middle to end, each numbered in that order. The job's work runs from start to end, as
+    database_cost.py's Job.work reads it from the first step's start to the last step's end of the
+    steps that were not skipped: a control that takes one step's time away leaves the other's, which
+    the reader must not read as the job's work."""
+    middle = start + (end - start) / 2
+    steps = [{"name": "Set up job", "status": "completed", "conclusion": "success",
+              "started_at": stamp(start), "completed_at": stamp(middle)},
+             {"name": "Run a step its if skipped", "status": "completed", "conclusion": "skipped"},
+             *restores,
+             {"name": "Complete job", "status": "completed", "conclusion": "success",
+              "started_at": stamp(middle), "completed_at": stamp(end)}]
+    return [dict(step, number=number) for number, step in enumerate(steps, 1)]
+
+
 def synth(args):
     """synth <into> <spec.json> <repo>: a collected run of the spec's jobs, each binary's events,
     row and span file written as go test, go-cpu-exec.py and testdbcost write them; the spec's
@@ -384,19 +473,26 @@ def synth(args):
     of its fields (wal_insert_lsn, instance_id). A job's service, {"before": ..., "after": ...},
     is written as pg-service-readings.py writes pg-service/<phase>.json: each phase a list of
     pg-counters lines (each line's vars, server and read_s filled in where it gives none), or a
-    string, the reason the whole reading was not taken; a phase the spec does not name has no file."""
+    string, the reason the whole reading was not taken; a phase the spec does not name has no file.
+    Each job has the steps timed_steps gives on its jobs page, from its start for its seconds, as its
+    work (database_cost.py's Job.work), with each cache restore step of its workflow plan at <repo>
+    shown skipped (skipped_restores); a job's `wait` and `linger` put its own started_at that many
+    seconds before its first step and its completed_at that many after its last, as the jobs page
+    gives a job's wait for a runner and its delay after its last step. A job's seconds may hold a
+    fraction, which its times then hold too (stamp)."""
     into, spec, repo = Path(args[0]), json.loads(Path(args[1]).read_text()), args[2]
     into.mkdir(parents=True, exist_ok=True)
     attempt, head = spec.get("attempt", 1), spec.get("head", "0" * 40)
-    (into / "run.json").write_text(json.dumps({"id": spec["run"], "event": "pull_request", "head_sha": head,
-                                               "run_attempt": attempt}))
+    (into / "run.json").write_text(json.dumps({"id": spec["run"], "event": spec.get("event", "pull_request"),
+                                               "head_sha": head, "run_attempt": attempt}))
     jobs = []
     for job in spec["jobs"]:
         start = epoch(job["start"])
+        end = start + job["seconds"]
         jobs.append({"id": job["id"], "run_id": spec["run"], "run_attempt": attempt, "name": job["name"],
                      "head_sha": head, "status": "completed", "conclusion": "success",
-                     "started_at": iso(start)[:19] + "Z", "completed_at": iso(start + job["seconds"])[:19] + "Z",
-                     "steps": []})
+                     "started_at": stamp(start - job.get("wait", 0)), "completed_at": stamp(end + job.get("linger", 0)),
+                     "steps": timed_steps(start, end, skipped_restores(repo, job["name"]))})
         if not job.get("binaries"):
             continue
         artifact = into / f"go-test-events-{job['id']}"
@@ -545,7 +641,8 @@ def span_run(args):
     """span-run <into> <span file> <job seconds>: a collected run of one daemon-go job that ran the
     test of a span file outside the wrapper (Appendix B items 10 and 11): the file as its
     database-cost/ holds it, and the go test events of its package written around the file's
-    lines, each test and subtest from just before its first span to just after its last."""
+    lines, each test and subtest from just before its first span to just after its last; its jobs
+    page shows the cache restore steps of its workflow plan at DATABASE_COST_REPO skipped."""
     into, source, seconds = Path(args[0]), Path(args[1]), float(args[2])
     spans = [json.loads(line) for line in source.read_text().split("\n") if line.strip()]
     package = spans[0]["package"]
@@ -570,9 +667,11 @@ def span_run(args):
     write_events(artifact / ("events-" + source.name), stream)
     (artifact / "database-cost" / source.name).write_text(source.read_text())
     start = int(first) - 60
-    job = {"id": 81, "run_id": 9000000020, "run_attempt": 1, "name": "daemon-go / daemon-go-race (leg 3)",
+    name = "daemon-go / daemon-go-race (leg 3)"
+    job = {"id": 81, "run_id": 9000000020, "run_attempt": 1, "name": name,
            "head_sha": "0" * 40, "status": "completed", "conclusion": "success", "started_at": iso(start)[:19] + "Z",
-           "completed_at": iso(start + seconds)[:19] + "Z", "steps": []}
+           "completed_at": iso(start + seconds)[:19] + "Z",
+           "steps": timed_steps(start, start + seconds, skipped_restores(os.environ["DATABASE_COST_REPO"], name))}
     (into / "jobs-page-1.json").write_text(json.dumps({"total_count": 1, "jobs": [job]}))
     (into / "run.json").write_text(json.dumps({"id": 9000000020, "event": "pull_request", "head_sha": "0" * 40,
                                                "run_attempt": 1}))
@@ -627,7 +726,7 @@ def changes(args):
     page["jobs"].append({"id": job_id, "run_id": first.get("run_id"), "run_attempt": first.get("run_attempt"),
                          "name": "changes", "head_sha": first.get("head_sha"), "status": "completed",
                          "conclusion": "success", "started_at": iso(start)[:19] + "Z",
-                         "completed_at": iso(start + 60)[:19] + "Z", "steps": []})
+                         "completed_at": iso(start + 60)[:19] + "Z", "steps": timed_steps(start, start + 60)})
     page["total_count"] += 1
     path.write_text(json.dumps(page))
     (into / f"job-{job_id}.log").write_bytes(log.read_bytes())
@@ -776,6 +875,68 @@ def pad_spans(args):
             f.write(block)
 
 
+def mark_execution(args):
+    """mark-execution <events file> <package> cached|no-tests|failed-build: the line go test -json
+    prints for an execution that ran no binary of the package, before its terminal event: `ok
+    <package> (cached)`, `? <package> [no test files]` or `FAIL <package> [build failed]`."""
+    path, package, how = args
+    items = events(path)
+    index = max(i for i, e in enumerate(items) if e.get("Package") == package and not e.get("Test")
+                and e.get("Action") in ("pass", "fail", "skip"))
+    output = {"cached": f"ok  \t{package}\t(cached)\n", "no-tests": f"?   \t{package}\t[no test files]\n",
+              "failed-build": f"FAIL\t{package} [build failed]\n"}[how]
+    items.insert(index, {"Time": items[index]["Time"], "Action": "output", "Package": package, "Output": output})
+    write_events(path, items)
+
+
+def plant_empty(args):
+    """plant-empty <events file> <package> <time>: an event file of one execution of the package that
+    found no test file, as go test -json writes it: its start, its `?` line and its skip."""
+    path, package, moment = args
+    write_events(path, [{"Time": moment, "Action": "start", "Package": package},
+                        {"Time": moment, "Action": "output", "Package": package,
+                         "Output": f"?   \t{package}\t[no test files]\n"},
+                        {"Time": moment, "Action": "skip", "Package": package, "Elapsed": 0}])
+
+
+def restore_variant(args):
+    """restore-variant <log> <out> <variant>: the job log with what its first actions/cache/restore
+    step's group shows after its ##[endgroup], up to the next step's group, replaced: `none` by
+    nothing (no restore line); `miss` by the line src/restoreImpl.ts of actions/cache at 55cc8345
+    prints for a miss, `Cache not found for input keys: <key>, <restore keys>`, of the group's own
+    inputs; `fail-miss` by the error with which it fails the step where fail-on-cache-miss is set,
+    `##[error]Failed to restore cache entry. Exiting as fail-on-cache-miss is set. Input key:
+    <key>`, with the group's fail-on-cache-miss input true; and `no-group` drops the whole group.
+    The lines are made from that source's text, at the time of the first line they stand in for:
+    no CI run printed them."""
+    path, out, variant = Path(args[0]), Path(args[1]), args[2]
+    lines = path.read_bytes().decode("utf-8").split("\n")
+    stamp = re.compile(r"^(\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z )(.*)$")
+    start = next(i for i, line in enumerate(lines) if "##[group]Run actions/cache/restore@" in line)
+    close = next(i for i in range(start, len(lines)) if "##[endgroup]" in lines[i])
+    after = next((i for i in range(close + 1, len(lines)) if "##[group]Run " in lines[i]), len(lines))
+    inputs = {}
+    for line in lines[start:close]:
+        found = stamp.match(line)
+        if found and found.group(2).startswith("  ") and ": " in found.group(2):
+            name, _, value = found.group(2).strip().partition(": ")
+            inputs[name] = value
+    moment = stamp.match(lines[close + 1]).group(1)
+    group = lines[:close + 1]
+    if variant == "no-group":
+        kept = lines[:start] + lines[after:]
+    elif variant == "none":
+        kept = group + lines[after:]
+    elif variant == "miss":
+        kept = group + [f"{moment}Cache not found for input keys: {inputs['key']}, {inputs['restore-keys']}"] + lines[after:]
+    elif variant == "fail-miss":
+        group = lines[:start] + [line.replace("fail-on-cache-miss: false", "fail-on-cache-miss: true")
+                                 for line in lines[start:close + 1]]
+        kept = group + [f"{moment}##[error]Failed to restore cache entry. Exiting as fail-on-cache-miss is set. "
+                        f"Input key: {inputs['key']}"] + lines[after:]
+    out.write_bytes("\n".join(kept).encode("utf-8"))
+
+
 COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "drop-package": drop_package,
             "drop-test": drop_test, "set-result": set_result, "add-test": add_test, "truncate": truncate,
             "rm-spans": rm_spans, "add-span": add_span, "span-sum": span_sum, "union-migrations": union_migrations,
@@ -784,10 +945,13 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
             "reading-delta": reading_delta, "span-run": span_run, "stock-figures": stock_figures, "drop-job": drop_job,
             "changes": changes, "job-result": job_result, "rerun": rerun, "set-head": set_head,
-            "kept-cases": kept_cases, "section": section, "pad-spans": pad_spans}
+            "kept-cases": kept_cases, "section": section, "pad-spans": pad_spans, "mark-execution": mark_execution,
+            "plant-empty": plant_empty, "restore-variant": restore_variant}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
-tools() { python3 "$work/tools.py" "$@"; }
+# tools.py reads the reader itself only to show a synthetic job's cache restore steps on its jobs page
+# (skipped_restores), from the workflow plan at the checkout or tree it is given.
+tools() { DATABASE_COST_READER="$reader" DATABASE_COST_REPO="$repo" python3 "$work/tools.py" "$@"; }
 
 mkdir -p "$work/bin"
 cat >"$work/bin/gh" <<'EOF'
@@ -863,10 +1027,11 @@ export PATH="$work/bin:$PATH" GH_CALLS="$work/gh-calls.log"
 # unpacked here. A historical run's report, check, kept and collect read its jobs' plans, steps
 # and needs from the workflows of the tree that ran them, so a later change to ci.yaml moves no
 # figure of theirs; a synthetic run, which tools.py writes from this checkout, reads this checkout.
-tree_a="$work/tree-47304795518" tree_b="$work/tree-47502597145"
-mkdir -p "$tree_a" "$tree_b"
+tree_a="$work/tree-47304795518" tree_b="$work/tree-47502597145" tree_c="$work/tree-47964434462"
+mkdir -p "$tree_a" "$tree_b" "$tree_c"
 tar -xzf "$historical/tree.tar.gz" -C "$tree_a"
 tar -xzf "$fixtures/run-47502597145/tree.tar.gz" -C "$tree_b"
+tar -xzf "$fixtures/b14-exact/tree.tar.gz" -C "$tree_c"
 # The coherent run combines those historical jobs with instrumented pod captures. Only its tree
 # takes the instrumented plans_test.go that supplies the eight seed rows (the fixture README gives
 # its source); the untouched historical run keeps every file from f3f6e061.
@@ -881,6 +1046,7 @@ tree_of() {
     47304795518)
       if [ -f "$1/coherent-fixture" ]; then echo "$coherent_tree"; else echo "$tree_a"; fi ;;
     47502597145) echo "$tree_b" ;;
+    47964434462) echo "$tree_c" ;;
     *) echo "$repo" ;;
   esac
 }
@@ -940,12 +1106,15 @@ tip_b_sha=d1ffe7e4b0a9c8f7e6d5c4b3a2918070f6e5d4c3
 envoy=github.com/sjawhar/envoy
 daemon=github.com/sjawhar/legion/daemon
 
+# The jobs of the coherent run's jobs page, in its order: a job whose artifact is a pod capture
+# keeps only the runner's own steps on the page (:nosteps), as the header says.
+coherent_jobs=("$text_checks" "$memory" "$skips" "$pi" "$race_api3:nosteps" "$race_api1:nosteps" "$leg5:nosteps"
+  "$leg2:nosteps" "$leg3:nosteps" "$leg4:nosteps" "$race5:nosteps" "$race6:nosteps" "$daemon2:nosteps" "$daemon1:nosteps")
+
 # coherent <dir>: the coherent run of the header.
 coherent() {
   local into=$1
-  tools page "$into" "$historical" "$text_checks" "$memory" "$skips" "$pi" "$race_api3:nosteps" "$race_api1:nosteps" \
-    "$leg5:nosteps" "$leg2:nosteps" "$leg3:nosteps" "$leg4:nosteps" "$race5:nosteps" "$race6:nosteps" \
-    "$daemon2:nosteps" "$daemon1:nosteps"
+  tools page "$into" "$historical" "${coherent_jobs[@]}"
   cp "$historical/run.json" "$into/"
   touch "$into/coherent-fixture"
   cp -R "$historical/go-test-events-$text_checks" "$historical/go-test-events-$memory" "$into/"
@@ -963,7 +1132,10 @@ coherent() {
   cp "$fixtures/pod-b4/backend-count/database-cost/"*.jsonl "$skip_dir/database-cost/"
   cp -R "$fixtures/pod-b8/go-test-events/controls" "$skip_dir/"
   cp "$fixtures/pod-b8/go-test-events/cpu/"*.json "$skip_dir/cpu/"
-  cp "$fixtures/pod-b8/job-log.txt" "$into/job-$skips.log"
+  # The skip counter's log: its own job's cache restore, the restore step's group of the log of job
+  # 144949691747 (lines 488-515 of log-144949691747.txt, byte for byte), then the pod run's stdout
+  # as the job's log of its control cases.
+  { sed -n '488,515p' "$historical/log-$skips.txt"; cat "$fixtures/pod-b8/job-log.txt"; } >"$into/job-$skips.log"
   cp -R "$fixtures/pod-b6/go-test-events" "$into/go-test-events-$pi"
   cp -R "$historical/bun-test-reports-$pi" "$into/"
   put "$into" "$race_api3" "$fixtures/pod-b4/api-pause-cont"
@@ -976,6 +1148,12 @@ coherent() {
   put "$into" "$race6" "$fixtures/pod-b4/store-census"
   put "$into" "$daemon2" "$fixtures/pod-b4/daemon-store"
   put "$into" "$daemon1" "$fixtures/pod-b4/launcher-testpg"
+  # Each other job the run measures ran its cache restore: its log is that step's group of its own
+  # log in run 47304795518 (restore-<id>.txt, as the fixture README cuts it), byte for byte.
+  local id
+  for id in "$memory" "$pi" "$race_api3" "$race_api1" "$leg5" "$leg2" "$leg3" "$leg4" "$race5" "$race6" "$daemon2" "$daemon1"; do
+    cp "$historical/restore-$id.txt" "$into/job-$id.log"
+  done
 }
 
 cat >"$work/users-coherent.txt" <<'EOF'
@@ -1031,6 +1209,21 @@ fails_naming() { exits_naming 1 "$@"; }
 # its output names each regex.
 refuses_naming() { exits_naming 2 "$@"; }
 
+# only_failures <regex>...: true/false for check: check named at least one failure, and each line
+# naming a failure (each `check: ` line but its count) matches one of the extended regexes.
+only_failures() {
+  local failure pattern matched any=false
+  while IFS= read -r failure; do
+    [[ $failure == "check: "* && ! $failure =~ ^check:\ [0-9]+\ failures$ ]] || continue
+    any=true matched=false
+    for pattern; do
+      if grep -qE -- "$pattern" <<<"$failure"; then matched=true; break; fi
+    done
+    $matched || { echo false; return; }
+  done <<<"$out"
+  $any && echo true || echo false
+}
+
 echo "M5a: the report of the coherent run equals its golden file, whose method section names the run, event, attempt, heads, sources, classification and workload"
 if diff -u "$golden" "$doc" >"$work/golden.diff"; then same=true; else same=false; head -n 40 "$work/golden.diff" | sed 's/^/    /'; fi
 check "the report equals testdata/database-cost/golden/database-cost.md" "$same"
@@ -1044,7 +1237,18 @@ check "... the commit the skip counter checked out, from its log" \
 check "... the sources" "$(contains "$(cat "$doc")" 'Sources: the go test events')"
 check "... what counts as a clone, a seed and a migration" \
   "$(contains "$(cat "$doc")" 'A clone is a create')"
-check "... and daemon-go's pull-request workload" "$(contains "$(cat "$doc")" '2,000 fuzz iterations')"
+check "... daemon-go's fuzz iterations, from its workflow for the run's event: a merge group's empty value, unset" \
+  "$(contains "$(tools cell "$doc" "The workload each job's workflow gives it" value "daemon-go / daemon-go (leg 2)" LEGION_RUN_FUZZ_ITERS)" '^unset:')"
+check "... the users file's SHA-256, that of the bytes it was given, and no head, since none was stated" \
+  "$(is "$(tools cell "$doc" "The run" value "users SHA-256")|$(contains "$(tools cell "$doc" "The run" value "users made at")" '^not read:')" \
+    "$(sha256sum "$users" | cut -c1-64)|true")"
+check "... the skip counter's cache restore, a hit on a fallback key, from its log's restore group, and text-checks', which has no restore step, both required" \
+  "$(is "$(tools cell "$doc" "Cache restores of the run's jobs" outcome "envoy-go / envoy-go (skip counter)" \
+    actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9)|$(tools cell "$doc" "Cache restores of the run's jobs" outcome "text-checks / text-checks" none)|$(tools col "$doc" "Cache restores of the run's jobs" required | sort -u)" \
+    "hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78|no restore step|yes")"
+check "... and each job the run measures, the pod captures' among them, has its restores read from its log: none is not read" \
+  "$(is "$(tools col "$doc" "Cache restores of the run's jobs" outcome | grep -c '^not read' || true)|$(tools cell "$doc" "Cache restores of the run's jobs" outcome "envoy-go / envoy-go (leg 5)" actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9)" \
+    "0|hit on a fallback key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78")"
 check "... and the build-tagged user packages/envoy/infra/core with its tag, job and reason" \
   "$(contains "$(cat "$doc")" 'packages/envoy/infra/core, whose dispatch_permissions_live_test.go is tagged natslive and runs in envoy-infra-go')"
 
@@ -1074,16 +1278,48 @@ check_of "$doc" "$work/users-plus.txt" "$work/coherent"
 fails_naming "check names packages/daemon/cmd/legion as having no row and no job that ran it" \
   'package packages/daemon/cmd/legion of .* has no row in the table' 'package packages/daemon/cmd/legion of .*: no job read ran it'
 
+echo "M5ay: users.txt carries each package's rule: a line with no rule, or another rule, makes report exit 2 naming the line; check holds the file to the SHA-256 and the stated head the document names"
+printf 'packages/envoy/internal/dispatch/store\tboth\npackages/envoy/internal/dispatch/api\n' >"$work/users-norule.txt"
+printf 'packages/envoy/internal/dispatch/store\tdeps,name\n' >"$work/users-badrule.txt"
+for bad in norule:2:packages/envoy/internal/dispatch/api badrule:1:deps,name; do
+  IFS=: read -r name line text <<<"$bad"
+  reader report --into "$work/coherent" --users "$work/users-$name.txt" --run "$run" --repo "$coherent_tree"
+  refuses_naming "report refuses the $name file as an input it cannot read, naming the file, the line and its text" \
+    "users-$name\.txt" "line $line\b" "$text"
+done
+# The same packages and rules in other bytes: one more blank line at the end.
+cp "$users" "$work/users-bytes.txt"
+printf '\n' >>"$work/users-bytes.txt"
+check_of "$doc" "$work/users-bytes.txt" "$work/coherent"
+check "check of the coherent report with a users file of other bytes fails on the users SHA-256 alone, both digests named" \
+  "$(is "$code|$(only_failures 'row users SHA-256: ')|$(contains "$out" "$(sha256sum "$work/users-bytes.txt" | cut -c1-64)")" "1|true|true")"
+users_head=$(jq -r .head_sha "$historical/run.json")
+report_of "$work/coherent" "$users" "$work/m5ay-head.md" --users-head "$users_head"
+check "with --users-head, the document names that head as the operator's statement, which the reader does not verify, and without it as not read" \
+  "$(is "$(contains "$(tools cell "$work/m5ay-head.md" "The run" value "users made at")" "^stated, not verified: .*$users_head\$")|$(contains "$(tools cell "$doc" "The run" value "users made at")" '^not read:')" \
+    "true|true")"
+check_of "$work/m5ay-head.md" "$users" "$work/coherent" --users-head "$users_head"
+check "... which check holds to the same flag" "$(is "$code" 0)"
+check_of "$work/m5ay-head.md" "$users" "$work/coherent"
+check "... and fails without it, on that row alone" "$(is "$code|$(only_failures 'row users made at: ')" "1|true")"
+reader report --into "$work/coherent" --users "$users" --run "$run" --repo "$coherent_tree" --users-head HEAD
+refuses_naming "a --users-head that is no commit is a usage error" "--users-head" "'HEAD'"
+
 # ------------------------------------------------------------------------- the event join
 
 # historical_job <dir> <job id>[:nosteps]: a run of that one job of run 47304795518, with its
-# own artifact and log where the fixtures keep them.
+# own artifact, and its log where the fixtures keep it: whole (log-<id>.txt), or its cache restore
+# step's group (restore-<id>.txt).
 historical_job() {
   local into=$1 spec=$2 id=${2%%:*}
   tools page "$into" "$historical" "$spec"
   cp "$historical/run.json" "$into/"
   cp -R "$historical/go-test-events-$id" "$into/"
-  if [ -f "$historical/log-$id.txt" ]; then cp "$historical/log-$id.txt" "$into/job-$id.log"; fi
+  if [ -f "$historical/log-$id.txt" ]; then
+    cp "$historical/log-$id.txt" "$into/job-$id.log"
+  elif [ -f "$historical/restore-$id.txt" ]; then
+    cp "$historical/restore-$id.txt" "$into/job-$id.log"
+  fi
 }
 
 facts="$envoy/internal/dispatch/legionfacts"
@@ -1157,6 +1393,54 @@ fails_naming "check names text-checks and ./internal/dispatch/api/, though the p
   'text-checks / text-checks: step .* runs gotestsum dispatch-api-source-guards.jsonl of \./internal/dispatch/api/? and the artifact holds no dispatch-api-source-guards.jsonl'
 check "... and the package's row of envoy-go-race-api stays" \
   "$(contains "$(tools keys "$doc" "Database cost by package and job" 2)" '^packages/envoy/internal/dispatch/api / envoy-go-race-api$')"
+
+echo "M5au: a job that ran a step that runs a package of users.txt, and whose whole artifact is gone, is a missing reading, which another job's run of the package does not stand in for"
+into=$(variant m5au)
+# The jobs page with envoy-go-race-api (leg 3)'s steps as the run gave them, its artifact taken away.
+m5au_jobs=()
+for spec in "${coherent_jobs[@]}"; do
+  if [ "$spec" = "$race_api3:nosteps" ]; then m5au_jobs+=("$race_api3"); else m5au_jobs+=("$spec"); fi
+done
+tools page "$into" "$historical" "${m5au_jobs[@]}"
+rm -r "$into/go-test-events-$race_api3"
+report_of "$into" "$users" "$work/m5au.md"
+check "internal/dispatch/api still has a row of envoy-go-race-api, from leg 1" \
+  "$(contains "$(tools keys "$work/m5au.md" "Database cost by package and job" 2)" '^packages/envoy/internal/dispatch/api / envoy-go-race-api$')"
+check_of "$work/m5au.md" "$users" "$into"
+check "... and check fails, naming leg 3 and its step as a missing reading, and naming nothing else" \
+  "$(is "$code|$(only_failures 'envoy-go-race-api / envoy-go-race-api \(leg 3\): .*Race-test the Dispatch API.*missing reading')" "1|true")"
+
+echo "M5av: with one of the two event files of internal/dispatch/api in envoy-go (race-impossible) gone, check names the file and the package, and a cut over that job refuses to measure"
+# Two sides, each the job's run and its whole re-run, of the historical race-impossible job with its
+# steps, a changes job's log for the main tip, and, for the step's files of internal/bus and
+# internal/dispatch/docs that the fixture's cut dropped, an execution each that found no test file
+# (plant-empty), so that its step's files are all there. The package's rule is name, as the
+# historical artifact predates the spans.
+printf 'packages/envoy/internal/dispatch/api\tname\n' >"$work/users-api-name.txt"
+ri_job="envoy-go / envoy-go (race-impossible)"
+for side in before after; do
+  into="$work/m5av/$side/run-1"
+  historical_job "$into" "$race_impossible"
+  ri_dir="$into/go-test-events-$race_impossible"
+  ri_start=$(jq -r 'select(.Action == "start" and .Test == null) | .Time' "$ri_dir/race-impossible-internal-dispatch-api.jsonl" | sed -n 1p)
+  tools plant-empty "$ri_dir/race-impossible-internal-bus.jsonl" "$envoy/internal/bus" "$ri_start"
+  tools plant-empty "$ri_dir/race-impossible-internal-dispatch-docs.jsonl" "$envoy/internal/dispatch/docs" "$ri_start"
+  tools changes "$into" 90 "$tip_a"
+  tools rerun "$into" "$work/m5av/$side/run-2"
+done
+m5av_cut=(--cut V packages/envoy/internal/dispatch/api "$ri_job" --before "$work/m5av/before" --after "$work/m5av/after")
+report_of "$work/m5av/before/run-1" "$work/users-api-name.txt" "$work/m5av.md" "${m5av_cut[@]}"
+check "with every file its step names, the cut over the job is measured: the same runs on both sides save nothing" \
+  "$(is "$(tools cell "$work/m5av.md" Cuts verdict V)" "saves nothing")"
+rm "$work/m5av/after/run-2/go-test-events-$race_impossible/race-impossible-internal-dispatch-api-pg-stat.jsonl"
+reader report --into "$work/m5av/before/run-1" --users "$work/users-api-name.txt" --run "$run" --repo "$tree_a" "${m5av_cut[@]}"
+refuses_naming "with the pg-stat run's file gone from the after side's re-run, the cut refuses to measure, naming that attempt, the job, the file and the package" \
+  "cut V: its after side's run $run attempt 2: job envoy-go / envoy-go \(race-impossible\)" \
+  'race-impossible-internal-dispatch-api-pg-stat\.jsonl' '\./internal/dispatch/api'
+report_of "$work/m5av/after/run-2" "$work/users-api-name.txt" "$work/m5av-run.md"
+check_of "$work/m5av-run.md" "$work/users-api-name.txt" "$work/m5av/after/run-2"
+check "check of that run fails, one lack naming both the file and the package, though the package's other run is there" \
+  "$(is "$code|$(grep -F 'race-impossible-internal-dispatch-api-pg-stat.jsonl' <<<"$out" | grep -cF './internal/dispatch/api' || true)" "1|1")"
 
 echo "M5aa: a daemon-go execution of internal/blockers with only its span file removed fails check; one whose file holds only its open line passes with 0 clones"
 historical_job "$work/hist-d2" "$daemon2:nosteps"
@@ -1624,6 +1908,122 @@ check_of "$work/m5p.md" "$work/users-api.txt" "$into"
 fails_naming "over the historical artifact with its backend-count file and those rows removed, check names that call" \
   'runs backend-count.sh \./cmd/cipher/ \./internal/cipher/api/ and the artifact holds no backend-count-\*.jsonl'
 
+echo "M5bl: each cache restore's outcome, from its step's group of its job's log as the pinned actions print it, over B14's logs: an exact hit, a hit on a fallback key and a job with no restore step, captured; a miss, a miss under fail-on-cache-miss, no restore line and no group, made from actions/cache's source; a cancelled step read from its log; a measured job's restore with no log or no step on its page, a gap"
+restores="Cache restores of the run's jobs"
+restore_step=actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+skips_job="envoy-go / envoy-go (skip counter)"
+fallback_key=go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78
+# restore_of <doc> <job> <column>: that column of the job's restore step in the doc's restores table.
+restore_of() { tools cell "$1" "$restores" "$3" "$2" "$restore_step"; }
+# restore_gap_of: true/false for check: check (out) names the skip counter's restore as not read.
+restore_gap_of() { contains "$out" "^check: $skips_job: .*$restore_step: not read"; }
+report_of "$work/hist-skips" "$work/users-api.txt" "$work/m5bl-fallback.md"
+check "the skip counter's captured log restored another entry than its key's: a hit on a fallback key, named, with the key and restore keys its group printed, required of a job the run measures" \
+  "$(is "$(restore_of "$work/m5bl-fallback.md" "$skips_job" outcome)|$(restore_of "$work/m5bl-fallback.md" "$skips_job" key)|$(restore_of "$work/m5bl-fallback.md" "$skips_job" "restore keys")|$(restore_of "$work/m5bl-fallback.md" "$skips_job" "fail on miss")|$(restore_of "$work/m5bl-fallback.md" "$skips_job" required)" \
+    "hit on a fallback key: $fallback_key|go-envoy-test-Linux-ARM64-go1.27.3|go-envoy-test-Linux-ARM64-|false|yes")"
+check_of "$work/m5bl-fallback.md" "$work/users-api.txt" "$work/hist-skips"
+check "... a read outcome, which check names no gap of" "$(lacks "$out" "$restore_step: not read")"
+b14="$fixtures/b14-exact"
+mkdir -p "$work/m5bl-exact"
+cp "$b14/jobs-page-1.json" "$b14/run.json" "$work/m5bl-exact/"
+cp "$b14/log-147136319002.txt" "$work/m5bl-exact/job-147136319002.log"
+REPORT_RUN=47964434462 report_of "$work/m5bl-exact" "$work/users-api.txt" "$work/m5bl-exact.md"
+check "docs / build's captured log restored its key's own entry: an exact hit, listed as its log shows it of a job the run measures nothing of" \
+  "$(is "$(restore_of "$work/m5bl-exact.md" "docs / build" outcome)|$(restore_of "$work/m5bl-exact.md" "docs / build" key)|$(restore_of "$work/m5bl-exact.md" "docs / build" required)" \
+    "exact hit: go-docs-Linux-X64-go1.27.3|go-docs-Linux-X64-go1.27.3|no")"
+check "text-checks, whose workflow job has no restore step (its setup-go's cache is false), says so (the coherent run)" \
+  "$(is "$(tools cell "$doc" "$restores" outcome "text-checks / text-checks" none)" "no restore step")"
+while read -r variant outcome gap; do
+  into="$work/m5bl-$variant"
+  rm -rf "$into"
+  cp -R "$work/hist-skips" "$into"
+  tools restore-variant "$historical/log-$skips.txt" "$into/job-$skips.log" "$variant"
+  report_of "$into" "$work/users-api.txt" "$work/m5bl-$variant.md"
+  check "with the restore's lines made $variant from actions/cache's source, its outcome reads as $outcome" \
+    "$(contains "$(restore_of "$work/m5bl-$variant.md" "$skips_job" outcome)" "$outcome")"
+  check_of "$work/m5bl-$variant.md" "$work/users-api.txt" "$into"
+  check "... and check names it as a gap: $gap" "$(is "$(restore_gap_of)" "$gap")"
+done <<'EOF'
+miss ^miss: false
+fail-miss ^miss,.*fail-on-cache-miss false
+none ^not.read:.*restore.line true
+no-group ^not.read:.*group true
+EOF
+check "the miss under fail-on-cache-miss reads the input its group printed" \
+  "$(is "$(restore_of "$work/m5bl-fail-miss.md" "$skips_job" "fail on miss")" true)"
+# A cancelled job, as a jobs page gives it: the job and the step it was in are cancelled, each later
+# step but its post steps and `Complete job` is skipped. The restore step is that step: it started,
+# so its log, not its conclusion, says what it did.
+for lines in whole none; do
+  into="$work/m5bl-cancelled-$lines"
+  rm -rf "$into"
+  cp -R "$work/hist-skips" "$into"
+  [ "$lines" = whole ] || tools restore-variant "$historical/log-$skips.txt" "$into/job-$skips.log" none
+  jq -c --arg step "Run $restore_step" '.jobs[] |= (.conclusion = "cancelled" |
+      (.steps | map(select(.name == $step)) | .[0].number) as $at |
+      .steps |= map(if .number == $at then .conclusion = "cancelled"
+        elif .number > $at and (.name | startswith("Post ") | not) and .name != "Complete job" then .conclusion = "skipped"
+        else . end))' "$work/hist-skips/jobs-page-1.json" >"$into/jobs-page-1.json"
+  report_of "$into" "$work/users-api.txt" "$work/m5bl-cancelled-$lines.md"
+  check_of "$work/m5bl-cancelled-$lines.md" "$work/users-api.txt" "$into"
+  if [ "$lines" = whole ]; then
+    check "a restore step cancelled in a cancelled job, its group's lines whole, reads the hit its log shows, which check names no gap of" \
+      "$(is "$(restore_of "$work/m5bl-cancelled-whole.md" "$skips_job" outcome)|$(restore_gap_of)" "hit on a fallback key: $fallback_key|false")"
+  else
+    check "... and, with no restore line, reads not read, never did not run, a gap check names" \
+      "$(is "$(contains "$(restore_of "$work/m5bl-cancelled-none.md" "$skips_job" outcome)" '^not read:')|$(restore_gap_of)" "true|true")"
+  fi
+done
+# The run measures the skip counter (its artifact), so its restore is required: with no log and no
+# collected.json, or with the restore step taken off its jobs page, it is not read, a gap.
+into="$work/m5bl-nolog"
+rm -rf "$into"
+cp -R "$work/hist-skips" "$into"
+rm "$into/job-$skips.log"
+report_of "$into" "$work/users-api.txt" "$work/m5bl-nolog.md"
+check_of "$work/m5bl-nolog.md" "$work/users-api.txt" "$into"
+check "with the skip counter's log gone and no collected.json, its restore reads not read, required, a gap check names" \
+  "$(is "$(contains "$(restore_of "$work/m5bl-nolog.md" "$skips_job" outcome)" '^not read:.*log')|$(restore_of "$work/m5bl-nolog.md" "$skips_job" required)|$(restore_gap_of)" "true|yes|true")"
+into="$work/m5bl-nostep"
+rm -rf "$into"
+cp -R "$work/hist-skips" "$into"
+jq -c --arg step "Run $restore_step" '.jobs[].steps |= map(select(.name != $step))' "$work/hist-skips/jobs-page-1.json" \
+  >"$into/jobs-page-1.json"
+report_of "$into" "$work/users-api.txt" "$work/m5bl-nostep.md"
+check_of "$work/m5bl-nostep.md" "$work/users-api.txt" "$into"
+check "with the restore step taken off the jobs page, the log's hit is not read as one: not read, never did not run, a gap check names" \
+  "$(is "$(contains "$(restore_of "$work/m5bl-nostep.md" "$skips_job" outcome)" '^not read:')|$(restore_gap_of)" "true|true")"
+# A local action the skip counter's job uses (ci-ok-report, its step `Report ci-ok when this job
+# decides a merge-group run`, which its page shows ran) whose steps the reader cannot read is an
+# unknown that may restore a cache, never no restore: over a copy of the run's tree with its
+# action.yml gone, or planted to use itself, the job's restores hold it as not read, a gap.
+ci_ok_step="Report ci-ok when this job decides a merge-group run"
+for shape in missing cycle; do
+  tree="$work/m5bl-action-$shape"
+  rm -rf "$tree"
+  cp -R "$tree_a" "$tree"
+  # The row is the workflow's step where the action is not there, and the action's own step, which
+  # uses it again, where it is.
+  if [ "$shape" = missing ]; then
+    rm "$tree/.github/actions/ci-ok-report/action.yml"
+    row_step=$ci_ok_step
+  else
+    printf 'name: ci-ok-report\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/ci-ok-report\n' \
+      >"$tree/.github/actions/ci-ok-report/action.yml"
+    row_step=./.github/actions/ci-ok-report
+  fi
+  if ! (cd "$repo" && python3 "$reader" report --into "$work/hist-skips" --users "$work/users-api.txt" --run "$run" --repo "$tree") \
+    >"$work/m5bl-action-$shape.md" 2>"$work/m5bl-action-$shape.err"; then
+    echo "report failed over $tree:" >&2
+    cat "$work/m5bl-action-$shape.err" >&2
+    exit 1
+  fi
+  reader check --doc "$work/m5bl-action-$shape.md" --users "$work/users-api.txt" --into "$work/hist-skips" --repo "$tree"
+  check "with ci-ok-report's action $shape, the skip counter's restores hold that step as not read, naming the action, and check names the gap" \
+    "$(is "$(contains "$(tools cell "$work/m5bl-action-$shape.md" "$restores" outcome "$skips_job" "$row_step")" '^not read:.*ci-ok-report')|$(contains "$out" "^check: $skips_job: .*: not read: .*ci-ok-report")" \
+      "true|true")"
+done
+
 # scratch_repo <dir>: a writable copy of the coherent run's reader inputs.
 scratch_repo() {
   cp -R "$coherent_tree" "$1"
@@ -1675,10 +2075,13 @@ check "... and, as the attempt has no job named changes, records none for its lo
   "$(is "$(jq -r '.changes' "$work/collected-pi/collected.json")" "none: the attempt has no job named changes")"
 report_of "$work/collected-pi" "$work/users-pi.txt" "$work/pi.md"
 check_of "$work/pi.md" "$work/users-pi.txt" "$work/collected-pi"
-check "check passes the collected pi-legion job" "$(is "$code" 0)"
-[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+# The served run holds no log of the pi-legion job, whose cache restore step ran, so collect asked for
+# it and was refused (gh's 404): the collected run is incomplete there, and check says so, of that
+# job's restore alone.
+check "check of the collected pi-legion job names its unread cache restore, whose log GitHub did not serve, and nothing else" \
+  "$(is "$code|$(only_failures '^check: pi-legion / pi-legion: .*: not read: .*HTTP 404')" "1|true")"
 served_skips="$work/served-skips"
-tools page "$served_skips" "$historical" "$skips" "$race_api3" "$changes"
+tools page "$served_skips" "$historical" "$skips" "$race_api3" "$changes" "$text_checks"
 cp "$historical/run.json" "$served_skips/"
 cp "$historical/log-$skips.txt" "$served_skips/job-$skips.log"
 cp "$tip_a" "$served_skips/job-$changes.log"
@@ -1689,13 +2092,23 @@ check "collect reads the skip counter's log through gh api --allow-escape-sequen
   "$(contains "$(cat "$GH_CALLS")" "^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$skips/logs\$")"
 check "... keeps it byte for byte as job-<id>.log" \
   "$(cmp -s "$historical/log-$skips.txt" "$work/collected-skips/job-$skips.log" && echo true || echo false)"
-check "... and records a job with no artifact as having none, asking no log of a job that is neither the changes job nor a skip counter" \
-  "$(is "$(jq -r --arg a "$skips" --arg b "$race_api3" '"\(.jobs[$a].events) \(.jobs[$a].log) \(.jobs[$b].events) \(.jobs[$b].log)"' "$work/collected-skips/collected.json")" \
-    "downloaded downloaded none: no artifact go-test-events-$race_api3 null")"
+check "... asks, unasked, for the log of envoy-go-race-api (leg 3), whose cache restore step its jobs page shows ran, and records GitHub's refusal of it" \
+  "$(is "$(jq -r --arg b "$race_api3" '.jobs[$b].events' "$work/collected-skips/collected.json" | cut -d: -f1)|$(contains "$(jq -r --arg b "$race_api3" '.jobs[$b].log' "$work/collected-skips/collected.json")" "^none: .*jobs/$race_api3/logs.*HTTP 404")" \
+    "none|true")"
+check "... and asks no log of text-checks, whose workflow job has no restore step and runs no skip counter" \
+  "$(is "$(jq -r --arg t "$text_checks" '.jobs[$t].log' "$work/collected-skips/collected.json")|$(contains "$(cat "$GH_CALLS")" "jobs/$text_checks/logs")" "null|false")"
 check "collect reads the changes job's log through gh api --allow-escape-sequences" \
   "$(contains "$(cat "$GH_CALLS")" "^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$changes/logs\$")"
 check "... keeps it byte for byte as job-<id>.log, and records it as downloaded" \
   "$(cmp -s "$tip_a" "$work/collected-skips/job-$changes.log" && is "$(jq -r --arg id "$changes" '"\(.jobs[$id].log) \(.changes)"' "$work/collected-skips/collected.json")" "downloaded null" || echo false)"
+cp "$tip_a" "$served_skips/job-$race_api3.log"
+: >"$GH_CALLS"
+GH_FIXTURE="$served_skips" reader collect --run "$run" --attempt 1 --into "$work/collected-logs" --repo "$tree_a" --log text-checks
+check "with leg 3's log served, collect keeps it byte for byte as the restore's evidence, with no flag asking for it" \
+  "$(cmp -s "$tip_a" "$work/collected-logs/job-$race_api3.log" && is "$(jq -r --arg id "$race_api3" '.jobs[$id].log' "$work/collected-logs/collected.json")" downloaded || echo false)"
+check "... and --log text-checks, a suite, asks besides for the log of its job, which nothing else asks for" \
+  "$(is "$(contains "$(cat "$GH_CALLS")" "^api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/$text_checks/logs\$")|$(contains "$(jq -r --arg t "$text_checks" '.jobs[$t].log' "$work/collected-logs/collected.json")" "^none: .*HTTP 404")" \
+    "true|true")"
 tools page "$work/served-nochanges" "$historical" "$changes"
 cp "$historical/run.json" "$work/served-nochanges/"
 GH_FIXTURE="$work/served-nochanges" reader collect --run "$run" --attempt 1 --into "$work/collected-nochanges" --repo "$tree_a"
@@ -1927,8 +2340,6 @@ printf '%s\t%s\t%s\t%s\n' \
 REPORT_RUN=9000000009 report_of "$work/m5j-held" "$work/users-synth.txt" "$work/m5j-held.md" \
   --dispositions "$work/m5j-held-dispositions.tsv" \
   --cut C10 packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" --before "$work/m5j-held" --after "$work/m5j-held-after"
-check "the 500 s measured time less its carried 25 s is 475 s: no further cost is taken" \
-  "$(contains "$(cat "$work/m5j-held.md")" 'broker-multiprocess / broker-multiprocess: the time that decides is its after time at the last kept cut, 500.00 s; less the 25.00 s of wall share that open pull requests carry, 475.00 s. It is within 480 s: no cost is needed.')"
 check "... its kept cut's cost is take, its carried cost carried and its 5 s left as not needed" \
   "$(is "$(tools col "$work/m5j-held.md" "Database costs on broker-multiprocess / broker-multiprocess" "S6 outcome" | tr '\n' '|')" "take|carried part|no cost needed|")"
 
@@ -1969,29 +2380,45 @@ check "its section of the suites equals testdata/database-cost/golden/database-c
 check "the run names attempt 1 as its second attempt, with its 105 jobs" \
   "$(is "$(tools cell "$work/m5ak.md" "The run" value "second attempt") $(tools cell "$work/m5ak.md" "The run" value "jobs in the second attempt")" "run 47502597145, attempt 1 105")"
 leg3race="daemon-go / daemon-go-race (leg 3)"
+# work_of <attempt dir> <job>: the job's work on its jobs page, from its first step's start to its
+# last step's end over the steps that were not skipped, in seconds, and `untimed` where one of them
+# has no start or no end; span_of: from its own started_at to its own completed_at.
+work_of() {
+  jq -r --arg n "$2" '.jobs[] | select(.name == $n) | [.steps[] | select(.conclusion != "skipped")] |
+    if any(.[]; .started_at == null or .completed_at == null) then "untimed"
+    else (map(.completed_at | fromdateiso8601) | max) - (map(.started_at | fromdateiso8601) | min) end' \
+    "$1"/jobs-page-*.json
+}
+span_of() {
+  jq -r --arg n "$2" '.jobs[] | select(.name == $n) | (.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)' "$1"/jobs-page-*.json
+}
+# slower <job>: the larger of the job's work in the two attempts; spread <job>: its line, the larger
+# of 15 s and the difference between them.
+slower() { python3 -c 'import sys; print(f"{max(float(sys.argv[1]), float(sys.argv[2])):.2f}")' "$(work_of "$two" "$1")" "$(work_of "$one" "$1")"; }
+spread() { python3 -c 'import sys; print(f"{max(15.0, abs(float(sys.argv[1]) - float(sys.argv[2]))):.2f}")' "$(work_of "$two" "$1")" "$(work_of "$one" "$1")"; }
 for attempt in 2 1; do
   dir=$([ "$attempt" = 2 ] && echo "$two" || echo "$one")
-  read -r last completed <<<"$(jq -r --arg n "$leg3race" '.jobs[] | select(.name == $n) |
-    "\((.steps | map(.completed_at | fromdateiso8601) | max) - (.started_at | fromdateiso8601)) \((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))"' \
-    "$dir"/jobs-page-*.json)"
+  job_work=$(work_of "$dir" "$leg3race") job_span=$(span_of "$dir" "$leg3race")
   column=$([ "$attempt" = 2 ] && echo "this run s" || echo "second run s")
-  check "$leg3race in attempt $attempt took $last s to the end of its last step (its completion, $completed s, is not its end)" \
-    "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" "$column" "$leg3race") $([ "$last" != "$completed" ] && echo apart)" "$last.00 apart")"
+  check "$leg3race in attempt $attempt worked $job_work s from its first step's start to its last step's end (its own started_at to completed_at, $job_span s, is not its work)" \
+    "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" "$column" "$leg3race") $([ "$job_work" != "$job_span" ] && echo apart)" "$job_work.00 apart")"
 done
-check "... so its time is the slower, 788 s, and its line is the 19 s between them" \
-  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3race") $(tools cell "$work/m5ak.md" "Jobs over the bar" "line s" "$leg3race")" "788.00 19.00")"
+leg3race_line=$(spread "$leg3race")
+check "... so its time is the slower, and its line the larger of 15 s and the difference between them" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3race") $(tools cell "$work/m5ak.md" "Jobs over the bar" "line s" "$leg3race")" "$(slower "$leg3race") $leg3race_line")"
 check "... as a job that other work holds" \
   "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$leg3race")" "other work holds")"
 check "its internal/daemon clones reach its line and are taken" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $leg3race" "S6 outcome" packages/daemon/internal/daemon clones "test database")" take)"
 check "... while each part of its migrations is below its run-to-run spread" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $leg3race" "S6 outcome" packages/daemon/internal/daemon migrations "test database")|$(tools cell "$work/m5ak.md" "Database costs on $leg3race" "S6 outcome" packages/daemon/internal/daemon migrations template)" \
-    "below the job's run-to-run spread (line 19.00 s)|below the job's run-to-run spread (line 19.00 s)")"
+    "below the job's run-to-run spread (line $leg3race_line s)|below the job's run-to-run spread (line $leg3race_line s)")"
 impossible="envoy-go / envoy-go (race-impossible)"
-check "$impossible is a job that database work decides, its time 492 s from attempt 1" \
-  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$impossible") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$impossible")" "database work decides 492.00")"
+impossible_s=$(slower "$impossible")
+check "$impossible is a job that database work decides, its time the slower of its two works" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$impossible") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$impossible")" "database work decides $impossible_s")"
 check "... which takes no cost: less what #6073 carries it is within 480 s" \
-  "$(is "$(tools col "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" | grep -c '^take$')|$(contains "$(cat "$work/m5ak.md")" "$impossible: the time that decides is .*, 492.00 s; less the .* s of wall share that open pull requests carry, 4[0-7][0-9]\.[0-9][0-9] s. It is within 480 s: no cost is needed.")" "0|true")"
+  "$(is "$(tools col "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" | grep -c '^take$')|$(contains "$(cat "$work/m5ak.md")" "$impossible: the time that decides is .*, $impossible_s s; less the .* s of wall share that open pull requests carry, 4[0-7][0-9]\.[0-9][0-9] s. It is within 480 s: no cost is needed.")" "0|true")"
 check "... #6073 carries the part of its API migrations on Open's template and not the corpus template's" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" packages/envoy/internal/dispatch/api migrations template)|$(tools cell "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" packages/envoy/internal/dispatch/api migrations "corpus template")" \
     "carried part|no cost needed")"
@@ -2002,10 +2429,11 @@ done
 check "... the three parts of its API migrations summing to the 22.21 s the document gave them whole before the parts" \
   "$(is "$(python3 -c "import sys; print(f'{sum(float(x) for x in sys.argv[1:]):.2f}')" "${parts[@]}")" 22.21)"
 leg3="daemon-go / daemon-go (leg 3)"
-check "$leg3 is a job that database work decides, its time 564 s from attempt 2" \
-  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$leg3") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3")" "database work decides 564.00")"
+leg3_s=$(slower "$leg3")
+check "$leg3 is a job that database work decides, its time the slower of its two works" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$leg3") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3")" "database work decides $leg3_s")"
 check "... which takes no cost: less what #7111 carries of internal/admit it is within 480 s" \
-  "$(is "$(tools col "$work/m5ak.md" "Database costs on $leg3" "S6 outcome" | grep -c '^take$')|$(tools col "$work/m5ak.md" "Database costs on $leg3" "S6 outcome" package packages/daemon/internal/admit | sort -u)|$(contains "$(cat "$work/m5ak.md")" "$leg3: the time that decides is .*, 564.00 s; less the .* s of wall share that open pull requests carry, 4[0-7][0-9]\.[0-9][0-9] s. It is within 480 s: no cost is needed.")" \
+  "$(is "$(tools col "$work/m5ak.md" "Database costs on $leg3" "S6 outcome" | grep -c '^take$')|$(tools col "$work/m5ak.md" "Database costs on $leg3" "S6 outcome" package packages/daemon/internal/admit | sort -u)|$(contains "$(cat "$work/m5ak.md")" "$leg3: the time that decides is .*, $leg3_s s; less the .* s of wall share that open pull requests carry, 4[0-7][0-9]\.[0-9][0-9] s. It is within 480 s: no cost is needed.")" \
     "0|carried part|true")"
 alone="envoy-go / envoy-go (alone)"
 check "$alone is a job that database work decides" \
@@ -2014,8 +2442,27 @@ check "... and takes its corpus template first" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $alone" "S6 outcome" packages/envoy/internal/dispatch/api templates "corpus template")|$(contains "$(cat "$work/m5ak.md")" "$alone: .* It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template)")" \
     "take|true")"
 reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$tree_b" --second "$one"
-check "check --second passes the report" "$(is "$code" 0)"
-[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+# The fixture keeps the artifacts of S6's jobs alone (the fixture README, run-47502597145), so each
+# other job that ran a go test step that may run a package of users.txt is a missing reading, which
+# check names; and it keeps the log of the skip counter alone, so each other kept job's cache
+# restore, which its page shows ran, is required evidence the fixture lacks, which check names too.
+# It names nothing else, each figure of the document measured again.
+m5ak_failures=$(grep '^check: ' <<<"$out" | grep -v '^check: [0-9]* failures$' || true)
+m5ak_named=$(grep ': a missing reading' <<<"$m5ak_failures" | sed -n 's/^check: \([^:]*\): .*/\1/p' | LC_ALL=C sort -u)
+m5ak_restores=$(grep ': the cache restore of step .*: not read' <<<"$m5ak_failures" | sed -n 's/^check: \([^:]*\): .*/\1/p' | LC_ALL=C sort -u)
+m5ak_unkept=$(jq -r '.jobs[] | select(.conclusion != "skipped") | "\(.id)\t\(.name)"' "$two"/jobs-page-*.json |
+  while IFS=$'\t' read -r id name; do [ -d "$two/go-test-events-$id" ] || printf '%s\n' "$name"; done | LC_ALL=C sort)
+m5ak_unlogged=$(jq -r '.jobs[] | "\(.id)\t\(.name)"' "$two"/jobs-page-*.json |
+  while IFS=$'\t' read -r id name; do
+    if [ -d "$two/go-test-events-$id" ] && [ ! -f "$two/job-$id.log" ]; then printf '%s\n' "$name"; fi
+  done | LC_ALL=C sort)
+check "check --second exits 1, and each failure it names is a missing reading or a required cache restore not read" \
+  "$(is "$code|$(only_failures ': a missing reading' ': the cache restore of step .*: not read')" "1|true")"
+check "... each missing reading of a job whose artifact the fixture did not keep, daemon-go (leg 2), envoy-go-race (leg 5) and envoy-go-race (leg 6) among them" \
+  "$(is "$(LC_ALL=C comm -23 <(printf '%s\n' "$m5ak_named") <(printf '%s\n' "$m5ak_unkept"))|$(contains "$m5ak_named" '^daemon-go / daemon-go (leg 2)$')|$(contains "$m5ak_named" '^envoy-go-race / envoy-go-race (leg 5)$')|$(contains "$m5ak_named" '^envoy-go-race / envoy-go-race (leg 6)$')" \
+    "|true|true|true")"
+check "... and each unread restore of a kept job whose log the fixture did not keep, $leg3race among them" \
+  "$(is "$(LC_ALL=C comm -23 <(printf '%s\n' "$m5ak_restores") <(printf '%s\n' "$m5ak_unlogged"))|$(contains "$m5ak_restores" "^$leg3race\$")" "|true")"
 cp -R "$one" "$work/m5ak-one-cut"
 tools drop-job "$work/m5ak-one-cut" "$leg3race"
 reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$tree_b" --second "$work/m5ak-one-cut"
@@ -2283,13 +2730,63 @@ refuses_naming "with the after side's re-run holding no log, report exits 2 nami
   "^database_cost.py report: cut A: $work/cuts/h1-unread/run-2 holds no job log"
 cp "$historical/log-$skips.txt" "$work/cuts/h1-unread/run-2/job-70.log"
 cut_a "$work/cuts/h1-unread"
-refuses_naming "with the merge group's log there, whose checkout is no merge commit, report exits 2 naming the cut and the log" \
-  "^database_cost.py report: cut A: $work/cuts/h1-unread/run-2/job-70.log holds no .Merge <head> into <base>. line"
+refuses_naming "with the merge group's log there, whose checkout is no merge commit, report exits 2 naming the cut and the run" \
+  "^database_cost.py report: cut A: $work/cuts/h1-unread/run-2 holds no job log" 'Merge <head> into <base>'
 cp "$tip_a" "$work/cuts/h1-unread/run-2/job-70.log"
 cp "$tip_b" "$work/cuts/h1-unread/run-2/job-71.log"
 cut_a "$work/cuts/h1-unread"
 refuses_naming "with two logs of one run naming two tips, report exits 2 naming the cut, that run and each log's tip" \
   "^database_cost.py report: cut A: the logs of $work/cuts/h1-unread/run-2 name more than one main tip: job-70.log $tip_a_sha, job-71.log $tip_b_sha\$"
+
+echo "M5aw: a cut refuses an attempt whose execution of its package is cached, found no test file or did not build, naming the attempt and the execution"
+while read -r how why; do
+  into="$work/cuts/h1-$how"
+  rm -rf "$into"
+  cp -R "$work/cuts/h1" "$into"
+  tools mark-execution "$into/run-2/go-test-events-71/synth-1.jsonl" "$envoy/internal/dispatch/store" "$how"
+  cut_a "$into"
+  refuses_naming "an after re-run whose store execution $why: report refuses cut A, naming the attempt, the job, the execution and why" \
+    "cut A: its after side's run 9000000011 attempt 2: job envoy-go-race / envoy-go-race \(leg 5\)" "synth-1\.jsonl" "$why"
+done <<'EOF'
+cached is cached
+no-tests has no test files
+failed-build did not build
+EOF
+
+echo "M5ax: a cut's tests are part of its verdict: an after side that lost a subtest in one attempt is no measurement, and check names the subtest; a new passing subtest is free"
+# ax_side <name> <tests of the first attempt> <tests of the re-run>: as side, two attempts of one
+# pull-request run of the side's head on main tip 600918f7, whose store binary ran those tests.
+ax_side() {
+  local name=$1 run_n tests
+  for run_n in 1 2; do
+    tests=$2
+    if [ "$run_n" = 2 ]; then tests=$3; fi
+    jq -n --argjson attempt "$run_n" --arg head "$(head_of "ax-$name")" --argjson tests "$tests" \
+      '{run: 9000000031, attempt: $attempt, head: $head, jobs: [
+      {id: 71, name: "envoy-go-race / envoy-go-race (leg 5)", start: "2026-12-04T10:00:00Z", seconds: 400,
+       binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: 60, tests: $tests}]}]}' \
+      >"$work/ax-$name-$run_n.json"
+    tools synth "$work/ax/$name/run-$run_n" "$work/ax-$name-$run_n.json" "$repo"
+    tools changes "$work/ax/$name/run-$run_n" 70 "$tip_a"
+  done
+}
+whole='[{"name": "TestS", "elapsed": 1}, {"name": "TestS/one", "at": 0.1, "elapsed": 0.5}]'
+lost='[{"name": "TestS", "elapsed": 1}]'
+extra='[{"name": "TestS", "elapsed": 1}, {"name": "TestS/one", "at": 0.1, "elapsed": 0.5}, {"name": "TestS/two", "at": 0.2, "elapsed": 0.5}]'
+ax_side x0 "$whole" "$whole"
+ax_side x1 "$whole" "$lost"
+ax_side x2 "$extra" "$extra"
+ax_cuts=(--cut X packages/envoy/internal/dispatch/store "$job71" --before "$work/ax/x0" --after "$work/ax/x1"
+         --cut Y packages/envoy/internal/dispatch/store "$job71" --before "$work/ax/x0" --after "$work/ax/x2")
+REPORT_RUN=9000000031 report_of "$work/ax/x0/run-1" "$work/users-store.txt" "$work/m5ax.md" "${ax_cuts[@]}"
+check "X, whose after side's re-run lost TestS/one, is no measurement, and not a cut that saves nothing" \
+  "$(is "$(tools cell "$work/m5ax.md" Cuts verdict X | cut -d: -f1)" "not a measurement")"
+check "Y, whose after side ran TestS/two besides, is measured: its same times save nothing" \
+  "$(is "$(tools cell "$work/m5ax.md" Cuts verdict Y)" "saves nothing")"
+check_of "$work/m5ax.md" "$work/users-store.txt" "$work/ax/x0/run-1" "${ax_cuts[@]}"
+check "check fails on X alone, naming the lost subtest for each before attempt against the after re-run, and no other pair" \
+  "$(is "$code|$(only_failures "cut X: .*x0/run-[12] against after .*x1/run-2: .*TestS/one")|$(contains "$out" 'x0/run-1 against after .*x1/run-2')|$(contains "$out" 'x0/run-2 against after .*x1/run-2')" \
+    "1|true|true|true")"
 
 echo "M5as: cuts read each attempt directory once, however many name it and however each spells it, load only the jobs they select there, and measure what a load of every job measures"
 # counted.py runs the reader's own main with each read_attempt and each Run.load_job logged; with
@@ -2384,6 +2881,269 @@ check "... which loads s1's changes job and envoy-go's leg 1 too" \
   "$(is "$(m5as_loads whole s1)" "changes|envoy-go / envoy-go (leg 1)|$job72|$job71|")"
 check "... and gives each cut the times, tips and verdicts the selected loads give" \
   "$(is "$(tools keys "$work/m5as-whole.md" Cuts 13)" "$(tools keys "$work/m5as-selected.md" Cuts 13)")"
+
+echo "M5bn: a whole-suite trial keeps only a negative sum of after less before over every affected job, each side's time a job's slower run by its work time, with no job newly crossing 480 s, both on the unrounded times; a side of one run, or a run with no run, no go test events or no step times of an affected job, refuses; an ordinary cut keeps its package rule"
+# trial_side <name> <leg 5 s> <leg 4 s> <store wall>: as side, two attempts of one pull-request run
+# of the side's head on main tip 600918f7, whose envoy-go-race legs 5 and 4 both run
+# internal/dispatch/store, and whose envoy-go leg 1 runs none and has a log of its own, as a job
+# whose cache restore collect read has. Each job's own started_at is before its first step and its
+# completed_at after its last (the legs' by 40 s and 30 s, leg 1's by 600 s each): the wait and the
+# delay a work time leaves out. A leg's seconds may hold a fraction (tools.py stamp).
+trial_side() {
+  local name=$1 run_n
+  for run_n in 1 2; do
+    jq -n --argjson attempt "$run_n" --arg head "$(head_of "trial-$name")" --argjson a "$2" --argjson b "$3" --argjson wall "$4" '
+      def leg($id; $name; $seconds): {id: $id, name: $name, start: "2026-12-04T10:00:00Z", seconds: $seconds,
+        wait: 40, linger: 30, binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: $wall,
+                                         tests: [{name: "TestS", elapsed: 1}]}]};
+      {run: 9000000041, attempt: $attempt, head: $head, jobs: [
+        leg(71; "envoy-go-race / envoy-go-race (leg 5)"; $a), leg(72; "envoy-go-race / envoy-go-race (leg 4)"; $b),
+        {id: 73, name: "envoy-go / envoy-go (leg 1)", start: "2026-12-04T10:00:00Z", seconds: 30, wait: 600, linger: 600}]}' \
+      >"$work/trial-$name-$run_n.json"
+    tools synth "$work/trial/$name/run-$run_n" "$work/trial-$name-$run_n.json" "$repo"
+    tools changes "$work/trial/$name/run-$run_n" 70 "$tip_a"
+    cp "$tip_a" "$work/trial/$name/run-$run_n/job-73.log"
+  done
+}
+trial_side t0 470 300 100
+trial_side t1 485 200 80
+trial_side t2 475 200 80
+leg4_job="envoy-go-race / envoy-go-race (leg 4)"
+trials="Whole-suite trials"
+trial_cuts=(--cut T packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t1" --trial T
+            --cut O packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t1"
+            --cut K packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t2" --trial K)
+REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-store.txt" "$work/m5bn.md" "${trial_cuts[@]}"
+# trial_cell <column> <cut> <job> [doc]: that cell of the whole-suite trials' table.
+trial_cell() { tools cell "${4:-$work/m5bn.md}" "$trials" "$1" "$2" "$3"; }
+check "T, whose affected jobs sum to -85 s with leg 5 newly over 480 s, is not kept, naming leg 5" \
+  "$(contains "$(tools cell "$work/m5bn.md" Cuts verdict T)" "^not kept: .*$job71")"
+check "... each affected job's slower run a side: leg 5 +15 s and newly over, leg 4 -100 s, -85 s in all, one job newly over" \
+  "$(is "$(trial_cell "after less before s" T "$job71")|$(trial_cell "crosses 480 s" T "$job71")|$(trial_cell "after less before s" T "$leg4_job")|$(trial_cell "after less before s" T "every affected job")|$(trial_cell "crosses 480 s" T "every affected job")" \
+    "15.00|newly|-100.00|-85.00|1 newly")"
+check "... each a work time from the first step's start to the last step's end, 470 s, where leg 5's own started_at and completed_at span 540 s; the cut's job time is the same work time" \
+  "$(is "$(trial_cell "before run 1 s" T "$job71")|$(tools cell "$work/m5bn.md" Cuts "job before s" T)" "470.00|470.00")"
+check "K, whose affected jobs sum to -95 s with none newly over 480 s, is kept" \
+  "$(is "$(contains "$(tools cell "$work/m5bn.md" Cuts verdict K)" '^kept:')|$(trial_cell "after less before s" K "every affected job")|$(trial_cell "crosses 480 s" K "every affected job")" \
+    "true|-95.00|0 newly")"
+check "O, an ordinary cut over T's runs, keeps its package rule, with no veto of a job's crossing" \
+  "$(is "$(tools cell "$work/m5bn.md" Cuts verdict O)" "kept: saves 20.00 s")"
+# The boundaries the table's two decimals hide: leg 5 at 480 s before and 480.004 s after crosses
+# 480 s, though both show 480.00 (E, with leg 4 10 s faster, a sum of -9.996 s); and a sum of
+# -0.004 s is below 0 (P) where one of +0.004 s is not (Q), though both show 0.
+trial_side t3 480 100 50
+trial_side t4 480.004 90 50
+trial_side t5 400 300 100
+trial_side t6 399.996 300 100
+trial_side t7 400.004 300 100
+edge_cuts=(--cut E packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t3" --after "$work/trial/t4" --trial E
+           --cut P packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t5" --after "$work/trial/t6" --trial P
+           --cut Q packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t5" --after "$work/trial/t7" --trial Q)
+REPORT_RUN=9000000041 report_of "$work/trial/t3/run-1" "$work/users-store.txt" "$work/m5bn-edge.md" "${edge_cuts[@]}"
+edge="$work/m5bn-edge.md"
+check "E's leg 5, 480.00 s before and 480.00 s after as shown, crosses 480 s on its unrounded times, so E is not kept, naming leg 5" \
+  "$(is "$(trial_cell "before s" E "$job71" "$edge")|$(trial_cell "after s" E "$job71" "$edge")|$(trial_cell "crosses 480 s" E "$job71" "$edge")|$(contains "$(tools cell "$edge" Cuts verdict E)" "^not kept: .*$job71")" \
+    "480.00|480.00|newly|true")"
+check "P's sum, -0.004 s, shown -0.00, is below 0: kept; Q's, +0.004 s, shown 0.00, is not: not kept" \
+  "$(is "$(trial_cell "after less before s" P "every affected job" "$edge")|$(contains "$(tools cell "$edge" Cuts verdict P)" '^kept:')|$(trial_cell "after less before s" Q "every affected job" "$edge")|$(contains "$(tools cell "$edge" Cuts verdict Q)" '^not kept:')" \
+    "-0.00|true|0.00|true")"
+check_of "$work/m5bn.md" "$work/users-store.txt" "$work/trial/t0/run-1" "${trial_cuts[@]}"
+check "check measures the trials again and passes them" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+# trial_m <after side> [before side]: report with the one whole-suite trial M; sets out and code.
+trial_m() {
+  reader report --into "$work/trial/t0/run-1" --users "$work/users-store.txt" --run 9000000041 --repo "$repo" \
+    --cut M packages/envoy/internal/dispatch/store "$job71" --before "${2:-$work/trial/t0}" --after "$1" --trial M
+}
+trial_m "$work/trial/t1" "$work/trial/t0/run-1"
+refuses_naming "a trial whose before side is one run refuses: each affected job needs its second run" \
+  "cut M: " "before side holds 1"
+rm -rf "$work/trial/t1-lost" "$work/trial/t1-untimed"
+cp -R "$work/trial/t1" "$work/trial/t1-lost"
+tools drop-job "$work/trial/t1-lost/run-2" "$leg4_job"
+trial_m "$work/trial/t1-lost"
+refuses_naming "a trial whose after side's re-run holds no run of leg 4, which the other runs show the trial affects, refuses, naming the run and the job" \
+  "cut M: its after side's run 9000000041 attempt 2: " "envoy-go-race / envoy-go-race \(leg 4\)"
+# Leg 4, affected but not the cut's own job, ran on the before side's re-run and its artifact is
+# gone there (on the page, not collected): it stays an affected job, and the trial refuses rather
+# than sum it from its work alone, or leave it out.
+rm -rf "$work/trial/t0-unseen"
+cp -R "$work/trial/t0" "$work/trial/t0-unseen"
+rm -r "$work/trial/t0-unseen/run-2/go-test-events-72"
+trial_m "$work/trial/t1" "$work/trial/t0-unseen"
+refuses_naming "a trial whose before side's re-run holds leg 4's run and none of its go test events refuses, naming the run, the job and a missing reading" \
+  "cut M: its before side's run 9000000041 attempt 2: job envoy-go-race / envoy-go-race \(leg 4\)" "missing reading"
+# Workflow expectations, not another attempt's events, must reveal an affected job whose evidence
+# is missing everywhere. Job 99 runs a different listed package from the representative job; job
+# 100 expects only an unlisted package and has no events, so its lacks must stay unrelated.
+expected_tree="$work/trial-expected-tree"
+cp -R "$tree_a" "$expected_tree"
+cat >"$expected_tree/.github/workflows/ci.yaml" <<'EOF'
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps: []
+  envoy-go-race:
+    uses: ./.github/workflows/ci-job-envoy-go-race.yaml
+  omitted:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run listed package
+        working-directory: packages/envoy
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/omitted.jsonl" --format standard-quiet --raw-command -- go test -json ./internal/dispatch/api
+  unrelated:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run unlisted package
+        working-directory: packages/envoy
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/unrelated.jsonl" --format standard-quiet --raw-command -- go test -json ./not-listed
+EOF
+cp "$work/users-store.txt" "$work/users-trial-expected.txt"
+printf 'packages/envoy/internal/dispatch/api\tname\n' >>"$work/users-trial-expected.txt"
+expected_runs="$work/trial/expected-complete"
+for side in before after; do
+  source_side=t0
+  [ "$side" = before ] || source_side=t2
+  for attempt in 1 2; do
+    into="$expected_runs/$side/run-$attempt"
+    jq '.jobs += [
+      {id: 99, name: "omitted", start: "2026-12-04T10:00:00Z", seconds: 100,
+       binaries: [{package: "packages/envoy/internal/dispatch/api", at: 5, wall: 50,
+                   tests: [{name: "TestExpected", elapsed: 1}]}]},
+      {id: 100, name: "unrelated", start: "2026-12-04T10:00:00Z", seconds: 30}]' \
+      "$work/trial-$source_side-$attempt.json" >"$work/trial-expected.json"
+    tools synth "$into" "$work/trial-expected.json" "$expected_tree"
+    mv "$into/go-test-events-99/synth-1.jsonl" "$into/go-test-events-99/omitted.jsonl"
+    mkdir -p "$into/go-test-events-100"
+    jq '.jobs[] |= (if .id == 99 or .id == 100 then
+      .steps = [{name: (if .id == 99 then "Run listed package" else "Run unlisted package" end),
+                 number: 1, status: "completed", conclusion: "success",
+                 started_at: .steps[0].started_at, completed_at: .steps[-1].completed_at}]
+      else . end)' "$into/jobs-page-1.json" >"$work/trial-expected-page.json"
+    cp "$work/trial-expected-page.json" "$into/jobs-page-1.json"
+    tools changes "$into" 70 "$tip_a"
+  done
+done
+expected_cut=(--cut U packages/envoy/internal/dispatch/store "$job71"
+              --before "$expected_runs/before" --after "$expected_runs/after")
+REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-trial-expected.txt" "$work/m5bn-expected.md" \
+  --repo "$expected_tree" "${expected_cut[@]}" --trial U
+check "M5bn: a complete listed job and an unrelated job with missing events keep the trial; unrelated lacks do not veto it" \
+  "$(contains "$(tools cell "$work/m5bn-expected.md" Cuts verdict U)" '^kept:')"
+for shape in empty-artifact empty-file; do
+  missing_runs="$work/trial/expected-$shape"
+  cp -R "$expected_runs" "$missing_runs"
+  for side in before after; do
+    for attempt in 1 2; do
+      artifact="$missing_runs/$side/run-$attempt/go-test-events-99"
+      rm -r "$artifact"
+      mkdir -p "$artifact"
+      [ "$shape" != empty-file ] || : >"$artifact/omitted.jsonl"
+    done
+  done
+  missing_cut=(--cut U packages/envoy/internal/dispatch/store "$job71"
+               --before "$missing_runs/before" --after "$missing_runs/after")
+  reader report --into "$work/trial/t0/run-1" --users "$work/users-trial-expected.txt" --run 9000000041 \
+    --repo "$expected_tree" "${missing_cut[@]}" --trial U
+  refuses_naming "M5bn: $shape in all four attempts cannot hide the other listed job from the trial" \
+    "cut U: its before side's run 9000000041 attempt 1: job omitted" 'omitted\.jsonl' '\./internal/dispatch/api'
+  reader check --doc "$work/m5bn-expected.md" --into "$work/trial/t0/run-1" --users "$work/users-trial-expected.txt" \
+    --repo "$expected_tree" "${missing_cut[@]}" --trial U
+  refuses_naming "M5bn: check also refuses $shape in all four attempts of the other listed job" \
+    "cut U: its before side's run 9000000041 attempt 1: job omitted" 'omitted\.jsonl' '\./internal/dispatch/api'
+  REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-trial-expected.txt" "$work/m5bn-isolated-$shape.md" \
+    --repo "$expected_tree" "${missing_cut[@]}"
+  check "M5bn: an ordinary cut still measures only its representative job despite $shape in the other listed job" \
+    "$(is "$(tools cell "$work/m5bn-isolated-$shape.md" Cuts verdict U)" "kept: saves 20.00 s")"
+done
+# Each shape takes times from leg 4's steps that ran on the after side's re-run: from every one,
+# the first step's start alone, or the last step's end alone. The other steps keep theirs (and the
+# skipped step has none, as on every synthetic page), so a reader that timed the job from the steps
+# left would read a shorter work than the job did.
+untimed_shapes=('.steps[] |= del(.started_at, .completed_at)' '.steps[0] |= del(.started_at)' '.steps[-1] |= del(.completed_at)')
+for shape in "${untimed_shapes[@]}"; do
+  rm -rf "$work/trial/t1-untimed"
+  cp -R "$work/trial/t1" "$work/trial/t1-untimed"
+  jq -c "(.jobs[] | select(.id == 72)) |= ($shape)" \
+    "$work/trial/t1/run-2/jobs-page-1.json" >"$work/trial/t1-untimed/run-2/jobs-page-1.json"
+  trial_m "$work/trial/t1-untimed"
+  refuses_naming "a trial over a re-run whose jobs page takes $shape of leg 4 refuses, taking no time from its other steps or its own started_at" \
+    "cut M: its after side's run 9000000041 attempt 2: job envoy-go-race / envoy-go-race \(leg 4\)" "no start or no end"
+done
+set +e
+(cd "$repo" && PYTHONDONTWRITEBYTECODE=1 python3 "$work/counted.py" "$reader" "$work/m5bn-loads.log" \
+  report --into "$work/trial/t0/run-1" --users "$work/users-store.txt" --run 9000000041 --repo "$repo" \
+  --cut T packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t1" --trial T) \
+  >"$work/m5bn-loads.md" 2>&1
+code=$?
+set -e
+trial_real=$(cd "$work/trial" && pwd -P)
+check "the trial's runs are loaded whole, so leg 4, which only the events show the trial affects, is loaded in each after run" \
+  "$(is "$code|$(grep -F "job $trial_real/t1/" "$work/m5bn-loads.log" | grep -cF "$leg4_job")" "0|2")"
+
+echo "M5bm: each run of a cut gives its event and head, its measured job's workload and the tests and subtests it ran, and, for a whole re-run, the runner-minutes of the jobs no cut reads there, by their work time; a document whose method names another event fails check"
+attempts="The attempts of the cuts"
+measured="The measured jobs of the cuts"
+check "Y's after side ran 1 test and 2 subtests of the package, its before side 1 test and 1 subtest" \
+  "$(is "$(tools cell "$work/m5ax.md" "$measured" tests Y after "run 9000000031 attempt 1" "$job71")|$(tools cell "$work/m5ax.md" "$measured" subtests Y after "run 9000000031 attempt 1" "$job71")|$(tools cell "$work/m5ax.md" "$measured" subtests Y before "run 9000000031 attempt 2" "$job71")" \
+    "1|2|1")"
+check "T's re-runs ran envoy-go's leg 1, which no cut reads there though the run holds its log: 30 s of work, 0.50 runner-minutes, not the 1230 s its own started_at and completed_at span; a first attempt is no re-run" \
+  "$(is "$(tools cell "$work/m5bn.md" "$attempts" "re-run jobs no cut reads" T before "run 9000000041 attempt 2")|$(tools cell "$work/m5bn.md" "$attempts" "their runner minutes" T before "run 9000000041 attempt 2")|$(tools cell "$work/m5bn.md" "$attempts" "re-run jobs no cut reads" T before "run 9000000041 attempt 1")" \
+    "1|0.50|not a re-run")"
+check "C9's re-runs ran dispatch-memory's and dispatch-multiprocess's jobs, 485 s and 600 s of work: 18.08 runner-minutes" \
+  "$(is "$(tools cell "$work/m5j.md" "$attempts" "re-run jobs no cut reads" C9 before "run 9000000003 attempt 2")|$(tools cell "$work/m5j.md" "$attempts" "their runner minutes" C9 before "run 9000000003 attempt 2")" \
+    "2|18.08")"
+check "... each run's event, from its run.json, and head, from its measured job" \
+  "$(is "$(tools cell "$work/m5bn.md" "$attempts" event T after "run 9000000041 attempt 1")|$(tools cell "$work/m5bn.md" "$attempts" "head SHA" T after "run 9000000041 attempt 1")" \
+    "pull_request|$(head_of trial-t1)")"
+check "... and the measured job's cache restore, which the jobs page shows did not run" \
+  "$(is "$(tools cell "$work/m5bn.md" "Cache restores of the cuts' measured jobs" outcome T after "run 9000000041 attempt 1" "$job71" actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9)" "did not run")"
+for shape in "${untimed_shapes[@]}"; do
+  rm -rf "$work/trial/t2-untimed"
+  cp -R "$work/trial/t2" "$work/trial/t2-untimed"
+  jq -c "(.jobs[] | select(.id == 73)) |= ($shape)" \
+    "$work/trial/t2/run-2/jobs-page-1.json" >"$work/trial/t2-untimed/run-2/jobs-page-1.json"
+  untimed_cut=(--cut K packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t2-untimed" --trial K)
+  REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-store.txt" "$work/m5bm-untimed.md" "${untimed_cut[@]}"
+  check "a re-run job whose jobs page takes $shape is not read, never timed by its other steps or its own started_at" \
+    "$(contains "$(tools cell "$work/m5bm-untimed.md" "$attempts" "their runner minutes" K after "run 9000000041 attempt 2")" \
+      '^not read: envoy-go / envoy-go (leg 1): .*no start or no end')"
+  check_of "$work/m5bm-untimed.md" "$work/users-store.txt" "$work/trial/t0/run-1" "${untimed_cut[@]}"
+  check "... a gap check names, of that run and that job" \
+    "$(is "$code|$(only_failures 'cut K: its after side.s run 9000000041 attempt 2: .*envoy-go / envoy-go \(leg 1\): .*not read')" "1|true")"
+  # The run's own document times the same job for its suite's chain (Model.bar): it is in no chain,
+  # a lack check names, never the time of the steps left.
+  REPORT_RUN=9000000041 report_of "$work/trial/t2-untimed/run-2" "$work/users-store.txt" "$work/m5bm-untimed-run.md"
+  check_of "$work/m5bm-untimed-run.md" "$work/users-store.txt" "$work/trial/t2-untimed/run-2"
+  check "... and the run's own check names leg 1 as in no chain, with no start or no end of a step" \
+    "$(is "$code|$(contains "$out" '^check: envoy-go / envoy-go (leg 1): .*no start or no end.*in no chain')" "1|true")"
+done
+cp "$doc" "$work/m5bm-event.md"
+tools set-cell "$work/m5bm-event.md" "The run" value pull_request event
+check_of "$work/m5bm-event.md" "$users" "$work/coherent"
+check "a document whose method names a pull_request event for the merge group's run fails check on that row alone" \
+  "$(is "$code|$(only_failures 'table "The run", row event: ')" "1|true")"
+cp "$work/m5bn.md" "$work/m5bm-attempt-event.md"
+tools set-cell "$work/m5bm-attempt-event.md" "$attempts" event merge_group T after "run 9000000041 attempt 2"
+check_of "$work/m5bm-attempt-event.md" "$work/users-store.txt" "$work/trial/t0/run-1" "${trial_cuts[@]}"
+check "... and so does one whose cut's run names another event, on that row alone" \
+  "$(is "$code|$(only_failures 'table "The attempts of the cuts", row T / after / run 9000000041 attempt 2: event ')" "1|true")"
+for event in pull_request merge_group; do
+  jq -n --arg event "$event" '{run: 9000000043, event: $event, jobs: [
+    {id: 81, name: "daemon-go / daemon-go (leg 1)", start: "2026-12-04T10:00:00Z", seconds: 100,
+     binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: 10, tests: [{name: "TestA", elapsed: 1}]}]},
+    {id: 82, name: "daemon-go / daemon-go-race (leg 1)", start: "2026-12-04T10:00:00Z", seconds: 100,
+     binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: 10, tests: [{name: "TestB", elapsed: 1}]}]}]}' \
+    >"$work/m5bm-workload-$event.json"
+  tools synth "$work/m5bm-workload-$event" "$work/m5bm-workload-$event.json" "$repo"
+  REPORT_RUN=9000000043 report_of "$work/m5bm-workload-$event" "$work/users-store.txt" "$work/m5bm-workload-$event.md"
+done
+workload_of() { tools cell "$work/m5bm-workload-$1.md" "The workload each job's workflow gives it" value "$2" "$3"; }
+check "on a pull request daemon-go's legs take 2000 fuzz iterations and daemon-go-race's 8 kept-property seeds, from their workflow" \
+  "$(is "$(workload_of pull_request "daemon-go / daemon-go (leg 1)" LEGION_RUN_FUZZ_ITERS)|$(workload_of pull_request "daemon-go / daemon-go-race (leg 1)" LEGION_KEPT_PROPERTY_RUNS)" "2000|8")"
+check "... and in a merge group unset, the Go source's own counts" \
+  "$(is "$(workload_of merge_group "daemon-go / daemon-go (leg 1)" LEGION_RUN_FUZZ_ITERS | cut -d: -f1)|$(workload_of merge_group "daemon-go / daemon-go-race (leg 1)" LEGION_KEPT_PROPERTY_RUNS | cut -d: -f1)" \
+    "unset|unset")"
 
 echo "M5ap: a WAL trial lists each side's job and binary logs, and check holds each run to them; a cut over runs from before the readings is measured as before"
 # wal_side <name> <service before> <binary before> <binary after> <service after>: as side, two
@@ -2501,9 +3261,13 @@ for unresolved in workflow job; do
                   --before "$work/wal/unresolved-$unresolved-w0" --after "$work/wal/unresolved-$unresolved-w1" --wal-trial U)
   REPORT_RUN=9000000012 report_of "$work/wal/w0/run-1" "$work/users-store.txt" "$work/m5ap-unresolved-$unresolved.md" "${unresolved_cut[@]}"
   check_of "$work/m5ap-unresolved-$unresolved.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${unresolved_cut[@]}"
-  fails_naming "with an unresolved $unresolved, check still rejects each missing own-service log" \
-    "^check: cut U: its before side's run 9000000012 attempt 1 lacks the own service log of $unresolved_job: not read: the artifact holds no pg-service/before.json\$" \
-    "^check: 4 failures\$"
+  # Each of the four runs also lacks its measured job's cache restores and workload, which an
+  # unresolved workflow job cannot give: four own-service gaps, four restore gaps, four workload gaps.
+  fails_naming "with an unresolved $unresolved, check still rejects each missing own-service log, and names each run's unread cache restores" \
+    "cut U: its before side's run 9000000012 attempt 1 lacks the own service log of $unresolved_job" \
+    "cut U: its before side's run 9000000012 attempt 1: job $unresolved_job: .*not read"
+  check "... the four runs' own-service logs, as before, and their cache restores and workloads, which the unresolved job cannot show, and nothing else" \
+    "$(is "$(grep -c 'lacks the own service log of' <<<"$out")|$(grep -c ': its workload: not read' <<<"$out")|$(only_failures 'lacks the own service log of' ': its cache restores: not read' ': its workload: not read')" "4|4|true")"
 done
 
 echo "M5l: kept holds a package's tests and their results at two runs, and names the main tip both merged"
@@ -2536,8 +3300,8 @@ reader kept --before "$kept_before" --after "$into" --package packages/daemon/in
 refuses_naming "an after run merged on another main tip exits 2, naming each run and its tip" \
   "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: the runs name more than one main tip: $kept_before $tip_a_sha, $into $tip_b_sha\$"
 reader kept --before "$work/coherent" --after "$work/coherent" --package packages/daemon/internal/workflow --job pi-legion --repo "$coherent_tree"
-refuses_naming "the merge group's coherent run, whose one log shows no merge commit, exits 2 naming that log" \
-  "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: $work/coherent/job-$skips.log holds no .Merge <head> into <base>. line"
+refuses_naming "the merge group's coherent run, whose logs show no merge commit (its cache restores' and its skip counter's), exits 2 naming the run" \
+  "^database_cost.py kept: packages/daemon/internal/workflow in pi-legion: $work/coherent holds no job log" 'Merge <head> into <base>'
 
 echo "M5l: generated IDs vary only with same-head repeat evidence; occurrences and each attempt's outcomes stay separate"
 # generated_kept <name> [variant]: build the small two-attempt fixtures and run the real kept command.

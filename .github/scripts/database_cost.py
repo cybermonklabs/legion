@@ -2,13 +2,14 @@
 """Read what the databases of the Go tests cost in one CI run, write it as database-cost.md, and hold
 that document to the run's artifacts.
 
-    database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>]
+    database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>] [--log <job>]...
     database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>] [--second <dir>]
-        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--wal-trial <name>]...
-        [--dispositions <file>] [--carried <file>] [--detail <file>] > database-cost.md
+        [--users-head <sha>] [--cut <name> <package> <job> --before <dir> --after <dir>]...
+        [--wal-trial <name>]... [--trial <name>]... [--dispositions <file>] [--carried <file>]
+        [--detail <file>] > database-cost.md
     database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--second <dir>]
-        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--wal-trial <name>]...
-        [--detail <file>]
+        [--users-head <sha>] [--cut <name> <package> <job> --before <dir> --after <dir>]...
+        [--wal-trial <name>]... [--trial <name>]... [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
 It is the reader of the db-cost task of #7215 (its plan, S4). Its tests are in
@@ -23,10 +24,14 @@ GitHub sends it, until the pages hold the attempt's total_count), each job's go 
 artifact into go-test-events-<job id>/ (`gh run download <id> -R cybermonklabs/legion -n
 go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the bun test report of each job of
 ci.yaml's pi-legion job into bun-test-reports-<job id>/ (artifact bun-test-reports-<job id>),
-and the log of the job named `changes` and of each job whose workflow runs
-packages/envoy/scripts/database-skips.test.sh as job-<job id>.log, read with go_cpu_record.py's
-read_log (`gh api --allow-escape-sequences .../actions/jobs/<job id>/logs`; gh refuses a log that
-holds escape sequences without the flag, and the skip counter's does). A skipped job is asked for
+and the log of the job named `changes`, of each job whose workflow runs
+packages/envoy/scripts/database-skips.test.sh, of each job a cache restore step of whose workflow
+plan may have run, as the jobs page shows it (ran_restores: any the page does not show skipped; the
+reading restore_rows takes, whose outcome is in that log alone), and of each job a --log names
+besides (its jobs API name or its suite) as
+job-<job id>.log, read with go_cpu_record.py's read_log (`gh api --allow-escape-sequences
+.../actions/jobs/<job id>/logs`; gh refuses a log that holds escape sequences without the flag,
+and the skip counter's does). A skipped job is asked for
 nothing. What it got for each job goes in collected.json: `downloaded`, or `none: <why>` for a
 job with no such artifact or log, or with an artifact GitHub holds and refuses to serve (an HTTP
 5xx answer, named with GitHub's words); an attempt with no job named `changes` records `none: the
@@ -55,9 +60,13 @@ directory the tree holds, and a job without one is listed as not collected. Its 
     last, that .github/scripts/pg-service-readings.py wrote in the artifact's pg-service/
     (before.json and after.json);
   * the span lines packages/envoy/testdbcost wrote in each database-cost/ under the artifact;
-  * users.txt, the output of .github/scripts/database-users.sh, with --rule for the rule that
-    lists each package (`deps`, `name` or both); a line with no rule asks for no span file;
-  * the bun test report of the pi-legion job and the log of the skip counter's job.
+  * users.txt, the output of .github/scripts/database-users.sh --rule: each line a package's
+    directory and the rule that lists it, `deps`, `name` or `both`, and a line of any other shape
+    an input error (exit 2) naming its number; the document names the SHA-256 of its bytes and the
+    commit --users-head states it was made at (`not read` without one: the file names none), and
+    check holds both to the file and the flag it is given;
+  * the bun test report of the pi-legion job, and the log of each job whose log the run holds: the
+    skip counter's case lines, each job's checkout and its cache restores.
 
 The join. A binary is one row of class `test` (or `outside`, a test binary of a copy of the
 tree, whose package is the path after the copy's packages/ or tools/). go test writes a
@@ -156,14 +165,16 @@ filled templates cloned from it), `corpus template` (a template database such a 
 prepares: the corpus its callback builds) and `test database` (any other); the wall share of a
 part is reckoned as the kind's, so a kind's parts sum to it.
 
-The document, in this order: Method and sources (the run, attempt, event, head, each read job's
-checkout where its log shows it, the sources and what counts as what, daemon-go's pull-request
-workload, the recorder's own cost, the database users only build-tagged files make); the table
+The document, in this order: Method and sources (the run, attempt, event, head, the users file's
+SHA-256 and stated head, each read job's checkout where its log shows it, each read job's workload
+and cache restores, the sources and what counts as what, the recorder's own cost, the database
+users only build-tagged files make); the table
 (three phase rows first, then one row per package of users.txt and ci.yaml job that ran its
 binary, its legs summed, then the total); the phase rows in detail; Executions (one line per
 job, leg and binary) and their servers; what the artifacts lack; the suites over 8 minutes and
 each database cost on their jobs over the bar, with the tests whose spans explain less than half
-their elapsed; the cuts; the carried costs. A completed observation of no work is 0; missing
+their elapsed; the cuts, with their whole-suite trials and each run's method facts; the carried
+costs. A completed observation of no work is 0; missing
 evidence is `not read: <reason>`, never 0.
 
 The three phase rows: (1) the parallel phase of internal/dispatch/api in envoy-go-race-api; (2)
@@ -172,13 +183,16 @@ helper (read from that file at --repo), with each test's own figure; (3) the top
 internal/dispatch/store that migrated a database they created, each test once and each second
 once, serial and parallel apart, in each leg.
 
-The suites: a job's run time runs from its start to the end of its last step; with --second <dir>
+The suites: a job's time is its work (Job.work), from the start of its first step to the end of
+its last step, as the jobs page gives them, its setup, compilation and teardown inside it and the
+wait before its first step and the delay after its last outside it; with --second <dir>
 (a directory of another attempt's jobs-page-*.json, as collect writes them), each job's time is
 the slower of its run here and its run there, the job matched by its name. Only a run that is a
-measurement, status `completed` and conclusion `success` (Job.measurable), gives a time: a job
-with no such run in either attempt is in no chain, and the document lists each job of the run and
-of the second attempt that was not skipped and whose run is no measurement, with its status and
-conclusion, a fact of the run that decides no cut. A suite's work path
+measurement, status `completed` and conclusion `success` (Job.measurable), with steps whose times
+the page gives, gives a time: a job with no such run in either attempt is in no chain, the
+document lists each job of the run and of the second attempt that was not skipped and whose run
+is no measurement, with its status and conclusion, a fact of the run that decides no cut, and a
+measurement of this run whose steps have no times is a lack. A suite's work path
 is its longest chain of job times through the needs: of ci.yaml at --repo and of the workflow it
 calls, with `changes` left out; a suite whose path passes 480 s is over the bar, and so is each
 of its jobs whose own chain does. Each such job that holds database work is listed with both its
@@ -209,23 +223,50 @@ though its database is the test's that took or made it.
 A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-th cut taking
 the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
 two of them (the run and its re-run). A side's time is the slower of its runs, for the package's
-binary elapsed in that job and for the job's run time; the four package times are listed, and a
+binary elapsed in that job and for the job's work time; the four package times are listed, and a
 cut whose after time is not lower is `saves nothing`. The two sides of a cut are pull requests
 opened at one moment, so that each run tests its head merged with the same `main` tip: a run's
 main tip is the first parent of the merge commit it checked out, the <base> of the `HEAD is now
 at <sha> Merge <head> into <base>` line that actions/checkout prints in each job-*.log of the run
-(the changes job's, the skip counter's). The table of cuts names the one main tip of each cut's
-runs. report and check fail, naming the cut, when a run holds no log, a log holds no such line, the
-logs of one run name two tips, or the cut's runs name more than one tip, each run listed with its
-tip.
+that shows a merge checkout (the changes job's, whose log collect always reads; a log collected
+for a cache restore or a merge group's skip counter shows none and names no tip). The table of
+cuts names the one main tip of each cut's runs. report and check fail, naming the cut, when no
+log of a run shows such a line, the logs of one run name two tips, or the cut's runs name more
+than one tip, each run listed with its tip.
 Each selected job must be a measurement (Job.measurable: status `completed` and conclusion
 `success`), including for a preview.
 report and check refuse any other or missing value before they produce a cut verdict.
 The refusal names the cut, side, run, attempt, job, status and conclusion.
-A failed workflow or unrelated job does not disqualify a successful selected job.
+They refuse too, naming the attempt and the job, a selected job that lacks any evidence its own
+steps and executions call for (job_evidence: the lacks check names, listed below, as one reading
+serves report, check and the cuts), and one whose execution of the cut's package ran no binary
+(cached, `[no test files]`, a failed build): only complete executions that ran their binary
+give a cut its times.
+A failed workflow or unrelated job, and another job's lacks, do not disqualify a successful
+selected job.
 Diagnostic reports without cuts still read failed and unfinished jobs.
 Each attempt directory is read once, by its canonical path, however many cuts name it: its jobs
-pages, and the artifacts of the jobs those cuts select there and of no other job.
+pages, and the artifacts of the jobs those cuts select there and of no other job (of every job,
+where a whole-suite trial names it).
+A cut's tests are part of its verdict: kept's comparison (kept_names, kept_differences) of each
+before attempt with each after attempt over the cut's package in its job (for a whole-suite trial,
+over each package of users.txt in each affected job, each test named after its package's
+directory) must find nothing; a cut where it finds a lost occurrence, a new skip or failure or a
+changed result is `not a measurement`, never `saves nothing`, and check names each difference. A
+new passing test is free.
+`--trial <name>` declares the cut a whole-suite trial: a trial that changes every test database, as
+the plan's WAL_LOG and tmpfs trials do. The reader takes that declaration as given, never proves it
+from the change, and so takes every package of users.txt as affected: every job of the cut's runs
+that ran one (trial_jobs) is affected, each measured as the cut's job is, over every such package,
+and a job that ran with no artifact while another run shows it affected, or whose steps call for
+evidence its run lacks, refuses the trial rather than leave the sum; each side's time of a job is
+the slower of its work times (Job.work, its first step's start to its last step's end) on the
+side's two runs. It is kept only where the sum over the affected jobs of after less before is
+below 0 and no job newly crosses 480 s (at most 480 s before, over it after), both decided on the
+unrounded work times; a side with other than two runs, a run with no measured run of an affected
+job, or a job whose steps have no times refuses. The cut's own package and job give its row of
+Cuts, as an ordinary cut's do.
+An ordinary cut keeps its package rule.
 A cut that `--wal-trial <name>` names is a WAL trial, whose record is each side's log: for each
 run of each side, the cut job's own service log over its tests (as above), and each binary of the
 cut's package in that job with each of its servers' log during its window and the number of other
@@ -251,7 +292,9 @@ again from those runs, each cut's package, job, main tip, times and verdict; a c
 holds with no --cut of its name fails as a cut with no evidence, and so does each side of a cut
 that is not finished evidence: two distinct attempts of CI (each its run id and attempt number)
 whose measured job names one head_sha, the plan's two runs of one commit (report measures a side
-of one run too, as a preview), and each run of each side of a WAL trial that lacks its log: an
+of one run too, as a preview), each difference of its tests (above), each fact of its runs'
+method that is not read (a measured job's cache restore, the runner-minutes of a re-run's unread
+jobs), and each run of each side of a WAL trial that lacks its log: an
 applicable job figure, or a window of a binary of the cut's package, that is `not read`. The
 dispositions and the carried costs, which come from elsewhere, are not compared: the S6 outcomes
 are reckoned again from the dispositions the document itself holds and from the kept cuts
@@ -260,7 +303,9 @@ whose run here, or whose run in the second attempt, is none or no measurement, w
 cannot read; and each lack of evidence: a binary with no
 end; a line of an event file that is no event (a truncated file); a row no execution encloses (a
 binary with no events); in a job that runs the wrapper, an execution that ran a test binary with
-no row; each file or package execution a job's own steps that ran name and its artifact lacks
+no row; each file or package execution a job's own steps that ran name and its artifact lacks,
+and, for a job that ran such a step and whose artifact the run does not hold, that whole artifact
+where the step may run a package of users.txt (a missing reading no other job stands in for)
 (each `gotestsum --jsonfile
 "$RUNNER_TEMP/go-test-events/<name>.jsonl" ... -- go test -json ... <packages>` line, and each
 run of a script of SCRIPT_TABLE, read from the workflow at --repo and the step conclusions of
@@ -274,8 +319,25 @@ report shows ran, a batch with no execution of one of them; each batch-scored ca
 that RIG_BATCHES does not name; and a skip counter job with no log, or whose log's line
 `...: case <name> go real packages <dir>...` (as database-skips.test.sh prints it), for a case
 whose lines show the counter ran go test (its `go_test_exit=`, which database-skips.sh prints
-only then), names a package the case's controls hold no execution of. Each named job the
+only then), names a package the case's controls hold no execution of; and each cache restore of a
+job the document measures (whose go test events it reads) that is not read, whether or not the run
+holds the job's log or collect asked for it. Each named job the
 document names that the artifacts lack fails as a row the artifacts do not give.
+
+The method. The document writes, from each attempt's run.json, jobs pages, workflow plan, events
+and logs, never from fixed text: the run's event, head and attempt; each read job's workload,
+the WORKLOAD variables its workflow, job or a step that ran sets, valued for the run's event;
+each cache restore (restore_rows: an actions/cache restore, a setup-go whose cache input is not
+false, or a local action whose steps the reader cannot read, an unknown) of each job it measures,
+required, and of each other job whose log the run holds, read from its step's group of the log as
+the pinned actions print it (CACHE_ACTIONS, SETUP_GO): an exact hit, a hit on a fallback key, a
+miss, a miss that failed the step under fail-on-cache-miss, a lookup that restored nothing, `did
+not run` only where the jobs page shows the step skipped (a step it shows started, cancelled or
+not, is read from the log), or `not read: <why>` where the log or the page shows no outcome; and,
+for each run of each cut, its event and head, each measured job's workload, the tests and subtests
+of the packages it measures that it ran to a result and its cache restores, and, for a whole re-run,
+the jobs it ran that no cut reads there (whatever logs collect kept of them) and their
+runner-minutes, by their work time.
 
 `kept` reads one package (an import path or a directory) in one job (a jobs API name or a
 suite), each occurrence of each test and subtest and its result, in every run on both sides.
@@ -293,15 +355,17 @@ are compared separately for every before/after attempt pair, never unioned acros
 New passing occurrences are allowed. A lost occurrence, a new skip or failure, or a changed
 result exits 1, naming the attempts; none exits 0. No execution of the package in a run exits 2.
 
-Exit 2 is a usage error, an unreadable input (runs of a cut, or of kept, that do not name one main
-tip among them, or whose measured job is no measurement) or a gh call that failed outright, with
-the reason on stderr. Standard library
+Exit 2 is a usage error (a --users-head that is no commit among them), an unreadable input (a
+users.txt line with no rule, runs of a cut, or of kept, that do not name one main tip among them,
+or whose measured job is no measurement or lacks evidence, or whose execution ran no binary), or
+a gh call that failed outright, with the reason on stderr. Standard library
 only, and gh.
 """
 
 import argparse
 import bisect
 import calendar
+import hashlib
 import json
 import os
 import posixpath
@@ -401,6 +465,8 @@ SCRIPT_TABLE = {
     ".github/scripts/race_memory.test.sh": {"writes": "events under a RUNNER_TEMP of its own"},
     ".github/scripts/database_cost.test.sh": {"writes": "nothing there: it reads artifacts a stand-in gh serves"},
     "packages/envoy/scripts/forced-order.test.sh": {"writes": "events under a RUNNER_TEMP of its own"},
+    ".github/scripts/label-texts-kept.sh": {"writes": "nothing there: it reads whether the directory is there for each "
+                                                      "batch label-texts.sh marked"},
 }
 
 # The rows of rig.test.ts that run batch-scored, each with the helper whose body holds its calls
@@ -417,6 +483,42 @@ RIG_BATCHES = (
      "helper": "keptNotice", "calls": (1, 2),
      "batches": (("positive", r"^(?!.*control)"), ("control", r"control"))},
 )
+
+# The rules .github/scripts/database-users.sh --rule gives a package: each line of users.txt names
+# one, after its directory.
+USER_RULES = ("deps", "name", "both")
+# A commit, as --users-head states the one users.txt was made at.
+SHA = re.compile(r"[0-9a-f]{40}")
+
+# The cache restores a job's log shows, read only as each action's one pinned version prints them.
+# actions/cache's src/restoreImpl.ts at 55cc8345 (which actions/cache/restore and actions/cache both
+# run) prints RESTORED for a hit, and the step's key tells an exact hit from a hit on a restore key
+# as its isExactKeyMatch does, ignoring case; LOOKED_UP for an entry found with lookup-only set, which
+# restores nothing; CACHE_MISS for a miss; and for a miss with fail-on-cache-miss set, FAILED_MISS,
+# the error that fails the step, before any CACHE_MISS. setup-go's src/cache-restore.ts at b7ad1dad,
+# which restores only where its `cache` input is true (its default) and the cache service answers,
+# passes its one key and no restore key, so its RESTORED is an exact hit, and prints SETUP_GO_MISS for
+# a miss. A restore that prints none of these (the service unavailable, an event with no ref, a
+# failure) has no outcome the reader reads, which is never a miss.
+CACHE_ACTIONS = ("actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+                 "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9")
+SETUP_GO = "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
+RESTORED = "Cache restored from key: "
+LOOKED_UP = "Cache found and can be restored from key: "
+CACHE_MISS = "Cache not found for input keys: "
+FAILED_MISS = "Failed to restore cache entry. Exiting as fail-on-cache-miss is set. Input key: "
+SETUP_GO_MISS = "Cache is not found"
+# The line a job log starts each step's group with, before what the step runs or uses.
+LOG_GROUP = "##[group]Run "
+NO_RESTORE = "no restore step"
+NO_JOB_LOG = "not read: the run holds no log of the job"
+
+# The variables of a job's environment that set how much of a test's workload it runs, each with what
+# it counts; an empty value leaves the count the Go source holds. LANE is the one expression the
+# workflows give them, `${{ github.event_name == '<event>' && '<value>' || '<other>' }}`.
+WORKLOAD = (("LEGION_KEPT_PROPERTY_RUNS", "kept-property seeds"), ("LEGION_RUN_FUZZ_ITERS", "fuzz iterations"))
+LANE = re.compile(r"\$\{\{\s*github\.event_name\s*==\s*'([^']*)'\s*&&\s*'([^']*)'\s*\|\|\s*'([^']*)'\s*\}\}")
+UNSET_WORKLOAD = "unset: the Go source's own count"
 
 COLUMNS = (
     "tests passed", "tests failed", "tests skipped", "subtests",
@@ -705,6 +807,7 @@ class Repo:
         self._modules: dict[str, tuple[str, str] | None] = {}
         self._workflows: dict[str, dict] = {}
         self._texts: dict[str, str | None] = {}
+        self._seeds: list[str] | None = None
 
     def text(self, rel: str) -> str | None:
         if rel not in self._texts:
@@ -746,6 +849,28 @@ class Repo:
             path = self.root / rel
             self._workflows[rel] = load_yaml(path) if path.is_file() else {}
         return self._workflows[rel]
+
+    def action(self, uses: str) -> tuple[dict | None, str]:
+        """The action.yml (or action.yaml) of the local action a step's `uses: ./<dir>` names, read
+        from the tree at --repo, and an empty why; or None and why, where the tree holds neither, the
+        file cannot be read, or it holds no mapping: the action's steps are then not known."""
+        rel = posixpath.normpath(uses[2:])
+        for name in ("action.yml", "action.yaml"):
+            if (self.root / rel / name).is_file():
+                try:
+                    action = self.workflow(f"{rel}/{name}")
+                except Failure as error:
+                    return None, f"the local action {uses} cannot be read ({error})"
+                if not action:
+                    return None, f"the local action {uses} holds no mapping in {rel}/{name}"
+                return action, ""
+        return None, f"the tree at --repo holds no action.yml or action.yaml of the local action {uses}"
+
+    def plans_seeds(self) -> list[str]:
+        """plans_seed_tests of this tree, read once."""
+        if self._seeds is None:
+            self._seeds = plans_seed_tests(self)
+        return self._seeds
 
     def ci(self) -> dict:
         ci = self.workflow(".github/workflows/ci.yaml")
@@ -808,6 +933,11 @@ class JobPlan:
                 self.job_id, self.job = job_id, job
                 break
 
+    @property
+    def resolved(self) -> bool:
+        """Whether the job's workflow and its job of that workflow are both found at --repo."""
+        return self.workflow is not None and self.job_id is not None
+
     def steps(self) -> list[dict]:
         return [step for step in (self.job.get("steps") or []) if isinstance(step, dict)]
 
@@ -840,8 +970,9 @@ class JobPlan:
         return False
 
 
-def step_ran(job_steps: list[dict], step: dict) -> bool:
-    """Whether the jobs API shows the workflow step ran (success or failure)."""
+def api_step_of(job_steps: list[dict], step: dict) -> dict | None:
+    """The jobs API's step for a workflow step with a name (its name, its `${{ }}` parts any text) or
+    a run: (`Run <first line>`), or None where the jobs page shows none."""
     name = step.get("name")
     run = step.get("run")
     for api_step in job_steps:
@@ -854,8 +985,38 @@ def step_ran(job_steps: list[dict], step: dict) -> bool:
         else:
             matched = False
         if matched:
-            return api_step.get("conclusion") in ("success", "failure")
-    return False
+            return api_step
+    return None
+
+
+def step_ran(job_steps: list[dict], step: dict) -> bool:
+    """Whether the jobs API shows the workflow step ran (success or failure)."""
+    api_step = api_step_of(job_steps, step)
+    return api_step is not None and api_step.get("conclusion") in ("success", "failure")
+
+
+def shown_step(job_steps: list[dict], plan_steps: list[dict], step: dict) -> dict | None:
+    """The jobs API's step for a workflow step: api_step_of's for a step with a name or a run:, and,
+    for a step of a uses: alone, which the jobs API names `Run <uses>`, the API step of that name at
+    the same place among the job's steps of those uses. None where the page shows none."""
+    if step.get("name") or step.get("run"):
+        return api_step_of(job_steps, step)
+    uses = step.get("uses")
+    same = [other for other in plan_steps if other.get("uses") == uses and not other.get("name") and not other.get("run")]
+    place = next((index for index, other in enumerate(same) if other is step), None)
+    shown = [api for api in job_steps if str(api.get("name") or "") == f"Run {uses}"]
+    return shown[place] if place is not None and place < len(shown) else None
+
+
+def step_state(job_steps: list[dict], plan_steps: list[dict], step: dict) -> str:
+    """What the jobs page proves of a workflow step (shown_step): `skipped`, where it shows the step
+    skipped, which ran nothing; `absent`, where it shows no step of it, which proves nothing; else
+    `started`: it ran or may have, whatever its conclusion (a cancelled step can have done part of its
+    work, and printed it to the log)."""
+    api_step = shown_step(job_steps, plan_steps, step)
+    if api_step is None:
+        return "absent"
+    return "skipped" if api_step.get("conclusion") == "skipped" else "started"
 
 
 def logical_lines(script: str) -> list[str]:
@@ -1073,6 +1234,237 @@ def plans_seed_tests(repo: Repo) -> list[str]:
     return out
 
 
+# ------------------------------------------------------------------ a job's restores and workload
+
+
+def restore_steps(repo: Repo, plan: JobPlan) -> list[dict] | None:
+    """Each step of the job's workflow plan that restores a cache: an actions/cache restore, and a
+    setup-go whose `cache` input is not false, among the job's steps and those of each local
+    composite action a step uses, read from the tree at --repo. Each is the step, the job's step the
+    jobs API names for it, its kind, and why its log is not read, where the reader knows no lines of
+    its action's version or cannot tell its input. A local action whose steps the reader cannot know
+    (the tree holds no action.yml or action.yaml of it, it cannot be read, it is no composite, or it
+    uses itself again) is one entry of kind `local` that says why: it may restore a cache, so it is
+    an unknown, never no restore. None where the plan is not resolved, so its steps are not known."""
+    if not plan.resolved:
+        return None
+    out: list[dict] = []
+
+    def visit(steps: list[dict], anchor: dict | None, seen: frozenset) -> None:
+        for step in steps:
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            entry = {"step": step, "api": anchor if anchor is not None else step, "uses": uses, "unread": None}
+            inputs = step.get("with") if isinstance(step.get("with"), dict) else {}
+            if uses.startswith(("actions/cache/restore@", "actions/cache@")):
+                entry["kind"] = "cache"
+                if uses not in CACHE_ACTIONS:
+                    entry["unread"] = f"not read: the reader reads the lines of {' and '.join(CACHE_ACTIONS)} alone"
+                out.append(entry)
+            elif uses.startswith("actions/setup-go@"):
+                cache = str(inputs.get("cache", "true")).strip()
+                if cache.lower() == "false":
+                    continue
+                entry["kind"] = "setup-go"
+                if cache.lower() != "true":
+                    entry["unread"] = f"not read: its cache input {cache!r} is no value the reader evaluates"
+                elif uses != SETUP_GO:
+                    entry["unread"] = f"not read: the reader reads the lines of {SETUP_GO} alone"
+                out.append(entry)
+            elif uses.startswith("./"):
+                if uses in seen:
+                    why = f"the local action {uses} uses itself again"
+                    inner = None
+                else:
+                    action, why = repo.action(uses)
+                    runs = action.get("runs") if action is not None else None
+                    inner = runs.get("steps") if isinstance(runs, dict) and runs.get("using") == "composite" else None
+                    if action is not None and not isinstance(inner, list):
+                        using = runs.get("using") if isinstance(runs, dict) else None
+                        why = f"the local action {uses} runs {using!r}, no composite whose steps the reader reads"
+                if isinstance(inner, list):
+                    visit([one for one in inner if isinstance(one, dict)], entry["api"], seen | {uses})
+                else:
+                    entry["kind"] = "local"
+                    entry["unread"] = f"not read: {why}, so whether it restores a cache is not known"
+                    out.append(entry)
+
+    visit(plan.steps(), None, frozenset())
+    return out
+
+
+def ran_restores(repo: Repo, plan: JobPlan, job_steps: list[dict]) -> bool:
+    """Whether a restore step of the job's plan (restore_steps) may have run, as the jobs page shows
+    it (step_state: any but `skipped`): its outcome is then in the job's log alone, which collect
+    reads for it."""
+    return any(step_state(job_steps, plan.steps(), entry["api"]) != "skipped" for entry in restore_steps(repo, plan) or [])
+
+
+def log_groups(log: Path) -> list[dict]:
+    """Each step's group of a job log as GitHub serves it, from its `##[group]Run <what>` line: what
+    the step runs or uses, the inputs its `with:` lines print (a value that runs on over lines with no
+    time of their own keeps them), and, for a step that uses an action, the lines after its
+    `##[endgroup]` up to the next step's group. A log that cannot be read holds none."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    groups: list[dict] = []
+    group: dict | None = None
+    inputs, name = False, None
+    for raw in text.split("\n"):
+        stamped = LOG_STAMP.match(raw) is not None
+        line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
+        if line.startswith(LOG_GROUP):
+            what = line[len(LOG_GROUP):].strip()
+            group = {"header": what, "with": {}, "lines": [], "open": True, "keep": what.startswith("actions/")}
+            groups.append(group)
+            inputs, name = False, None
+        elif group is not None and group["open"]:
+            if line.startswith("##[endgroup]"):
+                group["open"] = False
+            elif stamped and not line.startswith(" "):
+                inputs, name = line == "with:", None
+            elif inputs and stamped:
+                name, _, value = line.strip().partition(":")
+                group["with"][name] = value
+            elif inputs and name is not None:
+                group["with"][name] += "\n" + line
+        elif group is not None and group["keep"]:
+            group["lines"].append(line)
+    for group in groups:
+        group["with"] = {key: value.strip() for key, value in group["with"].items()}
+    return groups
+
+
+def restore_outcome(entry: dict, group: dict) -> str:
+    """What a restore's group of the log shows, as CACHE_ACTIONS and SETUP_GO print it."""
+    key = group["with"].get("key", "")
+    for line in group["lines"]:
+        if line.startswith(RESTORED):
+            matched = line[len(RESTORED):].strip()
+            if entry["kind"] == "setup-go" or matched.casefold() == key.casefold():
+                return f"exact hit: {matched}"
+            return f"hit on a fallback key: {matched}"
+        if entry["kind"] == "cache" and line.startswith(LOOKED_UP):
+            return f"lookup only: an entry of {line[len(LOOKED_UP):].strip()} was found and not restored"
+        if entry["kind"] == "cache" and line.startswith(CACHE_MISS):
+            return "miss: no entry of its key or its restore keys"
+        if entry["kind"] == "cache" and FAILED_MISS in line:
+            return "miss, which failed the step: fail-on-cache-miss is set"
+        if entry["kind"] == "setup-go" and line.strip() == SETUP_GO_MISS:
+            return "miss: no entry of its key"
+    return "not read: no restore line"
+
+
+def restore_rows(repo: Repo, job: "Job") -> list[dict]:
+    """Each cache restore of the job (restore_steps), with its key, its restore keys and whether it
+    fails on a miss, as its log's group prints them, else as its workflow step configures them, and
+    its outcome (step_state): `did not run` only where the jobs page shows the step skipped; where it
+    shows no step of it, `not read`; else, whatever the step's conclusion (a cancelled step can have
+    restored, or printed its miss), what its log shows (restore_outcome), or `not read: <why>` where
+    the run holds no log of the job, the log holds no group of the step, or its action is none the
+    reader knows. A job with no restore step has one row that says so, and one whose workflow job is
+    not resolved one that says it is not read."""
+    entries = restore_steps(repo, job.plan)
+    if entries is None:
+        return [{"step": "", "key": "", "restore keys": "", "fail on miss": "",
+                 "outcome": "not read: its workflow job is not resolved"}]
+    if not entries:
+        return [{"step": "none", "key": "", "restore keys": "", "fail on miss": "", "outcome": NO_RESTORE}]
+    groups = log_groups(job.log) if job.log is not None else None
+    plan_steps = job.plan.steps()
+    used: set[int] = set()
+    labels: Counter = Counter()
+    rows = []
+    for entry in entries:
+        step = entry["step"]
+        inputs = step.get("with") if isinstance(step.get("with"), dict) else {}
+        label = str(step.get("name") or entry["uses"])
+        labels[label] += 1
+        if labels[label] > 1:
+            label += f" ({labels[label]})"
+        cache = entry["kind"] == "cache"
+        template = str(inputs.get("key") or "")
+        row = {"step": label,
+               "key": template if cache else "setup-go's own" if entry["kind"] == "setup-go" else "",
+               "restore keys": str(inputs.get("restore-keys") or "") if cache else "",
+               "fail on miss": str(inputs.get("fail-on-cache-miss") or "false") if cache else ""}
+        state = step_state(job.steps, plan_steps, entry["api"])
+        if state == "skipped":
+            row["outcome"] = "did not run"
+        elif state == "absent":
+            row["outcome"] = "not read: the jobs page shows no step of it"
+        elif entry["unread"]:
+            row["outcome"] = entry["unread"]
+        elif groups is None:
+            row["outcome"] = NO_JOB_LOG + (f" ({job.log_status[len('none: '):]})"
+                                           if job.log_status and job.log_status.startswith("none: ") else "")
+        else:
+            pattern = display_pattern(template)
+            found = next((index for index, group in enumerate(groups) if index not in used
+                          and group["header"] == entry["uses"]
+                          and (not cache or not template or pattern.match(group["with"].get("key", "")))), None)
+            if found is None:
+                row["outcome"] = "not read: the job's log holds no group of the step"
+            else:
+                used.add(found)
+                group = groups[found]
+                if cache:
+                    row["key"] = group["with"].get("key", template)
+                    row["restore keys"] = ", ".join(part for part in group["with"].get("restore-keys", "").split("\n") if part)
+                    row["fail on miss"] = group["with"].get("fail-on-cache-miss", row["fail on miss"])
+                row["outcome"] = restore_outcome(entry, group)
+        rows.append(row)
+    return rows
+
+
+def restore_gap(row: dict) -> str:
+    """A restore row whose outcome is not read, as a lack names it."""
+    what = f"the cache restore of step {row['step']}" if row["step"] else "its cache restores"
+    return f"{what}: {row['outcome']}"
+
+
+def lane_value(value: object, event: object) -> str:
+    """A workload variable's value for the run's event: its text, LANE's choice by the event, or
+    UNSET_WORKLOAD for an empty one; `not read: <why>` for another expression, or for LANE where the
+    run's event is not known."""
+    text = str(value).strip()
+    if "${{" not in text:
+        return text or UNSET_WORKLOAD
+    found = LANE.fullmatch(text)
+    if not found:
+        return f"not read: the reader evaluates no expression of this form: {text}"
+    if not isinstance(event, str) or not event:
+        return "not read: no run.json gives the run's event"
+    chosen = found.group(2) if event == found.group(1) else found.group(3)
+    return chosen or UNSET_WORKLOAD
+
+
+def workload(repo: Repo, job: "Job", event: object) -> list[tuple[str, str, str]] | None:
+    """Each WORKLOAD variable the job's workflow or job sets, and each one a step of it that ran
+    sets: (the variable, or the variable in that step, what it counts, its value for the run's event,
+    lane_value). None where the job's plan is not resolved."""
+    plan = job.plan
+    if not plan.resolved:
+        return None
+    workflow_env = repo.workflow(plan.workflow).get("env")
+    job_env = plan.job.get("env")
+    envs = [env for env in (job_env, workflow_env) if isinstance(env, dict)]
+    out = []
+    for variable, counts in WORKLOAD:
+        holder = next((env for env in envs if variable in env), None)
+        if holder is not None:
+            out.append((variable, counts, lane_value(holder[variable], event)))
+        for step in plan.steps():
+            env = step.get("env")
+            if isinstance(env, dict) and variable in env and step_ran(job.steps, step):
+                where = step.get("name") or str(step.get("run") or step.get("uses") or "").strip().split("\n", 1)[0]
+                out.append((f"{variable} in step \"{where}\"", counts, lane_value(env[variable], event)))
+    return out
+
+
 # ------------------------------------------------------------------------------- the run's data
 
 
@@ -1085,11 +1477,20 @@ class Job:
         self.status = raw.get("status")
         self.conclusion = raw.get("conclusion")
         self.steps = [step for step in (raw.get("steps") or []) if isinstance(step, dict)]
-        self.started = parse_time(raw.get("started_at"))
-        ends = [parse_time(step.get("completed_at")) for step in self.steps]
-        ends = [end for end in ends if end is not None]
-        self.ended = max(ends) if ends else parse_time(raw.get("completed_at"))
-        self.ran = self.conclusion not in ("skipped", None) and self.started is not None
+        # The job's work (Job.work): from its first step's start to its last step's end, as the jobs
+        # page gives them; its own started_at and completed_at, which hold the wait for a runner and
+        # the delay after its last step, time nothing. Each step that was not skipped needs both
+        # times: a step that ran with no start or no end holds work no time observed, so the job's
+        # interval is not read at all, never taken from its other steps. A skipped step needs none.
+        executed = [step for step in self.steps if step.get("conclusion") != "skipped"]
+        times = [(parse_time(step.get("started_at")), parse_time(step.get("completed_at"))) for step in executed]
+        self.untimed_steps = [str(step.get("name") or f"number {step.get('number')}")
+                              for step, (start, end) in zip(executed, times, strict=True) if start is None or end is None]
+        timed = times if times and not self.untimed_steps else []
+        self.work_started = min(start for start, _ in timed) if timed else None
+        self.work_ended = max(end for _, end in timed) if timed else None
+        self.run_attempt = raw.get("run_attempt")
+        self.ran = self.conclusion not in ("skipped", None) and parse_time(raw.get("started_at")) is not None
         self.artifact: Path | None = None
         self.events_status = NOT_COLLECTED
         self.bun: Path | None = None
@@ -1097,16 +1498,34 @@ class Job:
         # None where the artifact holds none, or why the file is no reading (read_service_readings).
         self.service: dict[str, dict | str | None] = {}
         self.log: Path | None = None
+        # What collected.json says of the job's log: `downloaded`, `none: <why>`, or None where
+        # collect asked for none or the run holds no collected.json.
+        self.log_status: str | None = None
         self.head_sha = raw.get("head_sha")
         # The template databases and corpus templates its spans name (template_databases).
         self.templates: set[str] = set()
         self.corpora: set[str] = set()
 
     @property
-    def runtime(self) -> float:
-        if not self.ran or self.started is None or self.ended is None:
-            return 0.0
-        return max(0.0, float(self.ended - self.started))
+    def work(self) -> float | None:
+        """The job's work time, the one time every reader of a job's time takes (Model.bar,
+        SecondAttempt.runtime, measure_cuts, unread_work): from the start of its first step to the end
+        of its last step, its setup, compilation and teardown inside it, and the wait before its first
+        step and the delay after its last outside it. None where the jobs page gives it no step that
+        ran, or gives a step that ran no start or no end (no_work names it): no job time, no time of
+        its other steps and no 0 stands in for it."""
+        if self.work_started is None or self.work_ended is None or self.work_ended < self.work_started:
+            return None
+        return float(self.work_ended - self.work_started)
+
+    @property
+    def no_work(self) -> str:
+        """Why work gives the job no time."""
+        if self.untimed_steps:
+            steps = ", ".join(self.untimed_steps)
+            which = f"its step {steps}, which was" if len(self.untimed_steps) == 1 else f"its steps {steps}, which were"
+            return f"the jobs page gives no start or no end of {which} not skipped, so its work time is not read"
+        return "the jobs page gives it no step that was not skipped, so its work time is not read"
 
     @property
     def measurable(self) -> bool:
@@ -1135,7 +1554,11 @@ class Execution:
         self.failed_build = False
         self.no_tests = False
         self.cached = False
+        # Each test's entry: whether it ran and paused, its last result, elapsed and end, and its
+        # occurrences, counted as kept_attempt counts them (a run that reaches no terminal event is
+        # `unfinished`), so a name that runs twice keeps both.
         self.tests: dict[str, dict] = {}
+        self.running: set[str] = set()
         self.first_cont: float | None = None
         self.row: dict | None = None
         self.spans: list[dict] = []
@@ -1153,6 +1576,17 @@ class Execution:
     @property
     def ran_binary(self) -> bool:
         return not (self.failed_build or self.no_tests or self.cached)
+
+    @property
+    def no_binary(self) -> str | None:
+        """Why the execution ran no test binary, and so gives no time (ran_binary): None where it ran one."""
+        if self.cached:
+            return "is cached"
+        if self.no_tests:
+            return "has no test files"
+        if self.failed_build:
+            return "did not build"
+        return None
 
     @property
     def label(self) -> str:
@@ -1200,9 +1634,11 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[l
                     execution.failed_build = True
                 if test:
                     entry = execution.tests.setdefault(test, {"ran": False, "paused": False, "result": None,
-                                                              "elapsed": None, "end": None})
+                                                              "elapsed": None, "end": None, "occurrences": Counter()})
                     if action == "run":
                         entry["ran"] = True
+                        entry["occurrences"]["unfinished"] += 1
+                        execution.running.add(test)
                     elif action == "pause":
                         entry["paused"] = True
                     elif action == "cont" and "/" not in test:
@@ -1211,6 +1647,10 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[l
                     elif action in ("pass", "fail", "skip"):
                         entry["result"], entry["end"] = action, moment
                         entry["elapsed"] = event.get("Elapsed") if number(event.get("Elapsed")) else None
+                        if test in execution.running:
+                            entry["occurrences"]["unfinished"] -= 1
+                            execution.running.discard(test)
+                        entry["occurrences"][action] += 1
                     continue
                 output = event.get("Output")
                 if isinstance(output, str):
@@ -1323,19 +1763,21 @@ class SecondAttempt:
             self.jobs.setdefault(job.name, job)
 
     def runtime(self, name: str) -> float | None:
-        """The job's run time in this attempt, or None where the attempt holds no run of it that is a
-        measurement (Job.measurable) with a start and an end; no_time says why."""
+        """The job's work time in this attempt (Job.work), or None where the attempt holds no run of
+        it that is a measurement (Job.measurable) whose steps have times; no_time says why."""
         job = self.jobs.get(name)
-        if job is None or not job.measurable or not job.ran or job.ended is None:
+        if job is None or not job.measurable or not job.ran:
             return None
-        return job.runtime
+        return job.work
 
     def no_time(self, name: str) -> str:
-        """Why runtime gives the job no time: the attempt holds no run of it, or the run it holds is
-        no measurement, named by its status and conclusion."""
+        """Why runtime gives the job no time: the attempt holds no run of it, the run it holds is no
+        measurement, named by its status and conclusion, or its steps have no times."""
         job = self.jobs.get(name)
         if job is not None and not job.measurable:
             return f"the second attempt holds no successful run of it: its run there has {job.result}"
+        if job is not None and job.ran and job.work is None:
+            return f"in the second attempt {job.no_work}"
         return "the second attempt holds no run of it"
 
 
@@ -1350,7 +1792,8 @@ class Run:
             raise Failure(f"--into {into} is no directory")
         self.repo = repo
         self.users = users or {}
-        self.problems: list[str] = []
+        # What loading and joining each job's artifact found it lacks, by job id (job_evidence).
+        self.lacks: dict[int, list[str]] = defaultdict(list)
         self.collected = read_json(self.into / "collected.json") if (self.into / "collected.json").is_file() else None
         self.meta, self.jobs, self.total_jobs, self.run_id, self.attempt = read_attempt(self.into, repo)
         self.executions: list[Execution] = []
@@ -1373,16 +1816,18 @@ class Run:
             status = record.get("events")
             job.events_status = status if isinstance(status, str) else NOT_COLLECTED
             if status == "downloaded":
-                self.problems.append(f"{job.name}: collected.json says its artifact was downloaded and "
-                                     f"go-test-events-{job.id}/ is not there")
+                self.lacks[job.id].append(f"{job.name}: collected.json says its artifact was downloaded and "
+                                          f"go-test-events-{job.id}/ is not there")
             elif isinstance(status, str) and status.startswith(REFUSED_DOWNLOAD):
                 # A refused artifact is no reading: the job's packages are measured only from a
                 # run of the job whose artifact GitHub served.
-                self.problems.append(f"{job.name}: {status[len('none: '):]}; this run holds no reading of the job")
+                self.lacks[job.id].append(f"{job.name}: {status[len('none: '):]}; this run holds no reading of the job")
         bun = self.into / f"bun-test-reports-{job.id}"
         job.bun = bun if bun.is_dir() else None
         log = self.into / f"job-{job.id}.log"
         job.log = log if log.is_file() else None
+        status = record.get("log")
+        job.log_status = status if isinstance(status, str) else None
         if job.artifact is None:
             return
         rows, _ = go_cpu_record.read_rows(str(job.artifact / "cpu"))
@@ -1390,7 +1835,7 @@ class Run:
         self.rows[job.id] = rows
         spans, _, span_problems = read_spans(job.artifact, job.artifact)
         self.spans[job.id] = spans
-        self.problems.extend(f"{job.name}: {problem}" for problem in span_problems)
+        self.lacks[job.id].extend(f"{job.name}: {problem}" for problem in span_problems)
         self.recorder["span_lines"] += len(spans)
         for _, row in rows:
             for entry in row.get("postgres") or []:
@@ -1401,7 +1846,7 @@ class Run:
         for path in files:
             executions, problems = read_event_file(job, path, path.name, None)
             self.executions.extend(executions)
-            self.problems.extend(problems)
+            self.lacks[job.id].extend(problems)
         cases: dict[str, list[Execution]] = {}
         dirs: set[str] = set()
         for case_dir in sorted(job.artifact.glob("controls/*/*")):
@@ -1413,7 +1858,7 @@ class Run:
                 rel = path.relative_to(job.artifact).as_posix()
                 executions, problems = read_event_file(job, path, rel, case_dir.name)
                 found.extend(executions)
-                self.problems.extend(problems)
+                self.lacks[job.id].extend(problems)
             cases[case_dir.name] = found
             self.executions.extend(found)
         self.cases[job.id] = cases
@@ -1437,8 +1882,8 @@ class Run:
         for execution in self.executions:
             by_job[execution.job.id].append(execution)
             if execution.end is None:
-                self.problems.append(f"{execution.job.name}: {execution.package} in {execution.file}: a binary with "
-                                     f"no end (a start event and no terminal event)")
+                self.lacks[execution.job.id].append(f"{execution.job.name}: {execution.package} in {execution.file}: "
+                                                    f"a binary with no end (a start event and no terminal event)")
         for job in self.jobs:
             if job.artifact is None:
                 continue
@@ -1460,22 +1905,22 @@ class Run:
                     if open_ended:
                         open_ended[-1].row = open_ended[-1].row or row
                         continue
-                    self.problems.append(f"{job.name}: row {row.get('id')} ({package or row['cwd']}, "
-                                         f"{row.get('binary')}): a binary with no events (no package execution "
-                                         f"encloses its window)")
+                    self.lacks[job.id].append(f"{job.name}: row {row.get('id')} ({package or row['cwd']}, "
+                                              f"{row.get('binary')}): a binary with no events (no package execution "
+                                              f"encloses its window)")
                     continue
                 chosen = max(matches, key=lambda ex: ex.start)
                 if chosen.row is not None:
-                    self.problems.append(f"{job.name}: rows {chosen.row.get('id')} and {row.get('id')} both lie in the "
-                                         f"execution of {package} in {chosen.file}")
+                    self.lacks[job.id].append(f"{job.name}: rows {chosen.row.get('id')} and {row.get('id')} both lie "
+                                              f"in the execution of {package} in {chosen.file}")
                     continue
                 chosen.row = row
             if self.wrapped(job):
                 for execution in executions:
                     if execution.row is None and execution.end is not None and execution.ran_binary:
                         where = f"case {execution.case} " if execution.case else ""
-                        self.problems.append(f"{job.name}: {where}{execution.package} in {execution.file} ran a test "
-                                             f"binary and has no row (a package execution with no row)")
+                        self.lacks[job.id].append(f"{job.name}: {where}{execution.package} in {execution.file} ran a "
+                                                  f"test binary and has no row (a package execution with no row)")
         for execution in self.executions:
             self.attach_spans(execution)
 
@@ -1507,22 +1952,35 @@ class Run:
 
 
 class Users:
+    """users.txt, as .github/scripts/database-users.sh --rule writes it: each line a package's
+    directory and the rule that lists it (USER_RULES), and the SHA-256 of the file's bytes, which the
+    document names (Document.method) so that check holds it to the file it was written with."""
+
     def __init__(self, path: str, repo: Repo):
         try:
-            lines = Path(path).read_text(encoding="utf-8").split("\n")
+            data = Path(path).read_bytes()
         except OSError as error:
             raise Failure(f"--users {path} cannot be read: {error}") from error
+        try:
+            lines = data.decode("utf-8").split("\n")
+        except UnicodeDecodeError as error:
+            raise Failure(f"--users {path} is no UTF-8 text: {error}") from error
+        self.digest = hashlib.sha256(data).hexdigest()
         self.dirs: list[str] = []
-        self.rule: dict[str, str | None] = {}
+        self.rule: dict[str, str] = {}
         self.path_of: dict[str, str] = {}
         self.dir_of: dict[str, str] = {}
-        for line in lines:
+        for number_, line in enumerate(lines, 1):
             parts = line.split()
             if not parts:
                 continue
+            if len(parts) != 2 or parts[1] not in USER_RULES:
+                raise Failure(f"--users {path} line {number_}: {line.strip()!r} is no package directory and rule: each "
+                              f"line names a directory and one of {', '.join(USER_RULES)}, as database-users.sh --rule "
+                              f"writes it")
             directory = parts[0].strip("/")
             self.dirs.append(directory)
-            self.rule[directory] = parts[1] if len(parts) > 1 else None
+            self.rule[directory] = parts[1]
             path_ = repo.import_path(directory)
             if path_:
                 self.path_of[directory] = path_
@@ -1532,7 +1990,7 @@ class Users:
         self.dirs = sorted(set(self.dirs))
 
     def wants_spans(self, package: str) -> bool:
-        return self.rule.get(self.dir_of.get(package, ""), None) in ("deps", "both")
+        return self.rule.get(self.dir_of.get(package, ""), "") in ("deps", "both")
 
 
 def span_end(span: dict) -> float:
@@ -1868,6 +2326,36 @@ def parallel_phase(execution: Execution) -> tuple[float, float]:
     return max(0.0, max(ends) - execution.first_cont), sum(entry["elapsed"] or 0.0 for entry in paused)
 
 
+def own_servers(execution: Execution) -> list[dict]:
+    """Each server a span of the execution names (a server its own test started, own:<instance id>),
+    with its two readings (testdbcost.ServerReading), or why they are not read: it has not one good
+    reading before and one after."""
+    readings: dict[str, dict[str, list]] = defaultdict(lambda: {"before": [], "after": []})
+    for span in execution.spans:
+        attrs = span.get("attrs") or {}
+        if span.get("kind") == "server_reading" and attrs.get("phase") in ("before", "after"):
+            readings[str(attrs.get("server"))][attrs["phase"]].append(span)
+        elif attrs.get("server"):
+            readings[str(attrs["server"])]
+    servers = []
+    for server in sorted(readings):
+        marks = readings[server]
+        good = {phase: [span for span in marks[phase] if not span.get("error")] for phase in ("before", "after")}
+        if len(good["before"]) == 1 and len(good["after"]) == 1:
+            before = (good["before"][0].get("attrs") or {}).get("reading") or {}
+            after = (good["after"][0].get("attrs") or {}).get("reading") or {}
+            servers.append({"server": server, "key": server, "before": before, "after": after,
+                            "source": before.get("source"), "missing": False, "own": True})
+        else:
+            lacks = []
+            for phase in ("before", "after"):
+                if len(good[phase]) != 1:
+                    lacks.append(f"{len(good[phase])} {phase} readings")
+            servers.append({"server": server, "key": server, "missing": True, "own": True,
+                            "why": f"not read: {server} has {' and '.join(lacks)}"})
+    return servers
+
+
 def server_figures(execution: Execution, has_server: bool) -> None:
     figures = execution.figures
     servers = []
@@ -1886,28 +2374,7 @@ def server_figures(execution: Execution, has_server: bool) -> None:
             servers.append({"server": label, "key": f"service:{entry.get('instance_id')}",
                             "before": entry["before"], "after": entry["after"],
                             "source": entry.get("source"), "missing": False})
-    readings: dict[str, dict[str, list]] = defaultdict(lambda: {"before": [], "after": []})
-    for span in execution.spans:
-        attrs = span.get("attrs") or {}
-        if span.get("kind") == "server_reading" and attrs.get("phase") in ("before", "after"):
-            readings[str(attrs.get("server"))][attrs["phase"]].append(span)
-        elif attrs.get("server"):
-            readings[str(attrs["server"])]
-    for server in sorted(readings):
-        marks = readings[server]
-        good = {phase: [span for span in marks[phase] if not span.get("error")] for phase in ("before", "after")}
-        if len(good["before"]) == 1 and len(good["after"]) == 1:
-            before = (good["before"][0].get("attrs") or {}).get("reading") or {}
-            after = (good["after"][0].get("attrs") or {}).get("reading") or {}
-            servers.append({"server": server, "key": server, "before": before, "after": after,
-                            "source": before.get("source"), "missing": False, "own": True})
-        else:
-            lacks = []
-            for phase in ("before", "after"):
-                if len(good[phase]) != 1:
-                    lacks.append(f"{len(good[phase])} {phase} readings")
-            servers.append({"server": server, "key": server, "missing": True, "own": True,
-                            "why": f"not read: {server} has {' and '.join(lacks)}"})
+    servers.extend(own_servers(execution))
     if not servers:
         if row is None and has_server:
             servers.append({"server": "not read: the job runs no wrapper", "missing": True})
@@ -2064,13 +2531,178 @@ def overlaps(run: Run) -> None:
             server["others"] = count
 
 
+# ------------------------------------------------------------------------------ a job's evidence
+
+
+def job_evidence(run: Run, job: Job, users: Users, repo: Repo) -> list[str]:
+    """Each piece of evidence the job's own steps and executions call for that the run lacks, the one
+    reading of a job's expected evidence: report and check list it for every job (Model.evidence),
+    and measure_cuts refuses a cut whose measured job has any. It is what loading and joining the
+    job's artifact found (Run.lacks: a truncated event file, a binary with no end, a row no execution
+    encloses, an execution that ran a binary and has no row in a wrapped job); for a job that ran, the
+    bun report and the packages of a pi-legion job, the control cases of a skip counter, and each file
+    and package execution each of its workflow steps that ran names (step_lacks), or its whole
+    artifact where the run holds none and those steps may run a package of users.txt; for each
+    execution that ran its binary, the span file of a deps-rule package, each copy's span file a
+    child line names and each own server's two readings (own_servers); and each test of
+    plans_test.go's seed that ran with no seed span. Another job's lacks are never this job's."""
+    lacks = list(run.lacks.get(job.id, ()))
+    executions = [ex for ex in run.executions if ex.job is job]
+    if job.ran:
+        ran_steps = [step for step in job.plan.steps() if step_ran(job.steps, step)]
+        if job.suite == PI_LEGION_SUITE and any("bun_test_run" in str(step.get("run") or "") or
+                                                "pi-legion" in str(step.get("name") or "") for step in ran_steps):
+            lacks.extend(pi_legion_lacks(run, job, repo))
+        if any(SKIP_HARNESS in str(step.get("run") or "") for step in ran_steps):
+            lacks.extend(skip_counter_lacks(run, job, repo))
+        lacks.extend(step_lacks(run, job, users, repo, ran_steps, executions))
+    for execution in executions:
+        if execution.end is None or not execution.ran_binary:
+            continue
+        where = f"{job.name}: {('case ' + execution.case + ' ') if execution.case else ''}"
+        if users.wants_spans(execution.package) and not execution.span_file:
+            lacks.append(f"{where}{users.dir_of[execution.package]} ({execution.label}): an execution of "
+                         f"a deps-rule package with no span file")
+        for name in execution.missing_files:
+            lacks.append(f"{where}{execution.package} ({execution.label}): a child line names a copy "
+                         f"of the test binary whose span file {name} is missing")
+        for server in own_servers(execution):
+            if server.get("missing"):
+                lacks.append(f"{where}{execution.package} ({execution.label}): {server['why'][10:]}")
+    legionfacts = users.path_of.get(LEGIONFACTS_DIR) or repo.import_path(LEGIONFACTS_DIR)
+    for execution in executions:
+        if execution.package != legionfacts or execution.end is None:
+            continue
+        seeded = {top_test(span.get("test") or "") for span in execution.spans if span.get("kind") == "seed"}
+        for test in repo.plans_seeds():
+            if execution.tests.get(test, {}).get("ran") and test not in seeded:
+                lacks.append(f"{job.name}: {test} of plans_test.go ran with no seed span")
+    return lacks
+
+
+def may_run_listed(users: Users, expected: Expected) -> bool:
+    """Whether a step's expected file may hold a package of users.txt: the step names its packages
+    nowhere the reader reads (xargs or a variable feeds them), names a pattern over a listed
+    package's directory, or names a listed package."""
+    if expected.packages is None:
+        return True
+    dirs = set(users.dirs)
+    for package in expected.packages:
+        if package.endswith("..."):
+            root = posixpath.normpath(posixpath.join(expected.module_dir or ".", package[:-3] or "."))
+            if any(directory == root or directory.startswith(root + "/") for directory in dirs):
+                return True
+        elif posixpath.normpath(posixpath.join(expected.module_dir or ".", package)) in dirs:
+            return True
+    return False
+
+
+def step_lacks(run: Run, job: Job, users: Users, repo: Repo, ran_steps: list[dict],
+               executions: list[Execution]) -> list[str]:
+    """Each file and package execution a workflow step of the job that ran names (step_expectations)
+    that the job's artifact lacks; where the run holds no artifact of the job, one lack, a missing
+    reading, when any of those files may hold a package of users.txt (may_run_listed), which no other
+    job's run of the package stands in for."""
+    expected = [entry for step in ran_steps for entry in step_expectations(repo, job.plan, step)]
+    if job.artifact is None:
+        missed = [entry for entry in expected if may_run_listed(users, entry)]
+        if not missed:
+            return []
+        steps = "; ".join(dict.fromkeys(f"step \"{entry.step}\" runs {entry.what}" for entry in missed))
+        return [f"{job.name}: the job ran and the run holds no go test events of it ({job.events_status}), where "
+                f"{steps}: a missing reading, which no other job's run of a package stands in for"]
+    finished = [ex for ex in executions if ex.case is None and ex.end is not None]
+    lacks = []
+    for entry in expected:
+        if entry.prefix:
+            files = [path.name for path in job.artifact.glob(entry.file + "*.jsonl")]
+        else:
+            files = [entry.file] if (job.artifact / entry.file).is_file() else []
+        if not files:
+            lacks.append(f"{job.name}: step \"{entry.step}\" runs {entry.what} and the artifact "
+                         f"holds no {entry.file}{'*.jsonl' if entry.prefix else ''}")
+            continue
+        held = [ex for ex in finished if ex.file in files]
+        if entry.packages is None:
+            continue
+        for package in entry.packages:
+            if package.endswith("/...") or package in (".", "./..."):
+                if not held:
+                    lacks.append(f"{job.name}: step \"{entry.step}\" runs {entry.what} and "
+                                 f"{', '.join(files)} holds no package execution")
+                continue
+            path_ = repo.import_path(posixpath.normpath(posixpath.join(entry.module_dir or ".", package)))
+            if not any(ex.package == path_ for ex in held):
+                lacks.append(f"{job.name}: step \"{entry.step}\" runs {entry.what} and "
+                             f"{', '.join(files)} holds no execution of {package}")
+    return lacks
+
+
+def pi_legion_lacks(run: Run, job: Job, repo: Repo) -> list[str]:
+    """A pi-legion job that ran with no bun report, with no execution of each package of the
+    gate's mode="test" row, or, for each row of RIG_BATCHES its report shows ran, a batch with no
+    execution of one of them."""
+    if job.bun is None:
+        return [f"{job.name}: the pi-legion job ran and the run holds no bun test report of it"]
+    lacks = []
+    packages = pi_legion_packages(repo)
+    executions = [ex for ex in run.executions if ex.job is job and ex.end is not None]
+    for package in packages:
+        if not any(ex.package == package for ex in executions):
+            lacks.append(f"{job.name}: the pi-legion job ran and its artifact holds no execution of {package}")
+    ran = rig_rows_ran(job.bun)
+    shorts = {package.rsplit("/", 1)[-1]: package for package in packages}
+    file_name = re.compile(r"^pi-legion-(.+)-(" + "|".join(map(re.escape, shorts)) + r")-(Test\w*)-(\d+)-(\d+)\.jsonl$")
+    by_label: dict[str, set[str]] = defaultdict(set)
+    for ex in executions:
+        found = file_name.match(ex.file)
+        if found:
+            by_label[found.group(1)].add(ex.package)
+    for row in RIG_BATCHES:
+        if row["test"] not in ran:
+            continue
+        for batch, pattern in row["batches"]:
+            labels = [label for label in by_label if re.search(pattern, label)]
+            held = set().union(*(by_label[label] for label in labels)) if labels else set()
+            for package in packages:
+                if package not in held:
+                    lacks.append(f"{job.name}: the {batch} batch of the rig row \"{row['test'][:60]}...\" "
+                                 f"has no execution of {package}")
+    return lacks
+
+
+def skip_counter_lacks(run: Run, job: Job, repo: Repo) -> list[str]:
+    """A skip counter job with no log, or whose log's case line, for a case whose lines show the
+    counter ran the real go test, names a package the case's controls hold no execution of."""
+    if job.log is None:
+        return [f"{job.name}: the job runs {SKIP_HARNESS} and the run holds no log of it"]
+    lacks = []
+    held_cases = run.cases.get(job.id, {})
+    dirs = run.case_dirs.get(job.id, set())
+    envoy = "packages/envoy"
+    for name, go, packages, ran_go in parse_case_lines(job.log):
+        if go != "real" or not ran_go:
+            continue
+        if name not in dirs:
+            lacks.append(f"{job.name}: case {name} ran the real go and controls/{SKIP_HARNESS}/{name}/ "
+                         f"is not in the artifact")
+            continue
+        executions = [ex for ex in held_cases.get(name, []) if ex.end is not None]
+        for package in packages:
+            path_ = repo.import_path(posixpath.normpath(posixpath.join(envoy, package)))
+            if not any(ex.package == path_ for ex in executions):
+                lacks.append(f"{job.name}: case {name} {package}: the case ran the real go on it and its "
+                             f"controls hold no execution of it")
+    return lacks
+
+
 class Model:
-    """Everything the document says, computed from one collected run (and the run times of a
+    """Everything the document says, computed from one collected run (and the work times of a
     second attempt of it)."""
 
     def __init__(self, run: Run, users: Users, repo: Repo, second: SecondAttempt | None = None):
         self.run, self.users, self.repo, self.second = run, users, repo, second
-        self.problems = list(run.problems)
+        self.problems: list[str] = []
         by_job: dict[int, list[Execution]] = defaultdict(list)
         for execution in run.executions:
             by_job[execution.job.id].append(execution)
@@ -2090,14 +2722,18 @@ class Model:
         return job.plan.has_server() or any(ex.job is job for ex in self.user_executions)
 
     def bar(self) -> None:
-        """Each job's time (the slower of its runs here and in the second attempt that are
-        measurements, Job.measurable; a job with neither is in no chain), each job's chain and each
-        suite's work path of those times, the suites over the bar with their jobs over it, each job
-        of either attempt that was not skipped and whose run is no measurement (unmeasured), and,
-        with a second attempt, each job over the bar with database work whose run here, or whose run
-        there, gives no time, so that its line cannot be read."""
-        self.this_runs = {job.id: job.runtime if job.measurable else None for job in self.run.jobs}
+        """Each job's time (the slower of its work times, Job.work, here and in the second attempt,
+        of runs that are measurements, Job.measurable; a job with neither is in no chain), each job's
+        chain and each suite's work path of those times, the suites over the bar with their jobs over
+        it, each job of either attempt that was not skipped and whose run is no measurement
+        (unmeasured), each job of this run that ran a measurement whose steps have no times, a lack,
+        and, with a second attempt, each job over the bar with database work whose run here, or whose
+        run there, gives no time, so that its line cannot be read."""
+        self.this_runs = {job.id: job.work if job.measurable and job.ran else None for job in self.run.jobs}
         self.second_runs = {job.id: self.second.runtime(job.name) if self.second else None for job in self.run.jobs}
+        for job in self.run.jobs:
+            if job.measurable and job.ran and job.work is None:
+                self.problems.append(f"{job.name}: {job.no_work}, so the job is in no chain")
         times = {}
         for job in self.run.jobs:
             measured = [run for run in (self.this_runs[job.id], self.second_runs[job.id]) if run is not None]
@@ -2121,130 +2757,46 @@ class Model:
                 if not self.database_job(job):
                     continue
                 if self.this_runs[job.id] is None:
-                    self.problems.append(f"{job.name}: the job is over the bar and its run here has {job.result}, "
-                                         f"which is no measurement: cannot read its line")
+                    self.problems.append(f"{job.name}: the job is over the bar and {self.no_time_here(job)}: "
+                                         f"cannot read its line")
                 if self.second_runs[job.id] is None:
                     self.problems.append(f"{job.name}: the job is over the bar and {self.second.no_time(job.name)}: "
                                          f"cannot read its line")
 
+    def no_time_here(self, job: Job) -> str:
+        """Why this run gives the job no time: its run is no measurement, or its steps have no times."""
+        if not job.measurable:
+            return f"its run here has {job.result}, which is no measurement"
+        return f"here {job.no_work}"
+
     def evidence(self) -> None:
+        """Each job's lacks (job_evidence); the cache restores (restore_rows) of each job the document
+        measures, whose go test events it reads (its artifact), each required method evidence: read
+        from its log, and one not read is a lack, whether or not collect asked for the log (a run
+        without collected.json, or a log never collected, hides no restore); then those of each other
+        job whose log the run holds or collect asked for, listed as its log shows them and required of
+        no measurement; each read job's workload (workload), each value it cannot read a lack; and the
+        scripts and rig rows the reader's tables do not name."""
         run, users, repo = self.run, self.users, self.repo
-        for execution in run.executions:
-            if execution.end is None or not execution.ran_binary:
-                continue
-            where = f"{execution.job.name}: {('case ' + execution.case + ' ') if execution.case else ''}"
-            if users.wants_spans(execution.package) and not execution.span_file:
-                self.problems.append(f"{where}{users.dir_of[execution.package]} ({execution.label}): an execution of "
-                                     f"a deps-rule package with no span file")
-            for name in execution.missing_files:
-                self.problems.append(f"{where}{execution.package} ({execution.label}): a child line names a copy "
-                                     f"of the test binary whose span file {name} is missing")
-            for server in execution.servers:
-                if server.get("own") and server.get("missing"):
-                    self.problems.append(f"{where}{execution.package} ({execution.label}): {server['why'][10:]}")
-        self.plans_seeds = plans_seed_tests(repo)
-        legionfacts = users.path_of.get(LEGIONFACTS_DIR) or repo.import_path(LEGIONFACTS_DIR)
-        for execution in run.executions:
-            if execution.package != legionfacts or execution.end is None:
-                continue
-            seeded = {top_test(span.get("test") or "") for span in execution.spans if span.get("kind") == "seed"}
-            for test in self.plans_seeds:
-                if execution.tests.get(test, {}).get("ran") and test not in seeded:
-                    self.problems.append(f"{execution.job.name}: {test} of plans_test.go ran with no seed span")
+        self.plans_seeds = repo.plans_seeds()
         for job in run.jobs:
-            if not job.ran:
+            self.problems.extend(job_evidence(run, job, users, repo))
+        self.restores: list[tuple[Job, dict]] = []
+        for job in run.jobs:
+            required = job.artifact is not None
+            if not required and job.log is None and job.log_status is None:
                 continue
-            self.job_evidence(job)
+            for row in restore_rows(repo, job):
+                self.restores.append((job, dict(row, required="yes" if required else "no")))
+                if required and row["outcome"].startswith("not read"):
+                    self.problems.append(f"{job.name}: {restore_gap(row)}")
+        event = run.meta.get("event")
+        self.workloads = [(job, entry) for job in run.jobs if job.artifact is not None
+                          for entry in workload(repo, job, event) or []]
+        self.problems.extend(f"{job.name}: its workload {variable}: {value}"
+                             for job, (variable, _, value) in self.workloads if value.startswith("not read"))
         self.problems.extend(unlisted_scripts(repo))
         self.problems.extend(rig_problems(repo))
-
-    def job_evidence(self, job: Job) -> None:
-        run, repo = self.run, self.repo
-        plan = job.plan
-        ran_steps = [step for step in plan.steps() if step_ran(job.steps, step)]
-        runs_skips = any(SKIP_HARNESS in str(step.get("run") or "") for step in ran_steps)
-        if job.suite == PI_LEGION_SUITE and any("bun_test_run" in str(step.get("run") or "") or
-                                                "pi-legion" in str(step.get("name") or "") for step in ran_steps):
-            self.pi_legion_evidence(job)
-        if runs_skips:
-            self.skip_counter_evidence(job)
-        if job.artifact is None:
-            return
-        executions = [ex for ex in run.executions if ex.job is job and ex.case is None and ex.end is not None]
-        for step in ran_steps:
-            for expected in step_expectations(repo, plan, step):
-                if expected.prefix:
-                    files = [path.name for path in job.artifact.glob(expected.file + "*.jsonl")]
-                else:
-                    files = [expected.file] if (job.artifact / expected.file).is_file() else []
-                if not files:
-                    self.problems.append(f"{job.name}: step \"{expected.step}\" runs {expected.what} and the artifact "
-                                         f"holds no {expected.file}{'*.jsonl' if expected.prefix else ''}")
-                    continue
-                held = [ex for ex in executions if ex.file in files]
-                if expected.packages is None:
-                    continue
-                for package in expected.packages:
-                    if package.endswith("/...") or package in (".", "./..."):
-                        if not held:
-                            self.problems.append(f"{job.name}: step \"{expected.step}\" runs {expected.what} and "
-                                                 f"{', '.join(files)} holds no package execution")
-                        continue
-                    path_ = repo.import_path(posixpath.normpath(posixpath.join(expected.module_dir or ".", package)))
-                    if not any(ex.package == path_ for ex in held):
-                        self.problems.append(f"{job.name}: step \"{expected.step}\" runs {expected.what} and "
-                                             f"{', '.join(files)} holds no execution of {package}")
-
-    def pi_legion_evidence(self, job: Job) -> None:
-        if job.bun is None:
-            self.problems.append(f"{job.name}: the pi-legion job ran and the run holds no bun test report of it")
-            return
-        packages = pi_legion_packages(self.repo)
-        executions = [ex for ex in self.run.executions if ex.job is job and ex.end is not None]
-        for package in packages:
-            if not any(ex.package == package for ex in executions):
-                self.problems.append(f"{job.name}: the pi-legion job ran and its artifact holds no execution of "
-                                     f"{package}")
-        ran = rig_rows_ran(job.bun)
-        shorts = {package.rsplit("/", 1)[-1]: package for package in packages}
-        file_name = re.compile(r"^pi-legion-(.+)-(" + "|".join(map(re.escape, shorts)) + r")-(Test\w*)-(\d+)-(\d+)\.jsonl$")
-        by_label: dict[str, set[str]] = defaultdict(set)
-        for ex in executions:
-            found = file_name.match(ex.file)
-            if found:
-                by_label[found.group(1)].add(ex.package)
-        for row in RIG_BATCHES:
-            if row["test"] not in ran:
-                continue
-            for batch, pattern in row["batches"]:
-                labels = [label for label in by_label if re.search(pattern, label)]
-                held = set().union(*(by_label[label] for label in labels)) if labels else set()
-                for package in packages:
-                    if package not in held:
-                        self.problems.append(f"{job.name}: the {batch} batch of the rig row \"{row['test'][:60]}...\" "
-                                             f"has no execution of {package}")
-
-    def skip_counter_evidence(self, job: Job) -> None:
-        if job.log is None:
-            self.problems.append(f"{job.name}: the job runs {SKIP_HARNESS} and the run holds no log of it")
-            return
-        cases = parse_case_lines(job.log)
-        held_cases = self.run.cases.get(job.id, {})
-        dirs = self.run.case_dirs.get(job.id, set())
-        envoy = "packages/envoy"
-        for name, go, packages, ran_go in cases:
-            if go != "real" or not ran_go:
-                continue
-            if name not in dirs:
-                self.problems.append(f"{job.name}: case {name} ran the real go and controls/{SKIP_HARNESS}/{name}/ "
-                                     f"is not in the artifact")
-                continue
-            executions = [ex for ex in held_cases.get(name, []) if ex.end is not None]
-            for package in packages:
-                path_ = self.repo.import_path(posixpath.normpath(posixpath.join(envoy, package)))
-                if not any(ex.package == path_ for ex in executions):
-                    self.problems.append(f"{job.name}: case {name} {package}: the case ran the real go on it and its "
-                                         f"controls hold no execution of it")
 
 
 def parse_case_lines(log: Path) -> list[tuple[str, str, list[str], bool]]:
@@ -2366,6 +2918,14 @@ COSTS_TITLE = "Database costs on "
 COST_COLUMNS = ["package", "cost", "part", "seconds", "wall share s", "S6 outcome", "disposition"]
 JOB_COLUMNS = ["job", "this run s", "second run s", "time s", "database wall share s", "without database work s",
                "kind", "line s"]
+# The columns of each job's cache restores (restore_rows) in the cuts' table, after the cut, side and
+# run; the method's table puts after the step whether the restore is required (Model.evidence).
+RESTORE_COLUMNS = ["job", "step", "key", "restore keys", "fail on miss", "outcome"]
+RUN_RESTORE_COLUMNS = RESTORE_COLUMNS[:2] + ["required"] + RESTORE_COLUMNS[2:]
+TRIAL_COLUMNS = ["cut", "job", "before run 1 s", "before run 2 s", "after run 1 s", "after run 2 s", "before s",
+                 "after s", "after less before s", "crosses 480 s"]
+# The row of a whole-suite trial's table that sums its jobs.
+TRIAL_SUM = "every affected job"
 
 
 def r2(value: float) -> float:
@@ -2380,7 +2940,7 @@ def judge_job(model: Model, job: Job, dispositions: dict, kept_after: dict[str, 
     time_ = r2(model.chains[job.id])
     this = r2(model.this_runs[job.id]) if model.this_runs[job.id] is not None else None
     other = r2(model.second_runs[job.id]) if model.second_runs[job.id] is not None else None
-    no_this = f"not read: its run here has {job.result}, which is no measurement"
+    no_this = f"not read: {model.no_time_here(job)}"
     no_second = ("not read: no second attempt given" if model.second is None
                  else f"not read: {model.second.no_time(job.name)}")
     no_line = no_this if this is None else no_second
@@ -2451,7 +3011,7 @@ def judge_job(model: Model, job: Job, dispositions: dict, kept_after: dict[str, 
         runs = f"its runs took {this:.2f} s here and {other:.2f} s in the second attempt"
     else:
         here = (f"its run took {this:.2f} s here" if this is not None
-                else f"its run here has {job.result}, which is no measurement,")
+                else f"{model.no_time_here(job)},")
         there = (f"its run took {other:.2f} s in the second attempt" if other is not None
                  else "no second attempt is given" if model.second is None else model.second.no_time(job.name))
         runs = f"{here} and {there}"
@@ -2560,6 +3120,12 @@ class Document:
         else:
             facts += [["second attempt", f"run {second.run_id}, attempt {second.attempt}"],
                       ["jobs in the second attempt", str(second.total_jobs)]]
+        head = getattr(self.args, "users_head", None)
+        # The SHA-256 is read from the file's bytes; the head is the operator's statement alone
+        # (--users-head): the file names no head, and the reader verifies none.
+        facts += [["users SHA-256", self.users.digest],
+                  ["users made at", f"stated, not verified: --users-head {head}" if head
+                   else "not read: no --users-head given, and the file names no head"]]
         self.section("Method and sources", [
             "This document is written by `.github/scripts/database_cost.py report`, and "
             "`database_cost.py check` holds it to the same artifacts. Its header says how each figure is read.",
@@ -2574,8 +3140,9 @@ class Document:
             checkouts.append([job.name, checkout or "not read: the log shows no checkout",
                               parent or "not read: the checkout is no merge commit"])
         self.add(Table("The commit each job checked out", ["job", "commit", "first parent"], 1, checkouts),
-                 ["A job whose log the run does not hold is not listed: collect reads only the logs of the changes job "
-                  "and the skip counter's.", ""])
+                 ["A job whose log the run does not hold is not listed: collect reads only the logs of the changes job, "
+                  "the skip counter's, each job's whose cache restore step may have run and each job's its --log "
+                  "names.", ""])
         jobs = []
         for job in run.jobs:
             if not job.ran:
@@ -2583,6 +3150,23 @@ class Document:
             jobs.append([job.name, job.suite, job.events_status if job.artifact is None else "downloaded",
                          "yes" if job.bun else "no", "yes" if job.log else "no"])
         self.add(Table("The jobs read", ["job", "suite", "go test events", "bun report", "log"], 1, jobs))
+        self.add(Table("The workload each job's workflow gives it", ["job", "variable", "counts", "value"], 2,
+                       [[job.name, variable, counts, value] for job, (variable, counts, value) in self.model.workloads]),
+                 ["Each variable of each job read that its workflow, its job or a step of it that ran sets, valued for "
+                  "the run's event (The run): an empty value leaves the count the Go source holds. The cuts list the "
+                  "same for the jobs each of their runs measures.", ""])
+        self.add(Table("Cache restores of the run's jobs", RUN_RESTORE_COLUMNS, 2,
+                       [[job.name] + [row[column] for column in RUN_RESTORE_COLUMNS[1:]] for job, row in self.model.restores]),
+                 ["Each cache restore of each job the document measures (it reads the job's go test events), which "
+                  "is required, and of each other job whose log the run holds or collect asked for, read from its "
+                  "step's group of the log as the "
+                  f"pinned actions print it ({', '.join(CACHE_ACTIONS + (SETUP_GO,))}): an exact hit names the step's "
+                  "key, a hit on a fallback key an entry of one of its restore keys, and a miss is read only where the "
+                  "log prints one. Only a step the jobs page shows skipped reads `did not run`; a step it shows started, "
+                  "whatever its conclusion, reads what the log shows, and an outcome the log does not show, a step the "
+                  "page does not show and a local action whose steps the reader cannot read all read `not read`, a "
+                  "lack where the restore is required. Each measured job whose workflow job has no restore step is "
+                  "listed too.", ""])
         self.lines += [
             "Sources: the go test events of each job; the row `.github/scripts/go-cpu-exec.py` writes for each test "
             "binary, with the Postgres checkpoint counters it read before and after the binary; the span lines "
@@ -2612,9 +3196,9 @@ class Document:
             "which the test waits for. It is not in the migration seconds, and it ends no seed: the build of the "
             "binary between the database's create and the launch is counted nowhere.",
             "",
-            "Both sides of a cut are pull-request runs. On a pull request daemon-go runs 8 kept-property seeds and "
-            "2,000 fuzz iterations, against 30 seeds and the full fuzz run in a merge group (its workflow, "
-            ".github/workflows/ci-job-daemon-go.yaml).",
+            "The workload of each job read is its workflow's, valued for the run's event (the workload table above): "
+            "LEGION_KEPT_PROPERTY_RUNS sets daemon-go-race's kept-property seeds and LEGION_RUN_FUZZ_ITERS "
+            "daemon-go's fuzz iterations, and an unset or empty value leaves the Go source's own count.",
             "",
             "The recorder's own cost: the wrapper's readings and their seconds are above; each span is one append of "
             "one line, and sends no statement to any server.",
@@ -2803,8 +3387,9 @@ class Document:
     def suites(self) -> None:
         model = self.model
         self.section("Suites over 8 minutes and each cost on them", [
-            "A suite is a ci.yaml job; its work path is its longest chain of job run times through needs:, with "
-            "changes left out, each job's run time the slower of its runs in this attempt and in the second attempt "
+            "A suite is a ci.yaml job; its work path is its longest chain of job times through needs:, with "
+            "changes left out, each job's time its work, from its first step's start to its last step's end, the "
+            "slower of its runs in this attempt and in the second attempt "
             "where one is given. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.",
             "",
             "Each job over the bar that holds database work is one of two kinds. Database work decides it when its "
@@ -2900,8 +3485,26 @@ class Document:
             "package in that job with each of its servers' log during its window and the number of the job's other "
             "binaries on that server. Every binary window still needs its server's WAL readings, including for a job "
             "with no own Postgres service. Each figure is the whole server's log, and none is summed with another "
-            "window or with the job's figure. This changes no historical missing reading, failed run or trial verdict.", ""])
-        rows, totals, windows = [], [], []
+            "window or with the job's figure. This changes no historical missing reading, failed run or trial verdict.", "",
+            "A cut measures a job only where it is a measurement, the run lacks none of the evidence its steps and "
+            "executions call for, and each of its executions of the package ran its binary (not cached, no `[no "
+            "test files]`, a build that did not fail): report and check refuse any other. Its verdict counts only "
+            "where kept's comparison of each before attempt with each after attempt finds no lost test, new skip or "
+            "failure or changed result; otherwise the cut is not a measurement, and check names each difference.", "",
+            "A cut that --trial names is declared a whole-suite trial, one that changes every test database (the "
+            "plan's WAL_LOG and tmpfs trials); the reader takes the declaration as given and does not read which "
+            "packages the change reaches. Every job of its runs that ran a package of users.txt is affected, each "
+            "measured as the cut's job is over every such package and read on both runs of each side by its work "
+            "time, from its first step's start to its last step's end, the slower run a side's. It is kept only where "
+            "the affected jobs' after less before sums to below 0 and no job newly crosses 480 s (at most 480 s "
+            "before, over it after), both decided on the unrounded times the table shows to two decimals; a side with "
+            "one run, or a run with no measured run, or no go test events, of an affected job, refuses.", "",
+            "The attempts of the cuts give each run's event and head and, for a whole re-run, the jobs it ran that no "
+            "cut reads there and their runner-minutes, by the same work time; the measured jobs give each job's "
+            "workload for that run's event and the tests and subtests of the packages it measures that reached a "
+            "result; and the cache restores give each measured job's restore outcomes, as the method's table reads "
+            "them. check fails on any of them that is not read.", ""])
+        rows, totals, windows, trials, attempts, jobs, restores = [], [], [], [], [], [], []
         for cut in self.cut_results():
             times = [shown(value) for value in cut["before"]] + [""] * (2 - len(cut["before"]))
             times += [shown(value) for value in cut["after"]] + [""] * (2 - len(cut["after"]))
@@ -2915,12 +3518,22 @@ class Document:
                     if record["service_not_applicable"]:
                         totals.append(head + [record["service_not_applicable"], ""])
                     windows.extend(head + window["cells"] for window in record["windows"])
+            trials.extend(cut["trial"])
+            attempts.extend(cut["method"]["attempts"])
+            jobs.extend(cut["method"]["jobs"])
+            restores.extend(cut["method"]["restores"])
         self.add(Table("Cuts", ["cut", "package", "job", "main tip", "before run 1 s", "before run 2 s", "after run 1 s",
                                 "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
                        1, rows))
+        self.add(Table("Whole-suite trials", TRIAL_COLUMNS, 2, trials))
         self.add(Table("WAL trial job totals", ["cut", "side", "run", "server", SERVICE_WAL_COLUMN], 4, totals))
         self.add(Table("WAL trial binary windows", ["cut", "side", "run", "binary", "server", WAL_COLUMN,
                                                     "other binaries on the server"], 5, windows))
+        self.add(Table("The attempts of the cuts", ["cut", "side", "run", "event", "head SHA",
+                                                    "re-run jobs no cut reads", "their runner minutes"], 3, attempts))
+        self.add(Table("The measured jobs of the cuts", ["cut", "side", "run", "job", "workload", "tests", "subtests"], 4,
+                       jobs))
+        self.add(Table("Cache restores of the cuts' measured jobs", ["cut", "side", "run"] + RESTORE_COLUMNS, 5, restores))
 
     def carried(self) -> None:
         self.section("Carried costs")
@@ -3147,21 +3760,21 @@ def run_dirs(path: str) -> list[Path]:
 
 def main_tip(what: str, runs: list[Path]) -> str:
     """The commit of main every run merged its head into: the first parent of the merge commit each
-    run checked out, which read_checkout reads from each job-*.log the run holds (the changes job's,
-    the skip counter's). A Failure naming `what` when a run holds no log, a log holds no merge
-    commit, the logs of one run name two tips, or the runs name more than one."""
+    run checked out, which read_checkout reads from each job-*.log the run holds that shows a merge
+    checkout (the changes job's, whose log collect always reads, and any other that shows one). A log
+    collected for another reason that shows none (a cache restore's, a merge group's skip counter's)
+    names no tip. A Failure naming `what` when no log of a run shows a merge checkout, the logs of one
+    run name two tips, or the runs name more than one."""
     tips: dict[Path, str] = {}
     for directory in runs:
         parents = {}
         for log in sorted(directory.glob("job-*.log")):
             _, parent = read_checkout(log)
-            if parent is None:
-                raise Failure(f"{what}: {log} holds no `Merge <head> into <base>` line: the main tip its run merged "
-                              f"its head into cannot be read")
-            parents[log.name] = parent
+            if parent is not None:
+                parents[log.name] = parent
         if not parents:
-            raise Failure(f"{what}: {directory} holds no job log (job-<id>.log): the main tip its run merged its head "
-                          f"into cannot be read")
+            raise Failure(f"{what}: {directory} holds no job log (job-<id>.log) that shows a merge checkout, a "
+                          f"`Merge <head> into <base>` line: the main tip its run merged its head into cannot be read")
         if len(set(parents.values())) > 1:
             raise Failure(f"{what}: the logs of {directory} name more than one main tip: "
                           + ", ".join(f"{name} {tip}" for name, tip in parents.items()))
@@ -3206,73 +3819,289 @@ def wal_trial_run(run: Run, job: Job, package: str) -> dict:
             "windows": windows}
 
 
+def measured_job(run: Run, job: Job, packages: set[str], users: Users, repo: Repo, by_package: bool) -> dict:
+    """What a cut reads of one job in one run while the run is loaded: its result, its lacks
+    (job_evidence), each of its executions of the packages it measures (the cut's package; for a
+    whole-suite trial, each package of users.txt too) outside the control cases, with its package,
+    its file, its elapsed and why it ran no binary, its work time (Job.work), its head, the
+    occurrences of its tests of those packages, keyed by job and test as kept's are (the test named
+    after its package's directory where by_package), and its method facts: the number of its tests
+    and of its subtests that reached a result, its workload and its cache restores."""
+    executions = [ex for ex in run.executions if ex.job is job and ex.package in packages and ex.case is None]
+    tests: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    for ex in executions:
+        prefix = f"{users.dir_of.get(ex.package, ex.package)}: " if by_package else ""
+        for test, entry in ex.tests.items():
+            tests[job.name, prefix + test].update(entry["occurrences"])
+    finished = {top: sum(entry["occurrences"][result] for ex in executions for test, entry in ex.tests.items()
+                         if ("/" not in test) == top for result in ("pass", "fail", "skip")) for top in (True, False)}
+    return {"job": job, "lacks": job_evidence(run, job, users, repo),
+            "executions": [(ex.package, ex.file, ex.elapsed, ex.no_binary) for ex in executions],
+            "work": job.work, "head": job.head_sha, "tests": tests,
+            "population": (finished[True], finished[False]),
+            "workload": workload(repo, job, run.meta.get("event")), "restores": restore_rows(repo, job)}
+
+
+def trial_jobs(run: Run, users: Users) -> tuple[set[int], set[int]]:
+    """The jobs of a run a whole-suite trial reads. --trial declares that the trial changes every test
+    database, a declaration the reader does not prove, so it affects each package of users.txt, and
+    each job that ran one (an execution of it outside the control cases) is affected: the first set.
+    The second also includes jobs whose steps that ran may run a listed package (step_expectations,
+    may_run_listed), even when their artifact exists but holds none of its expected executions, and
+    jobs that ran with no artifact. measure_cuts reads their job_evidence: missing evidence makes a
+    candidate required and refuses the trial, even if every attempt lacks its executions."""
+    affected = {ex.job.id for ex in run.executions if ex.package in users.dir_of and ex.case is None}
+    expected = {job.id for job in run.jobs if job.ran
+                for step in job.plan.steps() if step_ran(job.steps, step)
+                for entry in step_expectations(run.repo, job.plan, step) if may_run_listed(users, entry)}
+    return affected, affected | expected | {job.id for job in run.jobs if job.ran and job.artifact is None}
+
+
+def attempt_jobs(run: Run) -> dict:
+    """What the runner-minutes of an attempt's unread jobs are reckoned from (unread_work): its
+    attempt number, and each job's name, id, whether it ran, its own attempt number, its work time and
+    why it has none (Job.no_work)."""
+    return {"attempt": run.attempt,
+            "jobs": [(job.name, job.id, job.ran, job.run_attempt, job.work, job.no_work) for job in run.jobs]}
+
+
+def unread_work(facts: dict, read: set[str]) -> tuple[str, str]:
+    """For an attempt that is a whole re-run (its number above 1), the jobs it ran in that attempt
+    that no cut reads there (read: the names of the jobs the cuts measure, and of the jobs they need
+    for anything else, the changes job whose log gives main_tip each run's merge commit), and the
+    runner-minutes of their work (Job.work); a job's log that the attempt holds, collected for its
+    cache restores or its checkout, makes it no read job. `not a re-run` for a first attempt, and
+    `not read: <why>` where the jobs page gives one of them no work time, each such job named with why
+    (Job.no_work)."""
+    try:
+        attempt = int(facts["attempt"])
+    except (TypeError, ValueError):
+        return "not read: the attempt's number is not known", ""
+    if attempt <= 1:
+        return "not a re-run", ""
+    unread = [(name, work, why) for name, _, ran, own, work, why in facts["jobs"]
+              if ran and name not in read and own in (None, attempt)]
+    missing = [f"{name}: {why}" for name, work, why in unread if work is None]
+    if missing:
+        return str(len(unread)), f"not read: {'; '.join(missing)}"
+    return str(len(unread)), f"{sum(work for _, work, _ in unread) / 60:.2f}"
+
+
+def trial_verdict(name: str, jobs: list[str], records: dict) -> tuple[list[list[str]], str]:
+    """A whole-suite trial's table and verdict: for each affected job, its work time on each run of
+    each side, each side's time the slower of its two, and after less before; then their sum. It is
+    kept only where the sum is below 0 and no job newly crosses BAR_S (before at most, after above).
+    Both are decided on the work times as read, unrounded; the table rounds them only to show them,
+    so a job 0.004 s over BAR_S crosses it, and a sum of -0.004 s is below 0, though both show 0."""
+    rows, total, crossed = [], 0.0, []
+    for job_name in jobs:
+        times = {side: [record["jobs"][job_name]["work"] for record in records[side]] for side in ("before", "after")}
+        before, after = max(times["before"]), max(times["after"])
+        change = after - before
+        total += change
+        crosses = before <= BAR_S < after
+        if crosses:
+            crossed.append(f"{job_name} newly crosses {BAR_S:.0f} s ({before:.3f} s before, {after:.3f} s after)")
+        rows.append([name, job_name] + [shown(value) for value in times["before"] + times["after"]] +
+                    [shown(before), shown(after), shown(change), "newly" if crosses else "no"])
+    rows.append([name, TRIAL_SUM, "", "", "", "", "", "", shown(total), f"{len(crossed)} newly"])
+    if crossed:
+        return rows, "not kept: " + "; ".join(crossed)
+    if total < 0:
+        return rows, f"kept: the affected jobs' after less before sums to {total:.3f} s, and none newly crosses {BAR_S:.0f} s"
+    return rows, f"not kept: the affected jobs' after less before sums to {total:.3f} s, not below 0"
+
+
 def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dict]:
     """Each --cut measured from its runs, as the header's paragraph of cuts says. Each attempt
     directory is read once, keyed by its canonical path however a --before or --after spells it: one
     Run, which loads the artifacts of the jobs that the cuts naming the directory select there and of
-    no other job, serves each of those cuts and is dropped after the last of them."""
+    no other job (of every job, where a whole-suite trial names it, since events and workflow
+    expectations identify its required jobs), serves each of those cuts and is dropped after the last of them. A cut
+    measures a job only where it is a measurement, job_evidence finds it lacks nothing and each of its
+    executions of the package ran its binary; its verdict counts only where kept's comparison of each
+    before attempt with each after attempt finds no difference."""
     cuts = args.cut or []
     befores, afters = args.before or [], args.after or []
     if not (len(cuts) == len(befores) == len(afters)):
         raise Failure("each --cut takes one --before and one --after, in order")
-    trials = set(getattr(args, "wal_trial", None) or [])
-    strays = sorted(trials - {name for name, _, _ in cuts})
-    if strays:
-        raise Failure(f"--wal-trial names no --cut: {', '.join(strays)}")
+    names = {name for name, _, _ in cuts}
+    wal_trials = set(getattr(args, "wal_trial", None) or [])
+    suite_trials = set(getattr(args, "trial", None) or [])
+    for flag, named in (("--wal-trial", wal_trials), ("--trial", suite_trials)):
+        strays = sorted(named - names)
+        if strays:
+            raise Failure(f"{flag} names no --cut: {', '.join(strays)}")
     sides_of = [{"before": run_dirs(before), "after": run_dirs(after)} for before, after in zip(befores, afters, strict=True)]
-    selected: dict[Path, set[str]] = defaultdict(set)
+    selected: dict[Path, set[str] | None] = {}
     uses: Counter = Counter()
-    for (_, _, job_name), runs in zip(cuts, sides_of, strict=True):
+    for (name, _, job_name), runs in zip(cuts, sides_of, strict=True):
         for directory in runs["before"] + runs["after"]:
-            selected[directory.resolve()].add(job_name)
-            uses[directory.resolve()] += 1
+            key = directory.resolve()
+            if name in suite_trials:
+                selected[key] = None
+            elif selected.get(key, set()) is not None:
+                selected.setdefault(key, set()).add(job_name)
+            uses[key] += 1
     loaded: dict[Path, Run] = {}
+    # The jobs the cuts read in each attempt, and what its unread jobs' minutes are reckoned from.
+    read: dict[Path, set[str]] = defaultdict(set)
+    facts: dict[Path, dict] = {}
     out = []
     for (name, package_dir, job_name), runs in zip(cuts, sides_of, strict=True):
         package = users.path_of.get(package_dir.strip("/")) or repo.import_path(package_dir.strip("/"))
+        trial = name in suite_trials
+        packages = {package} | (set(users.dir_of) if trial else set())
         tip = main_tip(f"cut {name}", runs["before"] + runs["after"])
-        sides, attempts, wal = {}, {}, {"before": [], "after": []}
+        records: dict[str, list[dict]] = {"before": [], "after": []}
+        wal: dict[str, list[dict]] = {"before": [], "after": []}
         for side in ("before", "after"):
-            times, job_times, attempts[side] = [], [], []
             for directory in runs[side]:
                 key = directory.resolve()
                 run = loaded.get(key)
                 if run is None:
                     run = loaded[key] = Run(str(directory), repo, None, selected[key])
+                    facts[key] = attempt_jobs(run)
                 uses[key] -= 1
                 if not uses[key]:
                     del loaded[key]
                 job = next((job for job in run.jobs if job.name == job_name), None)
                 if job is None:
                     raise Failure(f"{directory} holds no job named {job_name}")
-                if not job.measurable:
-                    raise Failure(f"cut {name}: its {side} side's run {run.run_id} attempt {run.attempt}: "
-                                  f"job {job.name} (id {job.id}) has {job.result}. "
-                                  "A measured job must have status 'completed' and conclusion 'success'.")
-                executions = [ex for ex in run.executions if ex.job is job and ex.package == package and ex.case is None]
-                if not executions or any(ex.elapsed is None for ex in executions):
-                    raise Failure(f"{directory}: job {job_name} holds no whole execution of {package_dir}")
-                times.append(sum(ex.elapsed for ex in executions))
-                job_times.append(job.runtime)
-                attempts[side].append((directory, run.run_id, run.attempt, job.head_sha))
-                if name in trials:
+                affected, candidates = trial_jobs(run, users) if trial else (set(), set())
+                jobs = [other for other in run.jobs if other is job or other.id in candidates]
+                measured_jobs = {other.name: measured_job(run, other, packages, users, repo, trial) for other in jobs}
+                # A candidate whose steps may run a listed package must not disappear because all
+                # attempts lack its expected events, even when its artifact directory exists.
+                # job_evidence names the missing file or execution and refuses the trial.
+                incomplete = {other.name for other in jobs if measured_jobs[other.name]["lacks"]}
+                records[side].append({"directory": directory, "key": key, "run_id": run.run_id, "attempt": run.attempt,
+                                      "event": run.meta.get("event"),
+                                      "affected": {other.name for other in run.jobs if other.id in affected} | incomplete,
+                                      "jobs": measured_jobs})
+                if name in wal_trials:
                     wal[side].append(wal_trial_run(run, job, package))
-            sides[side] = (times, job_times)
-        before_s, after_s = max(sides["before"][0]), max(sides["after"][0])
-        verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
-        out.append({"name": name, "package": package_dir, "job": job_name, "tip": tip, "before": sides["before"][0],
-                    "after": sides["after"][0], "before_s": before_s, "after_s": after_s,
-                    "job_before_s": max(sides["before"][1]), "job_after_s": max(sides["after"][1]),
-                    "verdict": verdict, "attempts": attempts, "wal_trial": name in trials, "wal": wal})
+        cut_jobs = [job_name]
+        if trial:
+            cut_jobs += sorted({other for side in records for record in records[side] for other in record["affected"]}
+                               - {job_name})
+        for side in ("before", "after"):
+            if trial and len(records[side]) != 2:
+                raise Failure(f"cut {name}: a whole-suite trial reads two runs of each side, each affected job's time "
+                              f"the slower of its two, and its {side} side holds {len(records[side])}")
+            for record in records[side]:
+                # The jobs the cut reads in this run: the ones it measures, and the changes job, whose log
+                # gives main_tip the run's merge commit. Every other job it ran is unread_work's.
+                read[record["key"]].update(cut_jobs + [CHANGES_JOB])
+                where = f"cut {name}: its {side} side's run {record['run_id']} attempt {record['attempt']}"
+                for other in cut_jobs:
+                    measured = record["jobs"].get(other)
+                    if measured is None:
+                        raise Failure(f"{where}: holds no run of job {other} that ran a package of users.txt, which the "
+                                      f"trial affects: a whole-suite trial reads each affected job on each run of both sides")
+                    job = measured["job"]
+                    if not job.measurable:
+                        raise Failure(f"{where}: job {job.name} (id {job.id}) has {job.result}. "
+                                      "A measured job must have status 'completed' and conclusion 'success'.")
+                    if job.artifact is None:
+                        raise Failure(f"{where}: job {job.name} (id {job.id}) ran and the run holds no go test events "
+                                      f"of it ({job.events_status}): a missing reading of a job the cut measures, which "
+                                      f"no other run stands in for")
+                    if measured["lacks"]:
+                        raise Failure(f"{where}: job {job.name} (id {job.id}) lacks evidence its steps and executions "
+                                      f"call for, so it gives no time: {'; '.join(measured['lacks'])}")
+                    for executed, file, _, why in measured["executions"]:
+                        if why:
+                            raise Failure(f"{where}: job {job.name} (id {job.id}): its execution of "
+                                          f"{users.dir_of.get(executed, executed)} in {file} {why}, so it ran no binary "
+                                          f"and gives no time")
+                    own = [elapsed for executed, _, elapsed, _ in measured["executions"] if executed == package]
+                    if other == job_name and (not own or any(elapsed is None for elapsed in own)):
+                        raise Failure(f"{record['directory']}: job {job_name} holds no whole execution of {package_dir}")
+                    if measured["work"] is None:
+                        raise Failure(f"{where}: job {job.name} (id {job.id}): {job.no_work}, so the cut has no "
+                                      f"time of the job")
+        times = {side: [sum(elapsed for executed, _, elapsed, _ in record["jobs"][job_name]["executions"]
+                            if executed == package) for record in records[side]] for side in ("before", "after")}
+        job_times = {side: [record["jobs"][job_name]["work"] for record in records[side]] for side in ("before", "after")}
+        samples: dict[str, list[dict]] = {}
+        for side in ("before", "after"):
+            samples[side] = []
+            for record in records[side]:
+                tests: dict[tuple[str, str], Counter] = defaultdict(Counter)
+                for other in cut_jobs:
+                    for test, counts in record["jobs"][other]["tests"].items():
+                        tests[test].update(counts)
+                samples[side].append({"directory": record["directory"], "id": (record["run_id"], record["attempt"]),
+                                      "heads": {other: record["jobs"][other]["head"] for other in cut_jobs},
+                                      "tests": tests})
+        kept_names([samples["before"], samples["after"]])
+        differences = [(str(before["directory"]), str(after["directory"]), line)
+                       for before in samples["before"] for after in samples["after"]
+                       for line in kept_differences(before["tests"], after["tests"])]
+        before_s, after_s = max(times["before"]), max(times["after"])
+        trial_rows: list[list[str]] = []
+        if trial:
+            trial_rows, verdict = trial_verdict(name, cut_jobs, records)
+        else:
+            verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
+        if differences:
+            verdict = "not a measurement: its tests differ between its runs"
+        method: dict[str, list] = {"attempts": [], "jobs": [], "restores": []}
+        gaps = []
+        for side in ("before", "after"):
+            for record in records[side]:
+                label = f"run {record['run_id']} attempt {record['attempt']}"
+                method["attempts"].append((side, label, record))
+                where = f"cut {name}: its {side} side's {label}: job"
+                for other in cut_jobs:
+                    measured = record["jobs"][other]
+                    entries = measured["workload"]
+                    shown_workload = ("not read: its workflow job is not resolved" if entries is None else
+                                      "; ".join(f"{variable}: {value}" for variable, _, value in entries) or "none")
+                    if entries is None:
+                        gaps.append(f"{where} {other}: its workload: {shown_workload}")
+                    gaps.extend(f"{where} {other}: its workload {variable}: {value}" for variable, _, value in entries or []
+                                if value.startswith("not read"))
+                    method["jobs"].append([name, side, label, other, shown_workload] +
+                                          [str(count) for count in measured["population"]])
+                    for row in measured["restores"]:
+                        method["restores"].append([name, side, label, other] + [row[column] for column in RESTORE_COLUMNS[1:]])
+                        if row["outcome"].startswith("not read"):
+                            gaps.append(f"{where} {other}: {restore_gap(row)}")
+        out.append({"name": name, "package": package_dir, "job": job_name, "tip": tip, "before": times["before"],
+                    "after": times["after"], "before_s": before_s, "after_s": after_s,
+                    "job_before_s": max(job_times["before"]), "job_after_s": max(job_times["after"]),
+                    "verdict": verdict, "wal_trial": name in wal_trials, "wal": wal, "trial": trial_rows,
+                    "attempts": {side: [(record["directory"], record["run_id"], record["attempt"],
+                                         record["jobs"][job_name]["head"]) for record in records[side]]
+                                 for side in ("before", "after")},
+                    "differences": differences, "method": method, "gaps": gaps})
+    for cut in out:
+        rows = []
+        for side, label, record in cut["method"]["attempts"]:
+            jobs_cell, minutes = unread_work(facts[record["key"]], read[record["key"]])
+            event = str(record["event"]) if record["event"] else "not read: no run.json gives the run's event"
+            for what, value in (("event", event), ("re-run jobs no cut reads", jobs_cell),
+                                ("runner-minutes of its re-run's unread jobs", minutes)):
+                if value.startswith("not read"):
+                    cut["gaps"].append(f"cut {cut['name']}: its {side} side's {label}: the {what}: {value}")
+            head = record["jobs"][cut["job"]]["head"]
+            rows.append([cut["name"], side, label, event, head or "not read", jobs_cell, minutes])
+        cut["method"]["attempts"] = rows
     return out
 
 
 def unfinished_cut(cut: dict) -> list[str]:
     """What keeps a measured cut from being finished evidence, which check holds each cut to: each
     side is two distinct attempts of CI (two pairs of run id and attempt number) whose measured job
-    names one head_sha, the plan's two runs of one commit; and, for a WAL trial, each run of each
-    side holds its job's own service log unless its resolved workflow and job give it no Postgres
-    service, and every window's server log (wal_trial_run). report reads a side of one run too, as a preview."""
+    names one head_sha, the plan's two runs of one commit; each difference kept's comparison finds
+    between a before attempt and an after attempt (a test that ran before and not after, a new skip
+    or failure, a changed result), which makes the cut no measurement; each method fact of its runs
+    that is not read (a cache restore of a measured job, the runner-minutes of a re-run's unread
+    jobs); and, for a WAL trial, each run of each side holds its job's own service log unless its
+    resolved workflow and job give it no Postgres service, and every window's server log
+    (wal_trial_run). report reads a side of one run too, as a preview."""
     problems = []
     for side in ("before", "after"):
         where = f"cut {cut['name']}: its {side} side"
@@ -3287,6 +4116,9 @@ def unfinished_cut(cut: dict) -> list[str]:
                             f"{dir_b} is run {run_b} attempt {attempt_b}")
         if not head_a or head_a != head_b:
             problems.append(f"{where}'s runs name no one head: {dir_a} {head_a}, {dir_b} {head_b}")
+    problems.extend(f"cut {cut['name']}: its tests differ, before {before} against after {after}: {line}"
+                    for before, after, line in cut["differences"])
+    problems.extend(cut["gaps"])
     if not cut["wal_trial"]:
         return problems
     for side in ("before", "after"):
@@ -3689,6 +4521,7 @@ def collect_command(args: argparse.Namespace) -> int:
     record: dict = {"run": args.run, "attempt": args.attempt, "jobs": {}}
     if not any(str(raw.get("name")) == CHANGES_JOB for raw in jobs):
         record["changes"] = f"none: the attempt has no job named {CHANGES_JOB}"
+    logs = set(args.log or [])
     for raw in jobs:
         job_id, name = raw.get("id"), str(raw.get("name"))
         entry: dict = {}
@@ -3700,7 +4533,9 @@ def collect_command(args: argparse.Namespace) -> int:
         entry["events"] = download(args.run, f"go-test-events-{job_id}", into / f"go-test-events-{job_id}")
         if plan.suite == PI_LEGION_SUITE:
             entry["bun"] = download(args.run, f"bun-test-reports-{job_id}", into / f"bun-test-reports-{job_id}")
-        if name == CHANGES_JOB or any(SKIP_HARNESS in str(step.get("run") or "") for step in plan.steps()):
+        job_steps = [step for step in raw.get("steps") or [] if isinstance(step, dict)]
+        if (name == CHANGES_JOB or name in logs or plan.suite in logs or ran_restores(repo, plan, job_steps)
+                or any(SKIP_HARNESS in str(step.get("run") or "") for step in plan.steps())):
             log, why = read_log_waiting(job_id)
             if log is None:
                 entry["log"] = f"none: {why}"
@@ -3746,6 +4581,12 @@ def positive(text: str) -> int:
     return int(text)
 
 
+def commit(text: str) -> str:
+    if not SHA.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is no commit: forty lowercase hexadecimal digits")
+    return text
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="database_cost.py", description="Read what the Go tests' databases cost in one CI run.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3754,6 +4595,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     collect.add_argument("--attempt", type=positive, required=True)
     collect.add_argument("--into", required=True)
     collect.add_argument("--repo", default=".")
+    # A job whose log collect reads besides those it reads anyway (the changes job, a skip counter,
+    # and each job whose cache restore step ran, ran_restores), by its jobs API name or its suite.
+    collect.add_argument("--log", action="append", metavar="JOB")
     report = sub.add_parser("report")
     report.add_argument("--into", required=True)
     report.add_argument("--users", required=True)
@@ -3771,12 +4615,18 @@ def parse(argv: list[str]) -> argparse.Namespace:
     check.add_argument("--second")
     check.add_argument("--detail")
     for measured in (report, check):
+        # The commit the --users file was made at, as the one who made it states it (Document.method).
+        measured.add_argument("--users-head", type=commit, metavar="SHA")
         # Each cut and its runs, the i-th --cut taking the i-th --before and --after (measure_cuts).
         measured.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
         measured.add_argument("--before", action="append")
         measured.add_argument("--after", action="append")
         # The cuts whose record is a WAL trial (measure_cuts, wal_trial_run), each named as its --cut is.
         measured.add_argument("--wal-trial", action="append", metavar="NAME")
+        # The cuts declared whole-suite trials, each named as its --cut is: a trial that changes every
+        # test database (the plan's WAL_LOG and tmpfs), whose affected jobs are every job that ran a
+        # package of users.txt, as declared and not proved (measure_cuts, trial_jobs, trial_verdict).
+        measured.add_argument("--trial", action="append", metavar="NAME")
     kept = sub.add_parser("kept")
     kept.add_argument("--before", required=True)
     kept.add_argument("--after", required=True)

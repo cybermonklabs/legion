@@ -34,7 +34,10 @@
 # reads the checkpoint counters of the Postgres it names around it; the binary runs with
 # -test.v=test2json in place of -test.v, and the script prints the events' output text, the lines
 # it prints without the variable. <batch> is LABEL_TEXTS_BATCH, the label rig.sh's label_texts runs
-# the batch for, so two batches' runs are told apart. That needs python3 and jq beside go. Without
+# the batch for, so two batches' runs are told apart. Before each run with the variable set, the
+# script records the batch in $RUNNER_TEMP/label-texts-batches, one line per batch name, so the CI
+# job reads a batch that meant to keep events and kept none (.github/scripts/label-texts-kept.sh)
+# as a failure rather than as a run that kept nothing. That needs python3 and jq beside go. Without
 # the variable, or with it empty, the script runs as it did before it took the variable.
 #
 # Exit codes:
@@ -44,7 +47,7 @@
 #   2  a usage error, a label that lacks one of the three test files (each is named), a
 #      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout, or a
 #      LABEL_TEXTS_EVENTS that is not absolute or set with no LABEL_TEXTS_BATCH of letters,
-#      digits, `_` and `-`.
+#      digits, `_` and `-`, or, at a run, with no RUNNER_TEMP to record the batch in.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -144,6 +147,19 @@ tree_key() {
   echo "$commit-${digest:0:12}"
 }
 
+# mark_batch records, before a run that keeps go test events, that LABEL_TEXTS_BATCH runs: one line
+# of $RUNNER_TEMP/label-texts-batches per batch name, written once. It exits 2 where RUNNER_TEMP
+# is unset, since the CI job reads its marks there.
+mark_batch() {
+  local marks
+  if [ -z "${RUNNER_TEMP:-}" ]; then
+    echo "label-texts: LABEL_TEXTS_EVENTS is set and RUNNER_TEMP is not, where the batch $LABEL_TEXTS_BATCH is recorded" >&2
+    exit 2
+  fi
+  marks="$RUNNER_TEMP/label-texts-batches"
+  grep -qxF -- "$LABEL_TEXTS_BATCH" "$marks" 2>/dev/null || printf '%s\n' "$LABEL_TEXTS_BATCH" >>"$marks"
+}
+
 # run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
 # as go test runs a test binary, and exits 1 unless the test ran and passed. With
 # LABEL_TEXTS_EVENTS set the run goes through test2json and go-cpu-exec.py (the header), and the
@@ -152,6 +168,7 @@ run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary="$out/$pkg.test" output status=0 events printed
   local ran=$binary
+  [ -z "${LABEL_TEXTS_EVENTS:-}" ] || mark_batch
   if [ ! -x "$binary" ]; then
     echo "label-texts: there is no $binary for this label's tree: run label-texts.sh build first" >&2
     exit 1

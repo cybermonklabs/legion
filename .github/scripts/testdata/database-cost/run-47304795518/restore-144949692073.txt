@@ -1,0 +1,27 @@
+2026-12-04T09:33:08.3521208Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-12-04T09:33:08.3521733Z with:
+2026-12-04T09:33:08.3521987Z   path: ~/go/pkg/mod
+~/.cache/go-build
+
+2026-12-04T09:33:08.3522390Z   key: go-envoy-test-Linux-ARM64-go1.27.3
+2026-12-04T09:33:08.3522760Z   restore-keys: go-envoy-test-Linux-ARM64-
+2026-12-04T09:33:08.3523096Z   enableCrossOsArchive: false
+2026-12-04T09:33:08.3523381Z   fail-on-cache-miss: false
+2026-12-04T09:33:08.3523658Z   lookup-only: false
+2026-12-04T09:33:08.3524340Z env:
+2026-12-04T09:33:08.3524597Z   GOPROXY: https://proxy.golang.org|direct
+2026-12-04T09:33:08.3525070Z   GOFLAGS: -exec=/home/runner/work/legion/legion/.github/scripts/go-cpu-exec.py
+2026-12-04T09:33:08.3525564Z   JOB_TIMEOUT_MINUTES: 48
+2026-12-04T09:33:08.3526140Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-12-04T09:33:08.3526832Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-12-04T09:33:08.3527384Z   GOTOOLCHAIN: local
+2026-12-04T09:33:08.3527684Z ##[endgroup]
+2026-12-04T09:33:08.5274690Z Cache hit for restore-key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78
+2026-12-04T09:33:09.5895233Z Received 264241152 of 1106174721 (23.9%), 251.5 MBs/sec
+2026-12-04T09:33:10.5886875Z Received 536870912 of 1106174721 (48.5%), 255.5 MBs/sec
+2026-12-04T09:33:11.5889817Z Received 843055104 of 1106174721 (76.2%), 267.6 MBs/sec
+2026-12-04T09:33:12.4269671Z Received 1106174721 of 1106174721 (100.0%), 274.6 MBs/sec
+2026-12-04T09:33:12.4271094Z Cache Size: ~1055 MB (1106174721 B)
+2026-12-04T09:33:12.4383640Z [command]/usr/bin/tar -xf /home/runner/work/_temp/98fc3277-ee09-401d-9196-66e4b5dc4bd3/cache.tzst -P -C /home/runner/work/legion/legion --use-compress-program unzstd
+2026-12-04T09:33:31.4413049Z Cache restored successfully
+2026-12-04T09:33:31.4850377Z Cache restored from key: go-envoy-test-Linux-ARM64-go1.27.3-79fa3b94d1a56355b5eb219da880b242b71dfe78
