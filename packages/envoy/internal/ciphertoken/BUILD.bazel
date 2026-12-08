@@ -62,6 +62,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

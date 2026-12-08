@@ -71,6 +71,7 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *store.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm

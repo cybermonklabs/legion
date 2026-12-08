@@ -1038,9 +1038,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -1177,9 +1179,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -1316,9 +1320,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -1481,6 +1487,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PRECONDITION_FAILED": 409,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -1489,6 +1496,7 @@
           "SESSION_SCOPE": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -1616,6 +1624,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -1626,6 +1635,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STREAM_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -1753,9 +1763,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -1867,6 +1879,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -1877,6 +1890,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -1976,12 +1990,14 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "RESULTS_ONLY_TOKEN": 403,
           "SESSION_ID_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "STREAM_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -2090,9 +2106,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -2185,6 +2203,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -2192,6 +2211,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -2307,6 +2327,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -2314,6 +2335,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -2456,6 +2478,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PLAN_APPROVED_BY_REVIEW": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -2465,6 +2488,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SPEC_FORM": 409,
           "SUMMARY_INPUT": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -2625,9 +2649,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -2762,6 +2788,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -2771,6 +2798,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -2875,9 +2903,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -2987,9 +3017,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -3107,9 +3139,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -3248,6 +3282,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -3258,6 +3293,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "TURN_REQUIRES_ASK": 400,
           "UNAUTHORIZED": 401,
@@ -3407,6 +3443,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PRECONDITION_FAILED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REPLACE_FIELDS": 400,
@@ -3419,6 +3456,7 @@
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TARGET_SPANS_BLOCKS": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -3580,9 +3618,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -3694,6 +3734,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -3701,6 +3742,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -3821,6 +3863,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -3828,6 +3871,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -3956,9 +4000,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -4074,9 +4120,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -4207,6 +4255,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REASON_REQUIRED": 400,
@@ -4217,6 +4266,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SPEC_FORM": 409,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -4342,9 +4392,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -4450,6 +4502,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -4458,6 +4511,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SUBSCRIBER_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -4586,9 +4640,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -4702,6 +4758,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -4709,6 +4766,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -4835,9 +4893,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
           "VERSION_NOT_FOUND": 404
@@ -5061,9 +5121,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5183,9 +5245,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -5314,6 +5378,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -5322,6 +5387,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5439,6 +5505,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -5446,6 +5513,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5555,6 +5623,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -5562,6 +5631,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5794,6 +5864,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REASON_REQUIRED": 400,
@@ -5805,6 +5876,7 @@
           "SPEC_FORM": 409,
           "STATE_INVALID": 400,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5927,9 +5999,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -6105,9 +6179,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -6212,6 +6288,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -6219,6 +6296,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -6313,9 +6391,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -6437,9 +6517,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -6546,9 +6628,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -6660,6 +6744,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -6667,6 +6752,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -6782,6 +6868,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -6789,6 +6876,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -6924,9 +7012,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -7036,6 +7126,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -7043,6 +7134,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -7174,6 +7266,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REPLY_FORBIDDEN": 403,
@@ -7184,6 +7277,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -7410,6 +7504,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -7418,6 +7513,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STATE_INVALID": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -7579,10 +7675,12 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -7797,6 +7895,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_ACCESS_UNAVAILABLE": 503,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "READ_ONLY_TOKEN": 403,
@@ -7806,6 +7905,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -7967,12 +8067,14 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "REQUEST_ENDED": 503,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "STATE_INPUT": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -8301,6 +8403,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_ACCESS_UNAVAILABLE": 503,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "READ_ONLY_TOKEN": 403,
@@ -8318,6 +8421,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STATE_INVALID": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -8424,9 +8528,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -8842,10 +8948,12 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "RUN_ID_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -8959,9 +9067,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -9068,6 +9178,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -9075,6 +9186,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -9212,9 +9324,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -9318,9 +9432,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -9420,6 +9536,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -9427,6 +9544,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -9508,10 +9626,12 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -9600,9 +9720,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -9864,9 +9986,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10018,6 +10142,7 @@
           "PARENT_STATUS_CONFLICT": 409,
           "PARENT_TOO_DEEP": 409,
           "POSSIBLE_DUPLICATE": 409,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -10025,6 +10150,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10150,9 +10276,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -10441,6 +10569,7 @@
           "PARENT_STATUS_CONFLICT": 409,
           "PARENT_TOO_DEEP": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RANK_INPUT": 400,
           "READ_ONLY_TOKEN": 403,
@@ -10451,6 +10580,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STATUS_CHANGE_INPUT": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10593,9 +10723,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -10769,6 +10901,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PRECONDITION_FAILED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -10776,6 +10909,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10933,9 +11067,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -11069,6 +11205,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -11078,6 +11215,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -11204,9 +11342,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -11335,6 +11475,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -11342,6 +11483,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -11466,6 +11608,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -11473,6 +11616,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -11588,9 +11732,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -11712,9 +11858,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -11852,6 +12000,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -11862,6 +12011,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "TURN_REQUIRES_ASK": 400,
           "UNAUTHORIZED": 401,
@@ -11957,9 +12107,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -12092,9 +12244,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -12247,6 +12401,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -12255,6 +12410,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STATE_INVALID": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -12413,9 +12569,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -12567,9 +12725,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -12677,6 +12837,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -12684,6 +12845,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -12799,9 +12961,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -12912,6 +13076,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -12921,6 +13086,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -13038,6 +13204,7 @@
           "PLAN_INPUT": 400,
           "PLAN_OTHER_ISSUE": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -13046,6 +13213,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STEP_WRITER": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -13174,10 +13342,12 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "REFERENCES_TIMEOUT": 503,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -13294,6 +13464,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -13304,6 +13475,7 @@
           "RESULT_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
           "UNKNOWN_CHECK": 400
@@ -13420,6 +13592,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -13430,6 +13603,7 @@
           "RESULT_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
           "UNKNOWN_CHECK": 400
@@ -13520,9 +13694,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -13628,6 +13804,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -13637,6 +13814,7 @@
           "ROLE_HOLDER_NOT_PROVEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -13726,9 +13904,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -13834,6 +14014,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -13843,6 +14024,7 @@
           "ROLE_HOLDER_NOT_PROVEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -13958,9 +14140,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -14075,9 +14259,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -14192,6 +14378,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -14203,6 +14390,7 @@
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
           "STEP_WRITER": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -14318,6 +14506,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -14329,6 +14518,7 @@
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
           "STEP_WRITER": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -14444,6 +14634,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -14455,6 +14646,7 @@
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
           "STEP_WRITER": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -14570,6 +14762,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -14581,6 +14774,7 @@
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
           "STEP_WRITER": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -14703,9 +14897,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -14808,6 +15004,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -14816,6 +15013,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SUBSCRIBER_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -14937,9 +15135,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -15020,9 +15220,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -15102,9 +15304,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -15308,6 +15512,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "READ_ONLY_TOKEN": 403,
@@ -15316,6 +15521,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -15477,10 +15683,12 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -15675,6 +15883,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "READ_ONLY_TOKEN": 403,
@@ -15683,6 +15892,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -15781,6 +15991,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -15788,6 +15999,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -15886,6 +16098,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -15893,6 +16106,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -15972,9 +16186,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -15982,7 +16198,7 @@
     },
     "/api/v2/me/agent-tokens": {
       "get": {
-        "description": "The caller's personal agent tokens, newest first: a revoked token stays listed with its revoked_at; a read-only token lists read. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+        "description": "The caller's personal agent tokens, newest first, each with its expires_at: a revoked token stays listed with its revoked_at; a read-only token lists read. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
         "operationId": "getApiV2MeAgentTokens",
         "parameters": [
           {
@@ -16085,15 +16301,17 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
       },
       "post": {
-        "description": "Mint a personal agent token: scopes is the set the new token holds, defaulting to every scope the caller's own credential holds but p0, which a token holds only where the body names it, and [] is a token that holds none. A blank name is 400 AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without person, or read with approve or p0 is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. Answers 201 the token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and approve scopes.",
+        "description": "Mint a personal agent token: scopes is the set the new token holds, defaulting to every scope the caller's own credential holds but p0, which a token holds only where the body names it, and [] is a token that holds none. A blank name is 400 AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without person, or read with approve or p0 is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the token stops working: after now and at most 366 days after it by the database's clock, and 400 AGENT_TOKEN_INPUT otherwise; with none the token expires 90 days after the mint, and from its expires_at on it is refused 401 TOKEN_EXPIRED. Answers 201 the token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and approve scopes.",
         "operationId": "postApiV2MeAgentTokens",
         "parameters": [
           {
@@ -16188,6 +16406,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -16195,6 +16414,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "TOKEN_SCOPES_INPUT": 400,
           "UNAUTHORIZED": 401
@@ -16286,6 +16506,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -16293,13 +16514,14 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "session"
       },
       "patch": {
-        "description": "Set the scopes of one of the caller's personal agent tokens: the whole set it is to hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the 403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, also for a token that holds it already, since the set sent is the whole set. Answers the token, with no plaintext. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
+        "description": "Set the scopes of one of the caller's personal agent tokens: the whole set it is to hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the 403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, also for a token that holds it already, since the set sent is the whole set. Answers the token, with no plaintext; it keeps its expires_at. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
         "operationId": "patchApiV2MeAgentTokensById",
         "parameters": [
           {
@@ -16402,6 +16624,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -16409,6 +16632,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "TOKEN_SCOPES_INPUT": 400,
           "UNAUTHORIZED": 401
@@ -16521,9 +16745,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -16659,9 +16885,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -16782,6 +17010,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -16793,6 +17022,7 @@
           "SNOOZE_INPUT": 400,
           "STATE_STALE": 409,
           "THREAD_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -16899,10 +17129,12 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "THREAD_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -17070,6 +17302,7 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -17081,6 +17314,7 @@
           "SNOOZE_INPUT": 400,
           "STATE_STALE": 409,
           "THREAD_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -17241,10 +17475,12 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PERSON_REQUIRED": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -17425,6 +17661,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PERSON_REQUIRED": 400,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RATE_LIMITED": 503,
           "READ_ONLY_TOKEN": 403,
@@ -17435,6 +17672,7 @@
           "SIGNIN_NOT_FOUND": 404,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -17604,9 +17842,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -17710,11 +17950,13 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SESSION_REQUIRED": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "THREAD_FORBIDDEN": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -17823,6 +18065,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -17830,6 +18073,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -17942,6 +18186,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -17949,6 +18194,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18084,11 +18330,13 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SESSION_REQUIRED": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "THREAD_FORBIDDEN": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -18199,6 +18447,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -18206,6 +18455,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18360,6 +18610,7 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -18368,6 +18619,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STATE_INVALID": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18505,6 +18757,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REPLY_FORBIDDEN": 403,
@@ -18515,6 +18768,7 @@
           "SIGN_IN_REQUIRED": 403,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18604,9 +18858,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -18735,9 +18991,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -18867,9 +19125,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -18967,6 +19227,7 @@
           "PRIORITY_EXISTS": 409,
           "PRIORITY_INPUT": 400,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -18974,6 +19235,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19073,6 +19335,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PRIORITY_NOT_FOUND": 404,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -19080,6 +19343,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19187,6 +19451,7 @@
           "PRIORITY_INPUT": 400,
           "PRIORITY_NOT_FOUND": 404,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RANK_INPUT": 400,
           "READ_ONLY_TOKEN": 403,
@@ -19195,6 +19460,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19322,9 +19588,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PRIORITY_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -19455,9 +19723,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -19557,6 +19827,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_EXISTS": 409,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -19564,6 +19835,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19692,6 +19964,7 @@
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -19699,6 +19972,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19788,10 +20062,12 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SOURCE_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -19906,9 +20182,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -20031,6 +20309,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -20040,6 +20319,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SOURCE_ACCESS": 409,
           "SOURCE_INPUT": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20153,6 +20433,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -20162,6 +20443,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SOURCE_INPUT": 400,
           "SOURCE_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20266,6 +20548,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -20275,6 +20558,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SOURCE_INPUT": 400,
           "SOURCE_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20431,9 +20715,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -20604,6 +20890,7 @@
           "PRECONDITION_FAILED": 409,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -20611,6 +20898,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20700,9 +20988,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -20808,6 +21098,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -20816,6 +21107,7 @@
           "ROLE_HOLDER_FORBIDDEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20925,6 +21217,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -20932,6 +21225,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21185,9 +21479,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21521,9 +21817,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21664,9 +21962,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21790,6 +22090,7 @@
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -21797,6 +22098,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21915,9 +22217,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -22084,9 +22388,11 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -22205,9 +22511,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -22309,9 +22617,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -22444,6 +22754,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -22456,6 +22767,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "STATE_INVALID": 400,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -22533,12 +22845,14 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SEARCH_COVERAGE_FOLD_BEHIND": 503,
           "SEARCH_COVERAGE_NOT_FILLED": 503,
           "SEARCH_COVERAGE_TIMEOUT": 503,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -22757,10 +23071,12 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POSITION_INVALID": 400,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SEARCH_RECORDS_WINDOW_OVER_24_HOURS": 400,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -22867,6 +23183,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "OPENED_HIT_NOT_AT_RANK": 409,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -22876,6 +23193,7 @@
           "SEARCH_RECORD_NOT_YOURS": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23062,11 +23380,13 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SEARCH_BUSY": 503,
           "SEARCH_TIMEOUT": 503,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23167,6 +23487,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -23178,6 +23499,7 @@
           "SESSION_IN_GROUP": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23276,6 +23598,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -23284,6 +23607,7 @@
           "SESSION_GROUP_NOT_FOUND": 404,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23388,6 +23712,7 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
           "REQUEST_BODY_UNREADABLE": 400,
@@ -23400,6 +23725,7 @@
           "SESSION_IN_GROUP": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23485,9 +23811,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -23664,9 +23992,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -23746,9 +24076,11 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -23832,11 +24164,13 @@
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SOURCE_MAPS_BUSY": 503,
           "SOURCE_MAP_NOT_FOUND": 404,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -23947,9 +24281,11 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PROOF_STORE_UNAVAILABLE": 503,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_EXPIRED": 401,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
@@ -24964,6 +25300,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -25004,7 +25344,8 @@
           "scopes",
           "created_at",
           "last_used_at",
-          "revoked_at"
+          "revoked_at",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -30568,6 +30909,13 @@
       },
       "CreateAgentTokenInput": {
         "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -31193,6 +31541,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -31237,6 +31589,7 @@
           "created_at",
           "last_used_at",
           "revoked_at",
+          "expires_at",
           "token"
         ],
         "type": "object"
@@ -46626,6 +46979,7 @@
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_SCOPE": 403,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "QUEUED_ON_BUS": 404,
       "RANK_INPUT": 400,
@@ -46712,6 +47066,7 @@
       "THREAD_FORBIDDEN": 403,
       "THREAD_ID_INPUT": 400,
       "THREAD_NOT_FOUND": 404,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_ID_INPUT": 400,
       "TOKEN_REVOKED": 401,
       "TOKEN_SCOPES_INPUT": 400,

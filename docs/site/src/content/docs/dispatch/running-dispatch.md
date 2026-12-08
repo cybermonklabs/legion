@@ -292,7 +292,7 @@ page of another origin is refused, as it is for a session cookie, since a browse
 cookie with it.
 
 A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every 15 seconds, and IAP gives an
+assertion ages: they re-check the assertion they opened with every second, and IAP gives an
 assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
 page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
 socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
@@ -618,6 +618,12 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+`envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
+`header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
+each request and each socket upgrade spends resolving its credential and in the limited-token and
+scope gates, summed over every place it does so without counting handler work between them, with
+buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.

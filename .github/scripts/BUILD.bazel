@@ -582,13 +582,16 @@ harness_test(
     ],
 )
 
-# Job test: the build-tag test lister. A case lists the tagged tests of Envoy's listener.
+# Job test: the build-tag test lister. A case lists the tagged tests of Envoy's listener, and one
+# lists Dispatch's multiprocess tests over packages/envoy/cmd/dispatch, so a change to a test file
+# there reaches this target.
 harness_test(
     name = "go_tagged_tests_test",
     src = "go-tagged-tests.test.sh",
     data = [
         "go-tagged-tests.sh",
         "test-lib.sh",
+        "//packages/envoy/cmd/dispatch:test_files",
         "//packages/envoy/cmd/listener:test_files",
     ],
 )

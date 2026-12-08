@@ -45,8 +45,8 @@ import type {
 } from "./types";
 
 /** A socket that has carried no frame for this long, three of the server's 15 s heartbeats
- *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
- *  the page the socket's own pings. */
+ *  (`defaultStreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never
+ *  shows the page the socket's own pings. */
 export const LIVE_SOCKET_SILENT_MS = 45_000;
 
 /** Reconnecting this long reads as stuck: the page says live updates are not reaching it. */
