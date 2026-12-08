@@ -118,7 +118,9 @@ func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
 	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
+		// Stream resets and restores must not race a keeper's metadata repair.
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepClock(clocktest.Held())), session.WithSessionClock(rig.sessionClock.Now))
+		holdHarnessDeliveryBounds(t, &harness)
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -197,12 +199,6 @@ func (r *hourRig) holdClock(at time.Time) { r.setting.Store(&hourClock{held: tru
 
 // client is the first listener's connection, which the tests read the stream through.
 func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
-
-// hourSweepInterval is the interval of the sweep loop that
-// TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore starts on this rig
-// (startKeptRoleSweep), where main.go's loop passes every roleWakeInterval: the loop's first pass
-// comes within one interval of its start (untilPhase), so that row waits at most that long for it.
-const hourSweepInterval = 200 * time.Millisecond
 
 // sweep makes one pass of each listener's sweep of the kept lanes, the first listener's and then
 // the second's, each the next pass of that listener's loop (hourListener.sweep), as main.go's loop
@@ -560,8 +556,9 @@ func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
 // (sweep) it holds at once; a handover a route started is waited for here.
 func (r *hourRig) waitPassed(role string, seq uint64) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() bool {
-		return r.cursor(role).Kept >= seq
+	testwait.Until(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() (uint64, bool) {
+		passed := r.cursor(role).Kept
+		return passed, passed >= seq
 	})
 }
 
@@ -569,8 +566,9 @@ func (r *hourRig) waitPassed(role string, seq uint64) {
 // subject.
 func (r *hourRig) waitDeadLetter(held laneCopy) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the dead letter of event "+held.item.EventID, func() bool {
-		return len(r.deadLetters(held.item.SourceSession, held.item.EventID)) > 0
+	testwait.Until(r.t, "the dead letter of event "+held.item.EventID, func() (int, bool) {
+		letters := len(r.deadLetters(held.item.SourceSession, held.item.EventID))
+		return letters, letters > 0
 	})
 }
 

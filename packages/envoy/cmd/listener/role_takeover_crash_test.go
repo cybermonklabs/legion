@@ -194,7 +194,7 @@ func crashOlderPassPausedBeforeItsLastWrite(t *testing.T) {
 	olderDone := make(chan struct{})
 	go func() {
 		defer close(olderDone)
-		sweepOnce(rig.ctx, rig.cfg())
+		sweepOnce(t, rig.ctx, rig.cfg())
 	}()
 	t.Cleanup(func() {
 		resumeOlder()
@@ -296,7 +296,7 @@ func crashTwoListenersCopyAtOnce(t *testing.T) {
 	other := rig.anotherListener()
 	var sweeps sync.WaitGroup
 	for _, cfg := range []listenerDeliveryHandlerConfig{rig.cfg(), other} {
-		sweeps.Go(func() { sweepOnce(ctx, cfg) })
+		sweeps.Go(func() { sweepOnce(t, ctx, cfg) })
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -603,7 +603,7 @@ func crashPassesAcrossARestart(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		sweepOnce(ctx, restarted)
+		sweepOnce(t, ctx, restarted)
 	}()
 	t.Cleanup(func() {
 		cancel()

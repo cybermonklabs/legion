@@ -62,8 +62,9 @@ func (r *hourRig) expiryNotices(role string) []storedNotice {
 // waits here first.
 func (r *hourRig) waitReported(role, name string, n int) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("%d lines %q for role %s", n, name, role), func() bool {
-		return len(r.lines(name, map[string]any{"role": role})) >= n
+	testwait.Until(r.t, fmt.Sprintf("%d lines %q for role %s", n, name, role), func() (int, bool) {
+		lines := len(r.lines(name, map[string]any{"role": role}))
+		return lines, lines >= n
 	})
 }
 
@@ -309,7 +310,7 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 			stopping := rig.listeners[1].cfg
 			go func() {
 				defer close(stoppedPass)
-				sweepOnce(passCtx, stopping)
+				sweepOnce(t, passCtx, stopping)
 			}()
 			testwait.Receive(t, "the second listener's walk to stop in the notice's publish", stopped)
 			// The first listener's pass takes the stopped walk's claim over; the second listener's

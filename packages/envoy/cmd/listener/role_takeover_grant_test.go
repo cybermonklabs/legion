@@ -102,7 +102,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
 
-	sweepOnce(rig.ctx, dispatch)
+	sweepOnce(t, rig.ctx, dispatch)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the sweep of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
@@ -114,7 +114,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 		t.Fatalf("the server refused no consumer list of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
 	}
 
-	sweepOnce(rig.ctx, rig.cfg())
+	sweepOnce(t, rig.ctx, rig.cfg())
 	if reads := wire.count(rig.cfg().client); reads.records < records || reads.previous < records {
 		t.Fatalf("control: the sweep of the listener with the grant read %d takeover records and %d previous holders' subjects, want at least %d of each", reads.records, reads.previous, records)
 	}

@@ -562,7 +562,7 @@ func (g *roleKeepGuards) idle(role string) bool {
 func (rig *crashRig) sweep(cfg listenerDeliveryHandlerConfig, role string) {
 	rig.t.Helper()
 	rig.idle(cfg, role)
-	sweepOnce(rig.ctx, cfg)
+	sweepOnce(rig.t, rig.ctx, cfg)
 }
 
 // holdForward makes the forward of a role message whose summary is summary wait inside the

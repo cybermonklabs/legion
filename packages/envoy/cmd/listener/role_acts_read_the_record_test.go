@@ -394,7 +394,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			requireDrift(t, rig.harness.registry, role, holder, "")
 			reads := keptLaneHeadReads(t, rig.harness.client, role)
 
-			sweepOnce(testwait.Context(t), rig.cfg)
+			sweepOnce(t, testwait.Context(t), rig.cfg)
 
 			rig.requireNoForward(t, role)
 			if got := reads(); got == 0 {
@@ -418,7 +418,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			requireDrift(t, rig.harness.registry, role, "", holder)
 			reads := keptLaneHeadReads(t, rig.harness.client, role)
 
-			sweepOnce(testwait.Context(t), rig.cfg)
+			sweepOnce(t, testwait.Context(t), rig.cfg)
 
 			rig.awaitForward(t, holder, item)
 			// The same counter the surplus case requires a read on counts the reads this sweep,
@@ -671,7 +671,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					}
 					laneReads := keptLaneHeadReads(t, rig.harness.client, role)
 
-					sweepOnce(testwait.Context(t), rig.cfg)
+					sweepOnce(t, testwait.Context(t), rig.cfg)
 
 					if !reads.fail {
 						rig.awaitForward(t, holder, item)

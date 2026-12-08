@@ -53,7 +53,7 @@ func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
 			t.Fatalf("subscribe the wire reading to %s: %v", subject, err)
 		}
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire reading's subscriptions: %v", err)
 	}
 	return wire
@@ -66,7 +66,7 @@ func (w *takeoverWire) count(client *bus.Client) takeoverReads {
 		if err := client.Conn.Publish(w.mark, nil); err != nil {
 			return err
 		}
-		return client.Conn.Flush()
+		return client.Conn.FlushWithContext(testnats.Context(w.t))
 	})
 }
 
@@ -307,7 +307,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		cfg := rig.cfg()
 		pass := func() takeoverReads {
 			t.Helper()
-			sweepOnce(rig.ctx, cfg)
+			sweepOnce(t, rig.ctx, cfg)
 			return wire.count(cfg.client)
 		}
 		before := takeoverAPIErrors(t, server)
@@ -342,7 +342,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		names := rig.burstRecords("young", records, roles, 10*time.Minute, true)
 		wire := watchTakeoverWire(t, rig.url)
 		cfg := rig.cfg()
-		sweepOnce(rig.ctx, cfg)
+		sweepOnce(t, rig.ctx, cfg)
 		reads := wire.count(cfg.client)
 		t.Logf("API requests of the pass at %d young records: %+v", records, reads)
 		if reads.previous < 2*records {
@@ -370,7 +370,7 @@ func TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors(t *testing.T)
 		t.Fatal(err)
 	}
 	before := takeoverAPIErrors(t, server)
-	sweepOnce(ctx, cfg)
+	sweepOnce(t, ctx, cfg)
 	if after := takeoverAPIErrors(t, server); after != before {
 		t.Errorf("a sweep of an expired record with no previous holder messages must add no API errors, got %d → %d", before, after)
 	}
@@ -407,7 +407,7 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 			}})
 			wire := watchTakeoverWire(t, url)
 			ctx := testwait.Context(t)
-			sweepOnce(ctx, cfg)
+			sweepOnce(t, ctx, cfg)
 			if reads := wire.count(cfg.client); reads.previous != 1 {
 				t.Errorf("the expired sweep read the agent subject from Next %d times, want one for the forward and no read past it", reads.previous)
 			}
@@ -460,7 +460,7 @@ func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 			}
 		},
 	})
-	sweepOnce(ctx, cfg)
+	sweepOnce(t, ctx, cfg)
 	if copies := rig.kept(role); len(copies) != 1 || copies[0] != first {
 		t.Errorf("the kept lane holds %v, want just the first forward %s", copies, first)
 	}

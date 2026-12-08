@@ -526,8 +526,11 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 // sweepOnce makes one pass of the kept-role sweep over cfg, as the first pass of a sweep's loop
 // (startKeptRoleSweep), which walks every kept copy the stream holds, and returns once every
 // handover the pass started has ended, with the wake report it raises (sweepPassEnded).
-func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
-	sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+func sweepOnce(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig) {
+	t.Helper()
+	testwait.Returns(t, "one pass of the kept-role sweep, with every handover it started", func() {
+		sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+	})
 }
 
 // sweepAgain makes one more pass of sweep, one sweep loop's state (newKeptRoleSweep), over cfg, as
@@ -535,7 +538,10 @@ func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 // left off, and returns once every handover the pass started has ended (sweepPassEnded).
 func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	t.Helper()
-	sweepPassEnded(testwait.Context(t), cfg, sweep)
+	ctx := testwait.Context(t)
+	testwait.Returns(t, "the next pass of the kept-role sweep, with every handover it started", func() {
+		sweepPassEnded(ctx, cfg, sweep)
+	})
 }
 
 // sweepPassEnded makes one pass of sweep over cfg and returns once every handover the pass started
@@ -628,7 +634,7 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 
-	sweepOnce(ctx, cfg)
+	sweepOnce(t, ctx, cfg)
 
 	// sweepOnce returns once every handover its pass started has ended, so every forward the pass
 	// made is on forwards already.

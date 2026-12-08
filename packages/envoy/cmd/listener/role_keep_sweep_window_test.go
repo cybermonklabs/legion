@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The sweep's own readings, by the harness's series names for the listener's
@@ -25,8 +27,7 @@ const (
 
 func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	item := listenerCopy(role, "", "a copy a walk has ended")
 	ack, err := client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
 	if err != nil {
@@ -37,8 +38,7 @@ func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) u
 
 func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptRoleCursor, expected uint64) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	body, err := json.Marshal(cursor)
 	if err != nil {
 		t.Fatal(err)
@@ -52,8 +52,7 @@ func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptR
 
 func readableLaneHead(t *testing.T, client *bus.Client, role string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	unreadable, err := client.LastStoredMessage(ctx, bus.KeptRoleCursorSubject(role))
 	if err != nil {
 		t.Fatalf("read role %s's cursor no read can decode: %v", role, err)
@@ -188,12 +187,17 @@ func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testin
 		keepEnded(t, rig.client(), "sweep-first-pass-later-"+strconv.Itoa(i), 0)
 	}
 	rig.moveClock(3 * time.Hour)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := startKeptRoleSweep(ctx, rig.listeners[0].cfg, hourSweepInterval, 0)
+	first := rig.listeners[0]
+	clk := first.driveClock(t)
+	ctx, cancel := context.WithCancel(rig.ctx)
+	done := startKeptRoleSweep(ctx, first.cfg, roleWakeInterval, 0)
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the sweep's loop to return once its context ended", done)
 	})
+	firstPass := clk.Now().Add(untilPhase(clk.Now(), roleWakeInterval, 0))
+	clk.AwaitArmedAt(t, "the new listener's first sweep pass", firstPass)
+	clk.Set(firstPass)
 	rig.waitPassed(role, held.sequence)
 	rig.waitReported(role, hourDropLine, 1)
 	if stale := rig.count(hourExpiredStale); stale != 1 {
@@ -216,8 +220,8 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 	)
 	cfg := rig.listeners[0].cfg
 	held := rig.keep(role, listenerCopy(role, sender, "a copy kept while the role was being taken"))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	rig.holdClock(held.stored)
+	ctx := rig.ctx
 	ack, err := rig.client().PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "to-the-session-"+id.New()), "")
 	if err != nil {
 		t.Fatalf("store a message to %s: %v", previous, err)
@@ -242,7 +246,7 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 		t.Fatalf("finish the takeover record of %s: %v", role, err)
 	}
 	sweepAgain(t, cfg, sweep)
-	rig.moveClock(roleKeepWindow + time.Minute)
+	rig.holdClock(held.stored.Add(roleKeepWindow + time.Minute))
 	sweepAgain(t, cfg, sweep)
 	rig.waitDeadLetter(held)
 	rig.waitPassed(role, held.sequence)
@@ -257,8 +261,7 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 // identity, or the old one again on a stream that holds fewer than ten messages.
 func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	before, err := client.StreamID(ctx)
 	if err != nil {
 		t.Fatalf("read the notification stream's identity: %v", err)
@@ -267,7 +270,7 @@ func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	if err := js.DeleteStream(bus.Stream); err != nil {
 		t.Fatalf("delete the notification stream: %v", err)
 	}
-	setupPublishTestClient(t)
+	setupPublishTestClient(t, bus.WithKeepClock(clocktest.Held()))
 	if sameIdentity {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil {
@@ -280,14 +283,15 @@ func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 			t.Fatalf("give the stream created again its identity %s: %v", before, err)
 		}
 	}
-	waitFor(t, "the notification stream created again read under its identity", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+	testwait.Until(t, "the notification stream created again read under its identity", func() (string, bool) {
 		after, err := client.StreamID(ctx)
-		if err != nil || (after == before) != sameIdentity {
-			return false
+		if err != nil {
+			return err.Error(), false
 		}
-		return !sameIdentity || streamLastSeq(t, client) < 10
+		if (after == before) != sameIdentity {
+			return after, false
+		}
+		return after, !sameIdentity || streamLastSeq(t, client) < 10
 	})
 }
 
@@ -297,11 +301,9 @@ func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) laneCopy {
 	t.Helper()
 	item := listenerCopy(role, sender, summary)
-	waitFor(t, "a copy kept on the stream created again", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
-		return err == nil
+	testwait.Until(t, "a copy kept on the stream created again", func() (error, bool) {
+		_, err := rig.client().PublishStoredAck(rig.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		return err, err == nil
 	})
 	return rig.copyOf(role, item.EventID)
 }
@@ -371,12 +373,11 @@ func TestAStreamWhoseSequencesWentBackUnderARunningSweepIsWalkedFromItsFirstCopy
 // (testnats.RestoreStream): the stream as the snapshot held it, its identity
 // (bus.StreamIDMetadataKey) and its sequences among it, and none of the messages stored after the
 // snapshot. A start or a keeper that creates the stream between the delete and the restore makes
-// the restore refuse, so it deletes and restores again, up to five times, all within a minute. It
-// waits until client reads the stream again.
+// the restore refuse, so it deletes and restores again, up to five times. It waits until client
+// reads the stream again.
 func restoreNotificationStream(t *testing.T, client *bus.Client, snap testnats.StreamSnapshot) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	for attempt := 1; ; attempt++ {
 		_ = client.JS().DeleteStream(bus.Stream)
 		err := testnats.RestoreStream(ctx, client.Conn, bus.Stream, snap)
@@ -387,11 +388,9 @@ func restoreNotificationStream(t *testing.T, client *bus.Client, snap testnats.S
 			t.Fatalf("restore the notification stream, attempt %d: %v", attempt, err)
 		}
 	}
-	waitFor(t, "the restored notification stream read again", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+	testwait.Until(t, "the restored notification stream read again", func() (error, bool) {
 		_, err := client.StreamID(ctx)
-		return err == nil
+		return err, err == nil
 	})
 }
 
@@ -418,9 +417,7 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	ended := rig.keep(role, listenerCopy(role, sender, "a copy whose end the restore drops"))
 	held := rig.keep(heldRole, listenerCopy(heldRole, "", "a copy whose lane holds the walk"))
 	unreadableLaneHead(t, rig.client(), heldRole)
-	snapCtx, cancelSnap := context.WithTimeout(context.Background(), time.Minute)
-	snap, err := testnats.SnapshotStream(snapCtx, rig.client().Conn, bus.Stream)
-	cancelSnap()
+	snap, err := testnats.SnapshotStream(rig.ctx, rig.client().Conn, bus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,8 +465,7 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 	harness := newListenerDeliveryHarness(t)
 	const role = "sweep-stale-head"
 	keepEnded(t, harness.client, role, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
@@ -494,20 +490,19 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 // A stream that carries no identity cannot be told from one created again, so a pass walks it from
 // its first copy, and the next pass too, until a program that keeps the stream gives it an identity
 // again: the sweep goes on ending copies whose hour ended, rather than stopping. The row's
-// listener keeps the stream once an hour, so nothing gives it its identity back within the row.
+// listener's keeper clock is held, so nothing gives the stream its identity back within the row.
 func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepInterval(time.Hour)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepClock(clocktest.Held())))
 	cfg := harness.config
-	cfg.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	const role = "sweep-no-identity"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	item := listenerCopy(role, "", "a copy kept on a stream with no identity")
 	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
+	cfg.now = clocktest.New(time.Now().Add(2 * time.Hour)).Now
 	js := harness.client.JS()
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
@@ -526,9 +521,9 @@ func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, cfg, sweep)
-	waitFor(t, "role "+role+"'s cursor passing its copy, whose hour ended", func() bool {
+	testwait.Until(t, "role "+role+"'s cursor passing its copy, whose hour ended", func() (error, bool) {
 		stored, err := harness.client.ReadKeptRoleCursor(ctx, role)
-		return err == nil && stored.Cursor.Kept >= ack.Sequence
+		return err, err == nil && stored.Cursor.Kept >= ack.Sequence
 	})
 	if got := walked(); got != 1 {
 		t.Fatalf("%s is %d after the first pass over a stream with no identity, want its one copy", sweepWalkedSeries, got)
@@ -547,8 +542,7 @@ func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 func TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	keepHeld := func(role string) uint64 {
 		t.Helper()
 		item := listenerCopy(role, "", "a copy whose lane's cursor no read can decode")
@@ -607,6 +601,7 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 		return linesIn(first.harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role})
 	}
 
+	rig.holdClock(held.stored)
 	sweepAgain(t, first.cfg, sweep)
 	if walked := rig.count(sweepWalkedSeries); walked != 1 {
 		t.Fatalf("%s is %d after the first pass, want the one copy", sweepWalkedSeries, walked)
@@ -618,7 +613,7 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 		t.Fatalf("the first pass logged %v, want no line: the copy is not two hours old", lines)
 	}
 
-	rig.moveClock(2*time.Hour + time.Minute)
+	rig.holdClock(held.stored.Add(2*time.Hour + time.Minute))
 	sweepAgain(t, first.cfg, sweep)
 	if walked := rig.count(sweepWalkedSeries); walked != 2 {
 		t.Fatalf("%s is %d after the second pass, want the copy read once in each pass", sweepWalkedSeries, walked)

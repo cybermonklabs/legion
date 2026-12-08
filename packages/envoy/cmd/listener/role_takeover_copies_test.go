@@ -456,8 +456,9 @@ func copiesSignal(signal chan struct{}) {
 // sweepPass runs one pass of the kept lane's sweep over the listener's configuration, as the
 // sweep's loop runs each (sweepOnce), which also runs the passes of every takeover record that is
 // not finished, under the row's context (copiesRig.ctx).
-func (rig *copiesRig) sweepPass() {
-	sweepOnce(rig.ctx, *rig.deps.delivery)
+func (rig *copiesRig) sweepPass(t *testing.T) {
+	t.Helper()
+	sweepOnce(t, rig.ctx, *rig.deps.delivery)
 }
 
 // copiesRequireEach fails the row for each of eventIDs who did not receive.
@@ -583,7 +584,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 			t.Fatalf("%s received %s before the sweep's next pass ran, %v: the row's order did not hold", copiesTaker, late.EventID, before)
 		}
 
-		rig.sweepPass()
+		rig.sweepPass(t)
 		received := rig.watch(t, taker, copiesTaker, copiesRole, late.EventID)
 
 		t.Run("case: it reaches the new holder by the sweep's next pass", func(t *testing.T) {
@@ -667,7 +668,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		received := rig.watch(t, taker, copiesTaker, copiesRole, fresh)
 		// A walk that drops a copy past its hour sends its dead letter; the sweep's pass is one
 		// more walk of the lane, and one more pass of the takeover record.
-		rig.sweepPass()
+		rig.sweepPass(t)
 		rig.throughHandover(t, taker, copiesTaker, copiesRole, received)
 
 		t.Run("case: the role message stored inside the hour before the takeover reaches the new holder", func(t *testing.T) {
@@ -763,7 +764,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		// once the claim's handover has given it back.
 		testwait.Receive(t, fmt.Sprintf("a takeover pass of %s from %s to write its record once the claim landed", copiesRole, copiesHolder), passWrote)
 		rig.awaitHandoverIdle(t, copiesRole)
-		rig.sweepPass()
+		rig.sweepPass(t)
 		all := append([]string{read}, unread...)
 		received := rig.watch(t, taker, copiesTaker, copiesRole, all...)
 
@@ -814,7 +815,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		})
 
 		refusing.Store(false)
-		rig.sweepPass()
+		rig.sweepPass(t)
 		received := rig.watch(t, taker, copiesTaker, copiesRole, unread...)
 
 		t.Run("case: the sweep's next pass, with the read allowed, copies them and the new holder receives each", func(t *testing.T) {
