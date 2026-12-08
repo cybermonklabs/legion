@@ -14,6 +14,16 @@ exports_files(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
+# The command is named by a flag, not a graph edge; failed-inputs queries <script>.inputs.
+filegroup(
+    name = "contract-order-status.sh.inputs",
+    srcs = [
+        "contract-order-status.sh",
+        "//scripts:daemon-contract-order.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The src of every go_test_report target (defs.bzl), in the BUILD file of each package that has one.
 # keep
 exports_files(

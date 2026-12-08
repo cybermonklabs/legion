@@ -359,6 +359,7 @@ jobs:
           restore-keys: 'formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:'
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - name: Run this entry's configuration groups
+        id: groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
@@ -381,8 +382,24 @@ jobs:
           CACHE_JOB: shard-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # Of this job's own steps, this one and the upload check below hold the bucket and
-      # setup-bazel's credential outputs in their env:, and this one the region too.
+      # why: .github/ci-notes/ci.md#which-pull-request-a-failed-target-names
+      - &failed_targets
+        name: Write each failed target and the files it reads
+        if: ${{ always() && steps.groups.outcome == 'failure' }}
+        timeout-minutes: 10
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+          JOB: ${{ github.job }}
+        run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
+          bazel run --config=ci //tools/bazelci/cmd/bazel-replay -- failed-inputs
+          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job "$JOB" --entry "$ENTRY"
+          --keep "$RUNNER_TEMP/bazel-kept" --out "$RUNNER_TEMP/bazel-failed/failed-targets.json"
+          --query-flag=--lockfile_mode=error
+          --also-reads=//tools/bazelci/cmd/bazel-shards --also-reads=//bazel/tools:with_tools
+          --also-reads=//.github/ci/jobs:action_setup_bazel --also-reads=//:.github/ci/configurations.json
+          --also-reads=//bazel:repository_inputs --also-reads=//.github/scripts:ci_entry_history_inputs
+          --also-reads=//tools/bazelci/cmd/bazel-replay
       # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - &daily_comparison
         name: Compare the daily test results with the cache
@@ -418,6 +435,16 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      # why: .github/ci-notes/ci.md#which-pull-request-a-failed-target-names
+      - &failed_targets_upload
+        name: Keep the job's failed targets
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-failed-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/bazel-failed/failed-targets.json
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -465,6 +492,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
       - name: Run this entry's configuration groups
+        id: groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
@@ -481,6 +509,7 @@ jobs:
           CACHE_JOB: browser-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - *failed_targets
       - *daily_comparison
       - name: Stop the cache reader
         if: always()
@@ -503,6 +532,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      - *failed_targets_upload
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -556,6 +586,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
       - name: Run this entry's configuration groups
+        id: groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
@@ -572,6 +603,7 @@ jobs:
           CACHE_JOB: lint-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      - *failed_targets
       - *daily_comparison
       # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
       # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
@@ -649,6 +681,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      - *failed_targets_upload
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

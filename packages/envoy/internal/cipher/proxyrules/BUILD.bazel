@@ -31,3 +31,8 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+exports_files(
+    ["lean/lean-toolchain"],
+    visibility = ["//bazel:__pkg__"],
+)

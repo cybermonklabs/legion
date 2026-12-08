@@ -1,4 +1,5 @@
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test")
+load(":repository_inputs.bzl", "repository_inputs")
 
 # The shared target-pattern / `bazel query` module and the script beside it: affected.sh asks
 # bazel-diff which test targets a change reaches (no job runs it any more), and bazel_patterns.py
@@ -60,6 +61,17 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# Repository rules' local inputs have no edge from the external targets they produce.
+repository_inputs(name = "repository_inputs")
+
+harness_test(
+    name = "repository_inputs_test",
+    src = "repository-inputs.test.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = ["no-sandbox"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

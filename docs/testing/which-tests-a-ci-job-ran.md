@@ -13,6 +13,8 @@ Each invocation directory holds:
 
 - `testlogs/d000001/`, `testlogs/d000002/` and on: a copy of each testlogs directory that holds a report the results name.
 
+Where a configuration group failed, a shard, browser or lint job also uploads `bazel-failed-<the job's id>` (`job.check_run_id`, its id in the run's jobs list), which holds one file, `failed-targets.json`: each target the entry failed, its status, and the repository files it reads (`.github/ci-notes/ci.md#which-pull-request-a-failed-target-names`).
+
 The job's log prints a test's log only where the test failed (`--test_output=errors`), so it names no test that passed and gives no test a time;
 a Go target's `test.log` and `test.xml`, and the events made from its `test.log`, name each test, its result and its elapsed seconds.
 

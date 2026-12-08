@@ -1,0 +1,14 @@
+# Two tests whose data are dir-a and dir-b, both symlinks to the directory backing, that fail after
+# only backing/value.txt changed; with Bazel 8.9.0, in a workspace that failedinputs_test.go writes
+# again (symlinkDirsWorkspace): MODULE.bazel, .bazelrc (build --symlink_prefix=/), defs.bzl
+# (audit_test, a test rule whose script checks that the file its read attribute names reads good),
+# BUILD.bazel (exports dir-a and dir-b; audit_test a_test, data dir-a, read dir-a/value.txt; audit_test
+# b_test, data dir-b, read dir-b/value.txt) and backing/value.txt. The capture directory is written
+# /capture, and the host and user fields of the build events are capture-host and capture-user.
+# 1. With backing/value.txt holding good, both tests pass:
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m test --lockfile_mode=off --nocache_test_results //:a_test //:b_test)
+# 2. With backing/value.txt holding bad, each fails (exit 3), writing a/bep.json and b/bep.json:
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m test --lockfile_mode=off --nocache_test_results --nobuild_event_json_file_path_conversion --build_event_json_file=/capture/a/bep.json //:a_test)
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m test --lockfile_mode=off --nocache_test_results --nobuild_event_json_file_path_conversion --build_event_json_file=/capture/b/bep.json //:b_test)
+# 3. The query of both tests' graph, deps.streamed_jsonproto:
+(cd /capture/workspace && env -i PATH=/usr/bin:/bin HOME=/capture/home USER=capture-user TMPDIR=/capture/tmp /capture/bin/bazel --output_user_root=/capture/root --host_jvm_args=-Xmx1536m query --lockfile_mode=off --output=streamed_jsonproto 'deps(set("//:a_test" "//:b_test"))' > /capture/deps.streamed_jsonproto)

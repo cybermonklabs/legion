@@ -244,6 +244,7 @@ exports_files(
         "go-third-party-notices.sh",
     ],
     visibility = [
+        "//bazel/go:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",

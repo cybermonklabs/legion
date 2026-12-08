@@ -21,3 +21,11 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+exports_files(
+    [
+        "testdata/archive.txt",
+        "testdata/mismatch-pin.txt",
+    ],
+    visibility = ["//bazel:__pkg__"],
+)

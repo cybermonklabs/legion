@@ -99,12 +99,14 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		cmd.Env = env
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
+		exitCode := 0
 		if err := cmd.Run(); err != nil {
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) {
 				fmt.Fprintf(stderr, "bazel-shards run: %v\n", err)
 				return 1
 			}
+			exitCode = exit.ExitCode()
 			failed = append(failed, fmt.Sprintf("%s (exit %d)", g.Configuration, exit.ExitCode()))
 		}
 		// Collect before the next configuration can replace Bazel's output files. A failed
@@ -128,6 +130,9 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 			} else {
 				failed[len(failed)-1] += " (collection failed)"
 			}
+		}
+		if writeErr := bep.WriteGroupResult(dir, bep.GroupResult{ExitCode: exitCode, BundleOK: err == nil}); writeErr != nil {
+			fmt.Fprintf(stderr, "::warning::bazel-shards run: keep %s result: %v\n", g.Configuration, writeErr)
 		}
 	}
 	if len(failed) > 0 {

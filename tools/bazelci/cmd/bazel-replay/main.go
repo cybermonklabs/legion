@@ -91,6 +91,10 @@
 // Its subcommand costs reads the cache's window cost and GitHub artifact window accrual beside the
 // replay's estimates. See costs.go for the collection procedure, lookback and supported bounds.
 //
+// Its subcommand failed-inputs writes, for one CI leg whose Bazel command failed, each failed
+// target and the files it reads, by this graph walk, for the merge bot's cause reader. See
+// failedinputs.go.
+//
 // Exit codes: 0 complete measured replay (or dry run/cost reading), 1 failure, 2 usage error,
 // 3 incomplete measurements (figures and --cost-out are still written).
 package main
@@ -188,7 +192,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newCosts(stdout))
+	root.AddCommand(newCosts(stdout), newFailedInputs(stdout, stderr))
 	f := root.Flags()
 	f.StringVar(&o.repo, "repo", publicRepository, "the repository, whose visibility also sets the price of its artifact storage")
 	f.StringVar(&o.workflow, "workflow", "ci.yaml", "the workflow whose runs are replayed")

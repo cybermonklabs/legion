@@ -3,7 +3,10 @@
 # //tools/bazelci/fetch:fetch_test holds to R13's eight exceptions.
 exports_files(
     ["targets.json"],
-    visibility = ["//tools/bazelci/fetch:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//tools/bazelci/fetch:__pkg__",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
