@@ -561,8 +561,9 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 //
-// 20261204124951_events_issue_sessions is the newest of the five migrations below
-// 20261205050631_graph_supertags_check_ci_repo_creatable that create functions and triggers. The
+// 20261204124951_events_issue_sessions is the newest of the five migrations between
+// 20261203165025_question_revisions_graph_tuples_triggers and
+// 20261205050631_graph_supertags_check_ci_repo_creatable that create functions or triggers. The
 // census reads no function's or trigger's body, so while any of those five is pending it admits no
 // later pending migration for bounded writes of graph_tuples beside its question triggers
 // (cmd/dispatch/README.md, "Pre-deploy census"), and a step ends at 20261204124951. The header of
