@@ -3,6 +3,11 @@ body: |-
   Dispatch CI checks where SQL runs, which module can write each table, and whether new migrations declare an owner and pass Squawk and any required two-build contract tests.
   A new migration is refused when it changes another owner's object, holds a statement kind or a
   volatile function call that no rule of the check reads, or uses a cascade.
+  The migration owner check follows helper calls that change `search_path` and refuses bodies whose names cannot be resolved before execution.
+  It preserves valid session settings, function-local paths and mixed `ALTER TABLE` effects.
+  Catalog comparisons no longer depend on `search_path`, including for pgvector objects.
+  The check refuses `COPY PROGRAM` before execution and explains missing tables in bodies.
+  Template build-lock waits stop after ten minutes, an earlier caller deadline or cancellation.
   Triggers maintain session titles, document search, embedding project keys and the issue
   session pairs; the server skips the one-time fills for those tables. A database older than
   their triggers first runs the releases that cmd/dispatch's README upgrade note names. Search

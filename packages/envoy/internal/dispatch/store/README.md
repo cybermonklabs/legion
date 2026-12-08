@@ -38,15 +38,74 @@ PostgreSQL keeps an object's owner through a rename, a move and a `create or rep
 Before each statement, each rule reads the object that a name resolves to in that migration's session, as PostgreSQL resolves it there, and that object's owner; an error PostgreSQL raises for a statement refuses the migration with PostgreSQL's message.
 A plain `create` of a relation, and the new name of a rename or a move, fail in PostgreSQL where a relation of any kind, an index or a sequence among them, holds the name in that schema; where none does, a new relation of `public` is the migration owner's unless a head entry, else a base entry, of any kind names it for another owner.
 A `create … if not exists` or a `create or replace` of a name that a relation holds is judged as a change of that relation, under its owner; `if not exists` then creates nothing.
-An `alter … owner to` is judged by the object's owner before it and does not run, so each object keeps the owner its record or owner file names, and `alter sequence … owned by none` makes a free sequence of the owner file that names it.
-After each statement, the check compares the definition catalogs (name, schema, owner, ACL, definition and comment) with their rows before it, and refuses each change to another owner's object that no rule admitted.
+
+The check judges `ALTER … OWNER TO` against the object's current owner.
+A statement made only of owner changes does not run.
+A mixed `ALTER TABLE` runs its other subcommands too.
+The check then restores the relation's owner mark from its record or owner-file entry.
+`ALTER SEQUENCE … OWNED BY NONE` makes a free sequence of the owner file that names it.
+
+After each statement, the check compares definition catalogs with their earlier rows.
+The comparison covers names, schemas, owners, ACLs, definitions and comments.
+It refuses changes to another owner's object that no rule admitted.
+Catalog queries use qualified names and hash catalog references as numeric OIDs.
+Their results do not depend on the migration's `search_path`.
+Checker reads preserve the migration's effective settings.
+
 After the last migration, each table has a head record, each other such object a head owner-file entry, each record and entry names an object of the database, and each object's owner is its entry's.
 The check is default-deny: each statement kind and `ALTER TABLE` subtype it admits has a rule that names the owners of what it changes, and it refuses any other kind, a `cascade`, `drop owned` and `reassign owned`.
+
+The check refuses `COPY … PROGRAM` before execution with `COPY PROGRAM is not allowed`.
+This applies in both directions, through called bodies and through constant `EXECUTE`.
+Other `COPY` statements keep their existing rules.
+`COPY FROM` checks the target table's owner.
+`COPY TO` adds no write target.
+
 An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, view, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
 A called built-in passes when the catalog marks it immutable or stable, when a rule names the object it changes (`nextval`, `setval`, BRIN and GIN maintenance), or when `internal/dispatch/tables/sqltree/builtins.txt` gives the reason it changes no object; a called schema function passes when everything its body changes belongs to the migration's owner.
-The check reads that body from the scratch database, as the base and the earlier statements and migrations left it, and resolves its names under the `search_path` its function sets, else the caller's; it refuses a body that changes `search_path` and runs another command, or renames, moves or drops a relation that another command of the body names, since it reads the body's names before the body runs.
+
+The check reads a called function's body as earlier statements and migrations left it.
+It resolves names under the function's `SET search_path` option, or the caller's path when the function sets none.
+It reads every name before the body's statements run.
+It refuses these bodies:
+
+- A body changes `search_path` and runs another command.
+  The check includes effects from resolved helper calls, including transitive calls.
+  It recognizes qualified `set_config`, case-varied or quoted setting names, `SET`, `RESET`, `RESET ALL` and constant `EXECUTE`.
+  A nonconstant setting name passed to `set_config` may change `search_path` too.
+
+- A body renames, moves or drops a relation that another command names.
+
+- A body defines a function before calling it.
+  The new function cannot be resolved before the body runs.
+
+- A body creates a missing table before using it.
+  The refusal explains when the table is missing:
+  `table "<name>" does not exist when the check reads the body: it reads each name of a body before the body's statements run`.
+
+The same commands as top-level statements are checked in order under the settings and names each earlier statement left.
+Legitimate top-level session settings and function-local paths remain allowed.
+A function's `SET search_path` option restores local path changes when the function returns.
+It does not stop an ordinary `SET` or `set_config(..., false)` from changing the caller's path.
+The check propagates those non-local effects to the caller.
+
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.
 Add the rule of a new statement kind or subtype, or the reason of a write-free volatile built-in, in the change that first needs it; the first line of `builtins.txt` is the command that writes it again from a migrated database.
+
+The command keeps its own cache of migrated templates.
+It builds from the longest cached prefix of the migration set.
+It does not use storetest's private template helpers.
+
+`acquireBuildLock` bounds each template build-lock wait with a temporary server-side `lock_timeout`.
+The bound is `buildLockTimeoutCap` (ten minutes) or the caller's remaining deadline, whichever is less.
+This is a standalone wait cap, not time reserved within the CI job.
+Caller cancellation also ends the wait.
+The diagnostic names the template build lock and its bound.
+
+The check restores the connection's previous `lock_timeout`.
+An ordinary server-side lock timeout preserves the connection and its template holds.
+If cancellation or an error closes or breaks the connection, the check invalidates its recorded holds before reuse.
+
 For each new table, run `go run ./internal/dispatch/tables/cmd/tables -migrate -new -dsn <test database URL>` from `packages/envoy` against an empty test database.
 Commit the generated file in `internal/dispatch/tables/records/`; it takes its table name, triggers and functions from the migrated schema.
 Replace `owner: TODO` with the owner that writes the table, and set its `class`, `lifecycle` and `as_of` treatment.
@@ -315,3 +374,87 @@ The migration records the fill done itself on a database that holds no searchabl
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 Nothing in this release reads the table: a later release builds its indexes on the filled table.
+
+## Related-item records
+
+The related-item check's keyword search reads items' search vectors.
+Its meaning search also reads their rows in `embeddings`.
+`api/related_statements.go` builds both from search's own statements.
+Migration `0140_issue_embedding_spec` gives an issue's embedding its title and spec.
+Triggers on `issues` and `artifact_versions` enqueue that text.
+
+### Term statistics
+
+Migration `0139_related_checks` creates each project's `search_term_stats` and `search_term_totals`.
+The check uses its project's statistics to choose keywords.
+A pass under the `search-term-stats` lease refreshes them.
+When a check finds no totals row, `ensureSearchTermStats` starts a background refresh for that project.
+Checks in one process share a refresh that still runs for the same project.
+The check does not wait for it.
+
+A refresh applies queued changes when a pass of this build last wrote the project's totals row.
+Triggers on `asks`, `comments`, `issues`, `messages` and `document_search` queue changes to searchable text or vectors.
+Each queued change keeps the item's previous vector in `search_term_queue`.
+Migrations `20261101182508_search_term_queue` and `20261101182522_search_term_queue_triggers` define the queue and its triggers.
+
+`searchTermStatsStep` applies and deletes exactly the project's queued rows that its snapshot sees.
+It writes that snapshot beside the counts in `search_term_totals.snapshot`.
+Migration `20261101182515_search_term_totals_snapshot` adds this field.
+A later pass uses it to distinguish this build's work from another writer's.
+With no visible queued row for the project, the step writes nothing.
+
+`refreshSearchTermStats` counts every item again in these cases:
+
+- The project has no totals row.
+
+- No pass of this build counted the project.
+
+- Another writer changed the totals row's `refreshed_at`.
+
+Document removal deletes its `document_search` row and its queued rows through `artifactRemovalClears` in `api/artifact_removal.go`.
+No trigger queues that document deletion.
+At the end of the refresh pass, `searchTermQueueSweep` deletes queued rows that no project's step can apply.
+The sweep uses one statement.
+
+### Suggestions and retries
+
+A `related_checks` row records an issue-create check, an ask check or a new decision-block check whose project is known.
+Migration `0139_related_checks` defines these rows.
+An issue-create or ask check also records each offered item in `write_suggestions`.
+A new decision-block check writes no `write_suggestions` row.
+A failed suggestion insert is only logged.
+
+Migration `20261111212235_write_suggestions_other_project` admits three `write_suggestions.role` values:
+
+- `related`.
+
+- `decision`.
+
+- `other_project`, for an answered question from another project.
+
+The migration replaces the narrower constraint in one statement.
+The column is never without a constraint, and the migration rewrites no row.
+`persistSuggestions` writes only `related` and `other_project`.
+The constraint keeps `decision` so earlier rows remain valid.
+
+`retryRecord` retries a request's failed `related_checks` write once in the background when `relatedRecordRetryable` says a retry may work.
+At most four retries run at once across `related_checks` and `near_copy_checks`.
+Rows that cannot be written are logged.
+
+## Lease pool
+
+`LeasePoolSize` is 32 connections, one per caller that can hold a connection while another does.
+These include the parent status fix (`parent-status-fix`), Legion facts (`legion-facts`) and merge window reconcile (`merge-window-reconcile`).
+The merge window evaluator (`merge-window`) and search items fill (`search-items-fill`) also reserve connections.
+Each of the three intakes reserves callers for its lease, hold statements and hold renewal.
+The keyword fill reserves callers for its own work and hold renewal.
+
+`reserveLeases` in `cmd/dispatch/startup_leases.go` reserves each caller by name before any loop starts.
+It reserves every caller whether or not the configuration runs that loop.
+`store.LeaseCallers.Complete` refuses to serve unless the reservations equal the pool size.
+The refusal names the callers.
+
+Reservation counting does not count goroutines or consumers.
+A caller can start another goroutine on its reservation without changing the count.
+Passing one reservation to a second consumer also leaves the count unchanged.
+Each caller that can use a connection at the same time needs its own reservation.
