@@ -760,6 +760,9 @@ BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
 BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
 DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 DISPATCH_MODULES_MODE_STEP = "Choose the Dispatch module check mode"
+# lint's step that runs ci:lint-go, check:golangci-boundaries alone, under the go_notices filter
+# after the module step: the reads of the task itself cite it.
+LINT_GO_STEP = "Run the Go-filtered lint tasks"
 BOUNDARY_MODULES_SCRIPT = r'''
 patterns=$(go -C packages/envoy run ./cmd/dispatch-modules patterns)
 [ -n "$patterns" ] || { echo "::error::dispatch-modules patterns printed no package to prepare"; exit 1; }

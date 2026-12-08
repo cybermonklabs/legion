@@ -8,26 +8,32 @@ The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the
 
 ## Which steps run in the pool, and in which group
 
-lint queues twenty-eight independent check commands through the harness pool, longest first, in two groups.
+lint queues twenty-nine independent check commands through the harness pool, longest first, in three groups.
 Twenty-three are queued after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check, the comparison base, the Dispatch module mode and the base's .gitattributes blob.
 They are check-image-trigger-paths, daemon-api-contract, check-ts-filters, check-image-build-inputs, worker-tar-test, census-names, check-editor-imports, check-bun-version, check-playwright-version, check-bun-workspace-manifests, check-zod-version, check-gh-version, check-gitleaks-version, check-azure-cli-lock, check-ci-images-tree, check-ci-tools, check-action-pins, check-plugin-names, check-kept-for-one-release, check-fireevent-reasons, check-readers-place, check-release-credentials and changelog-fold-orphans.
 The install gives them node_modules, and the bun.lock check finishes rewriting bun.lock before any pooled command reads it.
 On a pull request the comparison base is the merge commit's first parent; on a merge group it is main's commit under the group.
 The base and mode steps can fetch with a depth, so they finish before the pool starts and cannot contend with another depth fetch for .git/shallow.
 The daemon API contract check, daemon-api-contract, is one pooled command, queued only on a pull request or a merge group and run only while `JOB_STATUS` is `success`; ShellCheck runs separately as a mise task.
-Five are queued after setup-go and the `go-notices` restore, since no Go command may write the module cache while the restore extracts into it: go-release-notices and check-legion-release-paths, which are queued only when the `go_notices` filter matched or `changes` did not succeed, nats-image-test, ci-citations and ci-lint.
+One, ci-lint, is queued after setup-go and the install-mise action: it runs `mise run --continue-on-error ci:lint`, the seven check tasks of the root mise.toml that load no Go package, in one pooled command on every lint run (#the-check-tasks-of-the-root-misetoml).
+It is queued before the `go-notices` restore, since neither the install nor those tasks write a path that the restore extracts: of Go, check:gofmt runs only `go env GOROOT`, to find gofmt.
+Five are queued after the `go-notices` restore, since no Go command may write the module cache while the restore extracts into it: go-release-notices, check-legion-release-paths, nats-image-test, ci-citations and ci-lint-go.
 The citation check's test and check share one command, ci-citations (`&&`, so the check runs only when its test passes).
-Before ci-lint is queued, a plain module-dependency step and the install-mise action prepare the tasks of the root mise.toml.
-ci-lint runs `mise run --continue-on-error ci:lint`, the eight check tasks of that file in one pooled command (#the-check-tasks-of-the-root-misetoml), and a checkout runs the same tasks with `mise run check:fast`.
-The preparations and the mise command run under `!cancelled()`, so an earlier failure does not hide the tasks' results.
+ci-lint-go runs `mise run --continue-on-error ci:lint-go`, which is check:golangci-boundaries alone, after a plain step prepares that task's module dependencies.
+The restore, the module step, go-release-notices, check-legion-release-paths and ci-lint-go run only when the `go_notices` filter matched or `changes` did not succeed.
+A checkout runs all eight check tasks with `mise run check:fast`.
+setup-go, install-mise, the restore, the module step and both mise commands use `!cancelled()`, so an earlier failure does not hide the tasks' results.
 The job's pool wait judges every queued command before "Keep the bun test reports".
 
 ## The check tasks of the root mise.toml
 
 The root mise.toml is the one list of the lint job's linter and format checks.
 Each check task runs its tool's own command with its configuration file in the repository: check:census, check:tool-pins, check:shellcheck, check:biome, check:gofmt, check:golangci-boundaries, check:actionlint and check:guide-line-breaks.
-The group task ci:lint depends on those eight, and the lint job runs it as `mise run --continue-on-error ci:lint`, which runs every task and fails naming each task that failed.
-The group task check:fast depends on every check task of the file, the same eight today, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
+The group task ci:lint depends on seven of them, every check task but check:golangci-boundaries, and the lint job runs it on every lint run as `mise run --continue-on-error ci:lint`, which runs every task and fails naming each task that failed.
+The group task ci:lint-go depends on check:golangci-boundaries alone, and the lint job runs it as `mise run --continue-on-error ci:lint-go` only when the `go_notices` filter matched or `changes` did not succeed.
+That filter holds every input of the task (`.github/ci-gates/lint.go_notices.py#GATE`), and the go-notices restore and module step use the same condition.
+When `changes` succeeds, a change outside that filter skips the restore, module step and task.
+The group task check:fast depends on every check task of the file, all eight today, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
 No workflow step holds a copy of a task's command.
 
 check:golangci-boundaries reports the statuses of `go run ./cmd/dispatch-modules check`, `go run ./cmd/dispatch-modules prove` and `golangci-lint` (`not run` if pattern lookup fails or is empty), then a final aggregate status of zero only if every required part succeeds.
@@ -38,16 +44,17 @@ mise.lock holds the release tarball of each, with its URL and checksum, for linu
 Go stays pinned by packages/daemon/go.mod, for gofmt and the boundary check's package loads, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
 The lint job's install-mise step, with `tools: locked`, runs each first `mise install --locked` of golangci-lint, ShellCheck, actionlint and Conftest itself, refuses on mise's `Checksum mismatch`, and on any other failure fetches the tool's row of .github/ci-tools.yaml through `ci_tools_fetch`; its `mise install --locked` of the whole lock then finds each tool in place.
 
-No task in the graph of ci:lint or check:fast installs or downloads anything, so a failed download is a failure of the preparation and never of a check.
-In the lint job the preparation is the job's own steps: the install of mise and the four tools, `bun install --frozen-lockfile`, the go-notices restore and the module-dependency step, the mode that .github/scripts/dispatch-modules-mode.sh prints, and the comparison base with the blob of its .gitattributes.
-The mise step sets `MISE_TASK_CACHE=off`, so no task cache serves a stored verdict, `MISE_TASK_RUN_AUTO_INSTALL=false`, so `mise run` installs no missing tool, and `GIT_NO_LAZY_FETCH=1`, so Git fetches no missing object.
-It also sets MISE_AFFECTED_BASE, the base that check:census and check:shellcheck read, and DISPATCH_MODULES_MODE, the mode of check:golangci-boundaries.
+No task in the graph of ci:lint, ci:lint-go or check:fast installs or downloads anything, so a failed download is a failure of the preparation and never of a check.
+In the lint job the preparation is the job's own steps: the install of mise and the four tools, `bun install --frozen-lockfile`, the go-notices restore and the module-dependency step for ci:lint-go, the mode that .github/scripts/dispatch-modules-mode.sh prints, and the comparison base with the blob of its .gitattributes.
+Both mise steps set `MISE_TASK_CACHE=off`, so no task cache serves a stored verdict, `MISE_TASK_RUN_AUTO_INSTALL=false`, so `mise run` installs no missing tool, and `GIT_NO_LAZY_FETCH=1`, so Git fetches no missing object.
+Both also set MISE_AFFECTED_BASE, the base that check:census and check:shellcheck read, and the ci:lint-go step sets DISPATCH_MODULES_MODE, the mode of check:golangci-boundaries.
 Each task whose tool can fetch runs with that fetch off: check:gofmt and check:golangci-boundaries run Go with `GOTOOLCHAIN=local`, check:golangci-boundaries with `GOPROXY=off` too, and check:guide-line-breaks runs `bun --no-install`.
 
 A check task that declares `sources` also declares `outputs = []`.
 With `sources` and no `outputs`, mise skips a task whose sources are unchanged since its last success, and so reuses an old verdict; with `outputs = []` it runs the task on every invocation.
 check:gofmt, check:golangci-boundaries and check:actionlint declare `sources`, which then serve only `mise run --affected`, which selects tasks by them.
-The lint job passes no `--affected`, so every check task runs on every lint run, and no check task uses a `skip_if` command.
+The lint job passes no `--affected`, so each of its mise commands runs every task of its group: ci:lint's seven on every lint run, and check:golangci-boundaries on every lint run that runs ci:lint-go.
+No check task uses a `skip_if` command.
 
 ## check:tool-pins, a Conftest policy over the native TOML and YAML
 
@@ -72,8 +79,10 @@ install-mise builds each tool's mise spec from the same row's `primary` and `ver
 ## How a later change adds a check
 
 A later check is a task of the root mise.toml and of no other file, and it runs its tool's own command with its configuration file in the repository.
-The task goes in the `depends` of check:fast and in the `depends` of the `ci:<job>` group of the CI job that runs it, ci:lint for the lint job.
-Its graph installs and downloads nothing: what it needs that a checkout lacks comes from a preparation step of that job, before the job's `mise run` command, and a tool that can fetch runs with its fetch off.
+The task goes in the `depends` of check:fast and in the `depends` of the `ci:<job>` group of the CI job that runs it: for the lint job, ci:lint, which runs on every lint run, or ci:lint-go, which runs under the `go_notices` filter.
+A task in ci:lint starts before the go-notices restore, so it loads no Go package and writes no path that the restore extracts.
+A task in ci:lint-go adds each of its inputs to the reads of `.github/ci-gates/lint.go_notices.py#GATE`, so that a change to any of them selects the filter and runs the task.
+Its graph installs and downloads nothing: what it needs that a checkout lacks comes from a preparation step of that job, before the `mise run` command of its group, and a tool that can fetch runs with its fetch off.
 Its tool is a pin in the tools table of mise.toml with mise.lock's entries for the four platforms, or a tool that the job already prepares.
 A tool asset that a CI job installs is a row of .github/ci-tools.yaml with its second source, and a tool that install-mise installs from such a row is also named in install-mise's row step and in the policy of check:tool-pins, with its tool-fallback cases.
 A task with `sources` declares `outputs = []` with them.

@@ -536,8 +536,10 @@ release.yaml, release-push.sh and release-build-legion.sh besides, which the fil
 envoy packages").
 The filter also holds the Go closure of the Dispatch boundary preparation: `cmd/dispatch-modules`, the packages its patterns name and the proof's extra imports.
 Its reads include the boundary configuration and package list, which the mode script uses to choose `check` or `check --exact`.
-The boundary task, its module preparation and the module-cache restore run on every lint run, not under this filter (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
-The ungated task reads golangci-lint's pin from the root mise.toml, so changing that pin alone need not select the release notices.
+The filter also gates the module-cache restore, the boundary preparation and `mise run --continue-on-error ci:lint-go` (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+It includes the task's module notes under .dispatch/architecture and cmd/dispatch-modules with its baseline.
+It also includes the root mise.toml and mise.lock, which hold the task, golangci-lint's pin and its checksummed release asset.
+A change to either mise file or a module note therefore also runs the notices step and release path check.
 
 ## go_notices: The step loads each release target's packages and writes
 
@@ -2777,7 +2779,7 @@ and on a merge group its step "Find main's commit under this merge group", fetch
 origin with git, as the check's lazy blob reads do, with no token. The pull request's text is the
 `pr-title` job's, which declares the scopes its own routes read.
 
-The check tasks of the root mise.toml, which the job runs as `mise run --continue-on-error ci:lint`, read the checkout and the base commit the job fetched, and none reads a credential or the GitHub API.
+The check tasks of the root mise.toml, which the job runs as `mise run --continue-on-error ci:lint` and `mise run --continue-on-error ci:lint-go`, read the checkout and the base commit the job fetched, and none reads a credential or the GitHub API.
 The install-mise action gives the standard mise action no token (`github_token: ""`) and sends mise's requests to api.github.com to a closed port, so the install needs no scope either.
 
 ## The census of file classes and the ShellCheck error gate
@@ -2828,13 +2830,13 @@ An empty `shell` class or a base the clone lacks fails the task with exit 2 befo
 The script's harness, .github/scripts/check-shellcheck.test.sh, runs in the test job.
 
 The lint job sets MISE_AFFECTED_BASE to the merge ref's first parent on a pull request, the commit GitHub built the merge ref on, and to main's commit under the group on a merge group.
-The step that queues the mise command prints the base it sets.
+Each step that queues a mise command prints the base it sets.
 On a pull request the base is that first parent and not the event's `pull_request.base.sha`, which is older than the first parent whenever main moved since the branch's base (#the-commit-a-change-is-measured-against): a diff from it also lists files that main changed, and the first parent gives the change's own files.
 The lint job's base-fetch step finishes before the pool starts, so the tasks fetch no commit with a depth.
 On a dispatched or scheduled run the base is empty, ShellCheck reads the whole class, and the census compares with HEAD.
 The daemon API contract check stays a separate pooled command, conditional on `JOB_STATUS` being `success`.
-The census and ShellCheck run through `mise run --continue-on-error ci:lint`, which runs every task and fails naming each one that failed, so each task still runs when another fails.
-The mise command is queued under `!cancelled()`, so an earlier plain-step failure does not skip it.
+The census and ShellCheck run through `mise run --continue-on-error ci:lint`, which runs every task of that group and fails naming each one that failed, so each task still runs when another fails.
+That mise command is queued on every lint run, under `!cancelled()`, so an earlier plain-step failure does not skip it.
 In a checkout, `mise run check:fast` runs the same tasks, with the base a contributor sets in MISE_AFFECTED_BASE or none.
 
 ShellCheck runs once per file, in `git ls-files` order, with `--` before the file's name and no more processes at once than the machine has CPUs (`getconf _NPROCESSORS_ONLN`).
@@ -2852,7 +2854,7 @@ Its `forbidigo` rule refuses a use of the bus client's raw NATS handles there: t
 Generated `dispatch-module-order-*` depguard rules refuse imports that violate the module order declared by the notes under `.dispatch/architecture/`.
 The configuration checks generated Go files too (`linters.exclusions.generated: disable`), because modules hold generated files such as `dispatchwire/events`.
 No rule reads a test file.
-The task runs on every lint invocation, and a failure fails the lint job, and with it `ci-ok`, on the pull request and in the merge group.
+The lint job runs the task as `mise run --continue-on-error ci:lint-go` when the `go_notices` filter matched or `changes` did not succeed, and a failure fails the lint job, and with it `ci-ok`, on the pull request and in the merge group.
 For the fixed Envoy-boundary rules, a file that still has a denied import or handle is excluded by its path and by a `text:` that names only the packages it imports or the handles it uses, one rule per linter, with a comment naming the issue that removes them: a new denied import or a new raw handle in that file still fails the task, and the pull request that removes one takes it out of that text and deletes the exclusion with the last one.
 For the module-order rules, exclusions are generated from `cmd/dispatch-modules/baseline.txt`.
 
@@ -2868,11 +2870,12 @@ The root mise.toml pins golangci-lint 2.15.0, and mise.lock holds its checksumme
 After setup-go and the `go-notices` restore, the plain step "Prepare the Dispatch boundary check's module dependencies" runs `go -C packages/envoy list -deps` of `./cmd/dispatch-modules` and of the packages that `go run ./cmd/dispatch-modules patterns` prints.
 With GOWORK=off, as the proof's own loads run (`packages/envoy/cmd/dispatch-modules/prove_golangci.go#contextEnv`), it lists `./internal/cipher/oauthwire` and `./internal/explaintest` too, the extra real imports of the proof's planted files.
 So the module cache holds every module the task loads, a module that a change adds among them, before the task starts; .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds says why the step runs `go list -deps` and not `go mod download`.
-The install-mise action then installs the tools with `tools: locked`, before the pooled `mise run --continue-on-error ci:lint` starts.
+The install-mise action installs the tools with `tools: locked` directly after setup-go.
+The pooled `mise run --continue-on-error ci:lint-go` starts after the module step.
 The task runs with `GOPROXY=off` and `GOTOOLCHAIN=local`, so a missing dependency or toolchain fails rather than downloading during a check.
 A checkout prepares the modules with `go -C packages/envoy mod download`, as the root README.md's Development part says, and runs the task with `mise run check:golangci-boundaries` or within `mise run check:fast`.
 
-Before the pool starts, lint runs `.github/scripts/dispatch-modules-mode.sh`, which may fetch the checked-out commit with its first parent, and passes its output as DISPATCH_MODULES_MODE.
+Before the pool starts, lint runs `.github/scripts/dispatch-modules-mode.sh`, which may fetch the checked-out commit with its first parent, and passes its output to the ci:lint-go step as DISPATCH_MODULES_MODE.
 The task refuses an unset or empty mode in CI and any value other than `check` or `check --exact`; outside CI an unset or empty mode defaults to `check`.
 It then runs three parts from `packages/envoy`: `go run ./cmd/dispatch-modules` with that mode, `go run ./cmd/dispatch-modules prove --golangci-lint "$(command -v golangci-lint)"`, and `golangci-lint run -c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
 It records each part's status and fails at its end when any failed, so one run shows every failure.
@@ -2918,7 +2921,10 @@ Where a map left bytes other than `write`'s, the next pull request that changes 
 
 It is a task of the lint job, not a job of its own.
 A lint check runs on every pull request and in every merge group whatever its job's time (`.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue`), and the lint job already runs on both with Go set up, so the task adds no job, no runner allocation and no queue wait, and repeats no checkout or setup.
-It runs on every lint run, under no filter, and so do the go-notices restore and the module step before it.
+The group task ci:lint-go, the go-notices restore and the module step run when `go_notices` matched or `changes` did not succeed.
+The other seven check tasks run in ci:lint on every lint run.
+The filter holds every input of the boundary task (`.github/ci-gates/lint.go_notices.py#GATE`).
+When `changes` succeeds, a change outside that filter skips the restore, module step and task.
 The module step runs after the go-notices restore, since its go commands write the module cache that restore names (`.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names`), and so lists the modules that entry holds, those the release builds of this same module use among them, rather than downloading them.
 `ci-caches.yaml`'s notices job, which fills that entry, also builds `./cmd/dispatch-modules` and the packages that `patterns` prints, so golangci-lint's load reads a warm build cache.
 The entry holds no golangci-lint: install-mise installs the release binary that mise.toml pins, held to mise.lock's checksum, so no run builds golangci-lint.
@@ -2931,9 +2937,10 @@ Rule 4 of `.github/scripts/check-ci-filters.sh` needs a Run of a gate on the job
 The module preparation's `go list -deps` is outside the simple form, so `.github/ci-gates/lint.go_notices.py#GATE` pins that step whole to `.github/scripts/ci_job_reads.py#BOUNDARY_MODULES_SCRIPT`.
 Its build-mode Runs cover `go run ./cmd/dispatch-modules`, the packages of `internal/dispatch/tables/lint-packages.txt` without their tests, and the extra real imports of the proof's scratch packages.
 The gate reads the committed list for that module step, and the mode script, its fetch helper and the configuration for the separate mode step.
+For the task's own step, "Run the Go-filtered lint tasks", it reads the configuration and the list, the module notes, cmd/dispatch-modules with its baseline, and the root mise.toml and mise.lock, which hold the task and golangci-lint's pin and checksummed release asset.
 The command's build closure also reads the files beside its source, the baseline among them.
-The boundary task itself runs without a filter, so neither its module notes nor mise's pins select the notices step just for that task.
-`.github/scripts/check-ci-filters.test.sh` holds these preparation inputs and task-only inputs to that distinction.
+The notices step and the release path check run under the same filter, so a change to only one of those inputs runs them too.
+`.github/scripts/check-ci-filters.test.sh` holds each of these inputs to selecting the filter, and a file that no step under the filter reads to selecting nothing.
 
 ## Why every Biome step prints every warning and error
 
@@ -3315,10 +3322,12 @@ which and why:
 .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
 .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
 
-lint's entry `ci-lint` is one command, `mise run --continue-on-error ci:lint`, and mise runs the
-eight check tasks of the root mise.toml inside it (.github/ci-notes/ci-job-lint.md#the-check-tasks-of-the-root-misetoml):
-the pool times and judges that one entry, which fails when mise fails, and mise fails naming each
-task that failed. A checkout runs the same tasks with `mise run check:fast`, outside any pool.
+lint uses two entries in the same pool (.github/ci-notes/ci-job-lint.md#the-check-tasks-of-the-root-misetoml).
+`ci-lint` runs `mise run --continue-on-error ci:lint`, the seven tasks that load no Go package, on every lint run.
+`ci-lint-go` runs `mise run --continue-on-error ci:lint-go`, check:golangci-boundaries alone, when go_notices matches or `changes` did not succeed.
+The pool times and judges each entry, which fails when its mise command fails.
+mise names each task that failed.
+A checkout runs all eight tasks with `mise run check:fast`, outside any pool.
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need

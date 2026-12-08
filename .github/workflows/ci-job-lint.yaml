@@ -14,14 +14,17 @@ name: CI job lint
 # uploads and the ci-ok report is their verdict, with each command's log, exit status and wall and
 # CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool; this job's
 # steps, .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
-# Two groups of commands are queued. Before the first: checkout, the changes job's filters,
-# Setup Bun, the install and the bun.lock check, then the comparison base, the Dispatch module
-# mode and the base's .gitattributes blob. The base and mode steps may fetch with a depth, so
-# they finish before any pooled command starts. Before the Go commands: setup-go and the
-# go-notices restore, since no command may write the module cache while the restore extracts
-# into it. After those commands are queued, a plain module-dependency step and install-mise
-# prepare the eight checks of mise.toml, then one pooled `mise run` command runs that list.
-# Both preparation steps and the mise command run under !cancelled(), so an earlier failure
+# Up to twenty-nine commands are queued in three groups. Twenty-three follow checkout, the
+# changes job's filters, Setup Bun, the install and bun.lock check, the comparison base, the
+# Dispatch module mode and the base's .gitattributes blob. The base and mode steps may fetch
+# with a depth, so they finish before any pooled command starts.
+# After setup-go and install-mise, ci-lint queues `mise run --continue-on-error ci:lint`.
+# Its seven tasks load no Go package and write no path the go-notices restore extracts.
+# Five more commands follow that restore, before any can write its paths. The last, ci-lint-go,
+# queues `mise run --continue-on-error ci:lint-go` after a plain module-dependency step.
+# The restore, module step and ci-lint-go run when go_notices matches or `changes` did not succeed.
+# The notices step and release-path check keep that filter too. setup-go, install-mise, the
+# restore, the module step and both mise commands use !cancelled(), so an earlier failure
 # does not hide the checks' results.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
@@ -38,14 +41,19 @@ on:
         required: true
       changes-result:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.result`: the notices step and the release-path
-          check below run when `changes` did not succeed, as they do in ci.yaml.
+          `.github/workflows/ci.yaml#needs.changes.result`: the go-notices restore, the notices
+          step, the release-path check, the Dispatch boundary check's module preparation and the
+          pooled `mise run --continue-on-error ci:lint-go` below run when `changes` did not
+          succeed, as they do in ci.yaml. The pooled `mise run --continue-on-error ci:lint` runs
+          under no filter.
         type: string
         required: true
       go_notices:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the notices step and the
-          release-path check below run when that filter matched.
+          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the go-notices restore, the
+          notices step, the release-path check, the Dispatch boundary check's module preparation
+          and the pooled `mise run --continue-on-error ci:lint-go` below run when that filter
+          matched. The pooled `mise run --continue-on-error ci:lint` runs under no filter.
         type: string
         required: true
 
@@ -314,8 +322,8 @@ jobs:
           .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
 
       # No setup-go cache: the go-notices family below holds the module and build caches.
-      # Every later Go command of this job takes the Go this step leaves on PATH, the plain
-      # module-preparation step's and those of mise's tasks in the pooled `mise run` among them.
+      # Both pooled mise commands use this Go: ci:lint locates gofmt with it, and ci:lint-go
+      # loads packages with it. The module-preparation step also uses it.
       - id: setup-go
         if: ${{ !cancelled() }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -325,13 +333,45 @@ jobs:
           token: ''
           cache: false
 
-      # The notices and boundary checks share this cache, which ci-caches.yaml fills on each
-      # push to main. Keyed on Go, a changed module downloads only its missing trees rather
-      # than saving another multi-gigabyte entry for every go.sum. The boundary task runs on
-      # every lint run, so this restore does too, before any Go command can write its paths.
-      # The fill also builds the boundary's packages: its warm objects avoid golangci-lint's
-      # cold load. A module step below lists dependencies as well, to fetch any trees a change
-      # adds. Unlike go mod download, go list does not fetch zips for trees the restore holds.
+      # Right after setup-go and before the go-notices restore: the action installs every tool of
+      # mise.lock, each a release tarball through mise's aqua: backend held to the lock's checksum,
+      # golangci-lint and actionlint among them. It builds nothing with Go and writes none of the
+      # paths the restore extracts (~/go/pkg/mod, ~/.cache/go-build and ~/.cache/legion), so the
+      # mise command below can start before the restore.
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: locked
+
+      # ci:lint runs the seven tasks that load no Go package, on every lint run.
+      # check:gofmt runs `GOTOOLCHAIN=local go env GOROOT` only to find gofmt.
+      # None writes a path the restore extracts, so queue them before the restore.
+      # Disable task caching, tool installs and Git's lazy fetch: missing preparation fails
+      # its check rather than downloading.
+      - name: Run the lint tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+          MISE_AFFECTED_BASE: ${{ steps.lint-base.outputs.base }}
+        run: |
+          if [[ -n $MISE_AFFECTED_BASE ]]; then
+            echo "MISE_AFFECTED_BASE=$MISE_AFFECTED_BASE"
+          else
+            echo "MISE_AFFECTED_BASE is unset for this run"
+          fi
+          .github/scripts/harness-pool.sh start ci-lint mise run --continue-on-error ci:lint
+
+      # The notices step, the release-path check and ci:lint-go's boundary task share this cache,
+      # which ci-caches.yaml fills on each push to main. Keyed on Go, a changed module downloads
+      # only its missing trees rather than saving another multi-gigabyte entry for every go.sum.
+      # Restore only when go_notices matches or `changes` did not succeed.
+      # The restore finishes before any command that can write its paths starts, including
+      # the NATS floor test and citation check. Those two run without this entry when it is
+      # skipped. The fill also builds the boundary's packages to warm golangci-lint's load.
+      # The module step below lists dependencies to fetch any trees a change adds.
+      # Unlike go mod download, go list does not fetch zips for trees the restore holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       #
       # The runner's architecture comes before the OS in this family's key, where the other Go
@@ -349,7 +389,7 @@ jobs:
       # each such run's restore is a read. So an x86_64 run of an older workflow file on the entry's
       # Go and go-licenses versions restores it and fails, and only a run of a commit that carries
       # this key stops reading it.
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -381,8 +421,8 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
-      # After the go-notices restore, which runs right after setup-go: it runs `go list -deps
-      # ./cmd/legion` in packages/daemon for each target .github/go-release-targets.json lists for
+      # After the go-notices restore: it runs `go list -deps ./cmd/legion` in packages/daemon
+      # for each target .github/go-release-targets.json lists for
       # legion, and holds release.yaml's LEGION_VERSION_ARGS to every package of this repository
       # those listings print and to the go.work the build reads, so a package the legion binary
       # comes to link, or the workspace it builds in, is one a change to which releases a legion. A
@@ -393,8 +433,7 @@ jobs:
       # It runs when the go_notices filter matches, and whenever `changes` did not succeed.
       # That filter names every Go and module file and the binary's package directories, and
       # release.yaml, the check and the two scripts it runs too, so a change to any runs it.
-      # The restore runs on every change, for the boundary task; this check runs only under the
-      # condition above.
+      # Both use the go_notices filter, so the selected restore finishes before this check starts.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh
@@ -419,7 +458,9 @@ jobs:
       - name: Test the citation check, then check every citation under .github is a token whose file holds its name
         run: .github/scripts/harness-pool.sh start ci-citations bash -c '.github/scripts/ci-citations.test.sh && .github/scripts/ci_citations.py'
 
-      # List the modules before mise runs with GOPROXY=off. patterns supplies the lint's
+      # List the modules before ci:lint-go runs with GOPROXY=off. This step runs under the
+      # go_notices filter, as ci:lint-go does, and after the go-notices restore, since its go
+      # commands write the module cache that restore extracts into. patterns supplies the lint's
       # packages; dispatch-modules itself also builds here. prove's planted files import two
       # extra real packages outside that closure: oauthwire and explaintest
       # (`packages/envoy/cmd/dispatch-modules/prove_rows.go#namedRows`). Its other real targets
@@ -429,7 +470,7 @@ jobs:
       # (`packages/envoy/cmd/dispatch-modules/prove_golangci.go#contextEnv`).
       # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
       - name: Prepare the Dispatch boundary check's module dependencies
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
         run: |
           patterns=$(go -C packages/envoy run ./cmd/dispatch-modules patterns)
           [ -n "$patterns" ] || { echo "::error::dispatch-modules patterns printed no package to prepare"; exit 1; }
@@ -437,18 +478,15 @@ jobs:
           go -C packages/envoy list -deps ./cmd/dispatch-modules $patterns > /dev/null
           GOWORK=off go -C packages/envoy list -deps ./internal/cipher/oauthwire ./internal/explaintest > /dev/null
 
-      # The module preparation writes Go's caches, so it follows the restore and finishes before
-      # mise's checks start. The action installs every tool of mise.lock, each a release tarball
-      # held to the lock's checksum, actionlint among them, and builds nothing with Go.
-      - uses: ./.github/actions/install-mise
-        if: ${{ !cancelled() }}
-        with:
-          tools: locked
-
-      # The root mise.toml is the one list of these checks. Disable task caching, tool installs
-      # and Git's lazy fetch: a missing preparation fails its check rather than downloading.
-      - name: Run the lint tasks
-        if: ${{ !cancelled() }}
+      # ci:lint-go is check:golangci-boundaries alone, which loads Dispatch's Go packages with
+      # GOPROXY=off from the modules the restore and the module step above leave. It runs under
+      # the go_notices filter, which holds every input of the task
+      # (`.github/ci-gates/lint.go_notices.py#GATE`), and whenever `changes` did not succeed. Task
+      # caching, tool installs and Git's lazy fetch are off, as for ci:lint, and
+      # DISPATCH_MODULES_MODE is the mode step's check or check --exact.
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Run the Go-filtered lint tasks
+        if: ${{ !cancelled() && (inputs.changes-result != 'success' || inputs.go_notices == 'true') }}
         env:
           MISE_TASK_CACHE: 'off'
           MISE_TASK_RUN_AUTO_INSTALL: 'false'
@@ -462,7 +500,7 @@ jobs:
             echo "MISE_AFFECTED_BASE is unset for this run"
           fi
           echo "DISPATCH_MODULES_MODE=$DISPATCH_MODULES_MODE"
-          .github/scripts/harness-pool.sh start ci-lint mise run --continue-on-error ci:lint
+          .github/scripts/harness-pool.sh start ci-lint-go mise run --continue-on-error ci:lint-go
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and

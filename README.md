@@ -184,12 +184,15 @@ It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:
 `check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
 Bun at the version `.bun-version` pins. `check:census` and `check:shellcheck` run Git, and
 `check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too. `mise run <task>`
-runs one task, such as `mise run check:actionlint`. CI's lint job runs the same tasks as
-`mise run --continue-on-error ci:lint`, which runs every task and fails naming each one that
-failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and `GIT_NO_LAZY_FETCH=1`,
-and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to the commit the change is
-measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck` reads every shell file and
-`check:census` compares the class values with `HEAD`'s own;
+runs one task, such as `mise run check:actionlint`. CI's lint job runs the same tasks in two
+group tasks: `mise run --continue-on-error ci:lint`, the seven that load no Go package, on every
+run, and `mise run --continue-on-error ci:lint-go`, which is `check:golangci-boundaries` alone,
+when the change selects the `go_notices` filter, which holds every input of that task, or the
+`changes` job did not succeed. Each command runs every task of its group and fails naming each
+one that failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and
+`GIT_NO_LAZY_FETCH=1`, and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to
+the commit the change is measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck`
+reads every shell file and `check:census` compares the class values with `HEAD`'s own;
 `MISE_AFFECTED_BASE=$(git merge-base origin/main HEAD)` checks a branch's own change, as a pull
 request's lint job checks it.
 
