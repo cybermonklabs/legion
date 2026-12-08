@@ -69,7 +69,8 @@ A missing or empty field of `config` fails the step with an error that names the
   It also masks `url` with every trailing slash removed, since the dispatch client's failed-write error can print that form.
   Then it checks each field that the run's event needs, by name, and an error names the field and never its value.
   The action picks the entry of `tailnet` by the run's event name, `tailnet.pull_request_review` on a pull request review's run.
-  `audience` is Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of its `DISPATCH_SERVED_ORIGINS`.
+  `audience` is Dispatch's resolved canonical URL, exactly as it is configured, or one of its `DISPATCH_SERVED_ORIGINS`.
+  The canonical URL is `DISPATCH_SERVER_URL`, or the `dispatch.serverUrl` setting of the server's envoy.json file.
   `DISPATCH_FORMER_ORIGINS` never admits a token.
 
 - `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
