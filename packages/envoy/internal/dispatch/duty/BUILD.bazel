@@ -1,0 +1,80 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestHoldExpiryMatchesTheDatabaseClock",
+    "TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail",
+]
+
+go_library(
+    name = "duty",
+    srcs = [
+        "exclusive.go",
+        "hold.go",
+        "session_lock.go",
+        "ticker.go",
+        "woken.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "duty_test",
+    srcs = [
+        "exclusive_bounds_test.go",
+        "exclusive_latency_test.go",
+        "exclusive_test.go",
+        "export_test.go",
+        "hold_test.go",
+        "on_nil_clock_test.go",
+        "parallel_rule_test.go",
+        "repair_waits_test.go",
+        "run_leased_fired_test.go",
+        "run_leased_period_test.go",
+        "run_leased_wall_step_test.go",
+        "session_lock_test.go",
+        "ticker_test.go",
+        "woken_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    embed = [":duty"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "duty_alone_test",
+    of = "duty_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)
