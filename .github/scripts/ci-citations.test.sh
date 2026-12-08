@@ -23,6 +23,14 @@
 # - a path word followed right away by a hash and a name outside a token is refused, with no
 #   backticks around it or inside a code span that other text starts; a Markdown heading's
 #   anchor is not, and nor is a colon after a path inside a command's code span;
+# - a token is a whole code span, paired from left to right as CommonMark pairs one, each run of
+#   backticks read whole: so a CI note's sentence whose link holds a code span and a URL
+#   fragment holds no token, nor do two spans with a fragment between them; a token beside a
+#   link is held or refused as its own span; a span of two backticks holds a token as a span of
+#   one does, and a run of another length inside a span is its text; a citation wrapped onto
+#   another line after a link is refused once; and a run that nothing closes opens no span,
+#   while a stray backtick pairs with the next one, so a token after it in its paragraph is
+#   text, refused as a citation outside backticks;
 # - a token names text its file holds once, so the rename of the case arm or the deletion of
 #   the list entry it cites fails it, while a token that names another part of the same file,
 #   the arm's usage line or the root's file name in another string, still holds;
@@ -482,6 +490,114 @@ check "passes a Markdown file's path, a hash and a heading's anchor" "$(clean 7)
 check "and a colon after a path inside a command's code span" "$(clean 9)"
 check "and refuses nothing else" "$(is "$(grep -c 'notes.md' <<<"$out")" 3)"
 
+echo "case: a sentence whose link holds a code span and a URL fragment holds no token"
+# A sentence of a CI note, as Markdown writes it: the closing backtick of the span in the link's
+# text, the link's URL and fragment, and the opening backtick of the span after it are no token.
+# The token beside it keeps the pass from being the pass of a scan that found no token.
+root=$(fixture link-sentence)
+notes "$root" <<EOF
+The download cache is the one $(tok "$app" TestReadsTheConfig) names.
+Bazel 8.9.0 keeps the repository contents cache off unless ${bt}--repo_contents_cache${bt} is given ([RepositoryOptions, ${bt}repo_contents_cache${bt}](https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java${h}L53-L67)); this setup gives no such option, so the prune sees only the download cache's ${bt}content_addressable/${bt} entries.
+EOF
+track "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and counts the one token beside it" "$(contains "$out" '^1 citation tokens in 1 of')"
+check "and names no file the sentence does not cite" "$(is "$(grep -c 'names no tracked file' <<<"$out")" 0)"
+
+echo "case: two code spans with a URL fragment between them make no token"
+root=$(fixture fragment)
+notes "$root" <<EOF
+$(tok "$app" TestReadsTheConfig) holds, so a pass would not be the pass of a scan that found no token.
+
+The spans ${bt}one${bt}https://example.com/page${h}part${bt}two${bt} stand on either side of a fragment.
+EOF
+track "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and counts the one token" "$(contains "$out" '^1 citation tokens in 1 of')"
+
+echo "case: a token beside a link is held or refused as its own code span"
+root=$(fixture links)
+notes "$root" <<EOF
+The output [${bt}x${bt}](https://example.com/ci${h}outputs) is read by $(tok .github/workflows/ci.yaml runs-on).
+
+[$(tok "$app" TestReadsTheConfig)](https://example.com/app${h}config) links its test, and ${bt}y${bt} follows.
+
+The step [${bt}z${bt}](https://example.com/app${h}gone) is $(tok "$app" TestGone).
+EOF
+track "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "on the token after a link whose name its file does not hold" "$(refused 5 "holds no ${bt}TestGone${bt}")"
+check "and holds the token after a link's fragment" "$(clean 1)"
+check "and the token that is a link's text" "$(clean 3)"
+check "and refuses nothing else" "$(is "$(grep -c 'notes.md' <<<"$out")" 1)"
+
+echo "case: a code span pairs runs of backticks of one length, each run read whole"
+root=$(fixture runs)
+notes "$root" <<EOF
+${bt}${bt}$app${h}TestReadsTheConfig${bt}${bt} is a token in a span of two backticks.
+
+${bt}${bt}$app${h}TestGone${bt}${bt} is one too, and its file holds no such test.
+
+The span ${bt}${bt}say ${bt}hi${h}there${bt}${bt} holds a backtick, and ${bt}a ${bt}${bt}b${h}c${bt}${bt} d${bt} holds two.
+EOF
+track "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "on the token in a span of two backticks whose name its file does not hold" \
+  "$(refused 3 "holds no ${bt}TestGone${bt}")"
+check "and holds the one whose name it holds" "$(clean 1)"
+check "and reads a run of another length inside a span as its text, which makes no token" "$(clean 5)"
+check "and refuses nothing else" "$(is "$(grep -c 'notes.md' <<<"$out")" 1)"
+
+echo "case: a citation wrapped onto another line after a link's fragment is refused once, as its own span"
+root=$(fixture wrapped)
+notes "$root" <<EOF
+The guide's [${bt}make${bt}](https://example.com/guide${h}setup) step is ${bt}.github/workflows/ci.yaml${h}no_such
+job${bt}, wrapped.
+
+The rows are [${bt}x${bt}](https://example.com/rows${h}agent) and ${bt}$app${h}the
+agent
+rows${bt}, over three lines.
+EOF
+track "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "refuses the citation wrapped after a link, naming it joined" \
+  "$(refused 1 "a citation token is one line: write it as $(tok .github/workflows/ci.yaml 'no_such job') on one line")"
+check "and the one over three lines" \
+  "$(refused 4 "a citation token is one line: write it as $(tok "$app" 'the agent rows') on one line")"
+check "and refuses each once, and nothing else" "$(is "$(grep -c 'notes.md' <<<"$out")" 2)"
+
+echo "case: a run of backticks that nothing closes opens no span, and a stray backtick pairs with the next"
+root=$(fixture unclosed)
+notes "$root" <<EOF
+An unclosed ${bt}${bt} run, then ci.yaml ${bt}x${bt}.
+
+A stray ${bt}/notes${h}part and then ${bt}${bt}z${bt}${bt}.
+
+Another unclosed ${bt}${bt} run, and $(tok "$app" TestReadsTheConfig) holds.
+
+The last ${bt} of this paragraph is unclosed.
+
+$(tok "$app" TestReadsTheConfig) holds after it.
+
+A stray ${bt} pairs with the next backtick, so $(tok .github/workflows/ci.yaml runs-on) is text here.
+EOF
+track "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "refuses a backticked text beside a path after a run that nothing closes" \
+  "$(refused 1 "write it as $(tok .github/workflows/ci.yaml x)")"
+check "and makes no token of a stray backtick, a hash and a later run" "$(clean 3)"
+check "and holds a token after a run that nothing closes" "$(clean 5)"
+check "and one after a paragraph that a stray backtick ends" "$(clean 9)"
+check "and refuses a token whose opening backtick closes a stray one's span, as text outside backticks" \
+  "$(refused 11 "cites .github/workflows/ci.yaml outside backticks, and is no citation token: write it as $(tok .github/workflows/ci.yaml runs-on)")"
+check "and refuses nothing else" "$(is "$(grep -c 'notes.md' <<<"$out")" 2)"
+
 echo "case: a token names text its file holds once, so the rename of what it cites fails it"
 # The shape review 6043861656 found: a token holds on after the rename of what it names, where
 # another part of the cited file holds its text too. roots.test.ts holds the AGENTS.md root's
@@ -699,6 +815,7 @@ check "says it found no token" "$(contains "$out" '^found no citation token in t
 
 echo "case: this repository's own .github and //ci: lines hold every token and no citation of another shape"
 run_check "$repo"
+before_real_checks=$FAIL
 check "passes" "$(is "$status" 0)"
 count=$(sed -n 's/^\([0-9][0-9]*\) citation tokens in .*/\1/p' <<<"$out")
 check "over at least 700 tokens, so a scan that stopped finding them fails here" "$(is "$(( ${count:-0} >= 700 ))" 1)"
@@ -709,5 +826,10 @@ check "and reads at least 200 //ci: lines outside it, so a scan that stopped rea
   "$(is "$(( ${ci_lines:-0} >= 200 ))" 1)"
 check "of which at least 19 hold a token, the ones that cited by a line number" \
   "$(is "$(( ${ci_holding:-0} >= 19 ))" 1)"
+# A failure here is the tree's or the scanners', which no fixture shows: print what the scan said.
+if [ "$FAIL" -gt "$before_real_checks" ]; then
+  printf '    exit=%s, and the scan printed:\n' "$status"
+  sed 's/^/    /' <<<"$out"
+fi
 
 summary "ci_citations.py holds each citation token under .github and in each //ci: line outside it to its file and refuses every other shape"
