@@ -412,7 +412,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if (method === "GET") {
     return sendsGet(path)
       ? undefined
-      : `${SENDS} ${quoted} is neither under /api/ nor /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
+      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
   }
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
@@ -438,22 +438,23 @@ const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
 /**
  * Why the proxy sends nothing to `url`, the URL it built for a request, checked whole as it would
  * send it: undefined only where its origin is Dispatch's, its path is under Dispatch's own path
- * `base` and is a GET path under `/api/` or of `/metrics`, it has no fragment, and its path holds
+ * `base` and is a path that {@link sendsGet} accepts, it has no fragment, and its path holds
  * no {@link ENCODED_SEPARATOR}. An empty fragment counts too: `hash` reads it as no fragment, and
  * `href` keeps its `#`, which a URL holds nowhere else. Dispatch's server decodes a `%2F` before
  * it routes a path that no API route takes, so `/api/%2F..%2Fmetrics` is `/metrics` there.
  */
 function outboundRefusal(url: URL, dispatch: URL, base: string): string | undefined {
+  const path = url.pathname.slice(base.length);
   if (
     url.origin === dispatch.origin &&
     url.pathname.startsWith(base) &&
-    sendsGet(url.pathname.slice(base.length)) &&
+    sendsGet(path) &&
     !url.href.includes("#") &&
     !ENCODED_SEPARATOR.test(url.pathname)
   ) {
     return undefined;
   }
-  return `${SENDS} The URL it would send for ${JSON.stringify(url.pathname.slice(base.length))} is neither under /api/ nor /metrics of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
+  return `${SENDS} The URL it would send for ${JSON.stringify(path)} is neither under /api/ nor exactly /metrics of the Dispatch server, has a fragment, or holds a percent-encoded / or \\ (%2F or %5C, in either case), which Dispatch's server can decode into another route. Name the route's own path, or read it with dispatch api.`;
 }
 
 /** The names a `Connection` header lists, each a header of this hop alone. */

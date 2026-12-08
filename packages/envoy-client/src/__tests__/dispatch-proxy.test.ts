@@ -1082,7 +1082,6 @@ test("sends GET /metrics, with and without a query, with the broker token and a 
     expect(answer.headers["x-dispatch-test"]).toBe("kept");
   }
 
-  expect(dispatch.received).toHaveLength(2);
   expect(dispatch.received.map((asked) => [asked.method, asked.path, asked.query])).toEqual([
     ["GET", "/metrics", ""],
     ["GET", "/metrics", query],
@@ -2385,10 +2384,8 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect(answer.headers["content-type"] ?? "", what).toStartWith("application/json");
     const { code, error } = refusalOf(answer);
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
-    if (what === "GET /livez") {
-      expect(error).toContain("/api/");
-      expect(error).toContain("/metrics");
-    }
+    expect(error, what).toContain("/api/");
+    expect(error, what).toContain("/metrics");
     // The command to use where a dispatch command sends the request, and none where none does.
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
