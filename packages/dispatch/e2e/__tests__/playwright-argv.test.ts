@@ -96,16 +96,20 @@ test("a required-value option takes the next token whatever it looks like", () =
   expect(valuesTakenAt(["--grep"], 0)).toBe(0);
 });
 
-test("an optional-value option takes the next token only when it is no dash token", () => {
+test("an optional-value option takes the next token only when it does not read as an option", () => {
   expect(valuesTakenAt(["--shuffle", "--ui", "--list"], 0)).toBe(0);
   expect(valuesTakenAt(["--shuffle", "e2e/claim.e2e.ts"], 0)).toBe(1);
   expect(valuesTakenAt(["--only-changed", "e2e/claim.e2e.ts"], 0)).toBe(1);
+  // Commander reads a lone `-` and a negative number as values, not options.
+  expect(valuesTakenAt(["--shuffle", "-", "e2e/claim.e2e.ts"], 0)).toBe(1);
+  expect(valuesTakenAt(["--shuffle", "-5", "e2e/claim.e2e.ts"], 0)).toBe(1);
 });
 
-test("a variadic option takes its first value like a required one and stops at the next dash", () => {
+test("a variadic option takes its first value like a required one and stops at the next option", () => {
   expect(valuesTakenAt(["--project", "--ui", "--list"], 0)).toBe(1);
   expect(valuesTakenAt(["--project", "chromium", "firefox", "--list"], 0)).toBe(2);
   expect(valuesTakenAt(["--project", "chromium", "firefox"], 0)).toBe(2);
+  expect(valuesTakenAt(["--project", "chromium", "-", "-1.5", "--list"], 0)).toBe(3);
 });
 
 test("a flag, a self-contained `--name=value` and a positional take nothing", () => {
@@ -113,4 +117,26 @@ test("a flag, a self-contained `--name=value` and a positional take nothing", ()
   expect(valuesTakenAt(["--grep=--ui", "--list"], 0)).toBe(0);
   expect(valuesTakenAt(["e2e/smoke.e2e.ts", "--list"], 0)).toBe(0);
   expect(valuesTakenAt(["--", "--ui", "--list"], 0)).toBe(0);
+});
+
+// Commander reads a cluster such as `-xg` letter by letter: a flag letter is read and the walk goes
+// on, and a letter that takes a value takes the rest of the token as that value, or the tokens
+// after it when it is the last letter. `e2e/playwright-argv.ts` holds the listings these rows rest
+// on.
+test("a short option that ends its cluster takes what it would take standing alone", () => {
+  expect(valuesTakenAt(["-xg", "a live broker session"], 0)).toBe(1);
+  expect(valuesTakenAt(["-xg", "--ui", "--list"], 0)).toBe(1);
+  expect(valuesTakenAt(["-xj", "1"], 0)).toBe(1);
+  expect(valuesTakenAt(["-xu", "e2e/claim.e2e.ts"], 0)).toBe(1);
+  expect(valuesTakenAt(["-xu", "--list"], 0)).toBe(0);
+  // Playwright refuses a letter that is no option of its own (`unknown option '-zg'`) and runs
+  // nothing. This reads such a letter as a flag, as the scan of `e2e/visual-run.sh` does.
+  expect(valuesTakenAt(["-zg", "t"], 0)).toBe(1);
+});
+
+test("a short option inside its cluster takes the rest of the token and nothing after it", () => {
+  expect(valuesTakenAt(["-gbroker-approval", "e2e/rich-list-tab.e2e.ts"], 0)).toBe(0);
+  expect(valuesTakenAt(["-xgbroker-approval", "e2e/rich-list-tab.e2e.ts"], 0)).toBe(0);
+  // `-u` takes `j` as its mode, so no `-j` is read and the `1` is a positional.
+  expect(valuesTakenAt(["-uj", "1"], 0)).toBe(0);
 });
