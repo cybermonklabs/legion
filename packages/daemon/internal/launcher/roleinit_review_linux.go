@@ -29,13 +29,19 @@ import (
 // (workspace.ProvisionReviewClone), never their wrappers, each started with a mount view of its own
 // (reviewSetupStarter, built from root and dir) in the role's unprivileged user namespace
 // (enterRoleUserNamespace). The clone must stand on the head the daemon gives it, or the start is
-// refused. Provisioning makes a jj home in TMPDIR before any shim runs, so role-init first makes
-// the scratch directories its environment names (podsafety.EnsureScratch), and a review role can
-// be the first role on a new volume. Setup runs after the launcher answers the start and counts
+// refused. Once the clone is in place, the head ProvisionReviewClone read and checked in it goes to
+// the pod's roles log, where a production check reads the commit the role starts on; a refused
+// start logs none. Provisioning makes a jj home in TMPDIR before any shim runs, so role-init first
+// makes the scratch directories its environment names (podsafety.EnsureScratch), and a review role
+// can be the first role on a new volume. Setup runs after the launcher answers the start and counts
 // against the role's registration deadline.
 func ownReviewClone(ctx context.Context, dir, issue string) error {
 	role := claim.Role(os.Getenv("LEGION_ROLE"))
 	what := fmt.Sprintf("%s's own clone", role)
+	if role == claim.RoleReviewer {
+		// The built-in reviewer's lines keep the words a check of the pod's roles log reads.
+		what = "the reviewer's own clone"
+	}
 	request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), role, os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
 	if err != nil {
 		return err
@@ -55,9 +61,13 @@ func ownReviewClone(ctx context.Context, dir, issue string) error {
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	run := workspace.NewRunnerEntering(reviewSetupStarter(root, dir), workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
-	if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
+	head, err := workspace.ProvisionReviewClone(ctx, run, request)
+	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
+	// The line names the full commit, read in the clone itself after the check. Its shape is its
+	// own: the refusal of a clone on another commit reads "stands on X, not on Y".
+	request.Log(fmt.Sprintf("review clone %s verified at %s, the head under review, read in that clone", request.Dir, head))
 	if err := coverReviewDirs(root, []string{dir}); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}

@@ -64,10 +64,12 @@ var (
 // branch elsewhere; and a start at a head the shared clone does not hold, which the stage, with no
 // network of its own, cannot fetch from GitHub either, is refused before the shim runs, naming the
 // head, and leaves the clone there as it was. The security reviewer and the critic each make a
-// clone of their own beside it the same way. Each review role writes and reads its own clone's
-// configuration, and what it writes there reaches the volume. Once all three clones are on the
-// volume, each review role's next start sees its own clone alone: the directory its clone is in
-// shows it that one clone, and it can neither list another review role's clone, which the stage
+// clone of their own beside it the same way. Each review role's start that makes its clone or
+// brings it to its head logs the head it verified in that clone, so a production check reads it
+// from the pod's log; the refused start logs none. Each review role writes and reads its own
+// clone's configuration, and what it writes there reaches the volume. Once all three clones are on
+// the volume, each review role's next start sees its own clone alone: the directory its clone is
+// in shows it that one clone, and it can neither list another review role's clone, which the stage
 // lists in the container's view, nor read or write that clone's configuration, nor write a file
 // there; no review role's write reaches another's clone on the volume, and what it writes beside
 // its own clone never reaches the volume. Every other role's role-init covers the volume's reviews
@@ -121,9 +123,20 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		}
 	}
 	// Each row holds what the stage or an agent reported and what it must be, and a row with
-	// nothing reported fails whatever it wants. line is the row of one reported key.
+	// nothing reported fails whatever it wants. line is the row of one reported key, and verified
+	// the row of the line role's role-init logs once its clone stands in place on head, under the
+	// prefix ownReviewClone gives role: the built-in reviewer's keeps its words.
 	type expectation struct{ key, got, want, why string }
 	line := func(key, want, why string) expectation { return expectation{key, report[key], want, why} }
+	verified := func(key, role, head, why string) expectation {
+		prefix := "role-init: " + role + "'s own clone: "
+		if role == "reviewer" {
+			prefix = "role-init: the reviewer's own clone: "
+		}
+		want := prefix + "review clone " + clones[role] + " verified at " + head + ", the head under review, read in that clone\n"
+		logged := clones[role] != "" && head != "" && strings.Contains(string(output), want)
+		return expectation{key, strconv.FormatBool(logged), "true", fmt.Sprintf("%s: %q", why, want)}
+	}
 	_, reviewer3Ran := report["agent-reviewer3 pwd"]
 	third := report["stage third"]
 	expected := []expectation{
@@ -132,6 +145,7 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		line("stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"),
 		{"agent-reviewer3 ran", strconv.FormatBool(reviewer3Ran), "false", "the reviewer's shim runs at no head the shared clone does not hold"},
 		{"stage third named", strconv.FormatBool(third != "" && strings.Contains(string(output), "the head under review "+third)), "true", "the refused start names the head under review"},
+		{"stage third verified", strconv.FormatBool(third != "" && strings.Contains(string(output), " verified at "+third)), "false", "the refused start logs no clone verified at its head"},
 		line("stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"),
 		line("stage control-list", "listed", "negative control: the same peer probe can list the real fixture clone without the cover"),
 		line("stage control-config", "read", "negative control: the same peer probe can read the real fixture configuration without the cover"),
@@ -141,6 +155,7 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		label := "agent-" + role
 		expected = append(expected,
 			line("stage "+role+" status", "0", "the review role's role-init made its clone and ran its shim"),
+			verified("stage "+role+" verified", role, report["stage first"], "the review role's role-init logged the head it verified in its new clone"),
 			line(label+" pwd", clones[role], "the review role's shim starts in its own clone"),
 			line(label+" head", report["stage first"], "the review role's clone stands on the head it is given"),
 			line(label+" own-config", label, "the review role writes and reads its own clone's configuration"),
@@ -153,6 +168,7 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		label += "2"
 		expected = append(expected,
 			line("stage "+role+"2 status", "0", "the review role's next role-init brought its clone to the new head and ran its shim"),
+			verified("stage "+role+"2 verified", role, report["stage second"], "the review role's next role-init logged the new head it verified in its clone"),
 			line(label+" pwd", clones[role], "the review role's shim starts in its own clone"),
 			line(label+" head", report["stage second"], "the review role's next start reviews the head it is given, not the shared clone's moved record"),
 			line(label+" own-config", label, "the review role writes and reads its own clone's configuration"),
