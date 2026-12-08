@@ -31,8 +31,9 @@ The stable case names are `readers,index,identity,needs,unplanned-takeover,hando
 Only `readers` is implemented in this release.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
-The script uses [lib/go-tests-passed.sh](lib/go-tests-passed.md) for both the top-level test and its named cases.
-It also requires a completion record.
+The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
+The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
+Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
 
 The previous Dispatch build creates and migrates the reader case's database.
 The production build migrates it forward before the case's first step.

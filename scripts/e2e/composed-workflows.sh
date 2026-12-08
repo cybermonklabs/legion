@@ -165,22 +165,35 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
     credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
 proof_evidence=$evidence
 
+# The shared run (lib/live-daemon-proof.sh) is made in a subshell, whose last command it is, since
+# the script then reads each named case's or form's own line and completion record. That cases
+# check is this script's, and the script's last statement calls run_end (lib/run-verdict.sh), so
+# finish prints PASS only for a run that reached it.
+# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+. "$root/scripts/e2e/lib/live-daemon-proof.sh"
+evidence=$proof_evidence
+composed_label='composed workflows'
+if [[ -n "$writer" ]]; then composed_label='composed workflow writer capture'; fi
+composed_started=$SECONDS
+finish() {
+  local status=$?
+  rm -rf -- "$scratch"
+  run_verdict "$status" \
+    "$composed_label cases: PASS in $((SECONDS - composed_started))s (evidence: $evidence)" \
+    "$composed_label cases: FAIL at $check after $((SECONDS - composed_started))s (evidence: $evidence)"
+}
+trap finish EXIT
+
+check=run
+set +e
 (
-  # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-  . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-  evidence=$proof_evidence
+  set -e
   if [[ -n "$writer" ]]; then
     cp "$root/$harness_file" "$scratch/previous/$harness_file"
     # Only a _test.go overlay is added. No production source or generated file is rewritten.
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
-    live_daemon_proof 'composed workflow writer capture' composed-workflows-capture TestComposedWorkflowsCaptureWriter "$evidence"
-    awk '{sub(/^ +/, ""); print}' "$evidence/proof.log" >"$evidence/case-results.log"
-    for form in "${selected_forms[@]}"; do
-      missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsCaptureWriter/$form") || fail "capture form did not run: $missing"
-      jq -e '.complete == true' "$evidence/$form-operations.json" >/dev/null || fail "incomplete capture form $form"
-      sha256sum "$evidence/$form-daemon.dump" "$evidence/$form-dispatch.dump" >"$evidence/$form-dumps.sha256"
-    done
+    live_daemon_proof "$composed_label" composed-workflows-capture TestComposedWorkflowsCaptureWriter "$evidence"
   else
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
@@ -190,11 +203,28 @@ proof_evidence=$evidence
     go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
     missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne) || fail "manifest case did not run: $missing"
     require_dispatch_cli
-    live_daemon_proof 'composed workflows' composed-workflows TestComposedWorkflowsLive "$evidence"
-    awk '{sub(/^ +/, ""); print}' "$evidence/proof.log" >"$evidence/case-results.log"
-    for item in "${selected_cases[@]}"; do
-      missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsLive/$item") || fail "case did not run: $missing"
-      jq -e '.complete == true' "$evidence/$item-complete.json" >/dev/null || fail "incomplete case $item"
-    done
+    live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
   fi
 )
+run_status=$?
+set -e
+# The lib's refusal of an input of the caller's is this script's, with its status.
+[[ "$run_status" -ne 2 ]] || exit 2
+[[ "$run_status" -eq 0 ]] || fail "the run failed (status $run_status); its FAIL line is above"
+
+begin cases
+awk '{sub(/^ +/, ""); print}' "$evidence/proof.log" >"$evidence/case-results.log"
+if [[ -n "$writer" ]]; then
+  for form in "${selected_forms[@]}"; do
+    missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsCaptureWriter/$form") || fail "capture form did not run: $missing"
+    jq -e '.complete == true' "$evidence/$form-operations.json" >/dev/null || fail "incomplete capture form $form"
+    sha256sum "$evidence/$form-daemon.dump" "$evidence/$form-dispatch.dump" >"$evidence/$form-dumps.sha256"
+  done
+else
+  for item in "${selected_cases[@]}"; do
+    missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsLive/$item") || fail "case did not run: $missing"
+    jq -e '.complete == true' "$evidence/$item-complete.json" >/dev/null || fail "incomplete case $item"
+  done
+fi
+pass
+run_end

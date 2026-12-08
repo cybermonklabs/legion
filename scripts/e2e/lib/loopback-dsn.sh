@@ -75,7 +75,7 @@
 # packages/daemon/go.mod name the pin, with checksums in each go.sum.
 # Nothing enforces that pin: .github/dependabot.yml covers the github-actions ecosystem alone,
 # so no automation raises pgx, and no CI job checks which pgx version is in use.
-# dispatch://INFRA-2338 tracks that gap, so a raise is a deliberate edit of those files.
+# A raise is a deliberate edit of those files.
 # This comment records the safety obligations for a pgx upgrade.
 # scripts/e2e/docs/lib/loopback-dsn.md and
 # packages/daemon/internal/testpg/testdb/testdb_test.go point here instead of repeating them.
