@@ -684,10 +684,12 @@ function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
         open: async (page, { writes }) => {
           await enter?.(page);
           const root = card(page);
-          // Dashboard draws the body without an article; its waiting item carries the ask id.
-          const askId =
-            (await root.getAttribute("data-ask-card")) ??
-            (await root.getAttribute("data-testid"))?.replace(/^dashboard-item-question-/u, "");
+          // AskCard.tsx renders its article with the ask's fixed id.
+          // WaitingList.tsx's li never gains that attribute, so null is final there.
+          const cardId = await root.getAttribute("data-ask-card");
+          // WaitingList.tsx keys each question li by its ask id, fixing its test id at creation.
+          const dashboardTestId = cardId === null ? await root.getAttribute("data-testid") : null;
+          const askId = cardId ?? dashboardTestId?.replace(/^dashboard-item-question-/u, "");
           expect(askId).toBeTruthy();
           const wording = await writes.prepareAskRewrite(askId ?? "");
           await openAskMenu(root);
