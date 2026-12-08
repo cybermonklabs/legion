@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // `models` lists the models a role may name, in the file's order, and the file without the key, or
@@ -156,7 +157,9 @@ func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 
 // Every display keeps the first configured source of a model, without changing raw membership.
 // Explicit entries precede inherited models, duplicate roles add no entry, and an empty model is
-// the default rather than an entry. The made-up token shapes are valid configured model names.
+// the default rather than an entry. The made-up token shapes are valid configured model names; a
+// shape the redaction rule does not flag (redact.TokenShaped) is printed as written, so the cases
+// take only the shapes it flags.
 func TestModelsShownKeepsEachModelsSourceAndMembership(t *testing.T) {
 	for _, file := range []string{"", "models: []\n", "roles: {checker: {type: testing, prompt_file: checker.md}}\n"} {
 		cfg, err := Load(rolesFile(t, file), noEnv)
@@ -170,7 +173,12 @@ func TestModelsShownKeepsEachModelsSourceAndMembership(t *testing.T) {
 			t.Errorf("Deployment().Listed() with no model = %q, want it lists none", got)
 		}
 	}
+	tried := 0
 	for _, token := range fakeTokens() {
+		if !redact.TokenShaped(token.text) {
+			continue
+		}
+		tried++
 		t.Run(token.shape, func(t *testing.T) {
 			other := "provider/" + token.text
 			roles := "roles:\n" +
@@ -214,5 +222,8 @@ func TestModelsShownKeepsEachModelsSourceAndMembership(t *testing.T) {
 				})
 			}
 		})
+	}
+	if tried == 0 {
+		t.Fatal("no fake token is token-shaped: the cases prove nothing")
 	}
 }
