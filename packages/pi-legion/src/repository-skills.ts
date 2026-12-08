@@ -23,6 +23,8 @@ export type RepositorySkillFile = NonNullable<
  *  the repository's skills: its own and Claude Code's. */
 const REPOSITORY_SKILL_DIRS = [".omp/skills", ".claude/skills"] as const;
 
+const NO_FILES: readonly RepositorySkillFile[] = [];
+
 /** The skill directory `file` is under, or undefined for a path under neither or not in its clean
  *  form (`..`, `.`, an empty element, a leading `/`), which no checkout's skill has. */
 function skillDirOf(file: string): string | undefined {
@@ -64,15 +66,17 @@ export class RepositorySkills {
     this.#parent = parent;
   }
 
-  /** Writes `files`, each at its path under a new private directory, its content decoded, 0700
-   *  where git holds it executable and 0600 otherwise, and makes that directory's skill
-   *  directories the ones `paths` names. No file names none. A path under neither of
-   *  `REPOSITORY_SKILL_DIRS`, or not in its clean form, is refused, naming it, before anything is
-   *  written, and `paths` names what it named before. A write of the files the last write wrote,
-   *  with no `dispose` between them, writes nothing, and `paths` names what it named before. */
-  write(files: readonly RepositorySkillFile[]): void {
+  /** Writes `registration.repositorySkills`, each file at its path under a new private directory,
+   *  its content decoded, 0700 where git holds it executable and 0600 otherwise, and makes that
+   *  directory's skill directories the ones `paths` names. An absent or empty field names none.
+   *  A path under neither of `REPOSITORY_SKILL_DIRS`, or not in its clean form, is refused, naming
+   *  it, before anything is written, and `paths` names what it named before. A write of the files
+   *  the last write wrote, with no `dispose` between them, writes nothing, and `paths` names what
+   *  it named before. */
+  write(registration: { readonly repositorySkills?: readonly RepositorySkillFile[] }): void {
+    const files = registration.repositorySkills ?? NO_FILES;
     const dirs = new Set<string>();
-    for (const file of files) {
+    for (const file of registration.repositorySkills ?? NO_FILES) {
       const dir = skillDirOf(file.path);
       if (dir === undefined) {
         throw new Error(
@@ -90,7 +94,7 @@ export class RepositorySkills {
     mkdirSync(this.#parent, { recursive: true });
     const root = mkdtempSync(path.join(this.#parent, "legion-repository-skills-"));
     this.#made.push(root);
-    for (const file of files) {
+    for (const file of registration.repositorySkills ?? NO_FILES) {
       const target = path.join(root, ...file.path.split("/"));
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       writeFileSync(target, Buffer.from(file.content, "base64"), {

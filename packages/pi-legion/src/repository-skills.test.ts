@@ -28,7 +28,7 @@ const FILES: readonly RepositorySkillFile[] = [
 test("each file is written at its path under the skill directory paths names, decoded, executable where git holds it so", () => {
   const skills = new RepositorySkills(path.join(work, "write"));
   try {
-    skills.write(FILES);
+    skills.write({ repositorySkills: FILES });
     const [omp, claude] = skills.paths();
     expect(skills.paths()).toHaveLength(2);
     expect(omp?.endsWith(path.join(".omp", "skills"))).toBeTrue();
@@ -50,11 +50,13 @@ test("each file is written at its path under the skill directory paths names, de
 test("only a skill directory that holds a file is named, and no file names none", () => {
   const skills = new RepositorySkills(path.join(work, "one"));
   try {
-    skills.write(FILES.filter((file) => file.path.startsWith(".claude/")));
-    expect(skills.paths()).toHaveLength(1);
-    expect(skills.paths()[0]?.endsWith(path.join(".claude", "skills"))).toBeTrue();
-    skills.write([]);
-    expect(skills.paths()).toEqual([]);
+    for (const registration of [{}, { repositorySkills: [] }]) {
+      skills.write({ repositorySkills: FILES.filter((file) => file.path.startsWith(".claude/")) });
+      expect(skills.paths()).toHaveLength(1);
+      expect(skills.paths()[0]?.endsWith(path.join(".claude", "skills"))).toBeTrue();
+      skills.write(registration);
+      expect(skills.paths()).toEqual([]);
+    }
   } finally {
     skills.dispose();
   }
@@ -63,7 +65,7 @@ test("only a skill directory that holds a file is named, and no file names none"
 test("a path under neither skill directory, or not in its clean form, is refused and nothing is written", () => {
   const skills = new RepositorySkills(path.join(work, "refused"));
   try {
-    skills.write(FILES.slice(0, 1));
+    skills.write({ repositorySkills: FILES.slice(0, 1) });
     const before = skills.paths();
     for (const bad of [
       "README.md",
@@ -74,9 +76,9 @@ test("a path under neither skill directory, or not in its clean form, is refused
       ".omp/skills//filing/SKILL.md",
       "./.omp/skills/filing/SKILL.md",
     ]) {
-      expect(() => skills.write([...FILES, { path: bad, content: base64("x") }])).toThrow(
-        JSON.stringify(bad)
-      );
+      expect(() =>
+        skills.write({ repositorySkills: [...FILES, { path: bad, content: base64("x") }] })
+      ).toThrow(JSON.stringify(bad));
       expect(skills.paths()).toEqual(before);
     }
   } finally {
@@ -86,9 +88,9 @@ test("a path under neither skill directory, or not in its clean form, is refused
 
 test("a later write names its own directories, and dispose removes every directory a write made", () => {
   const skills = new RepositorySkills(path.join(work, "dispose"));
-  skills.write(FILES);
+  skills.write({ repositorySkills: FILES });
   const first = skills.paths();
-  skills.write(FILES.slice(0, 1));
+  skills.write({ repositorySkills: FILES.slice(0, 1) });
   const second = skills.paths();
   expect(second).not.toEqual(first);
   // The first write's files stay while a session offered them may still read them.
@@ -102,14 +104,16 @@ test("a write of the last write's files writes nothing, and one after dispose wr
   const parent = path.join(work, "same");
   const skills = new RepositorySkills(parent);
   try {
-    skills.write(FILES);
+    skills.write({ repositorySkills: FILES });
     const first = skills.paths();
     // The same files in new objects, each file git holds as not executable saying so outright.
-    skills.write(FILES.map((file) => ({ ...file, executable: file.executable === true })));
+    skills.write({
+      repositorySkills: FILES.map((file) => ({ ...file, executable: file.executable === true })),
+    });
     expect(skills.paths()).toEqual(first);
     expect(readdirSync(parent)).toHaveLength(1);
     skills.dispose();
-    skills.write(FILES);
+    skills.write({ repositorySkills: FILES });
     expect(skills.paths()).toHaveLength(2);
     for (const dir of skills.paths()) expect(existsSync(dir)).toBeTrue();
   } finally {

@@ -572,9 +572,9 @@ export default function legionExtension(pi: PiApi): void {
     hostStop: ompHostStop,
     // A file the daemon answered at a path no skill has is the daemon's defect: the controller
     // goes on with none of its repository's skills, and the log says why.
-    repositorySkills: (files) => {
+    repositorySkills: (registration) => {
       try {
-        repositorySkills.write(files);
+        repositorySkills.write(registration);
       } catch (error) {
         logger.error("Legion gives the controller none of its repository's skills", {
           error: messageFor(error),

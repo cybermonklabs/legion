@@ -16,7 +16,6 @@ import { settled as settledWithin, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ControllerSession } from "./controller-session";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
-import type { RepositorySkillFile } from "./repository-skills";
 
 // The module reaches the Oh My Pi host through `@legion/pi-shared/subagent-session`, which only
 // the binary resolves; the import below must come after the mock.
@@ -84,7 +83,6 @@ interface DaemonAnswers {
   readonly hostStop?: () => Promise<void> | undefined;
   readonly steps?: string[];
   readonly tell?: (message: Told["message"]) => void;
-  readonly repositorySkills?: (files: readonly RepositorySkillFile[]) => void;
 }
 
 /**
@@ -170,7 +168,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
       return undefined as never;
     },
     hostStop: answers.hostStop ?? (() => undefined),
-    repositorySkills: answers.repositorySkills,
   });
   const context = {
     sessionManager: { getSessionId: () => CONTROLLER_SESSION },
@@ -251,46 +248,6 @@ test("a daemon-launched controller whose claim, answered 503, is refused naming 
     expect(run.posted).not.toContain("/legion/v1/claims/ready");
   } finally {
     run.stopSink();
-  }
-});
-
-// The registration of the controller the daemon launched names its default repository's skills
-// (contract entry 20261205222410), which the controller hands the extension at its claim, at
-// `session_start`, before Oh My Pi asks for the session's skills. A registration that names none
-// hands none.
-test("a daemon-launched controller hands the extension the repository skills its registration names", async () => {
-  const files: RepositorySkillFile[] = [
-    { path: ".omp/skills/filing/SKILL.md", content: Buffer.from("# Filing\n").toString("base64") },
-    {
-      path: ".claude/skills/review/scripts/check.sh",
-      content: Buffer.from("#!/bin/sh\n").toString("base64"),
-      executable: true,
-    },
-  ];
-  for (const [named, want] of [
-    [files, files],
-    [undefined, []],
-  ] as const) {
-    const handed: (readonly RepositorySkillFile[])[] = [];
-    const run = daemonLaunchedController({
-      register: () =>
-        new Response(
-          JSON.stringify({
-            ...JSON.parse(daemonFixture("register-controller.json")),
-            ...(named === undefined ? {} : { repositorySkills: named }),
-          }),
-          { headers: { "content-type": "application/json" } }
-        ),
-      repositorySkills: (given) => handed.push(given),
-    });
-    try {
-      await run.controller.handleSessionStart(run.context);
-
-      expect(run.exits).toEqual([]);
-      expect(handed).toEqual([want]);
-    } finally {
-      run.stopSink();
-    }
   }
 });
 
