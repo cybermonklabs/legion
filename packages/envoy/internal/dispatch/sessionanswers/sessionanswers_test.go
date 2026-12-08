@@ -13,16 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager, which makes the answers fixture's template (answersTemplate) before the
-// tests, so the tests that clone it pay for none of its writes.
+// storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
+// deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
+// pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEager(m, answersTemplate))
+	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
 // A message the listener stored for a session that is not running (state 'queued') is a person's
@@ -448,47 +450,47 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	}
 }
 
-// The read of a session's message deliveries (S2) is an index-only scan of
-// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
-// created since an hour before the window's start, never a read of every delivery the session ever
-// received: through message_deliveries_session (0051), or through the window's own index by the
-// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
-// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
-// window's start.
-func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
+// messageDeliveriesTemplate is the template
+// TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange clones. Its Fill
+// (writeMessageDeliveries) writes, freezes and analyzes the deliveries once per test binary, and
+// TestMain names it (storetest.MainEager), so the test clones their pages, their visibility map
+// and their statistics rather than writing and vacuuming them itself.
+var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fixture", Fill: writeMessageDeliveries}
+
+// writeMessageDeliveries is messageDeliveriesTemplate's Fill: one message and 4,000 deliveries of
+// it over 20 sessions, one an hour back from the database's now, as long-lived sessions' histories
+// of broadcast copies, on pages every one of which is all-visible, as autovacuum keeps a
+// production table's: Postgres costs an index-only scan by that share, and with none it reads the
+// same index through a bitmap heap scan. A VACUUM after a plain insert marks a page only once
+// every snapshot in the database sees the insert committed and its commit is flushed, so a server
+// with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
+// a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
+// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
+// transaction created or truncated, marks each page all-visible as it fills it, whatever any
+// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
+// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
+// the statistics. The test reads its window's start off its own clock once the tests run, which
+// moves it by far less than the hour between two rows. Every connection the Fill takes goes back
+// to the store's pool before it returns, its transaction committed or rolled back.
+func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Broadcast.', 'session:session-0')
 		returning id
 	`).Scan(&messageID); err != nil {
-		t.Fatalf("seed message: %v", err)
+		return fmt.Errorf("seed message: %w", err)
 	}
-	// 4,000 deliveries over 20 sessions, one an hour back from now, as long-lived sessions'
-	// histories of broadcast copies, on pages every one of which is all-visible, as autovacuum
-	// keeps a production table's: Postgres costs an index-only scan by that share, and with none it
-	// reads the same index through a bitmap heap scan. A VACUUM after a plain insert marks a page
-	// only once every snapshot in the database sees the insert committed and its commit is flushed,
-	// so a server with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches
-	// its pages), or a snapshot older than the seed in this database, such as an autovacuum
-	// worker's, leaves none marked. So the seed is written frozen: COPY FREEZE, which writes only
-	// into a table its own transaction created or truncated, marks each page all-visible as it
-	// fills it, whatever any snapshot or the WAL flush says. The VACUUM then truncates the empty
-	// pages COPY's bulk extension leaves past the last row, as many as the server's buffer settings
-	// make it, and ANALYZE gathers the statistics.
 	seed, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the seed: %v", err)
+		return fmt.Errorf("begin the seed: %w", err)
 	}
 	defer seed.Rollback(ctx)
 	if _, err := seed.Exec(ctx, `truncate message_deliveries`); err != nil {
-		t.Fatalf("truncate deliveries for the frozen copy: %v", err)
+		return fmt.Errorf("truncate deliveries for the frozen copy: %w", err)
 	}
 	var now time.Time
 	if err := seed.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		t.Fatalf("read the seed's now: %v", err)
+		return fmt.Errorf("read the seed's now: %w", err)
 	}
 	var rows strings.Builder
 	for n := 1; n <= 4000; n++ {
@@ -499,14 +501,30 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		copy message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		from stdin (freeze)
 	`); err != nil {
-		t.Fatalf("seed deliveries: %v", err)
+		return fmt.Errorf("seed deliveries: %w", err)
 	}
 	if err := seed.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
+		return fmt.Errorf("commit the seed: %w", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze message_deliveries`); err != nil {
-		t.Fatalf("vacuum deliveries: %v", err)
+		return fmt.Errorf("vacuum deliveries: %w", err)
 	}
+	return nil
+}
+
+// The read of a session's message deliveries (S2) is an index-only scan of
+// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
+// created since an hour before the window's start, never a read of every delivery the session ever
+// received: through message_deliveries_session (0051), or through the window's own index by the
+// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
+// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
+// window's start.
+func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenFilled(t, messageDeliveriesTemplate)
+	ctx := context.Background()
+	// The clone holds the template's pages, visibility map and statistics as the Fill left them
+	// (writeMessageDeliveries).
 	var pages, visible int
 	if err := database.Pool.QueryRow(ctx, `
 		select relpages, relallvisible from pg_class where oid = 'message_deliveries'::regclass
