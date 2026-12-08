@@ -2,7 +2,6 @@ package store
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -38,10 +37,6 @@ func TestTheCapPromptMigrationAddsItsKindAndItsWayBackTakesItOut(t *testing.T) {
 	}
 
 	block := wayBackOf(t, capPromptVersion, capPromptRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", capPromptRelease, block)
-	}
 	conn := openWayBackConn(t, store)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {

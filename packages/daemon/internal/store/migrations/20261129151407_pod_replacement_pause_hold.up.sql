@@ -18,6 +18,7 @@
 -- migration's version row, so a roll forward adds the column again once 20261125023100 has made
 -- the table again.
 --
+-- -- Only when the rollback drops pod_replacements; not in a rollback to contract 217.
 -- alter table public.pod_replacements drop column if exists pause_hold_id;
 -- delete from public.schema_version where version = 20261129151407;
 alter table pod_replacements add column if not exists pause_hold_id bigint;

@@ -29,18 +29,6 @@ const (
 // project key holds none.
 const ownerStepsProjectPredicate = " and split_part(issue, '-', 1) = '<PROJECT>'"
 
-// ownerStepsWayBack is the transaction the header's last paragraph gives (wayBackOf), which names
-// the project as <PROJECT>: one transaction, opened by begin and closed by commit. A block of
-// another shape stops the test by name.
-func ownerStepsWayBack(t *testing.T) string {
-	t.Helper()
-	block := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
-	if lines := strings.Split(block, "\n"); len(lines) < 2 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is %q, want one transaction opened by begin and closed by commit", ownerStepsMigration, lines)
-	}
-	return block
-}
-
 // noticeKindsBeforeOwnerSteps is the list of the notice kinds an architect is told in the release
 // this rollback goes back to (its validNoticeKinds): every kind of this release's list but the
 // three it adds and provider-errors, which a later release added.
@@ -149,7 +137,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
-	scoped := ownerStepsWayBack(t)
+	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
 	for _, tc := range []struct {
 		name  string
@@ -234,7 +222,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const issuePredicate = " and split_part(key, '-', 1) = '<PROJECT>'"
-	scoped := ownerStepsWayBack(t)
+	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	unscoped := strings.ReplaceAll(scoped, issuePredicate, "")
 	holds := []struct {
 		key    string

@@ -1,8 +1,12 @@
 # Rollback files
 
 Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
-A file here holds only what a release asks of a rollback that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or SQL of the release that belongs to no migration.
+A file here holds only instructions that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or instructions to run a non-migration SQL procedure from its executable artifact in `packages/daemon/internal/store`.
 It copies no way back and lists no migration.
+
+Historical headings in the Kubernetes guide link to the moved procedures here.
+A procedure with no migration page of its own stays under `docs/rollbacks/sections/`.
+Several migration pages can link to one procedure.
 
 ## What a new migration adds
 

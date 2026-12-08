@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,20 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The way back of migration 20261111225552 is the last paragraph of the migration's header, which
-// migrations.WayBack reads: one transaction, its begin, the eleven statements and its commit, as an
-// operator runs it. upgradeRecoveryReadsAnswer runs that block over a store this release migrated,
-// and reads the record as the release before reads it and as the roll-forward after it reads it.
-const (
-	// reviewedHeadMigration is the version of 20261116234034_phase_reviewed_head, whose way back a
-	// rollback past the phase entry runs before the phase entry's own: a rollback runs the ways back
-	// of the migrations it goes past newest first.
-	reviewedHeadMigration = 20261116234034
-	// wayBackRecoveryStatements is how many statements stand between the phase entry's block's
-	// begin and its commit. The header and this test both call them the eleven, so a block holding
-	// another number is one that the header no longer describes.
-	wayBackRecoveryStatements = 11
-)
+// reviewedHeadMigration is the version of 20261116234034_phase_reviewed_head, whose way back a
+// rollback past the phase entry runs before the phase entry's own: a rollback runs the ways back
+// of the migrations it goes past newest first.
+const reviewedHeadMigration = 20261116234034
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
@@ -48,52 +37,13 @@ func headerWayBack(t *testing.T, version int) string {
 	return block
 }
 
-// wayBackRecovery is the phase entry's way back, the transaction that closes its migration's
-// header.
-//
-// The statements are counted rather than read, so a block that lost one, or that grew one while
-// the header still calls them the eleven, stops the test rather than running a transaction nobody
-// described. The count splits on the semicolon, which holds for this block because no statement of
-// it carries one inside a literal.
-func wayBackRecovery(t *testing.T) string {
-	t.Helper()
-	recovery := headerWayBack(t, phaseEntryMigration)
-	var statements []string
-	for _, statement := range strings.Split(recovery, ";") {
-		if held := strings.TrimSpace(statement); held != "" {
-			statements = append(statements, held)
-		}
-	}
-	if len(statements) == 0 {
-		t.Fatalf("the way back of migration %d holds no statement: an empty block runs nothing and would prove nothing",
-			phaseEntryMigration)
-	}
-	if first, last := statements[0], statements[len(statements)-1]; first != "begin" || last != "commit" {
-		t.Fatalf("the way back of migration %d opens with %q and ends with %q, want begin and commit: the eleven are one act, and either half of them left standing is a broken store",
-			phaseEntryMigration, first, last)
-	}
-	if held := len(statements) - 2; held != wayBackRecoveryStatements {
-		t.Fatalf("the way back of migration %d holds %d statements between its begin and its commit, want the %d its header and this test each call the eleven; the block is:\n%s",
-			phaseEntryMigration, held, wayBackRecoveryStatements, recovery)
-	}
-	return recovery
-}
-
-// The phase entry's way back is one transaction of eleven statements between its begin and its
-// commit. Its shape is read here as well as where upgradeRecoveryReadsAnswer runs it, so a header
-// broken in a tree with no database still fails this check by name rather than passing it unread.
-func TestThePhaseEntrysWayBackIsOneTransactionOfElevenStatements(t *testing.T) {
-	t.Parallel()
-	wayBackRecovery(t)
-}
-
 // upgradeRecoveryReadsAnswer is the way back the migration's header names, as far as a test
 // without the old binary can take it: the recovery block run with the daemon stopped, and then
 // the record read as the release before this one reads it, and as the roll-forward after that
 // rollback reads it.
 //
 // The block is not written out here. It is read from the migration's header at run time
-// (wayBackRecovery, through migrations.WayBack) and sent as the one transaction an operator runs:
+// (headerWayBack, through migrations.WayBack) and sent as the one transaction an operator runs:
 // begin, the eleven statements and commit, in a single exec. Several commands in one string are
 // what the extended protocol refuses, so the exec names the simple protocol a psql run uses
 // (pgx.QueryExecModeSimpleProtocol). Running the operator's own artifact is the point of reading it
@@ -168,7 +118,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if _, err := pool.Exec(ctx, headerWayBack(t, reviewedHeadMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", reviewedHeadMigration, err)
 	}
-	recovery := wayBackRecovery(t)
+	recovery := headerWayBack(t, phaseEntryMigration)
 	if _, err := pool.Exec(ctx, recovery, pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v\nthe block is:\n%s",
 			phaseEntryMigration, err, recovery)

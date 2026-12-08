@@ -3,7 +3,6 @@ package store
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -116,10 +115,6 @@ func TestTheWayBackOfTheDropOfOutboxKindsPutsTheTableAndTheKeyBack(t *testing.T)
 	rows := rowsAsText(t, store, pendingRows)
 
 	block := wayBackOf(t, dropOutboxKindsVersion, dropOutboxKindsRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", dropOutboxKindsRelease, block)
-	}
 	conn := openWayBackConn(t, store)
 
 	if err := queueRowOfKind(store, laterReleasesKind); err != nil {

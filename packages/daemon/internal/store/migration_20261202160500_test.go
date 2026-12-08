@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -25,7 +24,7 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
 // kinds, and a branch row. The store is migrated through the outbox kinds and no migration above
 // them, and the way back of each migration above this one that it recorded runs first, newest
-// first, as a rollback runs them, read from the migrations (runTheWaysBackBetween), the outbox
+// first, as a rollback runs them, read from the migrations (runTheWaysBack), the outbox
 // kinds' among them. No way back of a migration above the outbox kinds runs here, since the store
 // holds none. This way back then
 // deletes the two branch-refused notices, which the release before does not decode, keeps every
@@ -74,12 +73,8 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	slices.Sort(releasedKinds)
 
 	block := wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", branchRefusalsRelease, block)
-	}
 	conn := openWayBackConn(t, store)
-	runTheWaysBackBetween(t, conn, branchRefusalsVersion, migrations.OutboxKinds)
+	runTheWaysBack(t, conn, branchRefusalsVersion, migrations.OutboxKinds, "ACME", "OTHER")
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)

@@ -41,6 +41,9 @@
 -- again over what that release wrote meanwhile: a held_for it recorded, and a `decided` it wrote
 -- on a start someone decided, which this release's decoder would refuse.
 --
+-- At a rollback, run this way back in its place among the ways back the store's recorded
+-- application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
+--
 -- begin;
 -- delete from schema_version where version = 20261205174728;
 -- commit;

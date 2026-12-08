@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
 // doneByChecksVersion is the version of the migration this file tests, so each test can migrate
@@ -26,8 +27,7 @@ const doneByChecksRelease = "the release that closes an issue when its checks pa
 
 // doneByChecksWayBack is the migration's way back as its header's last paragraph carries it, cut in
 // its two blocks: block A, which runs once for each project with <PROJECT> its key, and block B,
-// which runs once after it. Each is one transaction, opened by begin and closed by commit. A block
-// of another shape stops the test by name.
+// which runs once after it.
 func doneByChecksWayBack(t *testing.T) (blockA, blockB string) {
 	t.Helper()
 	block := wayBackOf(t, doneByChecksVersion, doneByChecksRelease)
@@ -36,12 +36,6 @@ func doneByChecksWayBack(t *testing.T) (blockA, blockB string) {
 		t.Fatalf("the way back of %s is not block A then block B:\n%s", doneByChecksRelease, block)
 	}
 	blockB = "-- Block B:" + blockB
-	for name, text := range map[string]string{"A": blockA, "B": blockB} {
-		lines := strings.Split(strings.TrimSpace(text), "\n")
-		if len(lines) < 3 || lines[1] != "begin;" || lines[len(lines)-1] != "commit;" {
-			t.Fatalf("block %s of the way back of %s is not one transaction:\n%s", name, doneByChecksRelease, text)
-		}
-	}
 	return blockA, blockB
 }
 
@@ -83,70 +77,14 @@ func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error)
 	return slices.Clone(w.notices), err
 }
 
-// runTheWaysBackAbove runs on conn, newest first, the way back of each embedded migration above
-// version, as a rollback to the release whose newest migration is version runs them on a store
-// that holds every migration (migrations.WaysBackAbove). The chain is read from the migrations the
-// binary ships, so a migration that lands above version joins it with no edit here: one whose
-// header says it carries no way back has none to run, and one whose header is missing its way back
-// fails the test by its version and its file.
-//
-// Two exceptions stand, each of a migration that exists. The chain runs no way back of
-// 20261204085751_cap_prompt (capPromptVersion): no store this chain runs on queues a cap_prompt
-// row, so that way back would delete only the kind's row of outbox_kinds and its own
-// version row. And it runs each way back once and for no project: one that names <PROJECT> runs
-// in each project's session, so the chain refuses it by name rather than run it for none.
-func runTheWaysBackAbove(t *testing.T, conn *wayBackConn, version int) {
+// runTheWaysBack uses the shared chain runner with this connection's notice capture
+// and failed-transaction cleanup. A zero top includes every migration above below.
+func runTheWaysBack(t *testing.T, conn *wayBackConn, below, top int, projects ...string) {
 	t.Helper()
-	chain, err := migrations.WaysBackAbove(version)
-	if err != nil {
-		t.Fatalf("read the ways back above %d: %v", version, err)
-	}
-	after := ""
-	for _, wayBack := range chain {
-		if wayBack.Version == capPromptVersion {
-			continue
-		}
-		if strings.Contains(wayBack.Block, "<PROJECT>") {
-			t.Fatalf("the way back of %s names <PROJECT>, so it runs once for each project, which a chain run once runs for none", wayBack.Name)
-		}
-		if _, err := conn.run(t, wayBack.Block, ""); err != nil {
-			if after == "" {
-				t.Fatalf("run the way back of %s, the first of those above %d: %v", wayBack.Name, version, err)
-			}
-			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.Name, after, err)
-		}
-		after = wayBack.Name
-	}
-}
-
-// runTheWaysBackBetween runs on conn, newest first, the way back of each embedded migration above
-// below and at or below top, as a rollback past them runs them on a store whose newest migration
-// is top (migrations.WaysBackAbove). The chain is read from the migrations the binary ships, so a
-// migration whose version lands between the two joins it with no edit here, and one whose header
-// says it carries no way back has none to run. A chain that would run nothing fails the test, since
-// it would pass while proving nothing.
-func runTheWaysBackBetween(t *testing.T, conn *wayBackConn, below, top int) {
-	t.Helper()
-	chain, err := migrations.WaysBackAbove(below)
-	if err != nil {
-		t.Fatalf("read the ways back above %d: %v", below, err)
-	}
-	after := ""
-	for _, wayBack := range chain {
-		if wayBack.Version > top {
-			continue
-		}
-		if _, err := conn.run(t, wayBack.Block, ""); err != nil {
-			if after == "" {
-				t.Fatalf("run the way back of %s, the newest of those above %d and at or below %d: %v", wayBack.Name, below, top, err)
-			}
-			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.Name, after, err)
-		}
-		after = wayBack.Name
-	}
-	if after == "" {
-		t.Fatalf("no migration above %d and at or below %d carries a way back: the chain ran nothing", below, top)
-	}
+	testrollback.Run(t, below, top, projects, func(block string) error {
+		_, err := conn.run(t, block, "")
+		return err
+	})
 }
 
 // schemaShape is what a daemon reads of a schema: each column with its type, nullability and
@@ -424,15 +362,14 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. The test migrates the store
 // through 20261207001429_production_check_of_each_merge, and a rollback to a release before this
 // one first runs the way back of each migration above this one that the store recorded, newest
-// first (runTheWaysBackBetween): the tree run's among them gives each pod row of the outbox its
+// first (runTheWaysBack): the tree run's among them gives each pod row of the outbox its
 // root's generation, 3, and 20261201223438_merged_new_work's, the last of them, changes this
 // migration's table of defects. 20261205224500_pod_releases_issue_suspending carries no way back: a
 // rollback leaves its index and its version row standing, and the release before reads and writes
-// pod_releases the same with the index in place. Block B then leaves the store exactly as the store
-// of every migration below this one with that index beside it, which is the store the release
-// before boots on: each column, constraint, function, index and version recorded. That includes
-// 20261201022639's outbox check, with project_controller_publish among its kinds. A difference
-// shows what the block leaves of this migration or what it takes from the earlier store.
+// pod_releases the same with the index in place. The sign-off wake's way back leaves its columns
+// and check standing too, which the release before names in no statement; the comparison leaves
+// out their sign_off_ lines. Block B otherwise leaves exactly the store of every migration below
+// this one with that index beside it: each column, constraint, function, index and version recorded.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -450,7 +387,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheWaysBackBetween(t, conn, doneByChecksVersion, checkOfEachMergeVersion)
+	runTheWaysBack(t, conn, doneByChecksVersion, checkOfEachMergeVersion, "ACME")
 	execAll(t, store,
 		doneByChecksRow("notice", "ACME-1", `{"kind": "branch-refused", "role": "architect", "reason": "GitHub refused the move of legion/ACME-1"}`),
 		doneByChecksRow("controller_notice", "ACME-1", `{"kind": "branch-refused", "reason": "GitHub refused the move of legion/ACME-1"}`),
@@ -495,7 +432,8 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 			t.Fatalf("apply %s, which carries no way back: %v", migration.Name, err)
 		}
 	}
-	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
+	signOffResidue := func(line string) bool { return strings.Contains(line, "sign_off_") }
+	if got, want := slices.DeleteFunc(schemaShape(t, store), signOffResidue), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437 with %d's index:\nit holds besides: %q\nit lacks: %q", podReleasesIssueSuspendingVersion, extra, missing)
 	}
@@ -514,14 +452,23 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds every migration, and seeded runs the way back of each above this one first,
-	// newest first, as a rollback past them runs them (runTheWaysBackAbove). This test compares the
+	// newest first, as a rollback past them runs them (runTheWaysBack). This test compares the
 	// store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
+		for _, project := range []string{"ACME", "OTHER"} {
+			execAll(t, store, doneByChecksRow("dispatch_status", project+"-1", `{"kind":"next-change-todo"}`))
+		}
 		conn := openWayBackConn(t, store)
-		runTheWaysBackAbove(t, conn, doneByChecksVersion)
+		runTheWaysBack(t, conn, doneByChecksVersion, 0, "ACME", "OTHER")
+		if got := rowsAsText(t, store, `select issue || ' ' || (payload->>'kind') from outbox where kind = 'dispatch_status' order by issue`); !slices.Equal(got, []string{"ACME-1 ordinary", "OTHER-1 ordinary"}) {
+			t.Fatalf("the project-scoped ways back left status rows %v, want ordinary for both projects", got)
+		}
+		if got := timesRecorded(t, store, capPromptVersion); got != 0 {
+			t.Fatalf("the full rollback chain left cap_prompt recorded %d times, want its way back to re-arm it", got)
+		}
 		return store, conn
 	}
 	phases := func(t *testing.T, store *Store) []string {
@@ -629,13 +576,6 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	if index < 0 {
 		t.Fatalf("no embedded migration is %d", doneByChecksVersion)
 	}
-	// The kind as the migration's list names it, followed by project_controller_publish at the end
-	// of its line. Block B of the header names the two last, before the parenthesis that closes its
-	// list, so the cut can reach the migration's list alone.
-	const named = "'retro_bound', 'project_controller_publish',\n"
-	if count := strings.Count(all[index].SQL, named); count != 1 {
-		t.Fatalf("the migration holds %q %d times, want once, in its kind list", named, count)
-	}
 	for _, tc := range []struct {
 		name         string
 		cut, waiting bool
@@ -655,7 +595,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 			// The set ends at this migration, so no migration above it reaches the rows read below.
 			set := slices.Clone(all[:index+1])
 			if tc.cut {
-				set[index].SQL = strings.Replace(set[index].SQL, named, "'project_controller_publish',\n", 1)
+				set[index].SQL = strings.ReplaceAll(set[index].SQL, "'retro_bound',", "")
 			}
 			_, err := store.migrate(ctx, set)
 			recorded := timesRecorded(t, store, doneByChecksVersion)

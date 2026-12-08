@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrollback"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -472,29 +473,14 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // one whose header is missing its way back fails the test by its version and its file. What each
 // way back does is in its migration's header.
 //
-// Two exceptions stand, each of a migration that exists. The chain runs no way back of
-// 20261204085751_cap_prompt: the walk queues no cap_prompt row, so that way back would delete only
-// the kind's row of outbox_kinds and its own version row. And it runs each way back once and for
-// no project: one that names <PROJECT> runs in each project's session, so the chain refuses it by
-// name rather than run it for none.
+// Project-scoped blocks run for the rig's project; global blocks run once.
 func (r *stepRecordsRig) rollBackAboveTheStepKey() {
 	r.t.Helper()
-	stepKey, capPrompt := r.migrationEnding(phaseStepKeyMigration), r.migrationEnding("_cap_prompt.up.sql")
-	chain, err := migrations.WaysBackAbove(stepKey.Version)
-	if err != nil {
-		r.t.Fatalf("read the ways back above %s: %v", stepKey.Name, err)
-	}
-	for _, wayBack := range chain {
-		if wayBack.Version == capPrompt.Version {
-			continue
-		}
-		if strings.Contains(wayBack.Block, "<PROJECT>") {
-			r.t.Fatalf("the way back of %s names <PROJECT>, so it runs once for each project, which a chain run once runs for none", wayBack.Name)
-		}
-		if _, err := r.st.Pool().Exec(context.Background(), wayBack.Block); err != nil {
-			r.t.Fatalf("run the way back of %s: %v", wayBack.Name, err)
-		}
-	}
+	stepKey := r.migrationEnding(phaseStepKeyMigration)
+	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
+		_, err := r.st.Pool().Exec(context.Background(), block)
+		return err
+	})
 }
 
 // rollBackStepKey runs the way back of the key of a phases row by its step (phaseStepKeyMigration)

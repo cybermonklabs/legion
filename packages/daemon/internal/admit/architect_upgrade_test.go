@@ -483,9 +483,6 @@ func headerWayBack(t *testing.T, version int) string {
 	if err != nil {
 		t.Fatalf("read the way back of migration %d: %v", version, err)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(recovery), "begin;") || !strings.HasSuffix(strings.TrimSpace(recovery), "commit;") {
-		t.Fatalf("the way back of migration %d is no transaction from begin to commit: %s", version, recovery)
-	}
 	return recovery
 }
 

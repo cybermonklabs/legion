@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const followedTopicWayBackExtract = "followed_topic_way_back_extract.txt"
+const followedTopicWayBackSQL = "followed_topic_way_back.sql"
 
 // The way back rewrites a queued followed-topic start only for the project rolling back.
 // The earlier release refuses that start before the rewrite. Afterward it decodes the start
@@ -85,7 +85,7 @@ func TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T
 	agentBefore := read(agent)
 	otherBefore := read(other)
 
-	statement := wayBackExtractFor(t, followedTopicWayBackExtract, "LEGION")
+	statement := procedureSQL(t, followedTopicWayBackSQL, "LEGION")
 	want.WakeKind = pods.WakeAgentMessage
 	for i, wantChanges := range []int64{1, 0} {
 		run := i + 1

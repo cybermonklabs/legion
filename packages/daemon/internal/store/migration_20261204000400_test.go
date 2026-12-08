@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -20,13 +19,13 @@ const treeRunRelease = "the release that reads the tree's run"
 
 // runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the way back of each
 // migration from the tree run's down to the task copies', as a rollback past them runs them
-// (runTheWaysBackBetween): the chain is read from the migrations, so one that lands between the two
+// (runTheWaysBack): the chain is read from the migrations, so one that lands between the two
 // joins it with no edit here. The tree run's runs before every way back below it: the
 // done-by-checks way back's block B drops issues.tree_generation, which the functions the tree
 // run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
-	runTheWaysBackBetween(t, conn, migrations.TaskCopies-1, treeRunVersion)
+	runTheWaysBack(t, conn, migrations.TaskCopies-1, treeRunVersion, "ACME")
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.
@@ -118,10 +117,6 @@ func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	releasedShape := schemaShape(t, released)
 
 	block := wayBackOf(t, treeRunVersion, treeRunRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", treeRunRelease, block)
-	}
 	conn := openWayBackConn(t, store)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {

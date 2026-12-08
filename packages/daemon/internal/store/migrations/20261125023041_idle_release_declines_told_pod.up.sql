@@ -18,6 +18,7 @@
 -- (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace"): it drops the
 -- column and deletes this migration's version row, so a roll forward runs this file again.
 --
+-- -- Only in a rollback past 20261123050533_idle_release_keeps_no_workspace, not to contract 217.
 -- alter table public.idle_release_declines drop column if exists told_pod;
 -- delete from public.schema_version where version = 20261125023041;
 alter table idle_release_declines add column if not exists told_pod text;

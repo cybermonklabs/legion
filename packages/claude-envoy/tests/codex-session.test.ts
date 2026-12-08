@@ -3,8 +3,16 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  IDEMPOTENCY_KEY_COMMITTED,
+} from "@legion/contracts"
+import type {
+  DeliveryReplyArgs,
+  DispatchDelivery,
+  RenderInboundResult,
+} from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -396,6 +404,43 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
+  test("ignores an interrupt and still replays the conversation", async () => {
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({ connection: nats, sessionId: "s2" })
+    const subject = agentStreamControlSubject("s2")
+    try {
+      stream.event({ at: 1, id: "u1", kind: "user", text: "keep this conversation" })
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "interrupt", turnId: "some-turn", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.stop",
+      )
+      nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.replay",
+      )
+      await waitFor(
+        async () => nats.repliesOn("_INBOX.replay").length > 0,
+        "the replay after interrupt",
+      )
+      expect(nats.repliesOn("_INBOX.stop")).toEqual([])
+      expect(JSON.parse(nats.repliesOn("_INBOX.replay")[0] ?? "null")).toMatchObject({
+        frames: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            message: expect.objectContaining({
+              parts: [{ text: "keep this conversation", type: "text" }],
+            }),
+          }),
+        ]),
+      })
+    } finally {
+      stream.stop()
+    }
+  })
+
   // Under a broker token the connection is admitted as one session at a time, and the server
   // refuses and closes a subscribe to a subject the session it is admitted as may not take. These
   // run the channel server's own `sessionAdmission`, which `admit`s each id when its move lands.
@@ -596,13 +641,15 @@ describe("the Codex router of a person's messages", () => {
       /** Every reply is one Dispatch made and gave no copy of its answer for: it is recorded,
        *  then thrown (`REPLY_LANDED`). */
       readonly repliesLand?: boolean
+      readonly sessionId?: () => string
       /** What the accept throws instead of answering with `body`. */
       readonly acceptThrows?: Error
     } = {},
   ) {
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
     const delivered: CodexInboxItem[] = []
-    const replies: { body?: string; error?: string }[] = []
+    const replies: DeliveryReplyArgs[] = []
+    const replySessions: (string | undefined)[] = []
     const expected: string[] = []
     const asked: string[] = []
     const warnings: string[] = []
@@ -624,11 +671,12 @@ describe("the Codex router of a person's messages", () => {
           },
         }) as unknown as DispatchClient,
       expect: (text, id) => expected.push(`${id}:${text}`),
-      reply: async (_delivery, result) => {
+      reply: async (_delivery, result, acceptingSessionId) => {
         replies.push(result)
+        replySessions.push(acceptingSessionId)
         if (options.repliesLand) throw REPLY_LANDED
       },
-      sessionId: () => "s1",
+      sessionId: options.sessionId ?? (() => "s1"),
       state: userTurnState(stateFile, await readUserTurnState(stateFile)),
       warn: (text) => {
         warnings.push(text)
@@ -640,7 +688,9 @@ describe("the Codex router of a person's messages", () => {
       delivered,
       expected,
       replies,
+      replySessions,
       router: {
+        prepare: router.prepare,
         async route(rendered: RenderInboundResult) {
           const write = await router.prepare(
             rendered,
@@ -679,13 +729,35 @@ describe("the Codex router of a person's messages", () => {
     expect(delivered).toEqual([])
   })
 
-  test("a / message is answered that it was not run", async () => {
-    const { delivered, replies, router } = await harness("/model gpt-y")
-    expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await Bun.sleep(10)
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
-    expect(delivered).toEqual([])
-  })
+  for (const [body, command, bodySuffix] of [
+    ["/model gpt-y", "/model", ""],
+    ["/", "This message", " for a bare slash"],
+    ["/ reply with one word", "This message", " for words after a nameless slash"],
+    ["/ ", "This message", " for a space-only slash suffix"],
+    ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
+  ] as const) {
+    test(`a / message is answered that it was not run${bodySuffix}`, async () => {
+      let live = "s1"
+      const { delivered, replies, replySessions, router } = await harness(body, {
+        sessionId: () => live,
+      })
+      const write = await router.prepare(
+        frame("steer", "/model gpt-y"),
+        () => undefined,
+        () => undefined,
+      )
+      expect(write?.acceptedKind).toBe("command")
+      expect(replies).toEqual([])
+      live = "s2"
+      await write?.handoff()
+      await waitFor(async () => replies.length === 1, "the Codex command refusal")
+      expect(replies).toEqual([
+        { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+      ])
+      expect(replySessions).toEqual(["s1"])
+      expect(delivered).toEqual([])
+    })
+  }
 
   // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply
   // after it would answer the person a second time with the error of a write that was made, and
@@ -706,7 +778,9 @@ describe("the Codex router of a person's messages", () => {
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
     await warned
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
+    expect(replies).toEqual([
+      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+    ])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
     ])

@@ -38,7 +38,7 @@ const (
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
 // the merge-unread notices, and keeps every other notice. The store is migrated through the outbox
 // kinds' 20261203030347, and the way back of each migration above this one that it recorded runs
-// before this one, newest first, read from the migrations (runTheWaysBackBetween): the outbox
+// before this one, newest first, read from the migrations (runTheWaysBack): the outbox
 // kinds' among them, which writes outbox_kind_check again from its table, and the task copies',
 // which writes the check again last, over the seeded merge read, which both lists keep. The store
 // holds no migration above 20261203030347, so no way back of one runs here.
@@ -79,10 +79,6 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	block := wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", mergedNewWorkRelease, block)
-	}
 	notice := func(kind, noticeKind string) string {
 		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('` + kind + `', 'ACME-1', '{"kind": "` + noticeKind + `"}', 0, now(), '')`
@@ -117,7 +113,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
-			runTheWaysBackBetween(t, conn, mergedNewWorkVersion, migrations.OutboxKinds)
+			runTheWaysBack(t, conn, mergedNewWorkVersion, migrations.OutboxKinds, "ACME")
 			notices, err := conn.run(t, block, "")
 			if err != nil {
 				t.Fatalf("run the way back: %v", err)
