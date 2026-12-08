@@ -116,8 +116,8 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 	// holds a quote of its own (a TMPDIR or a checkout named so) still names its lock. Two rules
 	// read it, and pi-shared's git-lock.test.ts holds its copy to the same rows: the path ends at
 	// the first closing text after its opening, so two locks one report names on one line are two
-	// paths, not one path running from the first opening to the last closing; and a path stays on
-	// its line, so an opening cut off at the end of a line takes nothing from the next line's report.
+	// paths, not one path running from the first opening to the last closing. A cut-off opening
+	// before another report leaves that report's own path, including across a line break.
 	t.Run("a lock whose path holds a single quote", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "tmp-sq'x", "it's here")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -180,6 +180,46 @@ func TestStaleGitLockNoteEndsWithTellingTheArchitect(t *testing.T) {
 			}
 		}
 	})
+}
+
+// git and jj write the lock's path between single quotes without escaping one in it.
+func TestStaleGitLockNoteNamesALockWhosePathHoldsASingleQuote(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	dir := filepath.Join(t.TempDir(), "tmp-sq'x")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	index, ref := plantedLock(t, dir, "index.lock", now), plantedLock(t, dir, "main.lock", now)
+	wantNoteNaming(t, StaleGitLockNote(jjLockFailure(index)+"\n"+gitLockFailure(ref), now), index, ref)
+}
+
+// A path runs to the message's fixed text, across a line break too.
+func TestStaleGitLockNoteNamesALockWhosePathHoldsALineBreak(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	dir := filepath.Join(t.TempDir(), "tmp-lf\nx")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	index, ref := plantedLock(t, dir, "index.lock", now), plantedLock(t, dir, "main.lock", now)
+	note := StaleGitLockNote(jjLockFailure(index)+"\n"+gitLockFailure(ref), now)
+	for _, lock := range []string{index, ref} {
+		if !strings.Contains(note, "git lock "+lock+" was last written "+ageWords+" ago") {
+			t.Errorf("the note is %q, want it to name %s and its age", note, lock)
+		}
+	}
+}
+
+// Only EEXIST ends `': File exists`; an earlier errno must not become part of the lock's path.
+func TestStaleGitLockNoteNamesTheLockAfterAReportOfAnotherErrno(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	dir := t.TempDir()
+	ref := plantedLock(t, dir, "main.lock", now)
+	denied := filepath.Join(dir, "denied", "index.lock")
+	output := "error: Unable to create '" + denied + "': Permission denied\n" + gitLockFailure(ref)
+	wantNoteNaming(t, StaleGitLockNote(output, now), ref)
 }
 
 func TestStaleGitLockNoteOffersNoPodReplacement(t *testing.T) {

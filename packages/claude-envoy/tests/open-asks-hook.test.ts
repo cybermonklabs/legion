@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
+import { shellQuote } from "@legion/envoy-client/shell-quote"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -634,7 +635,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
       dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: checkoutToken },
     }),
   )
-  const rename = `envoy: ${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}\n`
+  const rename = `envoy: ${old} is not read: mkdir -p ${shellQuote(join(checkout, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(join(checkout, ".envoy", "envoy.json"))}\n`
   try {
     const result = await runHook(
       { ...hookInput, cwd: checkout },

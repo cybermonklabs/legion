@@ -1,32 +1,32 @@
 import { lstat } from "node:fs/promises";
 
 /** The ways a git or jj failure names the lock file it could not take: jj's git backend
- * (gitoxide), and git's own lockfile API, which every git jj runs reports through. Both print the
- * path between single quotes without escaping it, so a path may hold a quote of its own. Each
- * report is the fixed text before the path and the fixed text after it: the path runs from the one
- * up to the first of the other on that line, at least one character long, as the daemon's
- * gitLockReports (`'(.+?)'`) read it. They are read with indexOf, not a pattern: a lazy pattern
- * here costs time quadratic in a line that holds many openings and no fixed tail. A path stays on
- * its line, which is a trade: `'([^']+)'`, which this replaced, matched a newline, so a lock whose
- * path holds a newline got its note then and gets none now. */
+ * (gitoxide), and git's own lockfile API, which every git jj runs reports through. Each writes the
+ * path between its opening text and its closing text and escapes nothing in it, so the path runs
+ * to the message's fixed text after it, not to the next quote, and may hold any character a path
+ * can, a `'` or a line break among them. git writes `Unable to create '<path>': <strerror>` for
+ * every errno, and only EEXIST's ends `': File exists`. */
 type LockReport = readonly [opening: string, closing: string];
 const GIT_LOCK_REPORTS: readonly LockReport[] = [
   ["The lockfile at '", "' might need manual deletion"],
   ["Unable to create '", "': File exists"],
 ];
 
-/** Each path `report` names on `line`, in order: from each opening to the first closing at least
- * one character after it. A line with no closing after its first opening has none after any later
- * opening either, so the read ends there. */
-function lockPaths(line: string, report: LockReport): string[] {
+/** Each path `report` names in `output`, in order: from each opening to the first closing at least
+ * one character after it, across line breaks too. Another errno's report can precede it, so the
+ * path follows the last opening in that span. A scan, not a backtracking pattern, keeps output
+ * with many openings and no closing linear in its length. */
+function lockPaths(output: string, report: LockReport): string[] {
   const [opening, closing] = report;
   const paths: string[] = [];
   for (let from = 0; ; ) {
-    const start = line.indexOf(opening, from);
+    const start = output.indexOf(opening, from);
     if (start < 0) return paths;
-    const end = line.indexOf(closing, start + opening.length + 1);
+    const end = output.indexOf(closing, start + opening.length + 1);
     if (end < 0) return paths;
-    paths.push(line.slice(start + opening.length, end));
+    const span = output.slice(start + opening.length, end);
+    const last = span.lastIndexOf(opening);
+    paths.push(last < 0 ? span : span.slice(last + opening.length));
     from = end + closing.length;
   }
 }
@@ -59,9 +59,8 @@ function age(ms: number): string {
  */
 export async function staleGitLockNote(output: string, now = Date.now()): Promise<string> {
   const locks = new Set<string>();
-  const lines = output.split("\n");
   for (const report of GIT_LOCK_REPORTS) {
-    for (const line of lines) for (const lock of lockPaths(line, report)) locks.add(lock);
+    for (const lock of lockPaths(output, report)) locks.add(lock);
   }
   const notes: string[] = [];
   for (const lock of locks) {

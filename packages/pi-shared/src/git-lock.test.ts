@@ -71,8 +71,8 @@ test("says nothing of output that names no lock, or names one already gone", asy
 // git and jj print the lock's path between single quotes and do not escape it, so a path holding a
 // quote of its own still names its lock. The same two rules as the daemon's StaleGitLockNote, held
 // by the same rows as gitlocknote_test.go's: the path ends at the first closing text after its
-// opening, so two locks one report names on one line are two paths; and a path stays on its line,
-// so an opening cut off at the end of a line takes nothing from the next line's report.
+// opening, so two locks one report names on one line are two paths. A cut-off opening before
+// another report leaves that report's own path, including across a line break.
 type LockPair = { index: string; ref: string };
 const quotedCases: [string, (locks: LockPair) => string, (locks: LockPair) => string[]][] = [
   ["git's report", ({ index }) => gitLockFailure(index), ({ index }) => [index]],
@@ -116,6 +116,24 @@ for (const [name, output, named] of quotedCases) {
     );
   });
 }
+
+test("names a lock whose path holds a line break, which git and jj write as it is", async () => {
+  for (const name of ["tmp-lf\nx", "tmp-ls\u2028x"]) {
+    const index = await staleLock(`${name}/index.lock`, NOTE_AGE_MS);
+    const ref = await staleLock(`${name}/main.lock`, (2 * 3600 + 5) * 1000);
+    expect(await staleGitLockNote(`${jjLockFailure(index)}\n${gitLockFailure(ref)}`, NOW)).toBe(
+      `${daemonNote(index, AGE_WORDS)}\n${daemonNote(ref, "2h0m5s")}`
+    );
+  }
+});
+
+// Only EEXIST ends `': File exists`; an earlier errno must not become part of the lock's path.
+test("names the lock after a report of another errno, not the span from that report", async () => {
+  const ref = await staleLock("main.lock", (2 * 3600 + 5) * 1000);
+  const denied = path.join(path.dirname(ref), "denied", "index.lock");
+  const output = `error: Unable to create '${denied}': Permission denied\n${gitLockFailure(ref)}`;
+  expect(await staleGitLockNote(output, NOW)).toBe(daemonNote(ref, "2h0m5s"));
+});
 
 /**
  * The daemon's own wording, read out of the data file the two implementations share: one line

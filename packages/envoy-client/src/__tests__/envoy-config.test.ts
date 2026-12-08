@@ -43,6 +43,7 @@ import {
 import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
+import { shellQuote } from "../shell-quote";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -489,7 +490,7 @@ describe("readEnvoyConfig", () => {
         oldUserFileNotice: `${old} is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/`,
       },
       warnings: [
-        `${oldCheckout} is not read: mkdir -p ${path.dirname(checkout)} && mv ${oldCheckout} ${checkout}`,
+        `${oldCheckout} is not read: mkdir -p ${shellQuote(path.dirname(checkout))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkout)}`,
       ],
     });
   });
@@ -708,6 +709,28 @@ describe("readEnvoyConfig", () => {
     });
   });
 
+  test("the move notice's command moves the file whatever the checkout's path holds", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {});
+    for (const name of ["plain", "x y", "sq'x", "q?x", "glob[x]"]) {
+      const checkout = path.join(tempDir(), name);
+      const moved = writeFile(path.join(checkout, ".opencode", "envoy.json"), { dispatch: {} });
+      const read = await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: checkout });
+      if (read.kind !== "read")
+        throw new Error(`readEnvoyConfig(${file}) failed: ${JSON.stringify(read)}`);
+      const [warning = ""] = read.warnings;
+      expect(warning.startsWith(`${moved} is not read: `)).toBe(true);
+      const command = warning.slice(`${moved} is not read: `.length);
+      const run = Bun.spawnSync(["sh", "-c", command]);
+      expect({ name, code: run.exitCode, stderr: run.stderr.toString() }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+      });
+      expect(existsSync(moved)).toBe(false);
+      expect(existsSync(path.join(checkout, ".envoy", "envoy.json"))).toBe(true);
+    }
+  });
+
   test("a checkout's .opencode/envoy.json is not read, and a warning names the rename", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), {
@@ -725,7 +748,7 @@ describe("readEnvoyConfig", () => {
       checkout: null,
       missing: null,
       warnings: [
-        `${old} is not read: mkdir -p ${path.join(cwd, ".envoy")} && mv ${old} ${path.join(cwd, ".envoy", "envoy.json")}`,
+        `${old} is not read: mkdir -p ${shellQuote(path.join(cwd, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(path.join(cwd, ".envoy", "envoy.json"))}`,
       ],
     });
     expect(await dispatchSettings({}, config)).toMatchObject({ enabled: false, error: null });

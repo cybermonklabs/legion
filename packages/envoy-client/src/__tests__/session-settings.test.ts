@@ -14,6 +14,7 @@ import {
   sessionEnvoySettings,
   sessionSettings,
 } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -472,7 +473,7 @@ describe("sessionDispatchSettings", () => {
     expect({ ...read, dispatch: withToken(read.dispatch) }).toEqual({
       dispatch: { enabled: true, url: "https://dispatch.example", token: FILE_TOKEN },
       warnings: [
-        `${old} is not read: mkdir -p ${path.join(cwd, ".envoy")} && mv ${old} ${path.join(cwd, ".envoy", "envoy.json")}`,
+        `${old} is not read: mkdir -p ${shellQuote(path.join(cwd, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(path.join(cwd, ".envoy", "envoy.json"))}`,
       ],
       missing: null,
     });
@@ -624,7 +625,7 @@ describe("the OpenCode-era file", () => {
       token: FILE_TOKEN,
     });
     expect(settings.notice).toBe(
-      `${old} is not read: mkdir -p ${path.join(cwd, ".envoy")} && mv ${old} ${path.join(cwd, ".envoy", "envoy.json")}`
+      `${old} is not read: mkdir -p ${shellQuote(path.join(cwd, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(path.join(cwd, ".envoy", "envoy.json"))}`
     );
   });
 
