@@ -560,12 +560,19 @@ func (w *driveWorld) brokerSend(who, token string) driveSend {
 	}}
 }
 
-// personalSend is the send of a personal token, whose id is tokenID: presented as a bearer, as its
-// agent presents it.
-func personalSend(who, token, tokenID string) driveSend {
-	return driveSend{who: who, personal: true, tokenID: tokenID, request: func(t *testing.T, target string) *http.Request {
+// personalSend is the send of a personal token: presented as a bearer, as its agent presents it.
+func personalSend(who, token string) driveSend {
+	return driveSend{who: who, personal: true, request: func(t *testing.T, target string) *http.Request {
 		return drivenRequest(brokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, ""))
 	}}
+}
+
+// personalSendOf is personalSend of a token whose id is tokenID, the token_id a whoami answer to
+// it names (holdsItsOwnScopesAndTokenID).
+func personalSendOf(who, token, tokenID string) driveSend {
+	send := personalSend(who, token)
+	send.tokenID = tokenID
+	return send
 }
 
 // pairs is every pair of credentials a read row is sent with: a read-only credential and its
@@ -573,7 +580,7 @@ func personalSend(who, token, tokenID string) driveSend {
 func (w *driveWorld) pairs() [][2]driveSend {
 	return [][2]driveSend{
 		{w.brokerSend("the machine login's narrowed token", w.readOnly), w.brokerSend("its writer", w.writer)},
-		{personalSend("P's personal token holding read and person", w.personalReadOnly, w.personalReadOnlyID), personalSend("P's personal token holding person", w.personalWriter, w.personalWriterID)},
+		{personalSendOf("P's personal token holding read and person", w.personalReadOnly, w.personalReadOnlyID), personalSendOf("P's personal token holding person", w.personalWriter, w.personalWriterID)},
 	}
 }
 
