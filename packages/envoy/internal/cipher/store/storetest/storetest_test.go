@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // template writes the pilot's timing line of the template (timing.go) once per server URL,

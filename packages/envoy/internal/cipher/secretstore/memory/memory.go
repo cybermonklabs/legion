@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 // Name is BROKER_SECRETS_STORE's value for the memory store.

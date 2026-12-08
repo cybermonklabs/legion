@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 // rolesFile writes body after minimalFile as a legion.yaml and answers its path: a role's

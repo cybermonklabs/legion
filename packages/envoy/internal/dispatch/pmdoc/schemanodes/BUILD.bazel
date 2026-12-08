@@ -7,7 +7,7 @@ go_library(
         "schemanodes.go",
         "store_types.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

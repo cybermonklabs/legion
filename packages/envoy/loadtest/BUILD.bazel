@@ -103,7 +103,7 @@ go_library(
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
     ],
-    importpath = "github.com/sjawhar/envoy/loadtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/httpoutage",

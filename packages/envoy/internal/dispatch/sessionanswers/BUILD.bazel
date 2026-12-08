@@ -3,10 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "sessionanswers",
     srcs = [
+        "commands.go",
         "latency.go",
         "sessionanswers.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

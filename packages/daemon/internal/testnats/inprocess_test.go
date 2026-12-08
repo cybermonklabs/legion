@@ -12,8 +12,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/testnatsinprocess"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnkeys"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess"
 )
 
 // Every NATS server this package starts runs inside the test process, one row for each of its

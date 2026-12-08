@@ -13,7 +13,7 @@ go_library(
         "runs.go",
         "workflows.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/servicespilot",
+    importpath = "github.com/cybermonklabs/legion/tools/servicespilot",
     visibility = ["//visibility:private"],
 )
 

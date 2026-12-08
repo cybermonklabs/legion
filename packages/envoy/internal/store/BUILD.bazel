@@ -20,7 +20,7 @@ go_library(
         "subject_index.go",
         "topic_matcher.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/store",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

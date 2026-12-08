@@ -102,7 +102,7 @@ go_library(
         "websocket.go",
         "write_queue.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -457,6 +457,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/startup",

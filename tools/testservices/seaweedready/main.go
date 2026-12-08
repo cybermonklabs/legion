@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/testservicetiming"
+	"github.com/cybermonklabs/legion/packages/envoy/testservicetiming"
 )
 
 func main() {

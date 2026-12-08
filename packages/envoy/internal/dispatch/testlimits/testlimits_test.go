@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/docnumbers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/docnumbers"
 )
 
 // legionTestPG is the pod's test-server script, from this package's directory.

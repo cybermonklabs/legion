@@ -37,9 +37,9 @@ production renderer:
 ```
 module rig
 go 1.27.1
-require github.com/sjawhar/envoy/infra v0.0.0
-replace github.com/sjawhar/envoy/infra => <checkout>/packages/envoy/infra
-replace github.com/sjawhar/envoy       => <checkout>/packages/envoy
+require github.com/cybermonklabs/legion/packages/envoy/infra v0.0.0
+replace github.com/cybermonklabs/legion/packages/envoy/infra => <checkout>/packages/envoy/infra
+replace github.com/cybermonklabs/legion/packages/envoy       => <checkout>/packages/envoy
 ```
 
 Its `main` calls the production functions and writes their output to disk — nothing is retyped:

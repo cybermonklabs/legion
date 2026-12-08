@@ -66,7 +66,7 @@ refused() {
 }
 
 # A package whose forced-order tests all skip runs no forced-order test.
-refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
+refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/cybermonklabs/legion/packages/envoy/internal/testnats/hooktest/skiponly' \
   '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
 # -drop names a hold point; a name that is none is refused before any line of nats-server is cut
 # and before the build, so a control never "fails" on a compile error.
@@ -257,7 +257,7 @@ else
 fi
 
 # A -run selection that names no test of a package fails, naming the package, before any run.
-refused run-names-no-test 'forced-order.sh: no test matching -run ^TestNoSuchTest$ in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
+refused run-names-no-test 'forced-order.sh: no test matching -run ^TestNoSuchTest$ in: github.com/cybermonklabs/legion/packages/envoy/internal/testnats/hooktest/skiponly' \
   '^=== RUN' -run '^TestNoSuchTest$' ./internal/testnats/hooktest/skiponly/
 
 # A module archive the tree lacks fails the run, naming the module, and no go command reaches the

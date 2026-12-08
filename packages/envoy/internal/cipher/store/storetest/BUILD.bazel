@@ -7,7 +7,7 @@ go_library(
         "storetest.go",
         "timing.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/record",

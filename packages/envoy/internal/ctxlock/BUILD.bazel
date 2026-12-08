@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ctxlock",
     srcs = ["ctxlock.go"],
-    importpath = "github.com/sjawhar/envoy/internal/ctxlock",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/ctxlock",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
