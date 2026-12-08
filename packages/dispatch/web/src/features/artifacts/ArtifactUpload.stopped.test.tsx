@@ -587,13 +587,15 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
-    // The base is read before the write is made, so the write's own deadline starts here.
+    await untilAttempted(uploadArtifact, 1);
+    // The base is read and the file is kept before the first attempt starts its deadline.
     await tick(1_000);
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, stopped + 1);
     await tick(1_000);
 
     expectTheStoppedPressAgain(uploadArtifact, ownerArtifactText, stopped);
@@ -667,7 +669,8 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
-    // The base is read before the write is made, so the write's own deadline starts here.
+    await untilAttempted(uploadArtifact, 1);
+    // The base is read and the file is kept before the first attempt starts its deadline.
     await tick(1_000);
     await stopTheLateWrite(view.queryClient);
 
@@ -712,8 +715,8 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
     // their text as well as in their files.
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
-    // Each press's deadline starts once its file is kept, and the second file is kept behind the
-    // first, so the window is crossed once for each of them.
+    await untilAttempted(uploadArtifact, 2);
+    // The writes start independently; each deadline starts after that file is kept and attempted.
     await tick(1_000);
     await tick(SEND_DEADLINE_MS + 1_000);
     await tick(SEND_DEADLINE_MS + 1_000);
@@ -734,6 +737,7 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, stopped + 1);
     await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
@@ -784,6 +788,7 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
   try {
     // user-event's paste carries text, never the files this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
+    await untilAttempted(uploadArtifact, 2);
     // Each file is kept before its press goes out, so the second press's refusal reaches the
     // field a few turns after the paste.
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(tooLarge.message));
@@ -797,6 +802,7 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, sent + 1);
     await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(sent + 1);
@@ -811,6 +817,7 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
     // reader's, which builds its own upload, so it is a press of its own under a key of its own
     // rather than the stopped press made again behind their back.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes] } });
+    await untilAttempted(uploadArtifact, sent + 2);
     await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(sent + 2);
