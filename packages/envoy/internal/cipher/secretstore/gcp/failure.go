@@ -20,8 +20,8 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // storeInterceptor is the gRPC interceptor every Secret Manager call this client makes goes

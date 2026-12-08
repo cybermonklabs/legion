@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refstest"
 )
 
 // TestRefstestBacklinkKindsAreTheArmTablesKinds holds refstest's copy of the node kinds

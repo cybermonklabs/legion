@@ -50,7 +50,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompdirs"
 )
 
 // placesSessions is why an operator's pod may not set a variable that decides where Oh My Pi keeps

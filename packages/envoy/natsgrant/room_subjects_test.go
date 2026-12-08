@@ -9,8 +9,8 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus/rooms"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/rooms"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {

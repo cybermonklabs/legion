@@ -41,8 +41,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/yamlerr"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/yamlerr"
 )
 
 // HostsFile is the name of gh's per-host credential file under GH_CONFIG_DIR.

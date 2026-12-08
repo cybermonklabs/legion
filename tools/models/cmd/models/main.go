@@ -15,9 +15,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/modeltools"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/modeltools"
+	"github.com/cybermonklabs/legion/tools/models/internal/selection"
 )
 
 func main() {

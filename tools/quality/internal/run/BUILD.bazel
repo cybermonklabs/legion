@@ -7,7 +7,7 @@ go_library(
         "run.go",
         "select.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/run",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/run",
     visibility = ["//tools/quality:__subpackages__"],
     deps = [
         "//tools/quality/internal/census",

@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 // WriteFile is os.WriteFile for a file a test will run: programfile.Write with os.O_TRUNC, so a

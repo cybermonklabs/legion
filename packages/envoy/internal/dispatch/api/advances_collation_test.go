@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // The two ids of the measured case. `ci-fixes` sorts before `cicd` by the bytes, since `-` is
