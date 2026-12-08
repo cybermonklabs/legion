@@ -40,6 +40,9 @@ body: |-
     merging, but later starts do not. The walk stops at the recorded tree root. Under `main`, a
     parent held before retro for its children is not accepted and cannot deadlock their starts.
     Ancestor state follows simulated work where available and recorded phases otherwise.
+    An admitted descendant's wait for an accepted ancestor holds its start alone: a slot holder
+    that waits on it reads `idle`, or `working` while a turn of it runs, as the daemon reads it,
+    not `stopped`, so the idle signal counts it; the issue's own hold still reads `stopped`.
     Under every built-in rule, `main` included, both read retro and merging as the accepted
     phases from the simulator's own list, and so does `main`'s hold of a parent before its retro.
     Under `main`, an ancestor's recorded hold for the reason `children` is not accepted, by a word

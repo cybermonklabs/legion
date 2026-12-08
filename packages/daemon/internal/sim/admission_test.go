@@ -822,6 +822,37 @@ func TestAKeptLinkWaitDoesNotCountAsIdleForSignalAdmission(t *testing.T) {
 	}
 }
 
+// acceptedParentWindow's ACME-3 holds its slot with no work from 09:30, when its architect's work
+// ends and its parent reaches retro, and that accepted parent holds its planning until 12:15.
+// The daemon reads such a holder idle, so when ACME-4 reaches the line at 11:00 ACME-3 has been
+// idle for DefaultIdleAfter and more: the idle share of the one holder is 1, and the limit of a
+// half holds ACME-4's start. The parent's move to done at 12:15 is both its recorded exit and an
+// edge of its recorded phases, each a pass of its own: the first starts ACME-3's planning, read
+// while ACME-3 is still idle, and the second, with ACME-3 working, starts ACME-4. A holder read
+// stopped there would leave the share at zero and start ACME-4 at its arrival.
+func TestAHolderWaitingOnAnAcceptedAncestorCountsAsIdleForSignalAdmission(t *testing.T) {
+	t.Parallel()
+	for _, admission := range []string{"legion-v19.57.3", "main"} {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			w := acceptedParentWindow(t)
+			arriving := fixtureIssue(t, "ACME-4", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			w.Issues[arriving.Key] = arriving
+			w.Signals = window.SignalSeries{Recorded: recordedSpans(t, signals.Idle)}
+			got := runFixture(t, w, Options{
+				Admission: admission + "+cap=3+signals=ceiling+limit.idle=0.5",
+				Merge:     "recorded", Priority: "rank", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "", nil, ""),
+				"ACME-2": ran(t, "", nil, ""),
+				"ACME-3": ran(t, "09:00", []string{"09:00-13:15"}, "13:15"),
+				"ACME-4": ran(t, "12:15", []string{"12:15-13:15"}, "13:15"),
+			})
+		})
+	}
+}
+
 // A signal the window records nowhere gives no reading, and a reading the window does not hold
 // holds no start, whatever limit the rule's name sets on it. The run names each such signal, so a
 // reader of a window collected where a deployment kept no record of one knows which limits

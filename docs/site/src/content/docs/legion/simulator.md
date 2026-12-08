@@ -605,6 +605,7 @@ Under `main`, a child that stands open when a parent's last step passes holds th
 Under built-in rules, an issue's own recorded hold still holds its starts.
 An ancestor's own hold holds no descendant start, first or later.
 A descendant still at `admitted`, including after its architect has run but before its first worker phase, waits for the nearest accepted ancestor inside its recorded tree.
+That wait holds the start alone: a slot holder that waits on it reads `idle`, or `working` while a turn of it runs, as the daemon reads such a holder, and the idle signal counts it; only the issue's own hold reads `stopped`.
 Accepted means standing in retro or merging, including a hold from either phase.
 The reader folds the recorded `awaiting_merge` phase into merging.
 Under `main`, a parent held before retro for its children is not accepted, so that hold cannot stop the children it waits for.

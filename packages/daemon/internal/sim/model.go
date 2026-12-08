@@ -23,8 +23,9 @@ const (
 // start. A rule reads them to say which of them stops the work under way
 // (AdmissionRule.WaitStopsPhase).
 const (
-	// WaitHeld is a hold on the issue or on an ancestor of it, at the moments the record holds
-	// it.
+	// WaitHeld is a hold on the issue itself, at the moments the record holds it, and, under a
+	// caller's own rule, a hold on an ancestor of it, which the run reads up the parent links for
+	// such a rule alone (run.waitingOn). A holder it holds reads stopped (holderFacts).
 	WaitHeld = window.WaitHeld
 	// WaitGate is the design gate of the tree the daemon's record names the issue in standing
 	// closed.
@@ -38,6 +39,13 @@ const (
 	// (run.startedHold), and the merge and the retro of a parent past its last step, under a
 	// rule whose open children hold its acceptance (run.retroHold).
 	WaitChildren = window.WaitChildren
+	// WaitAcceptedAncestor is an ancestor inside the issue's recorded tree standing accepted, in
+	// retro or merging, which under a built-in rule holds the first worker start of an issue
+	// standing at admitted (run.acceptedAncestorHold). It holds that start alone and is no hold
+	// of the issue: the daemon holds such an issue in its line (record.HeldUnderAccepted) and
+	// reads no hold of it as a holder (record.HolderStateOf), so a holder that waits on it is
+	// idle, or working while a turn of it runs (holderFacts). The simulator holds the word itself.
+	WaitAcceptedAncestor = "accepted_ancestor"
 )
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the

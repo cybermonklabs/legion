@@ -21,7 +21,9 @@ import (
 type holderFacts struct {
 	// working is when the work under way began, which is a turn of one of the issue's roles.
 	working time.Time
-	// held is when the hold standing on the issue, or on an ancestor of it, began.
+	// held is when the hold standing on the issue began, or, under a caller's own rule, the hold
+	// standing on an ancestor of it (WaitHeld). An accepted ancestor's wait is none
+	// (WaitAcceptedAncestor).
 	held time.Time
 	// person is when its explicit awaiting_person piece began, or its design gate closed.
 	person time.Time
@@ -68,6 +70,10 @@ func (f holderFacts) state() (record.HolderState, time.Time) {
 // wait that stands over it, the slot it holds and the end of the work it last ran. Start waits
 // use the run's kept reading (run.heldOf). A standing unfinished link also counts as an issue
 // wait when it keeps the slot without holding a later start, as blockers.KeptWaits reads it.
+// An accepted ancestor's wait holds the start and is no fact of the holder's: the daemon holds
+// such an issue in its line (record.HeldUnderAccepted) and reads it as a holder with no held
+// phase (record.HolderStateOf), so it reads as a holder no start wait holds does: working while
+// a turn of it runs, and otherwise idle, or issue where a kept link stands.
 func (r *run) holderFacts(iss *issueRun) holderFacts {
 	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
 	if iss.running {
@@ -87,6 +93,8 @@ func (r *run) holderFacts(iss *issueRun) holderFacts {
 	case WaitLink, WaitChildren:
 		facts.issue = since
 	default:
+		// No start wait holds the holder, or only an accepted ancestor does
+		// (WaitAcceptedAncestor), which is no fact of the holder's.
 		if facts.person.IsZero() {
 			facts.issue, _ = r.unfinishedLink(iss)
 		}

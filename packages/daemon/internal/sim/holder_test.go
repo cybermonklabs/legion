@@ -182,6 +182,111 @@ func TestAKeptLinkPreservesHolderStatePrecedence(t *testing.T) {
 	}
 }
 
+// acceptedParentWindow is the window of the tests of a holder whose accepted parent holds its
+// start: the tree ACME-1; its member ACME-2, which the record moves into retro at 09:30 and to
+// done at 12:15, and of which the run runs no work; and ACME-2's child ACME-3, whose architect
+// works at admitted from 09:00 to 09:30 and whose hour of planning falls due at 10:00, an hour
+// into its work as the record shows it. ACME-3 takes its slot at 09:00, stands at admitted under
+// its accepted parent from 09:30, and starts its planning when the parent leaves retro at 12:15
+// (TestNativeAcceptedAncestorsHoldOnlyAdmittedDescendants, "after architect").
+func acceptedParentWindow(t *testing.T) window.Window {
+	t.Helper()
+	root := fixtureIssue(t, "ACME-1", "09:00")
+	root.Gates = openedGate(t, "09:00")
+	parent := fixtureIssue(t, "ACME-2", "09:00")
+	parent.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "09:00")}}
+	parent.Timeline.Entries = entered(t, root.Key, "09:00")
+	parent.Timeline.Moves = []window.PhaseMove{
+		{At: at(t, "09:30"), To: string(phase.Retro)},
+		{At: at(t, "12:15"), From: string(phase.Retro), To: string(phase.Done)},
+	}
+	child := fixtureIssue(t, "ACME-3", "09:00", work(t, phase.Admitted, "09:00", "09:30"),
+		work(t, phase.Planning, "10:00", "11:00"))
+	child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "09:00")}}
+	child.Timeline.Entries = entered(t, root.Key, "09:00")
+	return fixtureWindow(t, 3, root, parent, child)
+}
+
+// An accepted ancestor holds an admitted holder's first worker start and stops nothing of the
+// holder: the daemon holds such an issue in its line (record.HeldUnderAccepted) and reads no
+// hold of it as a holder (record.HolderStateOf). So under a built-in rule ACME-3 is working
+// through its architect's turn from 09:00, idle from that turn's end at 09:30 while its planning
+// waits for its parent's retro, and working again from 12:15, when the parent leaves retro and
+// the planning starts. A hold of its own from 10:30 still stops it. A caller's own rule reads no
+// acceptance and holds the planning through the parent's recorded hold from 09:45 instead, and
+// that inherited hold reads stopped (WaitHeld, run.waitingOn).
+func TestAHolderUnderAnAcceptedAncestorIsIdleWhileItsStartWaits(t *testing.T) {
+	t.Parallel()
+	builtIn := []string{"legion-v19.57.3", "main"}
+	for _, row := range []struct {
+		name       string
+		admissions []string
+		readAt     string
+		ownHold    bool
+		parentHold bool
+		held       bool
+		state      record.HolderState
+		since      string
+	}{
+		{
+			name: "the architect's turn", admissions: builtIn, readAt: "09:15",
+			state: record.HolderWorking, since: "09:00",
+		},
+		{
+			name: "the planning waits for the accepted parent", admissions: builtIn, readAt: "12:00",
+			held: true, state: record.HolderIdle, since: "09:30",
+		},
+		{
+			name: "the planning after the parent leaves retro", admissions: builtIn, readAt: "12:30",
+			state: record.HolderWorking, since: "12:15",
+		},
+		{
+			name: "an own hold under the accepted parent", admissions: builtIn, readAt: "10:45", ownHold: true,
+			held: true, state: record.HolderStopped, since: "10:30",
+		},
+		{
+			name: "the parent's hold under a caller's own rule", admissions: []string{"test-cap+cap=3"},
+			readAt: "10:45", parentHold: true, held: true, state: record.HolderStopped, since: "09:45",
+		},
+	} {
+		for _, admission := range row.admissions {
+			t.Run(row.name+"/"+admission, func(t *testing.T) {
+				t.Parallel()
+				w := acceptedParentWindow(t)
+				if row.ownHold {
+					w.Issues["ACME-3"].Holds = []window.HoldSpan{{Start: at(t, "10:30"), End: at(t, "11:30"),
+						From: string(phase.Planning), Role: "planner", EndedBy: "released"}}
+				}
+				if row.parentHold {
+					w.Issues["ACME-2"].Holds = []window.HoldSpan{{Start: at(t, "09:45"), End: at(t, "11:00"),
+						From: string(phase.Retro), EndedBy: "released"}}
+				}
+				w.To = at(t, row.readAt).Add(time.Minute)
+				w.TickInterval = window.Duration(15 * time.Minute)
+				r, err := prepare(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+				if err != nil {
+					t.Fatalf("prepare: %v", err)
+				}
+				r.loop()
+				if !r.now.Equal(at(t, row.readAt)) {
+					t.Fatalf("run stopped at %s; want to read its holder at %s", clock(r.now), row.readAt)
+				}
+				iss := r.issues["ACME-3"]
+				if !iss.slot {
+					t.Fatal("ACME-3 holds no slot")
+				}
+				if held := r.due(iss) && !r.startable(iss); held != row.held {
+					t.Errorf("ACME-3's due planning start is held: %t; want %t", held, row.held)
+				}
+				state, since := r.holderFacts(iss).state()
+				if state != row.state || !since.Equal(at(t, row.since)) {
+					t.Errorf("holder reads %s at %s; want %s at %s", state, clock(since), row.state, row.since)
+				}
+			})
+		}
+	}
+}
+
 // daemonFacts is one holder's facts as the daemon reads them (record.HolderFacts): the work
 // under way is the turn of a role, the hold is the issue standing at the phase held, and the
 // idle time is the later of the slot's own moment and the end of the holder's last turn.

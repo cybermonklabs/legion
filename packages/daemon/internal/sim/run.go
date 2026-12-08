@@ -1436,9 +1436,11 @@ func (r *run) due(iss *issueRun) bool {
 // recorded hold; open children holding a started parent (startedHold) or its merge and retro
 // (retroHold); its tree's closed gate; an unfinished blocked_by link the rule reads; open
 // children holding its first worker phase (firstPhaseHold); and, under a built-in rule, an
-// accepted ancestor holding that admitted boundary (acceptedAncestorHold). An ancestor's own
-// worker hold holds no descendant start under a built-in rule. Opaque callers keep their
-// recorded ancestor-hold walk, with gates read in that walk's order.
+// accepted ancestor holding that admitted boundary (acceptedAncestorHold). That last wait has a
+// word of its own (WaitAcceptedAncestor): it holds the start alone, and a holder waiting on it
+// reads idle or working, not stopped (holderFacts). An ancestor's own worker hold holds no
+// descendant start under a built-in rule. Opaque callers keep their recorded ancestor-hold walk,
+// whose holds are WaitHeld, with gates read in that walk's order.
 //
 // A standing ask alone holds no start: the explicit awaiting_person piece runs the genuine
 // wait. Own holds and gates keep their recorded moments. Links, children and accepted
@@ -1533,7 +1535,7 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	}
 	if r.shaped && admitted {
 		if since, held := r.acceptedAncestorHold(iss, tree); held {
-			return WaitHeld, since
+			return WaitAcceptedAncestor, since
 		}
 	}
 	return "", time.Time{}
