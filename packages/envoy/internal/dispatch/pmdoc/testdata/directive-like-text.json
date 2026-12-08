@@ -1,0 +1,321 @@
+{
+  "contexts": {
+    "top": "PLACE\n",
+    "list item": "- PLACE\n",
+    "quote": "> PLACE\n",
+    "table cell": "| h |\n| :- |\n| PLACE |\n",
+    "footnote": "t[^1]\n\n[^1]: PLACE\n",
+    "after a hard break": "a\\\nPLACE\n",
+    "quote, after a hard break": "> a\\\n> PLACE\n",
+    "before a bold word": "PLACE **b**\n",
+    "before a code span": "PLACE `{x}`\n"
+  },
+  "rows": [
+    {
+      "context": "top",
+      "text": ":0{x}",
+      "browser": "\\:0{x}\n",
+      "go": "\\:0{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":9{x}",
+      "browser": "\\:9{x}\n",
+      "go": "\\:9{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":a{x}",
+      "browser": "\\:a{x}\n",
+      "go": "\\:a{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":_{x}",
+      "browser": ":\\_{x}\n",
+      "go": "\\:_{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":-{x}",
+      "browser": "\\:-{x}\n",
+      "go": "\\:-{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "a :0{x} b",
+      "browser": "a :0{x} b\n",
+      "go": "a :0{x} b\n"
+    },
+    {
+      "context": "list item",
+      "text": ":0{x}",
+      "browser": "* \\:0{x}\n",
+      "go": "- \\:0{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":9{x}",
+      "browser": "* \\:9{x}\n",
+      "go": "- \\:9{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":a{x}",
+      "browser": "* \\:a{x}\n",
+      "go": "- \\:a{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":_{x}",
+      "browser": "* :\\_{x}\n",
+      "go": "- \\:_{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":-{x}",
+      "browser": "* \\:-{x}\n",
+      "go": "- \\:-{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": "a :0{x} b",
+      "browser": "* a :0{x} b\n",
+      "go": "- a :0{x} b\n"
+    },
+    {
+      "context": "quote",
+      "text": ":0{x}",
+      "browser": "> \\:0{x}\n",
+      "go": "> \\:0{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":9{x}",
+      "browser": "> \\:9{x}\n",
+      "go": "> \\:9{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":a{x}",
+      "browser": "> \\:a{x}\n",
+      "go": "> \\:a{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":_{x}",
+      "browser": "> :\\_{x}\n",
+      "go": "> \\:_{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":-{x}",
+      "browser": "> \\:-{x}\n",
+      "go": "> \\:-{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": "a :0{x} b",
+      "browser": "> a :0{x} b\n",
+      "go": "> a :0{x} b\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":0{x}",
+      "browser": "| h     |\n| :---- |\n| :0{x} |\n",
+      "go": "| h |\n| :--- |\n| :0{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":9{x}",
+      "browser": "| h     |\n| :---- |\n| :9{x} |\n",
+      "go": "| h |\n| :--- |\n| :9{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":a{x}",
+      "browser": "| h     |\n| :---- |\n| :a{x} |\n",
+      "go": "| h |\n| :--- |\n| :a{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":_{x}",
+      "browser": "| h      |\n| :----- |\n| :\\_{x} |\n",
+      "go": "| h |\n| :--- |\n| :_{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":-{x}",
+      "browser": "| h     |\n| :---- |\n| :-{x} |\n",
+      "go": "| h |\n| :--- |\n| :-{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": "a :0{x} b",
+      "browser": "| h         |\n| :-------- |\n| a :0{x} b |\n",
+      "go": "| h |\n| :--- |\n| a :0{x} b |\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":0{x}",
+      "browser": "t[^1]\n\n[^1]: \\:0{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:0{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":9{x}",
+      "browser": "t[^1]\n\n[^1]: \\:9{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:9{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":a{x}",
+      "browser": "t[^1]\n\n[^1]: \\:a{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:a{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":_{x}",
+      "browser": "t[^1]\n\n[^1]: :\\_{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:_{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":-{x}",
+      "browser": "t[^1]\n\n[^1]: \\:-{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:-{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": "a :0{x} b",
+      "browser": "t[^1]\n\n[^1]: a :0{x} b\n",
+      "go": "t[^1]\n\n[^1]: a :0{x} b\n"
+    },
+    {
+      "context": "top",
+      "text": "10:30",
+      "browser": "10:30\n",
+      "go": "10:30\n"
+    },
+    {
+      "context": "top",
+      "text": "ratio 3:2",
+      "browser": "ratio 3:2\n",
+      "go": "ratio 3:2\n"
+    },
+    {
+      "context": "top",
+      "text": "at 10:30 {x}",
+      "browser": "at 10:30 {x}\n",
+      "go": "at 10:30 {x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":30 min",
+      "browser": ":30 min\n",
+      "go": ":30 min\n"
+    },
+    {
+      "context": "list item",
+      "text": "10:30",
+      "browser": "* 10:30\n",
+      "go": "- 10:30\n"
+    },
+    {
+      "context": "list item",
+      "text": "ratio 3:2",
+      "browser": "* ratio 3:2\n",
+      "go": "- ratio 3:2\n"
+    },
+    {
+      "context": "list item",
+      "text": "at 10:30 {x}",
+      "browser": "* at 10:30 {x}\n",
+      "go": "- at 10:30 {x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":30 min",
+      "browser": "* :30 min\n",
+      "go": "- :30 min\n"
+    },
+    {
+      "context": "after a hard break",
+      "text": ":0{x}",
+      "browser": "a\\\n\\:0{x}\n",
+      "go": "a\\\n\\:0{x}\n"
+    },
+    {
+      "context": "after a hard break",
+      "text": ":a{x}",
+      "browser": "a\\\n\\:a{x}\n",
+      "go": "a\\\n\\:a{x}\n"
+    },
+    {
+      "context": "after a hard break",
+      "text": ":30 min",
+      "browser": "a\\\n:30 min\n",
+      "go": "a\\\n:30 min\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:0{x}",
+      "browser": "\u00a0\\:0{x}\n",
+      "go": "\u00a0\\:0{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:-{x}",
+      "browser": "\u00a0\\:-{x}\n",
+      "go": "\u00a0\\:-{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:a{x}",
+      "browser": "\u00a0\\:a{x}\n",
+      "go": "\u00a0\\:a{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:_{x}",
+      "browser": "\u00a0:\\_{x}\n",
+      "go": "\u00a0\\:_{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": "\u00a0:0{x}",
+      "browser": "* \u00a0\\:0{x}\n",
+      "go": "- \u00a0\\:0{x}\n"
+    },
+    {
+      "context": "before a bold word",
+      "text": ":0{x}",
+      "browser": "\\:0{x} **b**\n",
+      "go": "\\:0{x} **b**\n"
+    },
+    {
+      "context": "before a bold word",
+      "text": ":a{x}",
+      "browser": "\\:a{x} **b**\n",
+      "go": "\\:a{x} **b**\n"
+    },
+    {
+      "context": "before a bold word",
+      "text": ":30 min",
+      "browser": ":30 min **b**\n",
+      "go": ":30 min **b**\n"
+    },
+    {
+      "context": "before a code span",
+      "text": ":0",
+      "browser": "\\:0 `{x}`\n",
+      "go": "\\:0 `{x}`\n"
+    },
+    {
+      "context": "quote, after a hard break",
+      "text": ":0{x}",
+      "browser": "> a\\\n> \\:0{x}\n",
+      "go": "> a\\\n> \\:0{x}\n"
+    }
+  ]
+}
