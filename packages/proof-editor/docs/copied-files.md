@@ -226,7 +226,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
-71. The selection bar's frame read.
+71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
+
+72. The selection bar's frame read.
     `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
     The read takes the current view and range, skips a hidden or destroyed bar, a touch selection or an invalid range, and reuses no coordinates from earlier frames.
     `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers keep their own reads.

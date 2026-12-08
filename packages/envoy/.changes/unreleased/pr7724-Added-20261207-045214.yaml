@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `pmdoc` writes and reads an exchange form of a document, `dispatch-exchange-v1`
+  (`RenderExchange`, `ParseExchange`). Each block, list items, table rows and cells, cell
+  paragraphs and empty blocks included, stands in a fenced envelope of its own that carries its id,
+  every attribute it holds, server attributes among them, and the base revision its caller gives
+  it; code keeps its bytes, trailing line feeds included, and a paragraph's or a heading's text is
+  its canonical Markdown, so a hard break marked `isInline`, a line feed inside a text node,
+  adjacent text runs and the anchor and record marks read back as that Markdown writes them. The
+  reader refuses another format, an exchange of another document than the one it is read for, a
+  block id named twice, a delimiter of another level, a header not written canonically, a
+  built-in block's attribute in a shape the parser and the editor never write, and a code
+  block's language that the canonical Markdown does not read back unchanged. The writer refuses
+  to export those attributes as well. The reader holds the tree to the schema. What an import may
+  keep of the attributes is the importer's to judge. It spends the caller's write budget as
+  markdown making the same tree spends an upload's, every block and every inline node once, so an
+  exchange of empty or text-free blocks is refused past the elements one write may make, as that
+  markdown is. The canonical rendering and every read keep their bytes.
+time: 2026-12-07T04:52:14Z
+custom:
+    Issue: pr7724
