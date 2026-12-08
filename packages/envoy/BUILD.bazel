@@ -1296,13 +1296,16 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# natsd alone (scripts/e2e/lib/envoy-session-states-restart.test.ts, which builds it with the host
-# go).
+# natsd and its canonical claim-release command (scripts/e2e/lib/envoy-session-states-restart.test.ts,
+# which builds both with the host go).
 # keep
 go_srcs(
-    name = "natsd_go_srcs",
+    name = "nats_restart_go_srcs",
     visibility = ["//scripts/e2e/lib:__pkg__"],
-    deps = ["//packages/envoy/internal/testnats/cmd/natsd"],
+    deps = [
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
 )
 
 # The Dispatch server and the listener (packages/daemon/internal/intake and

@@ -34,8 +34,9 @@ _TRIPLET = {
 
 _RUNNER = """#!/bin/sh
 # {name}: root/{path} of this deb_package repository, with the libraries the repository unpacked
-# first on the library path.
-here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# first on the library path. Resolve temporary PGBIN links back to this wrapper's own root.
+wrapper=$(readlink -f -- "$0") || exit
+here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
 LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"
 export LD_LIBRARY_PATH
 exec "$here/root/{path}" "$@"

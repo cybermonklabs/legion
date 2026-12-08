@@ -99,6 +99,14 @@ func TestAClaimSkipsALiveOwnerAndTakesADeadOnes(t *testing.T) {
 	dir := t.TempDir()
 	live := filepath.Join(dir, "127.9.9.9")
 	writeClaim(t, live, os.Getpid())
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockClaims(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	taken, err := claim(live, 1<<22)
 	if err != nil {
 		t.Fatal(err)

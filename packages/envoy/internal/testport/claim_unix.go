@@ -29,6 +29,11 @@ func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
 	if err := ownClaimDir(dir); err != nil {
 		return "", err
 	}
+	unlock, err := lockClaims(dir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	sweep(dir)
 	held := ""
 	for range claimDraws {
@@ -48,6 +53,21 @@ func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
 		held = host
 	}
 	return "", fmt.Errorf("no loopback address claimed in %d draws: a live process held each one drawn, the last %s", claimDraws, held)
+}
+
+// claimLockName is a persistent control file, not an address. Never unlink it: a new inode
+// would let two processes hold different locks on the same registry.
+const claimLockName = ".lock"
+
+// claimStep, where set by a process-barrier test, observes a blocked lock attempt, a stale
+// claim checked before unlink, a claim created before PID publication, or an owner checked
+// before release. All but "lock-wait" run under the registry's exclusive lock.
+var claimStep func(step, path string)
+
+func atClaimStep(step, path string) {
+	if claimStep != nil {
+		claimStep(step, path)
+	}
 }
 
 // ownClaimDir makes dir, a directory only this user may enter, when it is missing, and refuses it
@@ -86,8 +106,8 @@ func kindOf(info fs.FileInfo) string {
 	}
 }
 
-// sweep removes every claim in dir whose process no longer runs. It is housekeeping: an entry it
-// cannot read or remove is left for a later sweep, and claim takes a stale claim it meets anyway.
+// sweep removes every claim in dir whose process no longer runs, under the registry lock.
+// An entry it cannot read or remove is left for a later sweep or direct allocation.
 func sweep(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -95,23 +115,26 @@ func sweep(dir string) {
 	}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if entry.Type().IsRegular() && !holderRuns(path) {
+		if entry.Name() != claimLockName && entry.Type().IsRegular() && !holderRuns(path) {
+			atClaimStep("sweep-stale", path)
 			_ = os.Remove(path)
 		}
 	}
 }
 
-// claim creates path holding owner's id, and reports whether it now holds it: false when a live
-// process holds the claim. A claim naming a process that no longer runs is removed and taken.
+// claim creates path holding owner's id, under the registry lock, and reports whether it now
+// holds it: false when a live process holds it. A dead or interrupted claim is removed and taken.
 func claim(path string, owner int) (bool, error) {
 	for {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
+			atClaimStep("publish", path)
 			_, err = file.WriteString(strconv.Itoa(owner) + "\n")
 			if closeErr := file.Close(); err == nil {
 				err = closeErr
 			}
 			if err != nil {
+				_ = os.Remove(path)
 				return false, fmt.Errorf("write the claim %s: %w", path, err)
 			}
 			return true, nil
@@ -122,22 +145,26 @@ func claim(path string, owner int) (bool, error) {
 		if holderRuns(path) {
 			return false, nil
 		}
+		atClaimStep("claim-stale", path)
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return false, fmt.Errorf("remove the stale claim %s: %w", path, err)
 		}
 	}
 }
 
-// holderRuns reports whether the process a claim names still runs. A claim that names no process
-// (an empty or partly written file) is read as held, since its writer may still be writing it.
+// holderRuns reports whether a complete claim names a running process. Its caller holds the
+// registry lock, so an empty or partly written file belongs to an interrupted publisher.
 func holderRuns(path string) bool {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return !errors.Is(err, fs.ErrNotExist)
 	}
+	if !strings.HasSuffix(string(raw), "\n") {
+		return false
+	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || pid <= 0 {
-		return true
+		return false
 	}
 	// Signal 0 checks the process without signalling it: no error, or EPERM for another user's
 	// process, means it runs.
@@ -147,6 +174,14 @@ func holderRuns(path string) bool {
 
 // Release removes owner's claim on host, and leaves a claim another process holds.
 func Release(dir, host string, owner int) error {
+	unlock, err := lockClaims(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	path := filepath.Join(dir, host)
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -158,5 +193,6 @@ func Release(dir, host string, owner int) error {
 	if strings.TrimSpace(string(raw)) != strconv.Itoa(owner) {
 		return nil
 	}
+	atClaimStep("release", path)
 	return os.Remove(path)
 }

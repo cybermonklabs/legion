@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
@@ -56,6 +56,7 @@ if (firstStart === undefined) {
 // its log is the script's ($evidence/logs/natsd.log).
 const dir = temporaryDirectory("envoy-session-states-restart");
 const natsd = join(dir, "bin", "natsd");
+const loopbackhost = join(dir, "bin", "loopbackhost");
 const log = join(dir, "evidence", "logs", "natsd.log");
 
 const gate = hostGate({
@@ -69,13 +70,15 @@ const gate = hostGate({
 beforeAll(() => {
   if (gate.missing) return;
   mkdirSync(join(dir, "bin"));
-  const build = Bun.spawnSync(["go", "build", "-o", natsd, "./internal/testnats/cmd/natsd"], {
-    cwd: envoy,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (build.exitCode !== 0) {
-    throw new Error(`build natsd: ${build.stdout.toString()}${build.stderr.toString()}`);
+  for (const [name, binary] of [["natsd", natsd], ["loopbackhost", loopbackhost]] as const) {
+    const build = Bun.spawnSync(["go", "build", "-o", binary, `./internal/testnats/cmd/${name}`], {
+      cwd: envoy,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (build.exitCode !== 0) {
+      throw new Error(`build ${name}: ${build.stdout.toString()}${build.stderr.toString()}`);
+    }
   }
 });
 
@@ -179,19 +182,15 @@ async function hold(port: number): Promise<Server> {
   return server;
 }
 
-// release removes the claim natsd's first start made for the harness's shell (-claim-for), and no
-// other: the file /tmp/legion-loopback-hosts-<uid>/<address> while it names the shell's pid, as
-// internal/testport's Release removes it (loopbackhost -release, nats-host.sh's release_nats_host).
+// Release through the same Go registry transaction as natsd and every shell caller.
 function release({ host, owner }: { host: string; owner: number }): void {
-  const path = join("/tmp", `legion-loopback-hosts-${process.getuid?.()}`, host);
-  let named: string;
-  try {
-    named = readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
+  const result = Bun.spawnSync([loopbackhost, "-owner", String(owner), "-release", host], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`release ${host} for ${owner}: ${result.stdout.toString()}${result.stderr.toString()}`);
   }
-  if (named.trim() === String(owner)) rmSync(path);
 }
 
 afterEach(async () => {
