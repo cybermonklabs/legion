@@ -1079,7 +1079,9 @@ reaches a target's key. Their time is part of the lint job, which `ci-ok` needs,
 pull-request feedback time counts it. `c-quality-exception` of dispatch://INFRA-7803 checks each of
 these limits. The report and its tools are INFRA-6473's.
 
-The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
+The report's tools write the tree they read.
+On a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`.
+`tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile --ignore-scripts`, then `bun run --if-present postinstall`, and builds `packages/contracts` when that package exists.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
 So the report's steps come after the job's targets, and no target of the job reads what they write.
 
