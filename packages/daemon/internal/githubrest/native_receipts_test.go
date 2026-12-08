@@ -44,18 +44,15 @@ func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
 				}
 			}})
 			var logs testlog.Buffer
-			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "daemon", Process: "daemon-0", Instance: "test-native", Revision: "fixture-revision"},
+			stream := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "daemon", Process: "daemon-0", Instance: "test-native", Revision: "fixture-revision"},
 				slog.New(slog.NewJSONHandler(&logs, nil)), time.Now)
-			if err != nil {
-				t.Fatal(err)
-			}
 			counter := githubrate.NewCounter()
 			counter.Register("invented-token", "101")
 			counter.SetReceiptStream(stream)
 			SetTransport(counter.Transport(nil))
 			t.Cleanup(func() { SetTransport(nil) })
 			var data any
-			err = (Client{Token: "invented-token", API: GraphQLEndpoint(base)}).GraphQL(t.Context(), "query { rateLimit { cost } }", nil, &data)
+			err := (Client{Token: "invented-token", API: GraphQLEndpoint(base)}).GraphQL(t.Context(), "query { rateLimit { cost } }", nil, &data)
 			if row.suffix != "" && err == nil {
 				t.Fatal("the received GraphQL error was suppressed")
 			}

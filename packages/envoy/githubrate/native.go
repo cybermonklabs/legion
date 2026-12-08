@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -94,13 +93,9 @@ type ReceiptStream struct {
 	closed   bool
 }
 
-func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() time.Time) (*ReceiptStream, error) {
+func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() time.Time) *ReceiptStream {
 	if identity.Instance == "" {
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			return nil, err
-		}
-		identity.Instance = hex.EncodeToString(id[:])
+		identity.Instance = rand.Text()
 	}
 	if log == nil {
 		log = slog.Default()
@@ -110,7 +105,7 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 	}
 	s := &ReceiptStream{identity: identity, log: log, now: now}
 	s.emit(Receipt{Kind: "open", Open: &s.open})
-	return s, nil
+	return s
 }
 
 // emit runs under mu (or before publication in NewReceiptStream).

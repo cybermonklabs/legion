@@ -65,11 +65,8 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var out logtest.Buffer
-			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "test-instance", Revision: "fixture-revision"},
+			stream := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "test-instance", Revision: "fixture-revision"},
 				slog.New(slog.NewJSONHandler(&out, nil)), time.Now)
-			if err != nil {
-				t.Fatal(err)
-			}
 			counter := githubrate.NewCounter()
 			counter.SetReceiptStream(stream)
 			_, client := startRateGitHub(t, WithRateCounter(counter), WithHTTPClient(&http.Client{Transport: row.transport}))

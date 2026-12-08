@@ -114,7 +114,8 @@ A restart gets a new instance even if `program`, `process` and `revision` stay t
 The reader checks every listed participant against its stream, opening and closing coverage, sequence continuity and attempt pairing.
 An already-running participant needs an opening receipt at or before the interval starts.
 A participant that joins within the interval opens its stream before any sending client exists.
-Closing coverage is a checkpoint or close at or after `min(end,left)`.
+Closing coverage is the stream's `close`, whatever its time, or a checkpoint at or after `min(end,left)`.
+A stream refuses every attempt after its `close`, so the process sends GitHub no request after that record, and a `left` measured by another clock, such as the process's exit, can come a few milliseconds later.
 A participant that emits after its claimed leave, changes identity or revision, lacks receipts, or lacks closing coverage makes the result `UNKNOWN`.
 An unlisted stream overlapping the interval also makes it `UNKNOWN`.
 Do not remove an absent process from membership to make the reader pass.

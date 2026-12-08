@@ -700,9 +700,9 @@ does not charge. A read of a repository that is named `rate_limit` is counted.
 Dispatch also emits `github-native-cost-receipt/v1` JSON records to stderr from its one shared
 GitHub counter. The stream starts before its installation-sending clients, keeps one immutable
 execution ID across the interval, checkpoints every minute even without requests, and closes at
-orderly shutdown. Keep each participant's full stream from its opening receipt through closing
-coverage after the approved interval, including requests that span a boundary. A restart is a
-new participant, even on the same host.
+orderly shutdown. Keep each participant's full stream from its opening receipt through its close
+or its first checkpoint after the approved interval, including requests that span a boundary. A
+restart is a new participant, even on the same host.
 
 The legacy own-call fields above remain counts. Native receipts keep HTTP-attempt counts,
 answered REST request units and received GraphQL primary points separate, by caller and

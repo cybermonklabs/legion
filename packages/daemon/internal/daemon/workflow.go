@@ -844,13 +844,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// api.github.com).
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
-		var err error
-		receipts, err = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
-		if err != nil {
-			owned.Close()
-			githubrest.SetTransport(nil)
-			return nil, fmt.Errorf("open GitHub native receipts: %w", err)
-		}
+		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)

@@ -19,17 +19,16 @@ import (
 // Both native receipts and pass/refresh points retain the received integer before
 // the cancellable wait and before a priced rate-limit error returns to the caller.
 func TestNativeCostWindowRetainsPriceBeforePacing(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"canceled_pacing", "priced_error_return"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			const price = int64(7)
 			clock := clocktest.New(windowTestStart)
 			var receipts logtest.Buffer
-			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "pacing-instance", Revision: "fixture-revision"},
+			stream := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "pacing-instance", Revision: "fixture-revision"},
 				slog.New(slog.NewJSONHandler(&receipts, nil)), clock.Now)
-			if err != nil {
-				t.Fatal(err)
-			}
 			counter := githubrate.NewCounter()
 			counter.SetReceiptStream(stream)
 			fake := newFakeGitHub(t)
@@ -67,7 +66,7 @@ func TestNativeCostWindowRetainsPriceBeforePacing(t *testing.T) {
 			} else {
 				clock.Advance(2 * time.Second)
 			}
-			err = testwait.Receive(t, "the paced query to return", done)
+			err := testwait.Receive(t, "the paced query to return", done)
 			if err == nil || cost.points != price || cost.queries != 1 || cost.wait != 2*time.Second {
 				t.Fatalf("price/count/pace lost: points %d queries %d wait %s error %v", cost.points, cost.queries, cost.wait, err)
 			}

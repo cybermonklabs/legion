@@ -2826,7 +2826,7 @@ A process that finds it held tries again
 - Native GitHub receipts (`githubrate.ReceiptStream`) are a separate stream of `github-native-cost-receipt/v1` JSON records on stderr, enabled before the process's installation-sending clients are constructed.
   One immutable execution ID survives across the interval; a restart is a new participant even on the same host.
   The stream emits an opening receipt, contiguous sequences for every attempt and answer, a checkpoint every minute even with no requests, and a close at orderly shutdown.
-  Keep the full stream from opening through closing coverage after the approved interval, including boundary-spanning requests and their later prices.
+  Keep the full stream from opening through its close or its first checkpoint after the approved interval, including boundary-spanning requests and their later prices.
   HTTP attempts remain counts; answered REST requests are `rest_requests`, including 304 and `/rate_limit`, not charged REST points; GraphQL prices are the explicit received integer `data.rateLimit.cost`, including zero.
   These units and each caller's and installation's totals stay separate.
   A GraphQL price is retained before pacing or an early error return, even when a reset change conflicts with the legacy own-call accumulator.

@@ -110,13 +110,9 @@ func TestWorkflowStopReleasesOnlyItsOwnedRateTransport(t *testing.T) {
 		githubrest.SetTransport(githubrate.NewCounter().Transport(nil))
 		workflow := &workflowRuntime{ownsTransport: owns}
 		if owns {
-			var err error
-			workflow.receipts, err = githubrate.NewReceiptStream(githubrate.ProcessIdentity{
+			workflow.receipts = githubrate.NewReceiptStream(githubrate.ProcessIdentity{
 				Program: "daemon", Process: "fixture", Revision: "fixture-revision",
 			}, quietLogger(), time.Now)
-			if err != nil {
-				t.Fatal(err)
-			}
 		}
 		workflow.stop()
 		if reset := githubrest.HTTPClient() == http.DefaultClient; reset != owns {

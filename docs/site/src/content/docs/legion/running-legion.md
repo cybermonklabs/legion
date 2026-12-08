@@ -358,8 +358,8 @@ go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
 `github-native-cost-manifest/v1` fixes the prospectively approved half-open interval, source
 revision, App, judged caller, repositories, installations and separate native budgets. The
 manifest also points to independent membership evidence and every participant's receipt stream,
-including zero-request processes and joins/leaves. Keep streams from their opening receipts
-through closing coverage after the interval, including boundary-spanning attempts. The reader
+including zero-request processes and joins/leaves. Keep streams from their opening receipts through
+their close or first checkpoint after the interval, including boundary-spanning attempts. The reader
 checks supplied membership, sequences, pairing and coverage; it does not authenticate an
 arbitrary population file. Missing participants or closing coverage, unknown installations,
 unfinished or unpriced judged-caller attempts and unbounded timeout penalties produce

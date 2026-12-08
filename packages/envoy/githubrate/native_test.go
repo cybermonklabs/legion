@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,10 +137,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	manifest, membership, want := nativeFixture(t)
 	now := manifest.Start.Add(-time.Minute)
 	var out logtest.Buffer
-	stream, err := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
+	stream := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
 	counter := NewCounterWithClock(func() time.Time { return now })
 	counter.SetReceiptStream(stream)
 	counter.Register("invented-token", "101")
@@ -198,10 +196,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	now = manifest.End.Add(time.Minute)
 	stream.Checkpoint()
 	now = manifest.Start.Add(-time.Minute)
-	quiet, err := NewReceiptStream(want[13].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
+	quiet := NewReceiptStream(want[13].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
 	now = manifest.End.Add(time.Minute)
 	quiet.Checkpoint()
 	got := decodeNativeReceipts(t, []byte(out.String()))
@@ -238,10 +233,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 			want = resequenceNative(want)
 			now := want[0].At
 			var out logtest.Buffer
-			stream, err := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
-			}
+			stream := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
 			counter := NewCounterWithClock(func() time.Time { return now })
 			counter.SetReceiptStream(stream)
 			counter.Register("invented-token", "101")
@@ -314,10 +306,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			_, _, fixture := nativeFixture(t)
 			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(io.Discard, nil), kind: kind}
-			stream, err := NewReceiptStream(fixture[0].ProcessIdentity, slog.New(handler), time.Now)
-			if err != nil {
-				t.Fatal(err)
-			}
+			stream := NewReceiptStream(fixture[0].ProcessIdentity, slog.New(handler), time.Now)
 			counter := NewCounter()
 			counter.SetReceiptStream(stream)
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
@@ -530,22 +519,47 @@ func TestNativeCostBoundaryAttribution(t *testing.T) {
 	}
 }
 
+// A census measures a leave by a clock of its own, such as the process's exit, so an orderly close
+// lands a few milliseconds before it. A stream that ended with its close has closing coverage
+// whatever that receipt's time, since the stream refuses every attempt after it
+// (errReceiptStreamClosed). A receipt after the leave, or a leaver with neither a close nor a
+// checkpoint at its leave, still leaves the evidence UNKNOWN.
 func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) {
-	for _, name := range []string{"zero_requests", "join", "leave", "restart_new_instance"} {
-		t.Run(name, func(t *testing.T) {
+	const skew = 10 * time.Millisecond
+	want := ReadNativeCost("testdata/native/pass.json")
+	for _, row := range []struct {
+		name, verdict string
+		code          int
+		problems      []string
+	}{
+		{"join", "PASS", 0, nil},
+		{"leave_closes_before_its_measured_left", "PASS", 0, nil},
+		{"leave_closes_after_its_measured_left", "UNKNOWN", 4, []string{"process daemon-b emits after its membership leave"}},
+		{"leave_without_close_checkpoints_before_left", "UNKNOWN", 4, []string{"process daemon-b has no closing coverage"}},
+		{"present_through_closes_before_end", "PASS", 0, nil},
+		{"restart_new_instance", "PASS", 0, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			m, membership, events := nativeFixture(t)
-			switch name {
+			left := m.Start.Add(30 * time.Minute)
+			switch row.name {
 			case "join":
 				membership.Participants[1].Joined = m.Start.Add(30 * time.Minute)
 				events[13].At = m.Start.Add(31 * time.Minute)
-			case "leave":
-				left := m.Start.Add(30 * time.Minute)
+			case "leave_closes_before_its_measured_left":
 				membership.Participants[1].Left = &left
-				events[14].Kind, events[14].At = "close", left
+				events[14].Kind, events[14].At = "close", left.Add(-skew)
+			case "leave_closes_after_its_measured_left":
+				membership.Participants[1].Left = &left
+				events[14].Kind, events[14].At = "close", left.Add(skew)
+			case "leave_without_close_checkpoints_before_left":
+				membership.Participants[1].Left = &left
+				events[14].At = left.Add(-skew)
+			case "present_through_closes_before_end":
+				events[14].Kind, events[14].At = "close", m.End.Add(-skew)
 			case "restart_new_instance":
-				left := m.Start.Add(30 * time.Minute)
 				membership.Participants[1].Left = &left
-				events[14].Kind, events[14].At = "close", left
+				events[14].Kind, events[14].At = "close", left.Add(-skew)
 				restarted := membership.Participants[1]
 				restarted.Instance, restarted.Joined, restarted.Left = "daemon-c", left, nil
 				membership.Participants = append(membership.Participants, restarted)
@@ -555,8 +569,10 @@ func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) 
 				events = append(events, open, close)
 			}
 			result := ReadNativeCost(writeNativeCase(t, m, membership, events))
-			if result.Verdict != "PASS" {
-				t.Fatalf("complete membership was refused: %+v", result)
+			if result.Verdict != row.verdict || result.ExitCode() != row.code || !slices.Equal(result.Problems, row.problems) ||
+				!reflect.DeepEqual(result.Totals, want.Totals) {
+				t.Fatalf("membership result = %+v, want %s/exit %d with problems %q and the shared fixture's totals %+v",
+					result, row.verdict, row.code, row.problems, want.Totals)
 			}
 		})
 	}

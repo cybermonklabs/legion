@@ -563,11 +563,15 @@ func (r *costReader) checkMembership(m NativeMembership) {
 		if !participant.Joined.After(interval.Start) && p.opened.After(interval.Start) {
 			r.problem("process %s has no opening coverage at interval start", id)
 		}
+		// A stream that ended with its close sends nothing after it (errReceiptStreamClosed), so its
+		// close covers it whatever its time: a leave the census measures by another clock, such as
+		// the process's exit, often comes a few milliseconds later. A stream with no close needs a
+		// checkpoint at or after its leave or the interval's end, whichever comes first.
 		end := interval.End
 		if participant.Left != nil && participant.Left.Before(end) {
 			end = *participant.Left
 		}
-		if p.coverage.Before(end) {
+		if !p.closed && p.coverage.Before(end) {
 			r.problem("process %s has no closing coverage", id)
 		}
 		if participant.Left != nil && p.last.After(*participant.Left) {
