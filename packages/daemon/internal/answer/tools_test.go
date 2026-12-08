@@ -385,30 +385,41 @@ func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
 	}
 }
 
-// TestAnswerLeavesMalformedCompatibilityForTheHostToRefuse gives the host a custom model that
-// cannot be restored if its configuration is invalid. Adapting routes must not repair a null or
-// scalar compat value and thereby admit a model request.
-func TestAnswerLeavesMalformedCompatibilityForTheHostToRefuse(t *testing.T) {
+// TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject checks New refuses a present non-object
+// compat at each route level, with an error naming the file, provider and model (when applicable)
+// and no model request. Valid compat maps are covered by
+// TestAnswerRouteVariantsDeclareOnlyCurrentTools.
+func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
+	const listed = "answer-compat-validation"
+	api := anthropicMessages
+	r := newRig(t, api, withRoutes(builtInRoutes))
 	for _, tc := range []struct {
-		name string
-		add  string
+		name, add, model string
 	}{
 		{name: "provider null", add: "    compat: null\n"},
-		{name: "listed model scalar", add: "        compat: false\n"},
+		{name: "provider sequence", add: "    compat: [true]\n"},
+		{name: "listed model scalar", add: "    models:\n      - id: " + listed + "\n        compat: false\n", model: listed},
+		{name: "listed model sequence", add: "    models:\n      - id: " + listed + "\n        compat: [true]\n", model: listed},
+		{name: "model override sequence", add: "    modelOverrides:\n      " + api.model + ":\n        compat: [true]\n", model: api.model},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api := anthropicMessages
-			api.model = "answer-compat-validation"
-			r := newRig(t, api, withRoutes(func(api apiCase, baseURL string) string {
-				return builtInRoutes(api, baseURL) + "    models:\n      - id: " + api.model + "\n" + tc.add
-			}))
+			writeFile(t, r.answers.RoutesFile, builtInRoutes(api, r.stand.baseURL())+tc.add)
 			before := len(r.stand.requests())
-			reply := r.answer(r.request())
-			if reply.Fault != OmpFailed || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, "SessionModelRestoreError") {
-				t.Errorf("reply = %+v; want the host's session-model restore refusal", reply)
+			_, err := New(Config{OMP: r.engine.omp, Dir: t.TempDir(), Answers: r.answers, Environ: r.engine.environ, Start: r.engine.start})
+			if err == nil {
+				t.Fatal("New took the routes file; want it refused")
+			}
+			want := []string{r.answers.RoutesFile, "provider " + api.provider, "compat is not an object"}
+			if tc.model != "" {
+				want = append(want, "model "+tc.model)
+			}
+			for _, part := range want {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("New's error %q does not name %q", err, part)
+				}
 			}
 			if got := len(r.stand.requests()) - before; got != 0 {
-				t.Errorf("invalid compatibility admitted %d model requests; want none", got)
+				t.Errorf("the refused routes file admitted %d model requests; want none", got)
 			}
 		})
 	}
