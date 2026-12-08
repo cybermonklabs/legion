@@ -139,19 +139,8 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	// PLANTED FAULT R25: a version whose blocks the write deferred owes none of its mentions' excerpts (no refs.OweExcerpts, no refs.ClearExcerpts), so its document's stamped rows stay served at an older version's cut.
-	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(reader.Mentions(markdown)), &versionAt)
-	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), decisions.Moved()))
-	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	return changes, decisions.Stated(), write(ctx, tx, func(b *store.WriteBatch) error {
-		replacement.Queue(b)
-		return nil
-	})
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	return changes, decisions.Stated(), err
 }
 
 // indexDocument indexes one document version, written at versionAt, in its writer's transaction,
@@ -356,6 +345,8 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		if err != nil {
 			return model.ReferenceChanges{}, err
 		}
+		// PLANTED FAULT R27: a version that owes its document whole sets each mention row null with the roll gate off too, as if a build before the owed row were live.
+		byRow = true
 		writeExcerpts = func(b *store.WriteBatch) {
 			refs.OweExcerpts(b, artifactID, version)
 			if byRow {
