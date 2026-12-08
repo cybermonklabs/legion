@@ -45,6 +45,10 @@ func TestACallAViewOrADefaultHoldsIsReadAsTheStatementsOwn(t *testing.T) {
 			create temp view v_del as select public.issues_del_ev();
 			drop table pg_temp.events;
 			select * from v_del;`, writeRefusal},
+		{"a statement fills a default whose call writes another owner's table", `create function public.issues_del_ev() returns int language sql as $$ delete from events returning 1 $$;
+			create temp table t_def (x int default public.issues_del_ev());
+			drop table pg_temp.events;
+			insert into t_def default values;`, writeRefusal},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, sentinel := range []bool{false, true} {
