@@ -641,24 +641,40 @@ func (m *Machine) putBack(ctx context.Context, by string) error {
 	return m.putPending(ctx)
 }
 
+// settleReportedAhead reads the mark of a take whose report preceded its start frame
+// (reportedAhead). With a known count, a mark before the running turn goes and gives this start
+// no task; a mark after it stays for a later start and gives this one no task. Otherwise the mark
+// goes and its task gets the start. No mark gives no task and reads no count.
+//
+// startOfTurn settles the mark and gives the returned task the start. The push paths in
+// turnStarted and turnStartedWhileBusy settle it too, but keep main's start rule and discard the
+// result, letting the mark go when due so the next numbered take's start is its own.
+func (m *Machine) settleReportedAhead() uint64 {
+	ahead := m.reportedAhead
+	if ahead.task == 0 {
+		return 0
+	}
+	count := m.counted()
+	running := count.ended + 1
+	if count.known && ahead.sequence != running {
+		if ahead.sequence < running {
+			m.reportedAhead = aheadReport{}
+		}
+		return 0
+	}
+	m.reportedAhead = aheadReport{}
+	return ahead.task
+}
+
 // startOfTurn assigns the start to an accepted take or records a foreign turn.
 func (m *Machine) startOfTurn(ctx context.Context) error {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	m.resetPromptBudgets()
-	persist, task := m.persist, uint64(0)
+	persist := m.persist
 	count := m.counted()
 	running := count.ended + 1
-	ahead := m.reportedAhead
-	if ahead.task != 0 && count.known && ahead.sequence != running {
-		if ahead.sequence < running {
-			m.reportedAhead = aheadReport{}
-		}
-		ahead = aheadReport{}
-	}
-	switch p := m.claim.Pending; {
-	case ahead.task != 0:
-		m.reportedAhead, task = aheadReport{}, ahead.task
-	case p != nil && m.takeAwaitsTurn():
+	task := m.settleReportedAhead()
+	if p := m.claim.Pending; task == 0 && p != nil && m.takeAwaitsTurn() {
 		count.take = 0
 		switch {
 		case count.known:

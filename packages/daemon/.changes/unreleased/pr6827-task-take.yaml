@@ -20,6 +20,8 @@ body: |-
   A task queued without a number stays on the push path, even if its plugin takes tasks later.
   After a daemon restart, a confirmed push task with no recorded result waits for that result
   or is sent again at its bound.
+  After an intervening push task, a numbered task gets its own turn's logged number and stored
+  start. Its observed turn end leaves no turn-start deadline.
 time: 2026-12-02T16:48:27Z
 custom:
     Issue: pr6827

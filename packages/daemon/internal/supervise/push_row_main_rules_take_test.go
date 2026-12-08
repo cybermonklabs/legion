@@ -2,10 +2,12 @@ package supervise
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A push row (Number == 0) stays on main's push path for its whole life, on a claim whose plugin
@@ -112,6 +114,184 @@ func TestAStartOverAPushRowOnATakeClaimClearsTheRestartsQuestionDespiteAnEarlier
 	}
 }
 
+// A ready claim's push row keeps main's start rule despite an earlier take's report awaiting its
+// start: the named push start confirms the row, names its delivery rather than the old task,
+// and settles the mark (turnStarted). A restored accepted take reports before its start, then
+// registrations below and at the take contract leave a push row. Its own start and end retire
+// that row; the next numbered take and a later one each get their own turn and finish by report.
+//
+// The negative controls are turnStarted reading reportedAhead without onTakePath, which leaves
+// the push row unconfirmed, and keeping the mark on the push path, which gives the next take's
+// start to the old task and leaves that take's turn-start deadline armed after its turn ends.
+func TestAReadyPushRowsStartSettlesAnEarlierTakesReportBeforeTheNextTake(t *testing.T) {
+	h := newBareTakeHarness(t)
+	withWaits(&h.deps)
+	h.manualTakes()
+	c := reconnectFixture(StateReady)
+	c.Pending.ConfirmedAt, c.Pending.TakenText, c.TaskTaken = epoch, c.Pending.Task, c.Pending.Number
+	h.restore(c)
+	h.helloOf(true, false)
+	h.answerAsk(false)
+	h.mustReport(nil)
+	queuePushRowAcrossATakeContractChange(h)
+	h.wantState(StateReady)
+	if ahead := h.m.reportedAhead; ahead.task == 0 {
+		t.Fatalf("fixture: the earlier take's mark is %+v, want its report awaiting a start", ahead)
+	}
+	push, before := h.pending().ID, len(h.records.of(turnStartedLine))
+
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: push})
+
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Errorf("the push row is %+v after its named start; want delivery %q confirmed", p, push)
+	}
+	starts := h.records.of(turnStartedLine)
+	if len(starts) != before+1 {
+		t.Fatalf("the push start wrote %d start lines, want one", len(starts)-before)
+	}
+	wantAttr(t, starts[before], "delivery", push)
+	if task, named := starts[before].attr("task"); named {
+		t.Errorf("the push start names task %s, want delivery %q and no task", task, push)
+	}
+	if ahead := h.m.reportedAhead; ahead.task != 0 {
+		t.Errorf("after the push start the earlier take's mark is %+v, want no mark", ahead)
+	}
+	h.harness.must(StreamTurnEnd{Claim: h.token})
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("after the push turn the claim holds %+v, want delivery %q retired", p, push)
+	}
+	wantNextTakesOwnTurnsAfterAPushRow(h)
+}
+
+// A working claim's push-path start settles an earlier take's report mark without giving that
+// take the push row's turn (turnStartedWhileBusy). A restored working take has not seen its
+// start, its hello's ask gets no answer, and its report arrives first. Registrations below and
+// at the take contract leave a push row; its named start and end retire it. The next numbered
+// take and a later one each get their own start and end lines, durable start, and report finish.
+//
+// The negative control is keeping reportedAhead in turnStartedWhileBusy's push path: the next
+// take's start names the old task, records no start for the new take, and leaves its turn-start
+// deadline armed after its turn ends.
+func TestAWorkingPushRowsStartSettlesAnEarlierTakesReportBeforeTheNextTake(t *testing.T) {
+	h := newBareTakeHarness(t)
+	withWaits(&h.deps)
+	h.manualTakes()
+	c := reconnectFixture(StateWorking)
+	c.Pending.TurnStarted = false
+	h.restore(c)
+	h.helloOf(true, false)
+	h.mustReport(nil)
+	queuePushRowAcrossATakeContractChange(h)
+	h.wantState(StateWorking)
+	if ahead := h.m.reportedAhead; ahead.task == 0 {
+		t.Fatalf("fixture: the earlier take's mark is %+v, want its report awaiting a start", ahead)
+	}
+	push, before := h.pending().ID, len(h.records.of(turnStartedLine))
+
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: push})
+
+	starts := h.records.of(turnStartedLine)
+	if len(starts) != before+1 {
+		t.Fatalf("the push start wrote %d start lines, want one", len(starts)-before)
+	}
+	wantAttr(t, starts[before], "delivery", push)
+	h.harness.must(StreamTurnEnd{Claim: h.token})
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("after the push turn the claim holds %+v, want delivery %q retired", p, push)
+	}
+	wantNextTakesOwnTurnsAfterAPushRow(h)
+}
+
+// A known count keeps a mark for a future take turn through an earlier push turn, and gives the
+// take its late start when that sequence comes (settleReportedAhead). The take reports turn 2
+// before any start frame; registrations leave a push row whose own turn is turn 1. That turn
+// retires the push row without consuming turn 2's mark, then the late start and end settle it.
+// Two later takes each start their own turn and finish by report.
+//
+// The negative control is clearing reportedAhead unconditionally on a push-path start: the
+// earlier push turn loses the mark, and the late take start names no task.
+func TestAPushRowsEarlierStartKeepsATakesFutureReportedStart(t *testing.T) {
+	h := newTakeHarnessOf(t, queuedClaim(), withWaits)
+	h.manualTakes()
+	h.reach(StateReady)
+	number := h.takeOf("the take whose turn is still to come")
+	h.reportOf(2, number)
+	queuePushRowAcrossATakeContractChange(h)
+	want := aheadReport{task: number, sequence: 2}
+	if ahead := h.m.reportedAhead; ahead != want || !h.m.turns.known || h.m.turns.ended != 0 {
+		t.Fatalf("fixture: mark %+v, known=%t, ended=%d; want %+v and a known count of no ends",
+			ahead, h.m.turns.known, h.m.turns.ended, want)
+	}
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: h.pending().ID})
+	if ahead := h.m.reportedAhead; ahead != want {
+		t.Fatalf("after the earlier push start the mark is %+v, want future turn's mark %+v kept", ahead, want)
+	}
+	h.harness.must(StreamTurnEnd{Claim: h.token})
+	before := len(h.records.of(turnStartedLine))
+
+	h.must(StreamTurnStart{Claim: h.token})
+
+	starts := h.records.of(turnStartedLine)
+	if len(starts) != before+1 {
+		t.Fatalf("the late take start wrote %d start lines, want one", len(starts)-before)
+	}
+	wantAttr(t, starts[before], "task", strconv.FormatUint(number, 10))
+	if ahead := h.m.reportedAhead; ahead.task != 0 {
+		t.Errorf("after the late take start the mark is %+v, want no mark", ahead)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	wantNextTakesOwnTurnsAfterAPushRow(h)
+}
+
+// wantNextTakesOwnTurnsAfterAPushRow follows two numbered takes after the reported take and push
+// turn: each gets its own start and end, a durable TurnStarted, no turn-start wait after its turn,
+// and its own report's finish. The second proves that the first report leaves no inherited start.
+func wantNextTakesOwnTurnsAfterAPushRow(h *takeHarness) {
+	h.t.Helper()
+	for i, task := range []string{"the next take", "a later take"} {
+		h.must(RequestDeliver{Claim: h.token, Task: task})
+		number := h.pending().Number
+		h.mustTake()
+		starts, ends := len(h.records.of(turnStartedLine)), len(h.records.of(turnEndedLine))
+
+		h.must(StreamTurnStart{Claim: h.token})
+
+		lines := h.records.of(turnStartedLine)
+		if len(lines) != starts+1 {
+			h.t.Fatalf("task %d's start wrote %d start lines, want one", number, len(lines)-starts)
+		}
+		wantAttr(h.t, lines[starts], "task", strconv.FormatUint(number, 10))
+		if p := h.pending(); p.Number != number || !p.TurnStarted {
+			h.t.Errorf("after task %d's start memory holds %+v, want its take with TurnStarted true", number, p)
+		}
+		if p := h.store.load(h.token).Pending; p == nil || p.Number != number || !p.TurnStarted {
+			h.t.Errorf("after task %d's start the store holds %+v, want its take with TurnStarted true", number, p)
+		}
+		if h.armed(TimerTurnStart) {
+			h.t.Errorf("task %d's turn-start deadline is armed after its start, want it disarmed", number)
+		}
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		lines = h.records.of(turnEndedLine)
+		if len(lines) != ends+1 {
+			h.t.Fatalf("task %d's end wrote %d end lines, want one", number, len(lines)-ends)
+		}
+		wantAttr(h.t, lines[ends], "task", strconv.FormatUint(number, 10))
+		if h.m.takeAwaitsTurn() {
+			h.t.Errorf("after task %d's turn its take still awaits a turn, want no turn awaited", number)
+		}
+		if h.armed(TimerTurnStart) {
+			h.t.Errorf("task %d's turn-start deadline is armed after its end, want it disarmed", number)
+		}
+		h.reportOf(uint64(i+3), number)
+		if p := h.claim().Pending; p != nil {
+			h.t.Fatalf("after task %d's own report the claim holds %+v, want that task finished", number, p)
+		}
+		if p := h.store.load(h.token).Pending; p != nil {
+			h.t.Fatalf("after task %d's own report the store holds %+v, want that task finished", number, p)
+		}
+	}
+}
+
 // A push row on a take claim keeps main's turn-end rule while an earlier take's turn is still
 // recorded (turnsTask): its end clears the compaction a false death dropped (lostCompaction), so
 // the next running verdict gives nothing back. A take's report arrives before its start while
@@ -139,7 +319,7 @@ func TestAnEndOverAPushRowOnATakeClaimClearsTheDroppedCompactionDespiteAnEarlier
 	queuePushRowAcrossATakeContractChange(h)
 	dropCompactionAtFalseDeath(h, errUnanswered)
 	release()
-	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+	if err := testwait.Receive(t, "the dropped compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
 	}
 

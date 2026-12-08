@@ -110,10 +110,7 @@ func TestStreamingAnswerToARestartsAskOverAPushRowLeavesTheDroppedCompactionToTh
 	h.reconnectLater()
 	h.helloOf(true, true)
 	h.wantState(StateWorking)
-	if c := h.claim(); c.PluginContract < testTakeContract || c.Pending == nil || c.Pending.Number != 0 {
-		t.Fatalf("fixture: plugin contract %d, pending %+v; want a claim whose plugin takes tasks (%d) holding a push row",
-			c.PluginContract, c.Pending, testTakeContract)
-	}
+	wantPushRowOnATakeClaim(h)
 
 	h.observe(runtime.Alive)
 

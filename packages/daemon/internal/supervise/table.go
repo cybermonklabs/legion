@@ -2748,9 +2748,12 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 	m.lostCompaction = nil
 	m.claim.State = StateWorking
-	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
+	// A push row keeps the push start rule even if an earlier take's report awaits its start.
+	if pendingNumber(m.claim.Pending) != 0 || (m.reportedAhead.task != 0 && m.onTakePath()) {
 		return m.startOfTurn(ctx)
 	}
+	// Settle the earlier take's mark without giving its task this push-path start.
+	m.settleReportedAhead()
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
 }
 
@@ -2924,10 +2927,8 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	m.lostCompaction = nil
 	// A push row keeps the push start rule even if an earlier take's report awaits its start.
 	if pendingNumber(m.claim.Pending) != 0 || (m.reportedAhead.task != 0 && m.onTakePath()) {
-		if m.onTakePath() {
-			// A start frame is evidence of a turn now, not work left by a restore.
-			m.askFirst = false
-		}
+		// A start frame is evidence of a turn now, not work left by a restore.
+		m.askFirst = false
 		if m.admittedByAnswer {
 			m.admittedByAnswer = false
 			return nil
@@ -2943,6 +2944,8 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return m.startOfTurn(ctx)
 	}
+	// Every push-path start settles the mark, including one already recorded from an answer.
+	m.settleReportedAhead()
 	if m.busyTurn {
 		m.busyTurn = false
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
@@ -3081,7 +3084,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	} else {
 		m.endTurn()
 	}
-	if takeRow || ranTake || m.keepsTakeBookkeeping() {
+	if m.keepsTakeBookkeeping() {
 		// A turn admitted by an answer can outlive the numbered row it was admitted over.
 		m.admittedByAnswer = false
 		m.counted().ended++
@@ -3137,9 +3140,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) turnEndedTake(ctx context.Context) error {
 	m.askFirst = false
-	if m.onTakePath() {
-		m.busyTurn = false
-	}
+	m.busyTurn = false
 	if m.compacting != nil {
 		return m.endTurnUnderCompaction(ctx, true)
 	}
