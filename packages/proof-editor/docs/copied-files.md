@@ -61,6 +61,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
+    `canRetype` takes no unused schema argument, and its sole call in `blockMenuItems` passes none.
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
@@ -227,6 +228,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
 71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
+
+72. The scalar `issue` attribute.
+    `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` use `scalarReferenceProblem` from legion's own `./block-pointers` for both `ask` and `issue`.
+    The helper selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
+    Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue, and refuse a path, pin, query, fragment or non-string value.
+    The existing staged-attribute default remains `null`, and the scalar markdown and DOM serializers keep the reference whole.
+    `tests/issue-scalar.test.ts` covers command, paste, roundtrip and creation boundaries.
 
 ## The two micromark copies
 

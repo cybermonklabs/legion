@@ -34,6 +34,7 @@ import { blockIdOf } from "./editor/schema/block-ids";
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
 const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
 // An ask of an issue, `dispatch://<ISSUE>/ask/<id>`, and a part of one, which a `#b-` fragment
 // follows. The id holds no `/`, `?`, `#` or whitespace, as Go's `itemSegment` reads it, and no
 // character a reference ends at (`referenceEnd`: quotes, angle and square brackets, a backtick,
@@ -82,6 +83,21 @@ export function askReferenceProblem(value: string): string | undefined {
     return `${JSON.stringify(value)} is not an ask of an issue as Dispatch writes one: dispatch://<ISSUE>/ask/<id>`;
   }
   return undefined;
+}
+
+/** Why a value is not exactly one canonical issue address, as pmdoc validates it. An issue
+ *  scalar may name another issue; it grants no execution assignment. */
+export function issueReferenceProblem(value: string): string | undefined {
+  if (!ISSUE_REFERENCE.test(value)) {
+    return `${JSON.stringify(value)} is not an issue as Dispatch writes one: dispatch://<KEY>`;
+  }
+  return undefined;
+}
+
+/** Why an ask or issue scalar is invalid, including a command's non-string value. */
+export function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
+  if (typeof value !== "string") return `must be an ${kind} reference`;
+  return kind === "issue" ? issueReferenceProblem(value) : askReferenceProblem(value);
 }
 
 /**

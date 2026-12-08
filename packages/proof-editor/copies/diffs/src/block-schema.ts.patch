@@ -25,7 +25,7 @@
  import { $nodeSchema } from "@milkdown/kit/utils";
 -import type { DOMOutputSpec, Node as ProseMirrorNode, NodeSpec } from "@milkdown/kit/prose/model";
  
-+import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
++import { otherIssueRefusal, parseBlockPointers, scalarReferenceProblem } from "./block-pointers.js";
 +import { maxDirectiveNesting } from "./directive-container.js";
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -202,12 +202,13 @@
  function parseAttribute(
    typeName: string,
    name: string,
-@@ -94,6 +239,14 @@ function parseAttribute(
+@@ -94,6 +239,15 @@ function parseAttribute(
      case "actor":
      case "timestamp":
        return value;
-+    case "ask": {
-+      const problem = askReferenceProblem(value);
++    case "ask":
++    case "issue": {
++      const problem = scalarReferenceProblem(attribute.kind, value);
 +      if (problem !== undefined)
 +        throw new Error(
 +          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
@@ -217,7 +218,7 @@
      case "bool":
        if (value !== "true" && value !== "false")
          throw new Error(
-@@ -123,29 +276,61 @@ function parseAttribute(
+@@ -123,29 +277,61 @@ function parseAttribute(
        }
        return values;
      }
@@ -287,7 +288,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +348,12 @@ function directiveAttrs(
+@@ -163,6 +349,12 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -300,7 +301,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +362,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +363,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -536,7 +537,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +541,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +542,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -556,7 +557,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,7 +560,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,7 +561,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
@@ -565,7 +566,7 @@
      if (node.type === "paragraph") {
        const start = node.position?.start;
        const end = node.position?.end;
-@@ -268,20 +569,21 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
+@@ -268,20 +570,21 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
            .slice(start.offset, end.offset)
            .split("\n")
            .entries()) {

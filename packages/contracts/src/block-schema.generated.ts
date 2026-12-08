@@ -181,7 +181,9 @@ export type BlockContentRule = "paragraph+" | "block+" | "paragraph+ bullet_list
  * BlockAttributeKind is the kind of value a typed block attribute holds. A `block[]` attribute
  * points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
  * dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
- * ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one.
+ * ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. An `issue`
+ * attribute names exactly one issue as canonical `dispatch://<KEY>`, without a path, pin, query or
+ * fragment. It may name another issue; writing it creates no execution assignment.
  */
 export type BlockAttributeKind =
   | "string"
@@ -191,4 +193,5 @@ export type BlockAttributeKind =
   | "block[]"
   | "actor"
   | "timestamp"
-  | "ask";
+  | "ask"
+  | "issue";

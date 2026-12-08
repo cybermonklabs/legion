@@ -522,8 +522,9 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
-// appliedBeforeLaterMigrations is each migration that a deployment applies before any later
-// migration that needs the census's size exemptions, such as a type migration, in ascending order.
+// appliedBeforeLaterMigrations lists prerequisite release checkpoints in ascending order.
+// A deployment applies each before a later type migration needs the census's size exemptions or
+// bounded-write proof.
 // 20261125125703_btree_gin, the newest migration of legion-envoy-v35.4.0, holds a `create
 // extension`, which takes the census's size exemptions from every pending migration after it, so
 // its release note (the change entry btree-gin-extension of packages/envoy) requires its release to
@@ -540,26 +541,31 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // pending migration after it, and a deployment applies it before any later migration that needs
 // them: the release that holds the type migration 20261203111020_graph_supertags_ask_waits_on_person
 // follows the first release that holds it (the change entry typed-document-attributes of
-// packages/envoy says so). A deployment meets each migration numbered above one of these over a
-// store where it is applied already, and the census judges it there
-// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
+// packages/envoy says so).
+//
+// 20261207134734_event_write_ids ends the prior release required before the reader migration
+// 20261208121500_graph_supertags_plan_task_issue (the issue-reader change entry of packages/envoy).
+// That release installs the question-revision triggers of 20261203165024 on graph_nodes and
+// 20261203165025 on graph_tuples, and applies every other migration through the checkpoint.
+// The census reads the installed keys, rules and triggers before pending migrations apply.
+// It cannot admit the reader's bounded writes while those trigger definitions are still pending.
+// Its graph_tuples proof also refuses earlier pending function or trigger definitions.
+// The checkpoint marks the end of that prior release, not a statement that itself invalidates
+// the proof. A deployment meets each later type migration over the already-migrated store, and
+// the census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261207134734}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
-// pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
-// statement that takes the census's size exemption from every pending migration after it
-// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
-// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
-// statement … takes the exemption from every later migration"), and the admission for bounded
-// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"). So a census that read a type migration pending after one of
-// them would refuse that type migration at any size, and its release ships before the type
-// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
-// index"). The next release's census meets the migrations after it once the runner has applied
-// it. One census over every migration pending after the backfill would read the migrations of
-// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
-// deployment's census reads.
+// pending over the store, in order, the newest of this tree's migrations last.
+// A step ends at each pending checkpoint of appliedBeforeLaterMigrations (see its comment).
+// Some checkpoints hold statements that take the census's size exemptions from every later
+// pending migration (cmd/dispatch/README.md, "Pre-deploy census").
+// The checkpoint through 20261207134734 instead applies the prior release's trigger and function
+// definitions before the reader migration's bounded-write proof needs their installed catalog.
+// The statement that invalidates a later proof can occur anywhere through a checkpoint.
+// The next release's census meets the later migrations once the runner has applied that step.
+// One census over every migration pending after the backfill would leave those prerequisite
+// statements pending ahead of later type migrations, which no documented deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64

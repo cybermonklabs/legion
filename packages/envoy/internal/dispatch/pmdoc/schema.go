@@ -251,7 +251,7 @@ const ParentAttribute = "parent"
 func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) error {
 	switch attr.Kind {
 	case BlockAttributeString, BlockAttributeBool, BlockAttributeEnum, BlockAttributeStringList,
-		BlockAttributeBlockList, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk:
+		BlockAttributeBlockList, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeIssue:
 	default:
 		return fmt.Errorf("type %q attribute %q has unknown kind %q", typeName, name, attr.Kind)
 	}
@@ -358,6 +358,12 @@ func validateAttributeValue(name string, attr BlockAttributeSchema, value any) e
 			return fmt.Errorf("must be an ask reference, got %T", value)
 		}
 		return validateAskReference(reference)
+	case BlockAttributeIssue:
+		reference, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("must be an issue reference, got %T", value)
+		}
+		return validateIssueReference(reference)
 	}
 	return nil
 }
@@ -375,6 +381,17 @@ func validateAskReference(value string) error {
 	}
 	if !ok || ref.Kind != "ask" || ref.IssueKey == "" || "dispatch://"+ref.IssueKey+"/ask/"+ref.ID != value {
 		return fmt.Errorf("%q is not an ask of an issue as Dispatch writes one: dispatch://<ISSUE>/ask/<id>", value)
+	}
+	return nil
+}
+
+// validateIssueReference accepts only an issue's canonical address, not a tab, document or
+// block of it. Unlike ask and block pointers, an issue scalar may name another issue.
+// A document declaration grants no execution assignment.
+func validateIssueReference(value string) error {
+	ref, ok := text.ParseRef(value, text.Origins{})
+	if !ok || ref.Kind != "issue" || ref.IssueKey == "" || "dispatch://"+ref.IssueKey != value {
+		return fmt.Errorf("%q is not an issue as Dispatch writes one: dispatch://<KEY>", value)
 	}
 	return nil
 }
@@ -434,7 +451,7 @@ func parseTypedAttributeValue(name string, attr BlockAttributeSchema, raw any) (
 		return nil, fmt.Errorf("must be encoded as a string, got %T", raw)
 	}
 	switch attr.Kind {
-	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk:
+	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeIssue:
 		if err := validateAttributeValue(name, attr, text); err != nil {
 			return nil, err
 		}
@@ -671,7 +688,7 @@ func formatDirectiveAttribute(name, value string) string {
 // quoting; it refuses a value whose kind is not the one the type declares.
 func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {
 	switch definition.Kind {
-	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk:
+	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeIssue:
 		text, ok := value.(string)
 		if !ok {
 			return "", fmt.Errorf("%w: typed block %q attribute %q must be a string", ErrSchema, blockType, name)
