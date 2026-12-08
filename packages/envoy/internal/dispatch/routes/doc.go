@@ -207,7 +207,7 @@
 // The conversation path is /issues/<key>/conversation with nothing after it and any query.
 // Its frame-ancestors contains DISPATCH_CONVERSATION_FRAME_ORIGINS in the configured order, and
 // it has no X-Frame-Options, which cannot name a site. Unset or empty, the setting leaves that
-// page with neither frame header, as before pages had frame protection.
+// page with neither frame header.
 //
 // Dispatch matches the path the browser sent, not the cleaned file path, because the web app's
 // parseIssuePath routes on the browser's path. A trailing slash, an encoded slash or dot segments

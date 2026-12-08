@@ -17,21 +17,20 @@ var cspReportsPath = routing.Mount(routing.RouterMux, http.MethodPost, cspReport
 		"The cookie-origin guard permits any cookie, Origin or Sec-Fetch-Site. "+
 		"Accepts application/csp-report and application/json as one {\"csp-report\": {...}} object, "+
 		"or application/reports+json as a list; only entries of type csp-violation count. "+
-		"The directive is effective-directive (effectiveDirective in a list), else the first word of violated-directive. "+
+		"A csp-report body's directive is effective-directive, else the first word of violated-directive. "+
+		"An application/reports+json entry's directive is effectiveDirective, and the reader skips an entry without it. "+
 		"Each report logs one INFO line, dispatch: CSP report, and increments envoy_dispatch_csp_reports_total{directive, format}. "+
-		"directive is lowercased and restricted to CSP Level 3 names or other; format is csp-report or reports+json. "+
 		"blocked_origin is an http, https, ws or wss origin, a blocked keyword such as inline, eval, data or blob, "+
 		"another URL's scheme without a colon, none for an empty value, or other. "+
 		"page is the page URL's path, at most %d bytes; disposition is report, enforce or other. "+
 		"No line includes a whole URL, query, fragment, userinfo, sample, source file or policy, which can hold a reader's data. "+
-		"The process admits at most %g reports a second from all callers, with a burst of %d, "+
-		"enough for ten simultaneous readers loading ten refused images each. "+
+		"The process admits at most %g reports a second from all callers, with a burst of %d. "+
 		"After reading a body it takes all its reports together or none. "+
 		"Answers 204 without a body; 415 CSP_REPORT_TYPE_UNSUPPORTED for any other or missing Content-Type; "+
 		"413 CSP_REPORT_TOO_LARGE above %d KiB or %d reports; 400 CSP_REPORT_INVALID for the wrong shape or no report; "+
 		"429 CSP_REPORTS_RATE_LIMITED with Retry-After in whole seconds, at least 1, when no room remains. "+
-		"A refusal logs and counts no report and increments envoy_dispatch_csp_reports_refused_total{reason} once: "+
-		"too_large, not_a_report, content_type or rate. A flood therefore writes one access-log line per request "+
+		"A refusal logs and counts no report and increments envoy_dispatch_csp_reports_refused_total{reason} once. "+
+		"A flood therefore writes one access-log line per request "+
 		"and no report lines, and the refused count shows whether the report count is complete. "+
 		"Other methods receive the unknown /api path's JSON 404.",
 		maxCSPReportPageBytes, float64(cspReportsPerSecond), cspReportBurst, maxCSPReportBytes>>10, cspReportBurst))
