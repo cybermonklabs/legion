@@ -122,8 +122,9 @@ func (startup *startupState) configureRuntime() {
 	// kind, which every GitHub client of the process counts on, the rate reading reports
 	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
 	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
-	// CI reconcile's, and the webhook redelivery sweep's, whose calls the App's JWT signs and the
-	// counter counts under the App, since GitHub charges them to no installation.
+	// CI reconcile's, the merge-group cancel App's (mergeGroupCancelClient), whose installation the
+	// reading lists no line of, and the webhook redelivery sweep's, whose calls the App's JWT signs
+	// and the counter counts under the App, since GitHub charges them to no installation.
 	gitHubCalls := githubrate.NewCounter()
 
 	// The answers reads this process serves, each timed from the moment it enters the route's

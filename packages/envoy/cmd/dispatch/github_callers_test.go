@@ -27,8 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -49,16 +51,17 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds.
 // Two of the call sites are method values, the token mints the merge window evaluator hands its
 // token cache (mergewindow/evaluator.go), and two matching lines are comments
-// (delivery/github_prs.go and redeliver/doc.go). The methods are every exported githubapp.Client
+// (delivery/github_prs.go and redeliver/doc.go). The methods include every exported githubapp.Client
 // method that sends a request: each `func (c *Client)` of the package but RequestDeadline,
 // TokenScope, RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read the client's own
-// state. The reached call sites are grouped by the code path that reaches each one, one row for
-// each path a tag of its own covers:
+// state. Read and ForceCancel also cover the cancel App's own client (githubapp.CancelClient);
+// its ReadToken and WriteToken have no non-test caller outside that client. The reached call sites are
+// grouped by the code path that reaches each one, one row for each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -92,6 +95,9 @@ import (
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
+//   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
+//     (mergecancel.Worker.Pass). Its first installation lookup stands for its reads, token mints
+//     and force-cancels, all on the pass's context (Worker.work, pass.startHold).
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -215,7 +221,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -430,6 +436,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				sweeper.GitHubReads = record
 				sweeper.Run(ctx, time.Hour, sweepLeases)
 			})
+		}},
+		{"merge_group_cancel", "the merge-group cancel worker's pass", "merge_group_cancel", func(t *testing.T) {
+			cancelBoot := boot
+			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
+			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
+			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter)
+			if err != nil || client == nil {
+				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
+			}
+			now := time.Now()
+			if _, err := mergecancel.RecordEvent(t.Context(), database.Pool, mergecancel.Delivery{
+				Key: "callers-cancel", GUID: "callers-cancel", Repo: "acme/cancelled", Workflow: "ci.yaml",
+				Action: mergecancel.ChecksRequested, HeadRef: mergecancel.QueueRefPrefix + "main/pr-1-cancelled",
+				HeadSHA: fmt.Sprintf("%040d", 1), BaseRef: "main", BaseSHA: fmt.Sprintf("%040d", 2), IssuedAt: now,
+			}, now); err != nil {
+				t.Fatalf("record the merge-group event: %v", err)
+			}
+			worker := &mergecancel.Worker{DB: database.Pool, GitHub: client, Entries: cancelBoot.MergeGroupCancels}
+			worker.Pass(t.Context())
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
