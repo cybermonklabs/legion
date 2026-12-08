@@ -149,9 +149,10 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 			}
 			prefix := "$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + ".$KV." + bus.SessionBucket + "." + sessionID
 			call := func() error { _, err := reg.judgeGone(r.ctx, kv, sessionID); return err }
-			if name == "readLatest" {
+			switch name {
+			case "readLatest":
 				call = func() error { _, err := readLatest(r.ctx, kv, sessionID, false); return err }
-			} else if name == "deleteGone" {
+			case "deleteGone":
 				prefix = "$KV." + bus.SessionBucket + "." + sessionID
 				call = func() error {
 					_, err := reg.deleteGone(r.ctx, goneCandidate{sessionID: sessionID, revision: revision})

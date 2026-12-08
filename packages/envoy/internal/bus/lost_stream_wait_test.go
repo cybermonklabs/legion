@@ -176,7 +176,7 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 				connected := client.Connection().IsConnected()
 				return connected, !connected
 			})
-			var readError error = ErrReconnecting
+			var readError = ErrReconnecting
 			if loss {
 				readError = &connectionLost{client: client}
 			}

@@ -29,6 +29,9 @@ body: |-
   landed, or stores the first copy otherwise. The unanswered publish costs one sender-limit
   message; a duplicate retry costs nothing. `envoy_sends_unresponsive_total` does not count the
   failed send or a duplicate retry, only a successful nonduplicate send.
+
+  The request census exits 2 when it cannot write its diagnostic output, instead of reporting
+  success with a missing summary.
 time: 2026-12-07T19:00:00Z
 custom:
     Issue: INFRA-8447

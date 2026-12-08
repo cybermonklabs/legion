@@ -238,9 +238,31 @@ type options struct {
 	baseTags []string
 }
 
+// diagnosticWriter forwards stderr unchanged and keeps its first write error, including a short
+// write, so run fails when a diagnostic or summary could not be written.
+type diagnosticWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (w *diagnosticWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
 // run is the census of the module root args name: it writes its lines to stdout, its usage and
-// its summary to stderr, and returns its exit code.
+// its summary to stderr, and returns its exit code. Individual fmt results are discarded because
+// stdout's buffer and diagnosticWriter retain write errors; run checks both before returning.
 func run(args []string, stdout, stderr io.Writer) int {
+	diagnostics := &diagnosticWriter{w: stderr}
+	stderr = diagnostics
 	var o options
 	flags := flag.NewFlagSet("census", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -250,7 +272,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package under each build of them, and print their lines after TEST")
 	baseTags := flags.String("base-tags", "", "with -tests: the module's base tags, comma-separated, which its CI joins to every go test")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>")
+		_, _ = fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -261,7 +283,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if o.callers && (o.requests || o.leftOut || o.tests) || o.requests && (o.leftOut || o.tests) {
-		fmt.Fprintln(stderr, "census: -callers and -requests each print a list of their own, and take no other flag")
+		_, _ = fmt.Fprintln(stderr, "census: -callers and -requests each print a list of their own, and take no other flag")
 		flags.Usage()
 		return 2
 	}
@@ -271,13 +293,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(o.baseTags) > 0 && !o.tests {
-		fmt.Fprintln(stderr, "census: -base-tags gives the tags of the -tests runs, and takes -tests")
+		_, _ = fmt.Fprintln(stderr, "census: -base-tags gives the tags of the -tests runs, and takes -tests")
 		flags.Usage()
 		return 2
 	}
 	root := flags.Arg(0)
 	if !filepath.IsAbs(root) {
-		fmt.Fprintf(stderr, "census: %s is not an absolute path: the census names each file relative to the module root\n", root)
+		_, _ = fmt.Fprintf(stderr, "census: %s is not an absolute path: the census names each file relative to the module root\n", root)
 		flags.Usage()
 		return 2
 	}
@@ -287,10 +309,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	code := c.report(o, out, stderr)
 	err := out.Flush()
 	if mib, ok := rss.peak(); ok {
-		fmt.Fprintf(stderr, "census: peak RSS %d MiB\n", mib)
+		_, _ = fmt.Fprintf(stderr, "census: peak RSS %d MiB\n", mib)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "census: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "census: %v\n", err)
+		return 2
+	}
+	if diagnostics.err != nil {
 		return 2
 	}
 	return code
@@ -374,9 +399,9 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 	case o.requests:
 		names := slices.Sorted(maps.Values(c.requestSet()))
 		for _, name := range names {
-			fmt.Fprintln(stdout, name)
+			_, _ = fmt.Fprintln(stdout, name)
 		}
-		fmt.Fprintf(stderr, "census: %d functions and methods of %s in the REQ set\n", len(names), natsModule)
+		_, _ = fmt.Fprintf(stderr, "census: %d functions and methods of %s in the REQ set\n", len(names), natsModule)
 	default:
 		c.sites(o, stdout, stderr)
 	}
@@ -425,7 +450,7 @@ func (c *census) callers(stdout, stderr io.Writer) {
 			left++
 		}
 	}
-	fmt.Fprintf(stderr, "census: %d calls of the request helpers and the wrappers, %d of them left alone, in %d non-test files of %d packages of %s\n", len(calls), left, scanned, len(c.packages), c.module)
+	_, _ = fmt.Fprintf(stderr, "census: %d calls of the request helpers and the wrappers, %d of them left alone, in %d non-test files of %d packages of %s\n", len(calls), left, scanned, len(c.packages), c.module)
 }
 
 // sites writes the SKIP lines, then the REQ, LOCAL and VALUE lines of the packages not left out,
@@ -462,7 +487,7 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	}
 	slices.Sort(skipped)
 	for _, path := range skipped {
-		fmt.Fprintf(stdout, "SKIP %s\n", path)
+		_, _ = fmt.Fprintf(stdout, "SKIP %s\n", path)
 	}
 	writeSites(stdout, sites)
 	writeSites(stdout, leftOutSites)
@@ -470,7 +495,7 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	for _, s := range sites {
 		counts[strings.Fields(s.text)[0]]++
 	}
-	fmt.Fprintf(stderr, "census: %d REQ, %d LOCAL and %d VALUE lines in %d non-test files of %d packages scanned of %d of %s, %d left out\n",
+	_, _ = fmt.Fprintf(stderr, "census: %d REQ, %d LOCAL and %d VALUE lines in %d non-test files of %d packages scanned of %d of %s, %d left out\n",
 		counts["REQ"], counts["LOCAL"], counts["VALUE"], scanned, packages, len(c.packages), c.module, len(skipped))
 	if o.tests {
 		// The plain build's world and its importer's cache are no longer reachable, and its file
@@ -483,7 +508,7 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 // finish writes the UNKNOWN lines and returns the exit code.
 func (c *census) finish(stdout io.Writer) int {
 	for _, line := range c.unknown {
-		fmt.Fprintf(stdout, "UNKNOWN: %s\n", line)
+		_, _ = fmt.Fprintf(stdout, "UNKNOWN: %s\n", line)
 	}
 	if len(c.unknown) > 0 {
 		return 2
@@ -1026,7 +1051,8 @@ func buildLine(path string) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	defer file.Close()
+	// The file is read-only; there is no pending write for Close to report.
+	defer func() { _ = file.Close() }()
 	lines := bufio.NewScanner(file)
 	// Allow any header line length, as os.ReadFile did.
 	lines.Buffer(nil, int(^uint(0)>>1))
@@ -1254,7 +1280,7 @@ func (c *census) testInventory(baseTags []string, requests map[string]string, st
 				read[file] = true
 				if readBy[file] == "" {
 					readBy[file] = r.String()
-					fmt.Fprintf(stdout, "READ %s %s\n", file, r.String())
+					_, _ = fmt.Fprintf(stdout, "READ %s %s\n", file, r.String())
 				}
 			}
 		}, func(file string, err error) {
@@ -1286,13 +1312,13 @@ func (c *census) testInventory(baseTags []string, requests map[string]string, st
 		if why := failures[f.file]; len(why) > 0 {
 			line += " (" + strings.Join(why, "; ") + ")"
 		}
-		fmt.Fprintln(stdout, line)
+		_, _ = fmt.Fprintln(stdout, line)
 	}
 	names := make([]string, len(runs))
 	for i, r := range runs {
 		names[i] = r.String()
 	}
-	fmt.Fprintf(stderr, "census: %d test runs (%s) read %d of %d test files, %d unread\n", len(runs), strings.Join(names, "; "), len(files)-unread, len(files), unread)
+	_, _ = fmt.Fprintf(stderr, "census: %d test runs (%s) read %d of %d test files, %d unread\n", len(runs), strings.Join(names, "; "), len(files)-unread, len(files), unread)
 }
 
 // readTests type-checks the test variant and the external test package of every package of c's
@@ -1691,7 +1717,7 @@ func writeSites(w io.Writer, sites []site) {
 		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.line, b.line), cmp.Compare(a.text, b.text))
 	})
 	for _, s := range sites {
-		fmt.Fprintln(w, s.text)
+		_, _ = fmt.Fprintln(w, s.text)
 	}
 }
 

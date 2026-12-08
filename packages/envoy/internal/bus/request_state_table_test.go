@@ -414,8 +414,8 @@ func awaitBefore(t *testing.T, answers <-chan stateAnswer, event <-chan struct{}
 // requireLost reads the request's answer at event (answerAtEvent) and requires the loss,
 // ErrRequestLostWithConnection, read while the request's own deadline still runs and before nats.go
 // reported the connection back (statusReports.reconnected). It logs the answer's time after
-// nats.go's report of the connection lost, and returns the moment the answer was read and its
-// error.
+// nats.go's report of the connection lost. The returned time and already-checked error are optional
+// diagnostics for cells that also inspect the replacement or the close.
 func (c *stateCell) requireLost(t *testing.T, answers <-chan stateAnswer, reports statusReports, event string) (time.Time, error) {
 	t.Helper()
 	got := c.answerAtEvent(t, answers, event)
@@ -475,7 +475,7 @@ func (c *stateCell) dropWithTheReconnectHeld(t *testing.T) {
 	answers := c.waitingForItsReply(t, c.own)
 	c.rig.hold.Cut()
 	defer c.rig.hold.Restore()
-	c.requireLost(t, answers, reports, "the drop")
+	_, _ = c.requireLost(t, answers, reports, "the drop")
 }
 
 // dropWithTheCallbacksHeld is dropWithTheReconnectHeld with nats.go's callback goroutine held
@@ -487,7 +487,7 @@ func (c *stateCell) dropWithTheCallbacksHeld(t *testing.T) {
 	answers := c.waitingForItsReply(t, c.own)
 	c.rig.hold.Cut()
 	defer c.rig.hold.Restore()
-	c.requireLost(t, answers, reports, "the drop")
+	_, _ = c.requireLost(t, answers, reports, "the drop")
 }
 
 // holdCallbacks holds nats.go's callback goroutine for conn from its next disconnect callback until
@@ -521,7 +521,7 @@ func (c *stateCell) reconnectInPlace(t *testing.T) {
 	c.heldAttempts(t)
 	defer c.rig.proxy.Restore()
 	c.rig.hold.Drop()
-	c.requireLost(t, answers, reports, "the drop before the reconnect in place")
+	_, _ = c.requireLost(t, answers, reports, "the drop before the reconnect in place")
 	c.rig.proxy.Restore()
 	testwait.Receive(t, "nats.go's report of the connection back, reconnected in place", reports.back)
 	if got := c.rig.client.Connection(); got != conn {
@@ -543,7 +543,7 @@ func (c *stateCell) forceReconnect(t *testing.T) {
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("force the connection to reconnect: %v", err)
 	}
-	c.requireLost(t, answers, reports, "the ForceReconnect")
+	_, _ = c.requireLost(t, answers, reports, "the ForceReconnect")
 	c.rig.hold.Release()
 	c.rig.proxy.Restore()
 	testwait.Receive(t, "nats.go's report of the connection back after the ForceReconnect", reports.back)
@@ -672,7 +672,7 @@ func (c *stateCell) flushFailedByADrop(t *testing.T) {
 	awaitBefore(t, answers, flush.Withheld(), "the hold to withhold the PONG of the request's flush")
 	c.rig.hold.Cut()
 	defer c.rig.hold.Restore()
-	c.requireLost(t, answers, reports, "the drop that failed the flush")
+	_, _ = c.requireLost(t, answers, reports, "the drop that failed the flush")
 }
 
 // madeWhileDown: the hold drops the connection and refuses every reconnect (Cut), and once nats.go

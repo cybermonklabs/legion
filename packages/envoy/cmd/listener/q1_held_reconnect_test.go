@@ -236,7 +236,8 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		last = max(last, got[i].at.Sub(restored))
 	}
 	endRead()
-	testwait.Receive(t, "the shared stream read to return", streamRead)
+	// Only join the canceled read; the registrations above decide the trial's result.
+	_ = testwait.Receive(t, "the shared stream read to return", streamRead)
 	t.Logf("%s's relay restart held: %d of %d registrations answered other than 200, the last %s after the restore",
 		held, failed, len(l.sessions), last)
 	return failed
