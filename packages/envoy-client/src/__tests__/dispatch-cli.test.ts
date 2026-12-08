@@ -4433,6 +4433,28 @@ describe("cliRefusals", () => {
     expect(requests).toEqual([]);
   });
 
+  // A usage refusal can end with the OpenCode-era user file's notice, `<file> is not read: mkdir -p
+  // …`, after its own reason: it is still one refusal, for a missing chosen file and for
+  // DISPATCH_TOKEN_FILE set with no DISPATCH_URL alike.
+  test("a usage refusal that ends with the OpenCode-era file's notice is still a refusal (exit 2)", async () => {
+    const old = join(stateDir, ".config", "opencode", "envoy.json");
+    mkdirSync(join(stateDir, ".config", "opencode"), { recursive: true });
+    writeFileSync(old, JSON.stringify({ dispatch: { enabled: true } }));
+    const tokenFile = join(stateDir, "token");
+    writeFileSync(tokenFile, "t\n");
+    const cases: [string, Record<string, string | undefined>][] = [
+      ["no envoy.json", fromFile],
+      ["DISPATCH_TOKEN_FILE with no DISPATCH_URL", { ...fromFile, DISPATCH_TOKEN_FILE: tokenFile }],
+    ];
+    for (const [name, env] of cases) {
+      const { code, stdout } = await run(["projects"], env);
+      expect(code, name).toBe(2);
+      expect(stdout, name).toContain(`; ${old} is not read: mkdir -p `);
+      expect(cliRefusals(stdout), name).toEqual(refusal(stdout, null));
+    }
+    expect(requests).toEqual([]);
+  });
+
   // The whole line is pinned, not its `dispatch: ` prefix: `opencode` was an accepted host until
   // it was removed, so the refusal naming it, and naming omp, claude and codex as the ones accepted, is the
   // user-visible behaviour that removal produces. A prefix-only assertion passes again the moment
@@ -4491,6 +4513,44 @@ describe("cliRefusals", () => {
     expect(moved.code).toBe(0);
     expect(moved.stdout).toStartWith("dispatch: ");
     expect(cliRefusals(moved.stdout)).toEqual([]);
+  });
+
+  // The moved file's notice names checkout paths, which may hold a space or a quote: each notice
+  // still reads as no refusal, and a refusal printed after it, naming such a path, still reads as one.
+  test("a moved file's notice refuses nothing whatever its paths hold", async () => {
+    const root = makeNoticeDirectory();
+    for (const name of ["x y", "sq'x", "q?x", "a b/it's here"]) {
+      const cwd = join(root, name);
+      const oldDirectory = join(cwd, ".opencode");
+      mkdirSync(oldDirectory, { recursive: true });
+      writeFileSync(join(oldDirectory, "envoy.json"), "{}");
+      const notices: string[] = [];
+      for (const otherFilesystem of [false, true]) {
+        const config = await readEnvoyConfig(
+          join(cwd, "chosen.json"),
+          { HOME: cwd },
+          {
+            cwd,
+            deviceOf: async (directory) => {
+              if (!existsSync(directory)) return undefined;
+              return otherFilesystem && directory === oldDirectory ? 2 : 1;
+            },
+          }
+        );
+        if (config.kind !== "read") throw new Error(config.error);
+        expect(config.warnings, name).toHaveLength(1);
+        notices.push(...config.warnings.map((warning) => `dispatch: ${warning}`));
+      }
+      const [notice, across] = notices;
+      expect(across, name).not.toBe(notice);
+      expect(cliRefusals(`${notice}\n${across}\n`)).toEqual([]);
+      const file = join(cwd, "envoy.json");
+      writeFileSync(file, JSON.stringify({ natsUrls: ["nats://nats.internal.example:4222"] }));
+      const topLevel = await readEnvoyConfig(file, { HOME: cwd }, { cwd });
+      if (topLevel.kind !== "failed") throw new Error(`${name}: ${file} was read`);
+      const refused = `dispatch: ${topLevel.error}`;
+      expect(cliRefusals(`${notice}\n${refused}\n`)).toEqual([{ line: refused, command: null }]);
+    }
   });
 
   test("a checkout move notice on another filesystem is not a refusal", async () => {
