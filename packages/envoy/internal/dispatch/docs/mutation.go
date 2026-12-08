@@ -334,9 +334,9 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // upload is that tree with the rendering the write made of it, which this operation takes for the
 // fork it leaves rather than rendering the same text over again, and only where the fork reads
 // back as that very tree, block ids and marks included (writtenRendering). upload is nil for every
-// other write. A warm operation hands the room's update observer the rendering it leaves
-// with the layout of the same render (publishedRendering), so such a write records its rendering's
-// layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
+// other write. A warm operation hands the room's update observer the markdown, offsets and
+// layout of the same render (publishedRendering), so it records the layout too
+// (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other
 // write does. Passing upload also lets the write rebuild the document's stored history, with no
 // person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload).
@@ -483,10 +483,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// decode check (LEGION-504).
 	before, weighedFrom = pmdoc.ValidDocument{}, nil
 	// What the room's update observer can take in place of rendering the room after this update
-	// (publishedRendering): this operation's rendering and its layout, when its fork was read warm.
+	// (publishedRendering): this operation's rendering, offsets and layout, for a warm fork.
 	var rendering publishedRendering
 	if op.read.warm {
-		rendering = publishedRendering{forkReadMark: op.read, rendered: &replicaRendering{markdown: markdown, layout: layout}}
+		rendering = publishedRendering{forkReadMark: op.read, rendered: wholeReplicaRendering(markdown, offsets, layout)}
 		if contentChanged {
 			rendering.askBlocks = askBlockIDs(tree.Node())
 		}
@@ -507,9 +507,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	return nil
 }
 
-// writtenRendering is the rendering of tree, the fork as an operation left it, with the
-// pmdoc.Layout a warm operation hands the room's update observer with it: the rendering the write
-// made of the tree it wrote (applyLiveOperation's upload), where the fork reads back as that very
+// writtenRendering is the markdown and block offsets of tree, the fork as an operation left
+// it, with the layout a warm operation hands the room's update observer. It takes the upload's
+// rendering (applyLiveOperation) where the fork reads back as that very
 // tree - its content, its structure, its block ids, its attributes and its marks
 // (pmdoc.Node.EqualWithBlockIDs) - and a render of the fork otherwise. Rendering is deterministic
 // over one tree, so the write's rendering of an equal tree is the very string, the very offsets
@@ -1495,8 +1495,8 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 // TextWithToken returns canonical markdown and a token over its full Proof tree,
 // including inline marks that canonical Markdown does not render. It answers the markdown and
 // the token the document's latest version stored, without reading the document, where that
-// version is still the document's state (storedText); otherwise it reads the document and
-// renders it.
+// version is still the document's state (storedText); otherwise it takes the document's
+// rendering or renders the tree readDocument returns.
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
 	markdown, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
@@ -1514,59 +1514,71 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 	return renderTokenTree(tree)
 }
 
-// readDocument is the document the caller sees, read without loading or writing its room, so it
-// also reads a closed issue's document: the tree of the calling transaction's fork or of the
-// resident room, or of the stored document when that room is behind the stored head (heldTree),
-// else the rendering of the stored document (coldRead), or the stored document's tree where the
-// rendering does not take it. A document with no stored state has neither, and no error.
+// readDocument is the document the caller sees, without loading or writing a room. It takes
+// the resident room's rendering (residentRead) or the stored state's rendering (coldRead).
+// It returns the tree instead where the caller holds a fork, the room is behind the stored head,
+// or the tree does not admit a cache entry. No stored state and no room gives neither.
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
-	tree, held, err := s.heldTree(ctx, artifactID)
+	read, tree, held, err := s.heldDocument(ctx, artifactID, true)
 	if err != nil || held {
-		return nil, tree, err
+		return read, tree, err
 	}
 	return s.coldRead(ctx, artifactID)
 }
 
-// heldTree is the tree of the document where this server holds it, once a failed room's recovery
-// is done: the calling transaction's fork's when it has one (joinRead), else the resident room's,
-// as of one moment (liveTree). held is false where neither holds it. It is older than neither the
-// stored head, read after joinRead and before the room (readStoredHead), nor the room: a resident
+// heldTree is the admission read of a document this server holds. It takes the tree alone, never
+// the resident rendering, so admission can still make its own check and preload.
+func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node, bool, error) {
+	_, tree, held, err := s.heldDocument(ctx, artifactID, false)
+	return tree, held, err
+}
+
+// heldDocument reads a document this server holds, once a failed room's recovery is done. A
+// joined transaction's fork comes first (joinRead). Otherwise it reads the resident room,
+// using its rendering when render is true. held is false where neither holds the document.
+// The read is older than neither the stored head (readStoredHead) nor the resident room: a
 // room behind that head - another process stored an update its catch-up has not applied yet - is
 // read as the stored document merged with the updates only that room holds (storedWithUpdates),
 // which does not fail the room, sound and only behind; the read waits for no catch-up. The merge
 // is what keeps such a read from going backwards: the stored document at that head is missing the
 // room's own update whose append is still in flight, and no read takes back text the room has
 // already sent its browsers.
-func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.Node, held bool, err error) {
+func (s *Service) heldDocument(ctx context.Context, artifactID string, render bool) (*documentRead, *pmdoc.Node, bool, error) {
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	fork, err := s.joinRead(ctx, artifactID)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if fork != nil {
 		tree, err := s.readForkTree(fork)
-		return tree.Node(), true, err
+		return nil, tree.Node(), true, err
 	}
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	head, err := s.readStoredHead(ctx, artifactID)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if !s.roomHoldsHead(live, head) {
 		unstored, err := s.unstoredShare(artifactID, live)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		tree, err := s.storedWithUpdates(ctx, artifactID, unstored)
-		return tree, true, err
+		return nil, tree, true, err
 	}
-	tree, err = s.liveTree(artifactID, live)
-	return tree, true, err
+	if render {
+		if replica := s.replicaOf(live); replica != nil {
+			read, tree, err := replica.residentRead(ctx, live)
+			return read, tree, true, err
+		}
+	}
+	tree, err := s.liveTree(artifactID, live)
+	return nil, tree, true, err
 }
 
 // loadTree is the tree of the document a socket's admission check reads (heldTree, else the stored
@@ -1618,9 +1630,9 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 	return blocks, err
 }
 
-// TextWithBlocks renders the document the caller sees (readDocument) once and returns its
-// canonical markdown beside the blocks whose byte ranges index into it. The blocks are the
-// caller's own: it may write into them (References).
+// TextWithBlocks returns the canonical markdown and blocks of one document snapshot
+// (readDocument), so their byte ranges index that markdown. The block slice is the
+// caller's own: it may write into it (References).
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1634,12 +1646,10 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 	return documentBlocks(tree)
 }
 
-// TextWithTokenAndBlocks renders the document the caller sees (readDocument) once and returns its
-// canonical markdown, its whole-document token and the blocks whose byte ranges index into it,
-// all from that one rendering. A write that lands between two reads cannot leave the blocks
-// indexing markdown they were not computed over, which two reads allow. The blocks are the
-// caller's own, as TextWithBlocks hands them out. A tree holding a value the document token
-// cannot encode is the error TextWithToken gives for it, since this read answers that token.
+// TextWithTokenAndBlocks returns canonical markdown, the whole-document token and blocks of one
+// document snapshot (readDocument). A write cannot intervene between the markdown and block
+// reads and leave the byte ranges indexing a different string. The block slice is the caller's
+// own. A tree the document token cannot encode returns the same error as TextWithToken.
 func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1741,10 +1751,10 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
-	return renderedBlocks(valid, rows)
+	return assembleRenderedBlocks(valid, rows, nil)
 }
 
-// renderedDocument is a tree rendered (renderedBlocks): its canonical markdown, its blocks, and
+// renderedDocument holds a tree's canonical markdown, its blocks, and
 // its document token beside the error that refused that token. A tree holding a value no token can
 // encode outside every block still renders, so the document token's error is the caller's to
 // weigh rather than the rendering's.
@@ -1755,14 +1765,12 @@ type renderedDocument struct {
 	tokenErr error
 }
 
-// renderedBlocks is documentBlocks with each table's rows already listed (pmdoc.TableRows), and the
-// document's token, from the same one encoding of the tree as its blocks' tokens (documentTokens).
-// It reads tree, validated once by its caller, without validating it again: its descendants, its
-// tokens and its rendering (pmdoc.ValidDocument). A table block carries the rows of the table its
-// id addresses: where two tables carry one id, the first in document order, the one an edit naming
-// that id changes. Its error is a block token's or the rendering's, never the document token's,
-// which is tokenErr.
-func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) (renderedDocument, error) {
+// assembleRenderedBlocks assembles the document's blocks and token. It takes exact markdown and offsets
+// from rendered when given one, or renders them from tree. Descendants and tokens always come
+// from the validated tree. A table block carries the rows of the first table in document order
+// with its id, the one an edit naming that id changes. A block token or rendering error refuses
+// the blocks; the document token's error is returned separately in tokenErr.
+func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *replicaRendering) (renderedDocument, error) {
 	tableDescendants, err := tree.TableDescendantIDs()
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -1771,10 +1779,15 @@ func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) 
 	if tokens.blocksErr != nil {
 		return renderedDocument{}, documentSchemaError(tokens.blocksErr)
 	}
-	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	countDocumentRender(markdown)
-	if err != nil {
-		return renderedDocument{}, documentSchemaError(err)
+	var markdown string
+	var offsets []pmdoc.BlockOffset
+	if rendered != nil {
+		markdown, offsets = rendered.markdown, rendered.offsets
+	} else {
+		markdown, offsets, err = documentMarkdownValidWithOffsets(tree)
+		if err != nil {
+			return renderedDocument{}, err
+		}
 	}
 	tables := make(map[string]*model.BlockTable, len(rows))
 	blocks := make([]model.ArtifactBlock, len(offsets))
@@ -1814,9 +1827,9 @@ func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
 	return table
 }
 
-// BlockPath is where the block carrying blockID stands in the document the caller sees
-// (readDocument): pmdoc.ErrTargetNotFound when no block carries it, a document with no state
-// included.
+// BlockPath is where the block carrying blockID stands in the document the caller sees.
+// A cached read (readDocument) looks it up without walking the tree. When no block carries
+// the ID, including in a document with no state, it returns pmdoc.ErrTargetNotFound.
 func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	if err != nil {
