@@ -2665,11 +2665,9 @@ async function waitingSteerSend(id: string, body: string) {
   return { at, before, row, text, view };
 }
 
-// A Send waits as the last row for the session's tagged turn until its stored read shows that no
-// turn will come: the session's moved reply on its accepted attempt (its relay closed before the
-// host took the message), or a Stop's withdrawal of that attempt. The Send then keeps its element
-// and its press placement: the row drawn above it while it waited stays there, and a row the
-// session writes later is drawn below it.
+// A moved reply or a withdrawal ends the direct-turn wait of a Send, but neither is a take. Once
+// its stored message is drawn, a Send with no take stays after every streamed row, live; a later
+// card can still take it, and a reload draws it at its stored time.
 test.each([
   [
     "the session's moved reply",
@@ -2677,7 +2675,7 @@ test.each([
     MOVED_ACCEPTED_SEND_REPLY,
   ],
   ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Not run"],
-] as const)("a waiting Send whose stored read shows %s stops waiting", async (_, read, shown) => {
+] as const)("a bound Send whose read shows %s still waits for a take", async (_, read, shown) => {
   const body = "try the other branch";
   const { at, before, row, text, view } = await waitingSteerSend("ended-send", body);
   await view.storeThread([read("ended-send", body)]);
@@ -2685,7 +2683,7 @@ test.each([
 
   view.frame(userFrame(3, at + 560, "A row the session wrote later"));
   const later = await screen.findByText("A row the session wrote later");
-  expect(row.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(later.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(before.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(row.isConnected).toBe(true);
   expect(screen.getAllByText(body)).toEqual([text]);
@@ -2713,6 +2711,205 @@ test("a waiting Send that the session answered with other text waits for its tag
   expect(above.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(row.isConnected).toBe(true);
   expect(screen.getAllByText(body)).toEqual([text]);
+});
+
+/** Canonical transcript identities, independent of the local Send keys a reload does not have. */
+function drawnTurns(): string[] {
+  const rows = screen.getByTestId("agent-thread").querySelectorAll("[data-message-id]");
+  return Array.from(rows, (row) => {
+    const turn = row.getAttribute("data-dispatch-turn") ?? row.getAttribute("data-message-id");
+    return turn ?? "";
+  });
+}
+
+test("a bound Aside taken before an earlier Send moves with its reply, keeps both elements, and matches reload without press slots", async () => {
+  const { held, createAgentMessage } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const history = userFrame(1, at, "Before both Sends");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [history],
+  });
+  const input = await modeSettled("steer");
+  const user = userEvent.setup();
+  await type(user, input, "Earlier waiting Send");
+  await user.keyboard("{Enter}");
+  const firstRow = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+  const first = message("take-order-send", "Earlier waiting Send");
+  await act(async () => held[0]?.resolve(first));
+  await waitFor(() => expect(firstRow).toHaveAttribute("data-testid", "agent-message-user"));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "aside");
+  const asideInput = await modeSettled("aside");
+  await type(user, asideInput, "Later Aside");
+  await user.keyboard("{Enter}");
+  const asideRow = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(2));
+  const aside = message("take-order-aside", "Later Aside", {
+    created_at: "2026-09-27T21:16:15.001Z",
+  });
+  await act(async () => held[1]?.resolve(aside));
+  const [firstKey, asideKey] = sentKeys(createAgentMessage);
+  if (firstKey === undefined || asideKey === undefined) throw new Error("Both Sends were posted");
+  await view.storeThread([
+    { message: { ...first, send_request_key: firstKey }, replies: [] },
+    { message: { ...aside, send_request_key: asideKey }, replies: [] },
+  ]);
+  await user.click(asideInput);
+  const asideTake = userFrame(2, at + 1_000, aside.body, aside.id);
+  const asideReply = assistantFrame(3, at + 2_000, "Reply to the Aside");
+  view.frame(asideTake);
+  view.frame(asideReply);
+  await screen.findByText("Reply to the Aside");
+  expect(drawnTurns()).toEqual([
+    history.message.id,
+    `dispatch:${aside.id}`,
+    asideReply.message.id,
+    `dispatch:${first.id}`,
+  ]);
+  expect(screen.getByText(first.body).closest("[data-message-id]")).toBe(firstRow);
+  expect(screen.getByText(aside.body).closest("[data-message-id]")).toBe(asideRow);
+  expect(asideInput).toHaveFocus();
+  const firstTake = userFrame(4, at + 3_000, first.body, first.id);
+  const firstReply = assistantFrame(5, at + 4_000, "Reply to the earlier Send");
+  view.frame(firstTake);
+  view.frame(firstReply);
+  await screen.findByText("Reply to the earlier Send");
+  const live = drawnTurns();
+  expect(live).toEqual([
+    history.message.id,
+    `dispatch:${aside.id}`,
+    asideReply.message.id,
+    `dispatch:${first.id}`,
+    firstReply.message.id,
+  ]);
+  expect(screen.getByText(first.body).closest("[data-message-id]")).toBe(firstRow);
+  expect(screen.getByText(aside.body).closest("[data-message-id]")).toBe(asideRow);
+  expect(asideInput).toHaveFocus();
+  cleanup();
+  liveSocketFor(view).close();
+  const reloaded = newClient();
+  renderPage(reloaded, SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [history, asideTake, asideReply, firstTake, firstReply]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.queryByTestId("agent-send-held")).toBeNull();
+  expect(screen.getAllByText(first.body)).toHaveLength(1);
+  expect(screen.getAllByText(aside.body)).toHaveLength(1);
+});
+
+test("a card takes a stored Send after the moved reply, once at the card position live and after reload", async () => {
+  const body = "The relay closed but this message became a card";
+  const id = "taken-as-card";
+  const { at, row, text, view } = await waitingSteerSend(id, body);
+  await view.storeThread([answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY)]);
+  const beforeCard = userFrame(3, at + 560, "Written before the actual card take");
+  view.frame(beforeCard);
+  const base = userFrame(4, at + 600, `Envoy message from dispatch:\n\n${body}`, id);
+  const card = { ...base, message: { ...base.message, id: `c${at + 600}:delivery` } };
+  view.frame(card);
+  const reply = assistantFrame(5, at + 700, "Reply after the card");
+  view.frame(reply);
+  await screen.findByText("Reply after the card");
+  const live = drawnTurns();
+  expect(live.indexOf(beforeCard.message.id)).toBeLessThan(live.indexOf(`dispatch:${id}`));
+  expect(live.indexOf(`dispatch:${id}`)).toBeLessThan(live.indexOf(reply.message.id));
+  expect(screen.getByText(body)).toBe(text);
+  expect(text.closest("[data-message-id]")).toBe(row);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+  cleanup();
+  liveSocketFor(view).close();
+  renderPage(newClient(), SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [
+    userFrame(1, at, "Last turn before sending"),
+    userFrame(2, at + 300, "Context the session wrote before the person's turn"),
+    beforeCard,
+    card,
+    reply,
+  ]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+});
+
+test("a take evicted before reload keeps its observed position without press slots, even with a different Dispatch clock", async () => {
+  const { held } = holdSends();
+  const at = Date.parse("2026-09-27T21:15:00Z");
+  const body = "Taken before replay eviction";
+  const id = "evicted-take";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "Older turn")],
+  });
+  const input = await modeSettled("steer");
+  const user = userEvent.setup();
+  await type(user, input, body);
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+  const stored = message(id, body);
+  await act(async () => held[0]?.resolve(stored));
+  await view.storeThread([{ message: stored, replies: [] }]);
+  view.frame(userFrame(2, at + 1_000, body, id));
+  view.frame(assistantFrame(3, at + 2_000, "The first reply"));
+  await screen.findByText("The first reply");
+  // The newer chain/replay no longer holds the take. Only its observed identity and position remain.
+  view.frame({ kind: "conversation-cleared", seq: 4, v: 1 });
+  const later = assistantFrame(5, at + 3_000, "Later than the evicted take");
+  view.frame(later);
+  await screen.findByText("Later than the evicted take");
+  expect(drawnTurns()).toEqual([`dispatch:${id}`, later.message.id]);
+  expect(screen.getByText(body).closest("[data-message-id]")).toBe(row);
+  const saved = window.sessionStorage.getItem(`dispatch.agents.takes:sami:${SESSION}`) ?? "";
+  expect(saved).toContain(id);
+  expect(saved).not.toContain(body);
+  const live = drawnTurns();
+  cleanup();
+  liveSocketFor(view).close();
+  renderPage(newClient(), SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [later]);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  const next = assistantFrame(6, at + 4_000, "Every later row stays below");
+  act(() =>
+    socket.receive({ type: "agent", sub: agentSubscription(socket), event: "frame", data: next })
+  );
+  await screen.findByText("Every later row stays below");
+  expect(drawnTurns()).toEqual([...live, next.message.id]);
+  expect(screen.queryByTestId("agent-send-held")).toBeNull();
+});
+
+test("a genuinely never-taken accepted Send stays last live and reloads at its stored time, with no take evidence", async () => {
+  const id = "never-taken";
+  const body = "Accepted but never entered the conversation";
+  const { at, view } = await waitingSteerSend(id, body);
+  const read = withdrawnRead(id, body);
+  const [attempt] = read.message.deliveries ?? [];
+  if (attempt === undefined) throw new Error("Expected the accepted attempt");
+  const { withdrawn_at: _withdrawn, ...accepted } = attempt;
+  await view.storeThread([{ message: { ...read.message, deliveries: [accepted] }, replies: [] }]);
+  const later = userFrame(3, at + 560, "The conversation continued without that Send");
+  view.frame(later);
+  await screen.findByText("The conversation continued without that Send");
+  expect(drawnTurns().at(-1)).toBe(`dispatch:${id}`);
+  expect(window.sessionStorage.getItem(`dispatch.agents.takes:sami:${SESSION}`)).toBeNull();
+  cleanup();
+  liveSocketFor(view).close();
+  renderPage(newClient(), SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [later]);
+  await screen.findByText("The conversation continued without that Send");
+  await waitFor(() => expect(drawnTurns()).toEqual([`dispatch:${id}`, later.message.id]));
+  expect(window.sessionStorage.getItem(`dispatch.agents.takes:sami:${SESSION}`)).toBeNull();
 });
 
 test.each(["already held", "restored after mount"] as const)(
@@ -2912,7 +3109,8 @@ test.each([
   };
   const sent = message("placement-send", body, { created_at: "2026-09-27T21:17:00.000001Z" });
   const storedAnswer = sessionReply(sent.id, reply);
-  // The host clock is ahead of Dispatch's. Echo and answer share a host millisecond.
+  // The host clock is ahead of Dispatch's. Echo and answer share a host millisecond, which the
+  // publisher's journal position settles, live and after a reload alike.
   const host = Date.parse("2026-09-27T21:18:00Z");
   const olderFrame = userFrame(1, Date.parse("2026-09-27T21:16:16Z"), streamedOlder);
   const olderLiveFrame = (seq: number, streaming: boolean) => {
@@ -2920,8 +3118,10 @@ test.each([
     return { ...turn, message: { ...turn.message, id: "older-live-turn" } };
   };
   const middleFrame = userFrame(2, host - 1, middle);
-  const echo = userFrame(3, host, body, sent.id);
-  const streamedAnswer = assistantFrame(4, host, reply);
+  const echoFrame = userFrame(3, host, body, sent.id);
+  const echo = { ...echoFrame, message: { ...echoFrame.message, order: 3 } };
+  const answerFrame = assistantFrame(4, host, reply);
+  const streamedAnswer = { ...answerFrame, message: { ...answerFrame.message, order: 4 } };
   mockDispatch({
     agentState: {},
     agents: [agent],
@@ -3067,7 +3267,12 @@ test.each([
         await screen.findByText(delayedOlder);
         visibleOlder.add(storedOlder);
         visibleOlder.add(delayedOlder);
-        if (step === "read Send and answer") visibleAnswer = true;
+        if (step === "read Send and answer") {
+          visibleAnswer = true;
+          // Once its stored message is drawn with no take, a Send follows every streamed row:
+          // here the older turn, whose host time a reload sorts after the stored answer too.
+          answerAbove = !echoed && steps.some((event) => event === "live history");
+        }
         break;
       }
       case "post":

@@ -13,6 +13,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -246,10 +247,12 @@ notifyManager.setScheduler((callback) => callback());
 // same ask id. A refusal of Approve for the form of The Spec is kept in one too
 // (`form-refusals.ts`), which would show on the next test's card of that ask id.
 // What every draft store kept in the tab's storage goes too, the composers' own with it: their
-// stores go with the test's query client, and the next test's sign-in would take it up.
+// stores go with the test's query client, and the next test's sign-in would take it up. So do the
+// Send takes a live view kept for a reload (`send-takes.ts`).
 afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
+afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would

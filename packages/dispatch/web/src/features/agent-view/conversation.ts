@@ -12,6 +12,8 @@ import {
   compareAgentStreamHistoryPosition,
   completedShellOutput,
   isAgentStreamHistoryTie,
+  isAgentStreamPiCardId,
+  splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
   comparableLines,
@@ -544,6 +546,8 @@ export function sessionSettingsView(
 export interface DispatchTurn {
   readonly dispatchMessageId: string;
   readonly text: string;
+  /** The session took the message as an Envoy card (`isAgentStreamPiCardId`), not as its turn. */
+  readonly card?: true;
 }
 
 /**
@@ -653,7 +657,9 @@ export function matchTurnBody(turn: DispatchTurn, body: string): true | string |
  * view stops showing Dispatch's stored copy only on a body or completed report match
  * (`matchTurnBody`). A turn the session left untagged is not in the map, so its stored copy keeps
  * showing beside it (`packages/pi-envoy/README.md`, "A person's message from Dispatch", says
- * which turns go untagged). The bus is open
+ * which turns go untagged). An Envoy card that delivered a stored message names it the same way;
+ * its words follow the plugin's heading, which is no part of the body, so the text here starts
+ * after it (`splitAgentStreamPiCardText`, a forward read). The bus is open
  * to any client, so a tag counts only as the publisher's contract puts it, a string on a user
  * message; any other is ignored rather than taking the message with it, since a message shown
  * twice beats one lost. The text is read from the frame's own parts, which on a user message are
@@ -665,9 +671,13 @@ export function dispatchTurns(
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role === "user" && typeof message.dispatchMessageId === "string") {
+      const card = isAgentStreamPiCardId(message.id);
+      const texts = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
+      if (card && texts[0] !== undefined) texts[0] = splitAgentStreamPiCardText(texts[0]).body;
       turns.set(message.id, {
         dispatchMessageId: message.dispatchMessageId,
-        text: message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        text: texts.join("\n"),
+        ...(card && { card: true as const }),
       });
     }
   }

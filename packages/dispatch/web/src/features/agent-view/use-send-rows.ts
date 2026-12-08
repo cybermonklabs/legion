@@ -241,7 +241,8 @@ function reconcile(
   const seen = new Set<string>();
 
   // Keep the original holder first; only a new tag can go to the first in-flight Send.
-  // If the holder cannot keep it, a body match can defer it for a Send awaiting its read.
+  // If the holder cannot keep it, a body match can defer it for a Send awaiting its read. A card
+  // can deliver any stored message, so only a card whose words match goes to a held Send.
   function deferTurn(streamedId: string, turn: DispatchTurn): DeferredTurn | undefined {
     const prior = previous?.deferred.get(streamedId)?.slot;
     if (prior === undefined && previous?.seen.has(streamedId)) return undefined;
@@ -250,7 +251,9 @@ function reconcile(
     const current = slot?.attemptId === holder?.attemptId ? slot : undefined;
     if (current !== undefined && holdsStreamTurns(current)) {
       const matchesBody = matchTurnBody(turn, sendSlotBody(current)) !== undefined;
-      if (current.kind === "held" || matchesBody) return { matchesBody, slot: current };
+      if ((current.kind === "held" && turn.card !== true) || matchesBody) {
+        return { matchesBody, slot: current };
+      }
     }
     const acknowledged = awaitingRead.find(
       (candidate) => matchTurnBody(turn, candidate.body) !== undefined
@@ -309,20 +312,15 @@ export type TranscriptMessage = KeyedMessage & {
 };
 
 export interface TranscriptSend {
-  /** The session takes this Send as its own turn (`takesTurn`), and the read holds no turn for
-   *  it. The placement ends the wait for a Send it saw take its turn, by the turn position it kept
-   *  (`placeSendRows`, `PlacedTranscript.taken`). The wait ends without a turn when the Send's
-   *  stored message shows that none will come: this session's reply `MOVED_ACCEPTED_SEND_REPLY` on
-   *  its accepted attempt (its relay closed before the host took the message), or a Stop's
-   *  withdrawal of its latest attempt to this session. A Send that the session never takes and
-   *  that shows neither, or that has no stored or posted message to show them (a held Send no read
-   *  has bound, or an acknowledged one), waits on. After a page reload the view keeps no taken
-   *  position for a restored Send, and its stored message's acceptance (`accepted_as`) proves no
-   *  take, since the session accepts a message before its host takes it
-   *  (`packages/pi-shared/src/accept-user-turn.ts`; `MOVED_ACCEPTED_SEND_REPLY`, which
-   *  `packages/claude-envoy/src/envoy-channel-server.ts:917` and
-   *  `packages/pi-envoy/extensions/envoy.ts:2484` post when the relay closes between the two), so
-   *  a restored Send whose turn the replay no longer holds waits until it leaves the view. */
+  /** The stored read has drawn this Send's message and no write of it is still out: its stable
+   *  window has ended. A bound Send stands at its known take, like any transcript row and as a
+   *  reload draws it, and keeps its row key. */
+  readonly bound?: true;
+  /** The session takes this Send as its own turn (`takesTurn`), and no take of it was observed.
+   *  Before binding, the stored read can end the wait: the session's reply
+   *  `MOVED_ACCEPTED_SEND_REPLY` on its accepted attempt, or a Stop's withdrawal. After binding,
+   *  only a take ends it, since a card can still take a message whose direct relay closed; the
+   *  acceptance (`accepted_as`, `accepted_at`) is never taken as a take. */
   readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;
@@ -362,14 +360,14 @@ function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null
   return message === undefined ? null : { at: messageTime(message), id: messageKey(message) };
 }
 
-/** Whether a newly drawn row goes below `send`. A stored row compares exact Dispatch times, as
- *  the stored read after a reload orders it: it goes below only a Send with an earlier stored
- *  time. For any other row, the caller excludes a Send that waits for its turn (`awaitsTurn`)
- *  and each Send after it. Against a Send that has its turn's stream position, a streamed row
- *  compares stream positions. Otherwise, for a Send the session takes as no turn (a BTW, a
- *  refused Send, or a write that is no message to it), and for a Send whose wait ended with no
- *  turn (`awaitsTurn`), the press placement decides. Only `belowLostEcho` later moves a drawn row
- *  across a Send. */
+/** Whether a newly drawn row goes below `send`, a Send still in its pre-binding window. A stored
+ *  row compares exact Dispatch times, as the stored read after a reload orders it: it goes below
+ *  only a Send with an earlier stored time. For any other row, the caller excludes a Send that
+ *  waits for its turn (`awaitsTurn`) and each Send after it. Against a Send that has its turn's
+ *  stream position, a streamed row compares stream positions. Otherwise, for a Send the session
+ *  takes as no turn (a BTW, a refused Send, or a write that is no message to it), and for a Send
+ *  whose wait ended with no turn, the press placement decides. Only `belowLostEcho` later moves a
+ *  drawn row across such a Send. */
 function isAfterSend(
   row: TranscriptMessage,
   send: TranscriptSend,
@@ -425,17 +423,54 @@ function belowLostEcho(
   return below;
 }
 
-/** A press follows all history already drawn. A Send the session takes as its own turn (a Send
- *  or an Aside) waits for that turn: each streamed row drawn before it arrives goes above the
- *  Send. Only a row that follows the turn of a later Send passes it, to go below that later
- *  Send: Oh My Pi can take a later Aside before an earlier Send that waits, and the Aside's reply
- *  goes under the Aside. The turn's stream position then settles the Send where it stands, and
- *  later rows are placed against that position. When the Send's stored message shows instead
- *  that no turn will come (`TranscriptSend.awaitsTurn` names the two signals), the Send stays
- *  where it stands and the press placement places later rows. A Send that shows neither and never
- *  gets its turn waits on. The streamed rows on one side of a Send keep the conversation's stream
- *  order. Apart from a lost echo (`belowLostEcho`), a surviving transcript row never changes sides
- *  of a surviving local Send. */
+/** `messages` with each bound Send that waits for its take (`waiting`, in press order) after each
+ *  row that comes before that take: every streamed row and every take, since the stream holds
+ *  them all before a take still to come, and each stored row Dispatch wrote no later than the
+ *  Send's message. A Send in its pre-binding window that waits too (`pending`) is a later press,
+ *  so it follows. */
+function withWaiting(
+  messages: readonly TranscriptMessage[],
+  waiting: readonly TranscriptSend[],
+  pending: ReadonlySet<string>
+): readonly TranscriptMessage[] {
+  if (waiting.length === 0) return messages;
+  const placed = [...messages];
+  for (const send of waiting) {
+    let at = 0;
+    for (const [index, row] of placed.entries()) {
+      if (
+        !pending.has(row.id) &&
+        (row.storedAt === undefined ||
+          send.storedAt === undefined ||
+          compareTimestamps(row.storedAt, send.storedAt) <= 0)
+      ) {
+        at = index + 1;
+      }
+    }
+    placed.splice(at, 0, send.message);
+  }
+  return placed;
+}
+
+/**
+ * The transcript with the person's Sends in it.
+ *
+ * Until its stored message is drawn (`TranscriptSend.bound`), a Send is a boundary in press order
+ * whose element, place and focus do not move: a press follows all history already drawn, and a
+ * Send the session takes as its own turn waits for that turn, each streamed row drawn before it
+ * arrives going above the Send. Only a row that follows the turn of a later Send passes it, to go
+ * below that later Send. The turn's stream position then settles the Send where it stands. Apart
+ * from a lost echo (`belowLostEcho`), a surviving transcript row never changes sides of such a
+ * Send.
+ *
+ * Once bound, a Send with a known take is an ordinary transcript row at that take, sorted with
+ * every other row by the comparator a reload sorts the same stored message by once its take frame
+ * takes it over; a bound Send that takes no turn (a BTW) stands at its stored time, as a reload
+ * draws it. A bound Send with no observed take follows every streamed row and every take
+ * (`withWaiting`), so a later Aside taken first goes above it with its reply. Its take, live or
+ * from a page, puts it in place. A Send that moved from its press boundary to its take keeps its
+ * side of each Send still in its pre-binding window, as a drawn row does.
+ */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
@@ -444,14 +479,36 @@ export function placeSendRows(
   initialReady: boolean
 ): PlacedTranscript {
   const ready = initialReady || previous?.ready === true;
+  const taken = new Map<string, StreamPosition>();
+  const fixed = new Map<string, TranscriptSend>();
+  const ordered = [...candidates];
+  const waiting: TranscriptSend[] = [];
+  const awaiting = new Set<string>();
+  for (const [id, send] of local) {
+    const turn = send.stream ?? previous?.taken.get(id);
+    if (turn !== undefined) taken.set(id, turn);
+    if (send.bound !== true) {
+      // `sendRow` cannot tell a Send whose turn frame left the conversation from one that waits.
+      fixed.set(id, send.stream === turn ? send : { ...send, awaitsTurn: undefined, stream: turn });
+    } else if (turn !== undefined) {
+      // A take outranks the stored time, which a reload's stored copy loses to the take frame too.
+      const { storedAt: _storedAt, ...message } = send.message;
+      ordered.push({ ...message, stream: turn });
+    } else if (send.awaitsTurn) {
+      awaiting.add(id);
+      waiting.push(send);
+    } else {
+      ordered.push(send.message);
+    }
+  }
   const positions = new Map<string, SendPosition>();
   // Keep the first press order as the write store, POST and GET hand rows to one another.
   for (const [id, position] of previous?.positions ?? []) {
-    if (local.has(id)) positions.set(id, position);
+    if (fixed.has(id)) positions.set(id, position);
   }
   const survivingSends = positions.size;
-  let firstNewPress = local.size;
-  for (const [id, send] of local) {
+  let firstNewPress = fixed.size;
+  for (const [id, send] of fixed) {
     if (positions.has(id)) continue;
     if (!send.restored) firstNewPress = Math.min(firstNewPress, positions.size);
     positions.set(
@@ -463,19 +520,16 @@ export function placeSendRows(
   }
   const anchorTimes = new Set<number>();
   const missingAnchors = new Set<string>();
-  const awaiting = new Set<string>();
-  const taken = new Map<string, StreamPosition>();
   const sends = [];
+  const pending = new Set<string>();
   for (const [id, position] of positions) {
-    const send = local.get(id);
+    const send = fixed.get(id);
     if (send === undefined) continue;
-    const turn = send.stream ?? previous?.taken.get(id);
-    if (turn !== undefined) taken.set(id, turn);
-    // `sendRow` cannot tell a Send whose turn frame left the conversation from one that waits.
-    const placed: TranscriptSend =
-      send.stream === turn ? send : { ...send, awaitsTurn: undefined, stream: turn };
-    sends.push({ position, send: placed });
-    if (placed.awaitsTurn) awaiting.add(id);
+    sends.push({ position, send });
+    if (send.awaitsTurn) {
+      awaiting.add(id);
+      pending.add(id);
+    }
     if (position !== null && "at" in position) {
       anchorTimes.add(position.at);
       missingAnchors.add(position.id);
@@ -489,13 +543,18 @@ export function placeSendRows(
     let group = 0;
     for (const [index, row] of previous.messages.entries()) {
       if (previous.positions.has(row.id)) {
-        if (local.has(row.id)) group++;
-      } else {
-        const key = messageKey(row);
-        const placement = { group, index };
-        drawn.set(key, placement);
-        if (key !== row.id) drawn.set(row.id, placement);
+        if (fixed.has(row.id)) {
+          group++;
+          continue;
+        }
+      } else if (previous.awaiting.has(row.id)) {
+        // A bound Send drawn last while it waited has no side yet: its take gives it one.
+        continue;
       }
+      const key = messageKey(row);
+      const placement = { group, index };
+      drawn.set(key, placement);
+      if (key !== row.id) drawn.set(row.id, placement);
     }
   }
   function priorOf(row: KeyedMessage) {
@@ -503,7 +562,7 @@ export function placeSendRows(
     return drawn.get(key) ?? (key === row.id ? undefined : drawn.get(row.id));
   }
 
-  const timeline = [...candidates].sort((left, right) => {
+  const timeline = ordered.sort((left, right) => {
     const at = messageTime(left);
     const byTime = at - messageTime(right);
     if (byTime !== 0) return byTime;
@@ -532,7 +591,8 @@ export function placeSendRows(
   }
   if (sends.length === 0) {
     const tail = anchorOf(timeline.at(-1));
-    return { awaiting, messages: timeline, positions, ready, streamTail, tail, taken };
+    const messages = withWaiting(timeline, waiting, pending);
+    return { awaiting, messages, positions, ready, streamTail, tail, taken };
   }
 
   // Partition rows individually: a later stored reply must not pull its Send above an older
@@ -591,5 +651,13 @@ export function placeSendRows(
     const entry = sends[i];
     if (entry !== undefined) messages.push(entry.send.message);
   }
-  return { awaiting, messages, positions, ready, streamTail, tail: anchorOf(lastRow), taken };
+  return {
+    awaiting,
+    messages: withWaiting(messages, waiting, pending),
+    positions,
+    ready,
+    streamTail,
+    tail: anchorOf(lastRow),
+    taken,
+  };
 }

@@ -18402,10 +18402,8 @@ console.log(JSON.stringify(args));
       });
     }
 
-    // The live view draws the Envoy cards the session displays from its stream, and a person's
-    // Dispatch message from Dispatch's store (dispatch://INFRA-5271, R1). So a card that delivers
-    // a Dispatch message to the session names that message in its `details`, and the stream
-    // leaves the card out; every other card is streamed as the terminal shows it.
+    // A displayed Dispatch delivery keeps its producer identity and transcript position. The
+    // view verifies its words against the stored message rather than drawing a second Send.
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
@@ -18443,11 +18441,19 @@ console.log(JSON.stringify(args));
         DIRECT_MESSAGE_ID,
       ],
     ] as const) {
-      test(`${name} keeps its card, which names the message, out of the live stream`, async () => {
+      test(`${name} streams its card, which names the message, in its place`, async () => {
         const card = await writeCard(`card-stream-${name}`, envelope);
 
         expect(card.details).toMatchObject({ dispatchMessageId: messageID });
-        expect(cardFrames()).toEqual([]);
+        const frames = cardFrames();
+        expect(frames).toHaveLength(2);
+        expect(new Set(frames.map((frame) => frame.message.id)).size).toBe(1);
+        expect(frames[1]?.message).toMatchObject({
+          at: 10,
+          dispatchMessageId: messageID,
+          role: "user",
+          streaming: false,
+        });
       });
     }
 
@@ -22022,6 +22028,7 @@ console.log(JSON.stringify(args));
           type: "custom_message",
         },
         {
+          content: "A delivered message entered the conversation.",
           customType: "envoy-message",
           details: { dispatchMessageId: "already-stored" },
           display: true,
@@ -22131,6 +22138,11 @@ console.log(JSON.stringify(args));
         ["e:omp:3c5e6d7d", ["Oh My Pi runtime:", "The system prompt changed."]],
         ["e:omp:3c5e6d7e", ["Oh My Pi runtime:", "Added tools: zebra_tool, alpha_tool."]],
         ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],
+        // A displayed delivery keeps its producer identity and transcript position.
+        [
+          "c10:already-stored",
+          ["Envoy message:\n\n```\nA delivered message entered the conversation.\n```"],
+        ],
         [
           "e:omp:11e8e2c3",
           ["Oh My Pi developer context:", "Developer context entered the conversation."],

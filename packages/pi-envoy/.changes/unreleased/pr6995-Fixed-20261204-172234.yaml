@@ -8,6 +8,10 @@ body: |-
     replaces the live and replayed conversation with the selected branch.
     Legion-managed RPC prompts name the daemon, and a controller start names the controller.
     A terminal prompt or verified Dispatch Send keeps the person's attribution.
+    An Envoy card that gives the session a person's Dispatch message now enters the stream with
+    that message's ID. The live view checks the card's words against the stored message and shows
+    the message where the session took it, live and after a reload. An older Dispatch shows such a
+    card as an Envoy row beside the stored message.
     Instruction-section notices stay out of the live view and replay. The Oh My Pi runtime reports
     system prompt changes without showing prompt text, section names, or other recorded details.
     It lists added tools by name in declaration order without showing descriptions, schemas,

@@ -422,6 +422,70 @@ describe("a user message a person's Dispatch message became", () => {
       "a40",
     ]);
   });
+
+  test("a card delivery keeps its tag but matches only its body and its own attachments", () => {
+    const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
+    const frame = {
+      kind: "message",
+      message: {
+        at: 20,
+        dispatchMessageId: "m-card",
+        id: "c20:delivery",
+        order: 4,
+        parts: [
+          { text: "Envoy message from dispatch:\n\nLook at this", type: "text" },
+          { text: "[image]", type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+      },
+      seq: 7,
+      v: 1,
+    } as const satisfies AgentStreamFrame;
+    for (const state of [
+      applyFrames(EMPTY_CONVERSATION, [frame]),
+      mergeReplay(EMPTY_CONVERSATION, [frame]),
+      mergeHistory(EMPTY_CONVERSATION, [frame]),
+    ]) {
+      const turn = dispatchTurns(state).get(frame.message.id);
+      expect(turn).toEqual({
+        card: true,
+        dispatchMessageId: "m-card",
+        text: "Look at this\n[image]",
+      });
+      if (turn === undefined) throw new Error("Missing card take");
+      expect(turnSaysBody(turn, body)).toBe(true);
+      expect(turnSaysBody({ ...turn, text: `${turn.text}\n[approved]` }, body)).toBe(false);
+      expect(turnSaysBody({ ...turn, text: `${turn.text}\n[image]` }, body)).toBe(false);
+      expect(turnSaysBody({ ...turn, text: `${turn.text}\n![ship it](other)` }, body)).toBe(false);
+      expect(toThreadMessages(state)[0]?.stream).toMatchObject({
+        at: 20,
+        id: frame.message.id,
+        order: 4,
+      });
+    }
+  });
+
+  test("a million-character claimed card is read forwards within one second", () => {
+    const words = "x".repeat(1_000_000);
+    const frame = {
+      kind: "message",
+      message: {
+        at: 20,
+        dispatchMessageId: "large-card",
+        id: "c20:large",
+        parts: [{ text: `Envoy message from dispatch:\n\n${words}`, type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    } as const satisfies AgentStreamFrame;
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    const started = performance.now();
+    expect(dispatchTurns(state).get(frame.message.id)?.text).toBe(words);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });
 
 // Whether a streamed row says what the person wrote is what decides their stored copy gives way,

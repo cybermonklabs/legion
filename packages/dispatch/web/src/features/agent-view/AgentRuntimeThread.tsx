@@ -48,6 +48,7 @@ import {
   messageKey,
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
+import { sendTakes } from "./send-takes";
 import { storedMessages } from "./stored-messages";
 import {
   placeSendRows,
@@ -86,9 +87,10 @@ function localSendContent(
 }
 
 /** Whether this session answered its accepted attempt of `source` with the reply it posts when its
- *  relay closed before the host took the message (`MOVED_ACCEPTED_SEND_REPLY`): no turn of this
- *  session follows that reply. A session also replies before a turn it does take (a `/force`
- *  command's output, say), so only that exact text from this session to `source` counts. */
+ *  relay closed before the host took the message (`MOVED_ACCEPTED_SEND_REPLY`): no direct turn of
+ *  this session follows that reply, though the session can still take the message as a card. A
+ *  session also replies before a turn it does take (a `/force` command's output, say), so only
+ *  that exact text from this session to `source` counts. */
 function closedBeforeTurn(
   source: Message,
   storedById: ReconciledRows["storedById"],
@@ -114,8 +116,9 @@ function closedBeforeTurn(
   );
 }
 
-/** `noTurn`: the stored message shows that no turn of the session will take this Send (the
- *  session's moved reply, or a Stop's withdrawal), so the Send waits for none. */
+/** `noTurn`: the stored message shows that no direct turn of the session will take this Send (the
+ *  session's moved reply, or a Stop's withdrawal). That ends the wait of a Send still in its
+ *  pre-binding window. A bound Send waits on for a take, which only an observed take gives it. */
 function sendRow(
   slot: SendSlot,
   message: Omit<TranscriptMessage, "id">,
@@ -125,8 +128,11 @@ function sendRow(
   noTurn = false
 ): TranscriptSend {
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
+  // The stored message is drawn, and no write of it is out to keep its controls on screen.
+  const bound = slot.kind === "bound" && !slot.held;
   return {
-    awaitsTurn: stream === undefined && !noTurn && takesTurn(slot) ? true : undefined,
+    awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,
+    bound: bound ? true : undefined,
     message: {
       ...message,
       id: sendRowId(slot.rowKey),
@@ -288,6 +294,7 @@ function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   stored: readonly AgentConversationMessage[],
+  knownTakes: ReadonlyMap<string, StreamPosition>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
   rows: ReconciledRows,
@@ -301,6 +308,7 @@ function mergeTranscript(
   const shellEchoes = new Map<string, ShellEcho>();
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
+  const observedTakes = new Map<string, StreamPosition>();
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -384,6 +392,10 @@ function mergeTranscript(
       // With no earlier paint, stored reports take their reply time, even with replay present.
       if (outputs === undefined) first ??= echo?.frame;
     }
+    // A take this tab saw before its frame left the replay places the stored copy where that take
+    // frame did (`sendTakes`); native history brings the frame itself back.
+    const observed =
+      first === undefined && stream === undefined ? knownTakes.get(message.id) : undefined;
     const content =
       outputs === undefined && echo === undefined
         ? [{ text: message.body, type: "text" as const }]
@@ -398,8 +410,8 @@ function mergeTranscript(
         createdAt: first?.createdAt ?? new Date(storedAt),
         id: first?.id ?? id,
         role: "user",
-        storedAt: first === undefined ? storedAt : first.storedAt,
-        stream: first?.stream ?? stream,
+        storedAt: first === undefined && observed === undefined ? storedAt : first?.storedAt,
+        stream: first?.stream ?? stream ?? observed,
       },
       {
         ...corrected,
@@ -436,14 +448,22 @@ function mergeTranscript(
       storedById.get(turn.dispatchMessageId) ??
       (slot?.kind === "posted" ? slot.message : undefined);
     if (source?.author.kind !== "user") {
+      // A card names the stored message it delivers. Dispatch draws that message, so a card is no
+      // second row of it; only one whose words are the person's own places it (below).
+      if (turn.card === true && source !== undefined) {
+        holders.set(frame.id, storedRowKey(source));
+        continue;
+      }
       timeline.push(message);
       continue;
     }
     const match = matchTurnBody(turn, source.body);
     if (match === undefined) {
-      timeline.push(message);
+      if (turn.card === true) holders.set(frame.id, storedRowKey(source));
+      else timeline.push(message);
       continue;
     }
+    if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
     const report = match === true ? undefined : match;
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (slot === undefined && shellCommandFrom(source.body) !== undefined) {
@@ -490,10 +510,13 @@ function mergeTranscript(
     if (first || slot !== undefined) holders.set(frame.id, storedRowKey(source));
     if (first) taken.add(source.id);
     else if (slot !== undefined) continue;
+    // A card's words carry the plugin's heading, so the row shows the stored body it matched.
     const content =
-      slot === undefined
-        ? message.content
-        : localSendContent(message.content, source.body, turn.text, report);
+      turn.card === true
+        ? [{ text: source.body, type: "text" as const }]
+        : slot === undefined
+          ? message.content
+          : localSendContent(message.content, source.body, turn.text, report);
     addUser(
       { ...message, content },
       {
@@ -530,7 +553,7 @@ function mergeTranscript(
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, sends, timeline };
+  return { holders, observedTakes, sends, timeline };
 }
 
 /**
@@ -623,19 +646,21 @@ export function AgentRuntimeThread({
     () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
     [rows.storedById, sessionId, storedRows]
   );
+  const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const merged = useMemo(
     () =>
       mergeTranscript(
         stream,
         turns,
         storedRows,
+        takes.positions,
         previous.current?.transcript.messages,
         shellReports,
         rows,
         sessionId,
         viewer
       ),
-    [rows, sessionId, shellReports, storedRows, stream, turns, viewer]
+    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
@@ -651,7 +676,8 @@ export function AgentRuntimeThread({
   );
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
-  }, [rows, transcript]);
+    takes.remember(merged.observedTakes);
+  }, [merged.observedTakes, rows, takes, transcript]);
   const { slots } = rows;
   const { messages } = transcript;
 

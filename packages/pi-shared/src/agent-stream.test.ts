@@ -1817,18 +1817,53 @@ describe("an Envoy card the session displays", () => {
     ]);
   });
 
-  // Dispatch stores every message it delivers to a session for that session, and the live view
-  // draws it from there: a card that delivers one, streamed too, would show the message twice.
-  test("is left out when it delivers a Dispatch message, which the live view draws from Dispatch's store", () => {
+  test("keeps a delivered Dispatch card's identity and actual take position live and on native restore", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    const delivered = card(10, rendered({ source: "dispatch" }), {
+    const delivered = card(20, rendered({ payload: "The person's message." }), {
       dispatchMessageId: "44444444-4444-4444-8444-444444444444",
       event_id: "dispatch-1",
     });
+    const before = assistant(10, [{ text: "Before the card", type: "text" }]);
+    const after = assistant(30, [{ text: "After the card", type: "text" }]);
+    publisher.record(SUBJECT, before, false);
+    publisher.record(SUBJECT, delivered, true);
+    publisher.record(SUBJECT, structuredClone(delivered), false);
+    publisher.record(SUBJECT, after, false);
+    expect(published[1]).toMatchObject({
+      kind: "message",
+      message: {
+        at: 20,
+        dispatchMessageId: "44444444-4444-4444-8444-444444444444",
+        id: "c20:dispatch-1",
+        parts: [{ text: "Envoy message from agent:\n\nThe person's message.", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+    });
+    const placement = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) => {
+        if (frame.kind !== "message") return [];
+        const { at, dispatchMessageId, id, parts } = frame.message;
+        return [[id, at, dispatchMessageId, parts]];
+      });
+    const replay = publisher.replay("s1").frames;
+    expect(placement(replay).map(([id]) => id)).toEqual(["a10", "c20:dispatch-1", "a30"]);
+    const restored = harness().publisher;
+    restored.restore([before, delivered, after]);
+    restored.noteViewer();
+    expect(placement(restored.replay("s1").frames)).toEqual(placement(replay));
+  });
 
-    expect(publisher.record(SUBJECT, delivered, true)).toBe(false);
-    expect(publisher.record(SUBJECT, delivered, false)).toBe(false);
+  test("an agent's copy of a shell report supplies no second Dispatch take", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const copy = card(20, "A report already carried by its own frame", {
+      ...LOCAL_ENVOY_NOTICE,
+      dispatchMessageId: "command",
+    });
+    expect(publisher.record(SUBJECT, copy, false)).toBe(false);
+    publisher.restore([copy]);
     expect(published).toEqual([]);
     expect(publisher.replay("s1").frames).toEqual([]);
   });

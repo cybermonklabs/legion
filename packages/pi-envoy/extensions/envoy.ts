@@ -1851,10 +1851,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // A card's message: its `details` name the frame (`ledgerIdentity`), which the host keeps
   // on the message it writes, beside the wake's card marker, and the Dispatch message the card
-  // delivers to the session, if it delivers one: the live view draws that message from Dispatch's
-  // store, so the agent stream leaves its card out (`DispatchMessageCardDetails`). An `inert` card
-  // is a steer that starts no turn on an idle host; a turn streaming when it is handed takes it and
-  // runs another model turn for it, so `UnwrittenFrames` hands an inert card only to a settled host
+  // delivers to the session, if it delivers one: the agent stream carries the card with that id,
+  // so the live view checks its words against Dispatch's stored copy and places the message where
+  // the session took it (`DispatchMessageCardDetails`). An `inert` card is a steer that starts no
+  // turn on an idle host; a turn streaming when it is handed takes it and runs another model turn
+  // for it, so `UnwrittenFrames` hands an inert card only to a settled host
   // (`hostSettled`). It carries `details` of its own all the same, the hand-over state `inert`, so
   // a reading of the stored transcripts says which state held every waiting card; it carries no
   // `envoyCard`, since the wake tracks no inert card and an id there would name nothing.
