@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  With `ENVOY_CI_VERIFY=on`, the current head of an open pull request no longer loses its place
+  in Dispatch's verify line to its own merge window run, to a stall or restart of the listener, or
+  to the heads of closed pull requests. Four things change.
+  The merge window creates a new `merge-window` check run only when a head's conclusion changes,
+  its posted run is not confirmed, or it has no posted run. A change of the title alone, as when a
+  holder joins or leaves a hold, patches the posted run, and each create logs
+  `dispatch: merge window: create a check run` with its reason.
+  The listener counts a check run as the merge window's own when its name is `merge-window` and
+  the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it (Dispatch marks the same
+  runs by `DISPATCH_APP_ID`). Such a run takes no claim away from a head that waits on its
+  verify answer and starts no new verify request, and on a settled head it settles the head again
+  with no verify request. A run of that name from another App re-arms the head as before. Unset,
+  no run is the merge window's.
+  A verify claim that runs out keeps its request. The listener writes one verify request for each
+  settlement episode of a head, the record's generation: after a stall longer than the claim's
+  life it takes its claim again and waits on the same request, and a restarted listener takes the
+  claim over and waits on the request the bucket holds, writing none. A takeover refuses the
+  earlier holder's publication.
+  Dispatch's verify loop answers the requests of current heads of open pull requests before those
+  of heads whose pull request merged, closed or moved on, oldest first within each group; a head
+  with no pull request row, or one whose row cannot be read, counts as open. Every request still
+  gets its full GitHub read.
+  Before, each new `merge-window` run and each lapsed claim wrote a new verify request, and
+  Dispatch's answer to the earlier one counted for nothing. On 2026-12-07, 151 current heads of
+  open pull requests had no settlement 90 minutes after the listener first asked about them.
+time: 2026-12-08T00:13:53Z
+custom:
+    Issue: verify-wait-survives-window-runs
