@@ -338,13 +338,7 @@ func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
 		return
 	}
 	ctx := Context(t)
-	end, _ := ctx.Deadline()
-	unanswered := func(err error) error {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("no answer by %s, short of the test's deadline: %w", end.Format(time.RFC3339Nano), err)
-		}
-		return err
-	}
+	unanswered := func(err error) error { return err }
 	names := js.StreamNames(ctx)
 	var streams []string
 	for name := range names.Name() {
