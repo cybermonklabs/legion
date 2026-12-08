@@ -280,6 +280,26 @@ func (b *BlockIndexing) planBlockNodes(
 		statement.read = true
 		sinceStated = goneSinceStated(statement.links, nodes, b.deleted)
 		kept = b.keptRows(nodes, texts)
+		// A deferred decision or reading has part_of and no in_document, so the membership
+		// read cannot name it. Read those nodes by the typed pass's own removal rule too.
+		// Retyped blocks are already among this pass's nodes; only absent blocks add a
+		// removal here, and each takes the same state, placement and retractions as gone.
+		unheld, err := unheldTypedNodes(ctx, q, b.artifactID, record, versionAt, nodes, typed.supertags)
+		if err != nil {
+			return heldStatement{}, nil, err
+		}
+		for _, node := range unheld {
+			if node.State != graphstore.StateGone {
+				continue
+			}
+			id := node.ID[len(refKey)+1:]
+			if _, member := statement.links[id]; member {
+				continue
+			}
+			if _, deleted := slices.BinarySearch(b.deleted, id); !deleted {
+				sinceStated = append(sinceStated, id)
+			}
+		}
 	}
 	// A block the version no longer holds has its node stated gone, whatever state it held: a
 	// restating write that says gone is written gone, and keeps only the visibility. The tuple

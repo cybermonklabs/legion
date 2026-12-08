@@ -786,12 +786,8 @@ func (b *BlockIndexing) unassertedLinks(ctx context.Context, q Queryer, index Bl
 	}
 	var addresses, kinds []string
 	for _, link := range revived {
-		if address := blockNodeAddress(b.refKey, link.blockID); !slices.Contains(addresses, address) {
-			addresses = append(addresses, address)
-		}
-		if !slices.Contains(kinds, link.kind) {
-			kinds = append(kinds, link.kind)
-		}
+		addresses = append(addresses, blockNodeAddress(b.refKey, link.blockID))
+		kinds = append(kinds, link.kind)
 	}
 	held, err := heldBlockLinks(ctx, q, b.refKey, addresses, kinds)
 	if err != nil {

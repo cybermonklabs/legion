@@ -174,11 +174,11 @@ func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string)
 // is as gone as a live one, and a read of the live blocks alone would leave it standing in that
 // state for ever, with nothing projecting it.
 //
-// It is the store's own side of the document, and IndexBlocks reads it only where that side is
-// stale (blockStand.stale): another release indexed the document after the store last stated its
-// blocks, and that release deleted the rows of the blocks and the links its version dropped and
-// retracted nothing, so no row is left to say what the store still holds. The pass's input stays
-// the version's render: this read is what the store would otherwise go on asserting against it,
+// It is the store's own side of the document, read where that side is stale (blockStand.stale)
+// or the document still owes its block index (blockStand.owesIndex). Another release can delete
+// rows without retracting their nodes and links, and a deferred write can state them with no row
+// beside them, so the rows alone no longer name what the store holds. The pass's input stays the
+// version's render: this read is what the store would otherwise go on asserting against it,
 // as heldBlockParentDifferences is for the parents. The members come through
 // graph_tuples_as_of_in in one probe and each member's links through graph_tuples_as_of_out in
 // one probe a block, in one statement: the links are the kinds a version's pairs write
