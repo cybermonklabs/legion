@@ -1,0 +1,567 @@
+/**
+ * The real Pi extension, receipt stores and shared attempt owner behind runOrder. The external
+ * host is createQueuedInputHost: sendUserInput queues a tagged prompt, message_end is its native
+ * row, and its returned typed result is a separate gate. A slash command waits at the existing
+ * ensureOnDisk boundary before the extension marks it spent and invokes sendUserInput.
+ *
+ * Each simulated process has its own extension module, handlers, queue and fetch, and reloads
+ * the same transcript and private receipt files. Dead host gates are abandoned, never answered.
+ * One fetch router per order uses async-local process identity, not the latest generation.
+ */
+import { jest, mock, setSystemTime } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  isAgentStreamTurnFrame,
+  parseAgentStreamInterruptAnswer,
+} from "@legion/contracts";
+import * as configModule from "@legion/envoy-client/envoy-config";
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import {
+  resetUserTurnAcceptsForTests,
+  STOP_ANSWER_WINDOW_MS,
+} from "@legion/pi-shared/accept-user-turn";
+import {
+  handledAttemptKey,
+  handledAttempts,
+  requestedWriteReceipts,
+} from "@legion/pi-shared/dispatch-user-turn";
+import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
+import type { PiApi, UserInputResult } from "@legion/pi-shared/pi-types";
+import {
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
+  type AttemptKind,
+  FakeDispatch,
+  type HostDriver,
+} from "@legion/pi-shared/test/attempt-orders";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { COMMAND_RECEIPT_ENTRY, commandReceipts } from "../src/dispatch-command-receipts";
+import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import type { EnvoyModule } from "./envoy-module";
+import { createPi, type PiFixture, sessionContext, withSessionAbort } from "./extension-harness";
+import {
+  natsState,
+  responseWithRegistration,
+  rowFetch,
+  standInFetch,
+  type SubscriptionControls,
+} from "./listener-stand-in";
+import { createQueuedInputHost, type SessionContext } from "./stand-in-host";
+
+export const PI_ORDER_KINDS: readonly AttemptKind[] = ["plain", "command"];
+const SESSION = ATTEMPT_SESSION_ID;
+const MESSAGE = ATTEMPT_MESSAGE_ID;
+const KEY = handledAttemptKey(MESSAGE, 1);
+const DIRECT = `notifications.agent.${SESSION}`;
+const fixtureToken = fixtureSecret("ord");
+const OUTPUT = "the command's output";
+let moduleNumber = 0;
+
+class HeldCall<T> {
+  readonly #gate = Promise.withResolvers<T>();
+  readonly promise = this.#gate.promise;
+  answered = false;
+  answer(value: T): void {
+    this.answered = true;
+    this.#gate.resolve(value);
+  }
+}
+
+interface PiProcess {
+  readonly generation: number;
+  readonly fetch: typeof fetch;
+  readonly fixture: PiFixture;
+  readonly host: {
+    readonly queued: readonly { readonly tag: string }[];
+    write(tag: string): void;
+  };
+  readonly entries: unknown[];
+  readonly inputs: HeldCall<UserInputResult>[];
+  readonly start: HeldCall<void>;
+  readonly intervals: (() => void)[];
+  context: SessionContext;
+  agent?: SubscriptionControls;
+  control?: SubscriptionControls;
+  settingsReads: number;
+  waitingStart: boolean;
+  aborted: boolean;
+  dead: boolean;
+}
+const processScope = new AsyncLocalStorage<PiProcess>();
+
+// Observe real asynchronous config reads so flush cannot mistake a pending disk read before a
+// Dispatch call for an external gate. Nothing is stubbed: this is the same pass-through pattern
+// as extension-harness's delivery-ledger observer. Outside this driver it is just the real call.
+const realReadEnvoyConfig = configModule.readEnvoyConfig;
+mock.module("@legion/envoy-client/envoy-config", () => ({
+  ...configModule,
+  readEnvoyConfig: (...args: Parameters<typeof realReadEnvoyConfig>) => {
+    const process = processScope.getStore();
+    if (process === undefined) return realReadEnvoyConfig(...args);
+    process.settingsReads++;
+    return realReadEnvoyConfig(...args).finally(() => process.settingsReads--);
+  },
+}));
+
+function personSend(body: string, eventId: string): string {
+  return JSON.stringify({
+    event_id: eventId,
+    source: "dispatch",
+    source_event_id: "src-send",
+    topic: DIRECT,
+    dedupe_key: eventId,
+    issued_at: 1_760_000_000_000,
+    payload_summary: body,
+    payload: JSON.stringify({
+      event: {
+        actor: { id: "person", kind: "user" },
+        issue_key: null,
+        payload: {
+          author: { id: "person", kind: "user" },
+          body,
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          id: MESSAGE,
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+        type: "message.created",
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+    trace_id: eventId,
+  });
+}
+
+export class PiOrderDriver implements HostDriver {
+  readonly host = "pi" as const;
+  readonly mode = "not-applicable" as const;
+  readonly dispatch: FakeDispatch;
+  readonly #body: string;
+  readonly #file: string;
+  readonly #receiptFile: string;
+  readonly #processes: PiProcess[] = [];
+  readonly #frames: { generation: number; inbox: string }[] = [];
+  readonly #restoreEnvironment: () => void;
+  readonly #priorFetch: typeof fetch;
+  #written = 0;
+  #commandRuns = 0;
+  #acknowledged = false;
+  #stopping: Promise<void> | undefined;
+  #failure: unknown;
+  #continuedFrom: string | undefined;
+  readonly #continued = new Set<"frame" | "heartbeat">();
+
+  private constructor(
+    readonly kind: AttemptKind,
+    readonly directory: string
+  ) {
+    this.#body = kind === "command" ? "/example" : "A person's Send";
+    this.dispatch = new FakeDispatch({ body: this.#body });
+    this.#file = join(directory, "transcript.json");
+    this.#receiptFile = join(
+      sessionDirectory(process.env, SESSION),
+      "native-write-receipts",
+      createHash("sha256").update(KEY).digest("hex")
+    );
+    this.#restoreEnvironment = captureEnvironment([
+      "PATH",
+      "DISPATCH_HOST",
+      "ENVOY_CONFIG_FILE",
+      "DISPATCH_URL",
+      "DISPATCH_TOKEN",
+      "DISPATCH_SESSION_ID",
+    ]);
+    this.#priorFetch = rowFetch();
+    // Installed once for the order. A client captured by an old process still reaches that
+    // process's fetch, even after a restart, including requests made by async continuations.
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.hostname !== "dispatch.test" || !url.pathname.startsWith("/api/v1/messages/"))
+        return responseWithRegistration(input, init, {});
+      const process = processScope.getStore();
+      if (process === undefined) throw new Error("Dispatch request without a Pi process identity");
+      return process.fetch(input, init);
+    });
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = fixtureToken;
+  }
+
+  static async start(kind: AttemptKind, directory: string): Promise<PiOrderDriver> {
+    jest.useFakeTimers();
+    resetUserTurnAcceptsForTests();
+    const driver = new PiOrderDriver(kind, directory);
+    try {
+      await driver.#startProcess();
+      return driver;
+    } catch (error) {
+      await driver.close();
+      throw error;
+    }
+  }
+
+  get #live(): PiProcess {
+    const process = this.#processes.at(-1);
+    if (process === undefined) throw new Error("the Pi session has not started");
+    return process;
+  }
+  get written(): number {
+    return this.#written;
+  }
+  get cards(): number {
+    return this.#processes.reduce(
+      (sum, process) =>
+        sum + process.fixture.deliveries.length + process.fixture.userMessages.length,
+      0
+    );
+  }
+  get commandRuns(): number {
+    return this.#commandRuns;
+  }
+  get relayAckCommitted(): boolean {
+    return this.#acknowledged;
+  }
+  get withdrawn(): boolean {
+    return (
+      existsSync(this.#receiptFile) &&
+      JSON.parse(readFileSync(this.#receiptFile, "utf8")).state === "withdrawn"
+    );
+  }
+
+  #persist(process: PiProcess): void {
+    if (process.dead) throw new Error(`dead Pi generation ${process.generation} appended a row`);
+    writeFileSync(this.#file, JSON.stringify(process.entries));
+  }
+
+  async #startProcess(): Promise<void> {
+    const fixture = createPi();
+    const inputs: HeldCall<UserInputResult>[] = [];
+    const host = createQueuedInputHost(() => {
+      const input = new HeldCall<UserInputResult>();
+      inputs.push(input);
+      if (this.kind === "command") {
+        host.take(MESSAGE);
+        this.#commandRuns++;
+      }
+      return input.promise;
+    });
+    const process: PiProcess = {
+      generation: this.dispatch.generation,
+      fetch: this.dispatch.fetch,
+      fixture,
+      host,
+      inputs,
+      entries: existsSync(this.#file) ? JSON.parse(readFileSync(this.#file, "utf8")) : [],
+      start: new HeldCall<void>(),
+      intervals: [],
+      context: sessionContext(SESSION),
+      settingsReads: 0,
+      waitingStart: false,
+      aborted: false,
+      dead: false,
+    };
+    this.#processes.push(process);
+    const base = sessionContext(SESSION);
+    process.context = withSessionAbort(
+      {
+        ...base,
+        cwd: this.directory,
+        isIdle: () => false,
+        hasPendingMessages: () => host.queued.length > 0,
+        withdrawQueued: host.withdrawQueued,
+        setInterval: (callback) => {
+          process.intervals.push(callback);
+        },
+        setTimeout: (callback, ms) => {
+          setTimeout(() => {
+            if (!process.dead) void processScope.run(process, callback);
+          }, ms);
+        },
+        sessionManager: {
+          ...base.sessionManager,
+          getEntries: () => process.entries,
+          getBranch: () => process.entries,
+          ensureOnDisk: () => {
+            const pending = fixture.entries.some(
+              (entry) =>
+                typeof entry === "object" &&
+                entry !== null &&
+                "customType" in entry &&
+                entry.customType === COMMAND_RECEIPT_ENTRY &&
+                "data" in entry &&
+                typeof entry.data === "object" &&
+                entry.data !== null &&
+                "state" in entry.data &&
+                entry.data.state === "pending"
+            );
+            if (this.kind === "command" && pending && !process.start.answered) {
+              process.waitingStart = true;
+              return process.start.promise;
+            }
+            return Promise.resolve();
+          },
+        },
+      },
+      () => {
+        host.abort();
+        process.aborted = true;
+      }
+    );
+    await processScope.run(process, async () => {
+      const specifier = `../extensions/envoy.ts?attempt-orders-pi-${++moduleNumber}`;
+      const { default: extension }: EnvoyModule = await import(specifier);
+      // The same stand-in subset and host-API narrowing as consumer-delivery-session.ts.
+      await extension({
+        ...fixture.pi,
+        appendEntry: (type: string, data: unknown) => {
+          fixture.pi.appendEntry(type, data);
+          process.entries.push({ type: "custom", customType: type, data });
+          this.#persist(process);
+        },
+        sendUserInput: host.sendUserInput,
+        getCommands: () => [],
+      } as unknown as PiApi);
+      await this.#emit(process, "session_start");
+      process.agent = natsState.controls.get(DIRECT);
+      process.control = natsState.controls.get(agentStreamControlSubject(SESSION));
+      if (process.agent === undefined || process.control === undefined)
+        throw new Error("Pi did not subscribe its delivery and agent-stream subjects");
+      process.control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      await this.#emit(process, "agent_start");
+    });
+    await this.flush();
+  }
+
+  #emit(process: PiProcess, name: string, event: unknown = {}): Promise<unknown> {
+    const handler = process.fixture.handlers.get(name);
+    if (handler === undefined) throw new Error(`Pi registered no ${name} handler`);
+    return processScope.run(process, () => handler(event, process.context));
+  }
+
+  #enqueue(): void {
+    const process = this.#live;
+    const inbox = `_INBOX.pi-attempt-${this.#frames.length + 1}`;
+    this.#frames.push({ generation: process.generation, inbox });
+    processScope.run(process, () =>
+      process.agent?.push(personSend(this.#body, `evt-${inbox}`), inbox)
+    );
+  }
+  frame(): Promise<void> {
+    this.#enqueue();
+    return Promise.resolve();
+  }
+  redeliver(): Promise<void> {
+    this.#enqueue();
+    return Promise.resolve();
+  }
+
+  stop(): Promise<void> {
+    const process = this.#live;
+    const stopping = processScope
+      .run(process, async () => {
+        const frames = natsState.published.filter(
+          (packet) => packet.subject === agentStreamFramesSubject(SESSION)
+        );
+        const turn = frames
+          .map((packet) => JSON.parse(new TextDecoder().decode(packet.data)))
+          .filter(isAgentStreamTurnFrame)
+          .at(-1);
+        if (turn?.running !== true) throw new Error("Pi has no running turn to Stop");
+        const inbox = `_INBOX.pi-stop-${process.generation}`;
+        process.control?.push(
+          JSON.stringify({ type: "interrupt", turnId: turn.turnId, v: AGENT_STREAM_PROTOCOL }),
+          inbox
+        );
+        await turnsUntil(() => process.aborted, "Pi's interrupt to call the real host abort");
+        await this.#emit(process, "agent_end", {
+          messages: [{ role: "assistant", stopReason: "aborted" }],
+        });
+        await turnsUntil(
+          () => natsState.published.some((packet) => packet.subject === inbox),
+          "Pi's stopped stream answer"
+        );
+        const packet = natsState.published.find((packet) => packet.subject === inbox);
+        const answer = parseAgentStreamInterruptAnswer(
+          JSON.parse(new TextDecoder().decode(packet?.data))
+        );
+        if (answer?.outcome !== "stopped")
+          throw new Error(`Pi answered ${JSON.stringify(answer)}, not stopped`);
+        if (!process.dead) this.dispatch.holdStopAnswer(answer, process.generation);
+      })
+      .catch((error: unknown) => {
+        this.#failure = error;
+      })
+      .finally(() => {
+        if (this.#stopping === stopping) this.#stopping = undefined;
+      });
+    this.#stopping = stopping;
+    return Promise.resolve();
+  }
+
+  async write(): Promise<void> {
+    const process = this.#live;
+    // Only the native host's actual queue can produce a row; an accept or a returned input
+    // handler promise is not evidence. A withdrawn or already-taken item is absent.
+    if (!process.host.queued.some((input) => input.tag === MESSAGE)) return;
+    process.host.write(MESSAGE);
+    const message = {
+      role: "user",
+      tag: MESSAGE,
+      timestamp: Date.now(),
+      content: [{ type: "text", text: this.#body }],
+    };
+    process.entries.push({ type: "message", message });
+    this.#persist(process);
+    this.#written++;
+    await this.#emit(process, "message_end", { message });
+  }
+  hostHandoffComplete(): Promise<void> {
+    this.#live.inputs.find((input) => !input.answered)?.answer({ handled: "prompt" });
+    return Promise.resolve();
+  }
+  commandStart(): Promise<void> {
+    if (this.#live.waitingStart) this.#live.start.answer(undefined);
+    return Promise.resolve();
+  }
+  commandResult(): Promise<void> {
+    this.#live.inputs
+      .find((input) => !input.answered)
+      ?.answer({ handled: "command", output: OUTPUT });
+    return Promise.resolve();
+  }
+  async restart(): Promise<void> {
+    this.#live.dead = true;
+    // No shutdown event: death cannot return a pending command or answer an old host gate.
+    jest.clearAllTimers();
+    resetUserTurnAcceptsForTests();
+    resetEnvoyPluginInterfaceForTests();
+    resetEnvoySessionsForTests();
+    await this.#startProcess();
+  }
+  #heartbeat(): void {
+    const process = this.#live;
+    processScope.run(process, () => {
+      for (const tick of process.intervals) tick();
+    });
+  }
+  recoverPass(_occurrence: number): Promise<void> {
+    this.#heartbeat();
+    return Promise.resolve();
+  }
+  expireStopAnswerWindow(): Promise<void> {
+    setSystemTime(Date.now() + STOP_ANSWER_WINDOW_MS + 1);
+    return Promise.resolve();
+  }
+
+  #answers(inbox: string): string[] {
+    return natsState.published
+      .filter((packet) => packet.subject === inbox)
+      .map((packet) => new TextDecoder().decode(packet.data));
+  }
+  #saved(): string {
+    return JSON.stringify([
+      this.dispatch.observation(),
+      this.#written,
+      this.#commandRuns,
+      this.#live.host.queued,
+      this.#live.inputs.map((input) => input.answered),
+      this.#live.start.answered,
+      [...commandReceipts(this.#live.entries, SESSION)],
+      [...handledAttempts(this.#live.entries)],
+      [...requestedWriteReceipts(this.#live.entries)],
+      existsSync(this.#receiptFile) ? readFileSync(this.#receiptFile, "utf8") : null,
+      this.#frames.filter((frame) => this.#answers(frame.inbox).includes("done")).length,
+    ]);
+  }
+  #progress(): string {
+    return JSON.stringify([
+      this.dispatch.posts.length,
+      this.#saved(),
+      this.#live.entries.length,
+      natsState.published.length,
+    ]);
+  }
+  async flush(): Promise<void> {
+    let previous: string | undefined;
+    await turnsUntil(
+      () => {
+        if (this.#failure !== undefined) throw this.#failure;
+        const current = this.#progress();
+        const quiet =
+          current === previous && this.#live.settingsReads === 0 && this.#stopping === undefined;
+        previous = current;
+        return quiet;
+      },
+      "the Pi extension to reach its next external gate",
+      {
+        state: () =>
+          JSON.stringify({
+            generation: this.#live.generation,
+            posts: this.dispatch.posts,
+            settingsReads: this.#live.settingsReads,
+            queue: this.#live.host.queued,
+            stopping: this.#stopping !== undefined,
+          }),
+      }
+    );
+  }
+
+  /** Release native effects first, then run each relay/recovery continuation once per saved
+   * state. A continuation leaving Dispatch, the native host and files unchanged is a fixed point. */
+  async settle(): Promise<boolean> {
+    const process = this.#live;
+    if (process.waitingStart && !process.start.answered) {
+      process.start.answer(undefined);
+      return true;
+    }
+    const input = process.inputs.find((input) => !input.answered);
+    if (input !== undefined) {
+      input.answer(
+        this.kind === "command" ? { handled: "command", output: OUTPUT } : { handled: "prompt" }
+      );
+      return true;
+    }
+    if (this.kind === "plain" && process.host.queued.length > 0) {
+      await this.write();
+      return true;
+    }
+    const saved = this.#saved();
+    if (saved !== this.#continuedFrom) {
+      this.#continuedFrom = saved;
+      this.#continued.clear();
+    }
+    const before = JSON.stringify([this.dispatch.posts.length, this.#saved()]);
+    const frames = this.#frames.filter((frame) => frame.generation === process.generation);
+    if (frames.some((frame) => this.#answers(frame.inbox).includes("done")))
+      this.#acknowledged = true;
+    else if (!this.#continued.has("frame")) {
+      this.#continued.add("frame");
+      this.#enqueue();
+      await this.flush();
+      if (JSON.stringify([this.dispatch.posts.length, this.#saved()]) !== before) return true;
+    }
+    if (this.#continued.has("heartbeat")) return false;
+    this.#continued.add("heartbeat");
+    this.#heartbeat();
+    await this.flush();
+    return JSON.stringify([this.dispatch.posts.length, this.#saved()]) !== before;
+  }
+
+  close(): Promise<void> {
+    for (const process of this.#processes) process.dead = true;
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    globalThis.fetch = this.#priorFetch;
+    this.#restoreEnvironment();
+    return Promise.resolve();
+  }
+}
