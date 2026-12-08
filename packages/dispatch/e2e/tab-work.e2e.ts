@@ -1636,6 +1636,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       } else {
         const call = classCall(classType);
         try {
+          doing(`writing ${what} with ${call}`);
           await makeClassEvent(api, classType, { ...baseContext, round, targets });
           state = stepWindow(state, { call, input: "write-returned" });
         } catch (error) {
@@ -1973,7 +1974,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     cleanupMs: LOAD_TIMEOUT_MS,
     diagnose,
     finalize,
-    measure,
+    measure: () => api.withRequestTimeout(LOAD_TIMEOUT_MS, measure),
     prepareCleanup: () => {
       observedFrames = observer.frames.map((frame) => serverFrame(frame));
       loggedBeforeClose = log.length;

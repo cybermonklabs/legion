@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 
+import { getInbox, withRequestTimeout } from "../api";
 import {
   BROAD_RULES,
   broadRuleLines,
@@ -1846,5 +1847,163 @@ describe("a call's bound, and the probe of each page once it passes", () => {
     expect(await unansweredPages(["issue", "inbox", "spec"], probe, 1)).toEqual(["inbox"]);
     expect(await unansweredPages(["issue", "spec"], probe, 1)).toEqual([]);
     expect(await unansweredPages([], probe, 1)).toEqual([]);
+  });
+});
+
+describe("withRequestTimeout", () => {
+  test.each(["headers", "JSON body", "error body"] as const)(
+    "a stalled %s rejects at the absolute per-call deadline",
+    async (part) => {
+      const pending = Promise.withResolvers<Response>();
+      const aborted = Promise.withResolvers<AbortSignal>();
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          req.signal.addEventListener("abort", () => aborted.resolve(req.signal), { once: true });
+          if (part === "headers") return pending.promise;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("["));
+            },
+          });
+          return new Response(body, { status: part === "error body" ? 503 : 200 });
+        },
+      });
+      try {
+        await expect(
+          withRequestTimeout(50, () => getInbox({ as: "agent", baseUrl: server.url.origin }))
+        ).rejects.toThrow("GET /api/v1/inbox: no answer in 0.05 s");
+        if (part === "headers") expect((await aborted.promise).aborted).toBe(true);
+      } finally {
+        pending.resolve(Response.json([]));
+        await server.stop(true);
+      }
+    }
+  );
+
+  test("a fast response returns normally and clears its deadline timer", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => Response.json([]),
+    });
+    jest.useFakeTimers();
+    try {
+      await expect(
+        withRequestTimeout(500, () => getInbox({ as: "agent", baseUrl: server.url.origin }))
+      ).resolves.toEqual([]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("an explicit signal keeps its own bound without a second deadline timer", async () => {
+    const requested = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requested.resolve();
+        return pending.promise;
+      },
+    });
+    const controller = new AbortController();
+    const reason = new Error("the caller ended its request");
+    jest.useFakeTimers();
+    try {
+      const reading = withRequestTimeout(50, () =>
+        getInbox({ as: "agent", baseUrl: server.url.origin, signal: controller.signal })
+      );
+      reading.catch(() => undefined);
+      await requested.promise;
+      jest.advanceTimersByTime(50);
+      expect(jest.getTimerCount()).toBe(0);
+      controller.abort(reason);
+      await expect(reading).rejects.toBe(reason);
+    } finally {
+      controller.abort();
+      pending.resolve(Response.json([]));
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("each request in a multi-call helper gets a fresh deadline", async () => {
+    const calls = Array.from({ length: 2 }, () =>
+      Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    );
+    let next = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        const call = calls[next++];
+        if (call === undefined) return new Response("unexpected request", { status: 500 });
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("["));
+              call.resolve(controller);
+            },
+          })
+        );
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      const options = { as: "agent", baseUrl: server.url.origin } as const;
+      const reading = withRequestTimeout(50, async () => [
+        await getInbox(options),
+        await getInbox(options),
+      ]);
+      reading.catch(() => undefined);
+      for (const call of calls) {
+        const body = await call.promise;
+        expect(jest.getTimerCount()).toBe(1);
+        jest.advanceTimersByTime(49);
+        body.enqueue(new TextEncoder().encode("]"));
+        body.close();
+      }
+      expect(await reading).toEqual([[], []]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+      await server.stop(true);
+    }
+  });
+
+  test("requests outside the timeout context acquire no deadline", async () => {
+    const requested = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("["));
+              requested.resolve(controller);
+            },
+          })
+        );
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      await withRequestTimeout(50, async () => undefined);
+      const reading = getInbox({ as: "agent", baseUrl: server.url.origin });
+      const body = await requested.promise;
+      expect(jest.getTimerCount()).toBe(0);
+      body.enqueue(new TextEncoder().encode("]"));
+      body.close();
+      expect(await reading).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+      await server.stop(true);
+    }
   });
 });

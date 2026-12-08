@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -253,6 +255,15 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+const requestTimeoutMs = new AsyncLocalStorage<number>();
+
+/** Gives each request started by `run` its own absolute deadline, including shared sign-in waits
+ *  and response bodies. Explicit signals keep their caller's bound; the shared sign-in is never
+ *  aborted, and a helper making several requests gets a fresh deadline for each one. */
+export function withRequestTimeout<T>(ms: number, run: () => Promise<T>): Promise<T> {
+  return requestTimeoutMs.run(ms, run);
+}
+
 /** `answer`, when given, reads the server's answer whatever its status, in place of the refusal
  *  on a status that is not ok and the JSON body: `readAsTheTab` keeps a refusal as an answer. */
 async function request<T>(
@@ -262,42 +273,62 @@ async function request<T>(
   options: ApiOptions = {},
   answer?: (response: Response) => Promise<T>
 ): Promise<T> {
-  const as = options.as ?? "user";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const payload =
-    body === undefined
-      ? undefined
-      : as === "agent"
-        ? { ...body, actor: options.actor ?? seedActor }
-        : body;
+  const boundMs = requestTimeoutMs.getStore();
+  if (options.signal !== undefined || boundMs === undefined) return run(options);
 
-  if (as === "agent") {
-    headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
-  } else {
-    Object.assign(headers, await userHeaders(options.login, options.process));
-  }
-  if (options.idempotencyKey !== undefined) {
-    headers["Idempotency-Key"] = options.idempotencyKey;
-  }
-  if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
-  if (options.headers !== undefined) Object.assign(headers, options.headers);
-  // A read may have reached its deadline while waiting on the shared session mint. Do not start
-  // its target request after that wait, and never abort the mint another read may still need.
-  options.signal?.throwIfAborted();
-
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-    headers,
-    method,
-    signal: options.signal,
-  });
-
-  if (answer !== undefined) return answer(response);
-  if (!response.ok) {
-    throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+  const controller = new AbortController();
+  const deadline = Promise.withResolvers<never>();
+  // Bound the entire request, including shared authentication and complete response body reads.
+  const timer = setTimeout(() => {
+    controller.abort();
+    deadline.reject(new Error(`${method} ${path}: no answer in ${boundMs / 1000} s`));
+  }, boundMs);
+  const inner = run({ ...options, signal: controller.signal });
+  inner.catch(() => undefined);
+  try {
+    return await Promise.race([inner, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
   }
 
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  async function run(options: ApiOptions): Promise<T> {
+    const as = options.as ?? "user";
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const payload =
+      body === undefined
+        ? undefined
+        : as === "agent"
+          ? { ...body, actor: options.actor ?? seedActor }
+          : body;
+
+    if (as === "agent") {
+      headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    } else {
+      Object.assign(headers, await userHeaders(options.login, options.process));
+    }
+    if (options.idempotencyKey !== undefined) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
+    if (options.headers !== undefined) Object.assign(headers, options.headers);
+    // A read may have reached its deadline while waiting on the shared session mint. Do not start
+    // its target request after that wait, and never abort the mint another read may still need.
+    options.signal?.throwIfAborted();
+
+    const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+      headers,
+      method,
+      signal: options.signal,
+    });
+
+    if (answer !== undefined) return answer(response);
+    if (!response.ok) {
+      throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+    }
+
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  }
 }
 
 /** An answer as a tab's viewer reads it: its status, and its body parsed where it is JSON and kept
