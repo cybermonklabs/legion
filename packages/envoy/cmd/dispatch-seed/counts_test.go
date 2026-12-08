@@ -319,7 +319,7 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		}
 	})
 
-	t.Run("--counts refuses --scale, and --counts refuses a database that holds rows", func(t *testing.T) {
+	t.Run("--counts refuses --scale and --profile, and --counts refuses a database that holds rows", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := run(ctx, []string{
 			"--database-url", databaseURLOf(t, first),
@@ -331,6 +331,32 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		}
 		if !strings.Contains(stderr.String(), "--counts") || !strings.Contains(stderr.String(), "--scale") {
 			t.Errorf("stderr = %q, want a refusal naming --counts and --scale", stderr.String())
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		code = run(ctx, []string{
+			"--database-url", databaseURLOf(t, first),
+			"--counts", ciPath,
+			"--profile", expertPressProfile,
+		}, &stdout, &stderr)
+		if code != 2 {
+			t.Errorf("run(--counts + --profile) = %d, want 2; stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "--counts") || !strings.Contains(stderr.String(), "--profile") {
+			t.Errorf("stderr = %q, want a refusal naming --counts and --profile", stderr.String())
+		}
+
+		// A shape given a profile is refused before the database is opened: first already holds
+		// the shape's rows, so a refusal that names them came after the profile was let through.
+		if err := Seed(ctx, Options{
+			DatabaseURL: databaseURLOf(t, first),
+			CountsPath:  ciPath,
+			Profile:     expertPressProfile,
+			Migrate:     true,
+			Out:         io.Discard,
+		}); err == nil || !strings.Contains(err.Error(), "profile") || strings.Contains(err.Error(), "projects rows") {
+			t.Errorf("Seed(CountsPath + Profile %q) = %v, want a refusal naming the profile, not the database's rows", expertPressProfile, err)
 		}
 
 		// Unknown field in counts file is refused strictly.
