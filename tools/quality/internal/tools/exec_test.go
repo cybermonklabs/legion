@@ -171,7 +171,7 @@ func TestCommandPastItsContextKeepsStandardOutput(t *testing.T) {
 		retained     []string
 	}{
 		{"stdout only", `printf 'checking program\npartial diagnostic\n'`, true, []string{"checking program\npartial diagnostic"}},
-		{"both streams", `printf 'partial output\n'; printf 'partial error\n' >&2`, true, []string{"partial output", "partial error"}},
+		{"both streams", `printf 'first output\npartial output\n'; printf 'first error\npartial error\n' >&2`, true, []string{"first output\npartial output", "first error\npartial error"}},
 		{"empty streams", `:`, false, nil},
 		{"only trailing newlines", `printf '\n\n'`, false, nil},
 	} {
