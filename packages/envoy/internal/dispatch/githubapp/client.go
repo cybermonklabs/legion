@@ -389,15 +389,12 @@ func WithLimits(limits Limits) Option {
 // passed. Every installation token the client mints is registered with its installation, so each
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
-// mint knows whose token it is. Every call under the client's appScope (AppScope, or a cancel
-// client's AppIDScope), each of which its App's JWT signs, is marked as that App's where send
-// sends it (githubrate.WithApp), so it is counted under the App and among the App's calls. Every
-// client of one process that calls GitHub takes the one Counter, as Dispatch's four do (the API's,
-// which the architecture importer and the delivery intakes and reconcile share, the CI
-// reconcile's, the merge-group cancel App's and the webhook redelivery sweep's), because GitHub
-// budgets the installation and the App, and the reading reports what the process spent of each,
-// whichever client spent it. A nil counter counts nothing, which is a client built without the
-// option.
+// mint knows whose token it is. Every call the client's App JWT signs is marked as that App's
+// where send sends it (githubrate.WithApp), so it is counted under the App and among the App's
+// calls. Every client of one process that calls GitHub takes the one Counter, because GitHub
+// budgets each installation and each App separately, and the reading reports what the process
+// spent of each, whichever client spent it. A nil counter counts nothing, which is a client built
+// without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
@@ -456,8 +453,7 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
-	// rateApp is the App's id send marks each call under the client's appScope with for the
-	// counter (AppScope, or a cancel client's AppIDScope), each of which the App's JWT signs
+	// rateApp is the id send marks each call the client's App JWT signs with for the counter
 	// (githubrate.WithApp): the numeric id where the configuration names one, else the client ID,
 	// the one id the JWT itself names (an end-to-end App has no numeric id).
 	rateApp string
@@ -1673,10 +1669,9 @@ func requestEndpoint(route string) (template string, installation int64) {
 // for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
 // transport, and follows GitHub's redirect itself.
 //
-// It marks each call under the client's appScope (AppScope, or a cancel client's AppIDScope),
-// each of which its App's JWT signs, as that App's for the rate counter (githubrate.WithApp,
-// rateApp), so the counter counts it under the App, whose budget GitHub charges it to, and not
-// under installation none.
+// It marks each call the client's App JWT signs as that App's for the rate counter
+// (githubrate.WithApp, rateApp), so the counter counts it under the App, whose budget GitHub
+// charges it to, and not under installation none.
 //
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
