@@ -59,16 +59,12 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on a
-// clock of its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
-// delivery of its own, on that user, as main.go wires it.
+// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on
+// clocks of its own that nothing moves (depsOn holds them before it wires the forwarder). Its
+// takeover grant's answer is a session delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
-	// Held after depsOn wired the forwarder, so the forward is built again on the held clock
-	// (holdDeliveryBounds) and the forwarder wired with it, as holdHarnessDeliveryBounds does.
-	holdDeliveryBounds(&cfg)
-	return wireTestRoleForwarder(rig.t, cfg)
+	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
 }
 
 // refusedProbes counts the dispatch user's consumer list requests the server refused.
