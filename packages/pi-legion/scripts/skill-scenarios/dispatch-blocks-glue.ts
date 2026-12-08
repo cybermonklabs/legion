@@ -1,8 +1,9 @@
 /** The parser program's sources and the glue forms a checkout's Go declarations choose: the glue,
- *  the docs glue, the version-blocks, role-name and ask-state glues, and the declared glues, each
- *  chosen once per checkout by the one selector of them all (selectParserBuild). Every glue but
- *  the docs and role-name glues is a table of one type (Glue) whose form the one chooser picks by
- *  the signatures the package declares (chosenForm). */
+ *  the docs glue, the version-blocks, role-name, upload-precondition and ask-state glues, and the
+ *  declared glues, each chosen once per checkout by the one selector of them all
+ *  (selectParserBuild). Every glue but the docs, role-name and upload-precondition glues is a table
+ *  of one type (Glue) whose form the one chooser picks by the signatures the package declares
+ *  (chosenForm). */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -260,6 +261,29 @@ type RoleNameGlue = (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_
  *  where it declares `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
 export function roleNameGlue(declares: ParserDeclarations): RoleNameGlue {
   return ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"];
+}
+
+/** Where the upload-precondition glue's form goes in an envoy module, beside
+ *  dispatch-blocks-api.go. */
+const UPLOAD_PRECONDITION_GLUE_PLACED =
+  "internal/dispatch/api/skill_scenarios_upload_precondition.go";
+
+/** Each form of the upload-precondition glue, the program's read of artifactUploadInput's
+ *  `precondition` (skillScenariosUploadPrecondition, which SkillScenariosReadUpload calls), by
+ *  whether a commit's api package declares that member (`uploadPrecondition`, parserDeclarations):
+ *  the member itself where it declares it, else none. */
+export const UPLOAD_PRECONDITION_GLUE_SOURCES = {
+  declared: "dispatch-blocks-api-with-upload-precondition.go",
+  undeclared: "dispatch-blocks-api-without-upload-precondition.go",
+} as const;
+type UploadPreconditionGlue =
+  (typeof UPLOAD_PRECONDITION_GLUE_SOURCES)[keyof typeof UPLOAD_PRECONDITION_GLUE_SOURCES];
+
+/** The upload-precondition glue's form (UPLOAD_PRECONDITION_GLUE_SOURCES) that `declares`, what a
+ *  module's api and model packages declare (parserDeclarations), chooses: the one that reads
+ *  artifactUploadInput's precondition where it declares that member, else the one that reads none. */
+export function uploadPreconditionGlue(declares: ParserDeclarations): UploadPreconditionGlue {
+  return UPLOAD_PRECONDITION_GLUE_SOURCES[declares.uploadPrecondition ? "declared" : "undeclared"];
 }
 
 /** The version-blocks glue, the program's read of a version's text as GET
@@ -554,6 +578,30 @@ export const BLANK_UPLOAD_GLUE = {
   refusal: namedRefusal("blank-upload glue"),
 } as const satisfies Glue;
 
+/** The document-text glue, a commit's refusal of the text an upload would store as a markdown
+ *  document, which SkillScenariosReadUpload asks once artifactKind has read the upload:
+ *  dispatch-blocks-api-with-document-text.go calls documentTextRefusal;
+ *  dispatch-blocks-api-without-document-text.go, for an api package that declares none, whose
+ *  upload handler refuses such text in its own body by no function of its own, calls nothing and
+ *  answers whether that handler's condition holds. documentTextRefusal is generic, so its `func`
+ *  line is found by its name alone, which its type parameters follow (not declaredFunction). */
+export const DOCUMENT_TEXT_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_document_text.go",
+  declarations: { documentTextRefusal: linesOf(/^func documentTextRefusal\b.*$/gm) },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-document-text.go",
+      declares: {
+        documentTextRefusal:
+          /^func documentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-document-text.go", declares: {} },
+  },
+  refusal: namedRefusal("document-text glue"),
+} as const satisfies Glue;
+
 /** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
@@ -562,6 +610,7 @@ type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
+type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -633,6 +682,16 @@ export function blankUploadGlue(
   return formSource(BLANK_UPLOAD_GLUE, module, commit, api);
 }
 
+/** The form of the document-text glue (DOCUMENT_TEXT_GLUE) `module` at `commit` takes, whose api
+ *  package's code is `api`. */
+export function documentTextGlue(
+  module: string,
+  commit: string,
+  api: readonly string[] = goSources(apiPackage(module))
+): DocumentTextGlue {
+  return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
+}
+
 /** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
  *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
@@ -646,6 +705,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   INPUT_GLUE,
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
+  DOCUMENT_TEXT_GLUE,
 ];
 
 /** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
@@ -656,6 +716,7 @@ export type ParserBuildForms = {
   docsGlue: ParserDocsGlue;
   versionBlocksGlue: VersionBlocksGlue;
   roleNameGlue: RoleNameGlue;
+  uploadPreconditionGlue: UploadPreconditionGlue;
   askGlue: AskGlue;
   writtenAskGlue: WrittenAskGlue;
   layoutGlue: LayoutGlue;
@@ -664,6 +725,7 @@ export type ParserBuildForms = {
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
+  documentTextGlue: DocumentTextGlue;
 };
 
 /** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
@@ -697,6 +759,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       docsGlue: docsGlueForm(module, commit, code.docs),
       versionBlocksGlue: versionBlocksGlue(module, commit, code.docs),
       roleNameGlue: roleNameGlue(declares),
+      uploadPreconditionGlue: uploadPreconditionGlue(declares),
       askGlue: askGlue(module, commit, code.docs),
       writtenAskGlue: writtenAskGlue(module, commit, code.docs),
       layoutGlue: layoutGlue(module, commit, code.docs),
@@ -705,6 +768,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       inputGlue: inputGlue(module, commit, code.api),
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
+      documentTextGlue: documentTextGlue(module, commit, code.api),
     },
     declares,
   };
@@ -724,6 +788,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(DOCS_GLUE_PLACED, DOCS_GLUE_SOURCES[forms.docsGlue].source),
     placed(VERSION_BLOCKS_GLUE.placed, forms.versionBlocksGlue),
     placed(ROLE_NAME_GLUE_PLACED, forms.roleNameGlue),
+    placed(UPLOAD_PRECONDITION_GLUE_PLACED, forms.uploadPreconditionGlue),
     placed(ASK_GLUE.placed, forms.askGlue),
     placed(WRITTEN_ASK_GLUE.placed, forms.writtenAskGlue),
     placed(LAYOUT_GLUE.placed, forms.layoutGlue),
@@ -732,15 +797,18 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
+    placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
   ]);
 }
 
 /** The paths of the program's sources in this checkout: SOURCES, and each form of its docs glue,
- *  of its role-name glue and of each glue the one chooser holds (CHOSEN_GLUES). */
+ *  of its role-name and upload-precondition glues and of each glue the one chooser holds
+ *  (CHOSEN_GLUES). */
 export const SOURCE_FILES = [
   ...SOURCES.map(([, source]) => source),
   ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
   ...Object.values(ROLE_NAME_GLUE_SOURCES),
+  ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
   ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
 ].map((source) => path.join(import.meta.dir, source));
 
@@ -770,16 +838,29 @@ function entriesOf(directory: string): string[] {
   }
 }
 
+/** A Go string, rune or raw string literal. */
+const GO_LITERAL = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`[^`]*`/g;
+
+/** A Go line or block comment. */
+const GO_COMMENT = /\/\/[^\n]*|\/\*[\s\S]*?\*\//;
+
+/** A Go literal or comment, a literal first, so the marks of a comment inside a literal stay in
+ *  it. */
+const GO_LITERAL_OR_COMMENT = new RegExp(`${GO_LITERAL.source}|${GO_COMMENT.source}`, "g");
+
+/** `part`, Go code, with every character but a newline blanked, so each line keeps its place. */
+function blanked(part: string): string {
+  return part.replace(/[^\n]/g, " ");
+}
+
 /** The code of each non-test Go file of `directory`, with comments blanked but string and rune
  *  literals kept: SQL statements inside strings are code the declaration choices read. */
 function goSources(directory: string): string[] {
   return entriesOf(directory)
     .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
     .map((file) =>
-      readFileSync(path.join(directory, file), "utf8").replace(
-        /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`[^`]*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-        (part) =>
-          part.startsWith("//") || part.startsWith("/*") ? part.replace(/[^\n]/g, " ") : part
+      readFileSync(path.join(directory, file), "utf8").replace(GO_LITERAL_OR_COMMENT, (part) =>
+        part.startsWith("//") || part.startsWith("/*") ? blanked(part) : part
       )
     );
 }
@@ -832,7 +913,8 @@ const FILE_PRECONDITION_REFUSAL =
  *  its check of who writes an issue's spec (`refuseSpecWriter`), its conversion of a file or
  *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION), and its refusal of a
  *  file or image upload naming a precondition (FILE_PRECONDITION_REFUSAL). The model package's
- *  Version fields decide whether file versions carry tokens. */
+ *  Version fields decide whether file versions carry tokens; artifactUploadInput's precondition
+ *  field decides whether uploads read a precondition. */
 export function parserDeclarations(module: string): ParserDeclarations {
   return declarationsOf(module, goSources(apiPackage(module)));
 }
@@ -843,11 +925,17 @@ function declarationsOf(module: string, api: readonly string[]): ParserDeclarati
     goSources(path.join(module, "internal", "dispatch", "model"))
       .join("\n")
       .match(/^type Version struct \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  // goSources keeps literals for SQL choices; a struct declaration cannot come from a literal.
+  const uploadCode = api
+    .filter((source) => source.includes("type artifactUploadInput struct {"))
+    .map((source) => source.replace(GO_LITERAL, blanked));
   return {
     fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
     specWriter: declaresFunction(api, "refuseSpecWriter"),
     roleFileConversion: api.some((source) => ROLE_FILE_CONVERSION.test(source)),
     filePreconditionRefusal: api.some((source) => FILE_PRECONDITION_REFUSAL.test(source)),
     fileVersionTokens: /^\s*Token\s+\*string\s+`json:"token,omitempty"`/m.test(version),
+    uploadPrecondition:
+      declaredMember("artifactUploadInput", "precondition")(uploadCode).length !== 0,
   };
 }

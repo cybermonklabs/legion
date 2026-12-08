@@ -116,6 +116,7 @@ export const OWNER_CASES_ROW_FIXTURE = {
     roleFileConversion: true,
     filePreconditionRefusal: false,
     fileVersionTokens: true,
+    uploadPrecondition: true,
   },
   ownerTextReads: [],
   brokenPointers: [],

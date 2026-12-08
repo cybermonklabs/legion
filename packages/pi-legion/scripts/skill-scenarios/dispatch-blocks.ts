@@ -8,10 +8,13 @@
  * HANDLER_ERROR_GLUE; the docs glue whose names the checkout's docs package declares,
  * DOCS_GLUE_SOURCES; the version-blocks glue the checkout's declaration of VersionBlocks chooses,
  * VERSION_BLOCKS_GLUE; the role-name glue the checkout's declaration of Dispatch's refusal of a
- * file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES; the ask-state glue the
- * checkout's declarations of where it keeps an ask's state choose, ASK_GLUE; and the declared
- * glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts. That is how it reaches the steps
- * Dispatch keeps internal.
+ * file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES; the upload-precondition glue
+ * the checkout's declaration of artifactUploadInput's precondition chooses,
+ * UPLOAD_PRECONDITION_GLUE_SOURCES; the document-text glue the checkout's declaration of
+ * documentTextRefusal chooses, DOCUMENT_TEXT_GLUE; the ask-state glue the checkout's declarations
+ * of where it keeps an ask's state choose, ASK_GLUE; and the other declared glues listed in
+ * CHOSEN_GLUES in dispatch-blocks-glue.ts. That is how it reaches the steps Dispatch keeps
+ * internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
  * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
  * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is
@@ -240,6 +243,34 @@ const BodyRead = z.strictObject({
   ops: z.array(z.string()).default([]),
   untyped: z.literal(true).optional(),
 });
+/** The fields an upload's reader leaves (SkillScenariosUpload): its content in base64, null where
+ *  it read none or where one of the refusals below refuses the upload after its reader;
+ *  `sizeRefusal`, the route's refusal of content past its blob bound, null for none; `stored`,
+ *  what Dispatch's own artifactKind stores the upload as, null where Go does not parse its content
+ *  type; and what the route refuses of its text once artifactKind has read it: `textRefusal`,
+ *  Dispatch's own refusal, null for none, and `handlerRefusesText`, whether the build's commit
+ *  refuses that text in its upload handler by no function the parser can call
+ *  (DOCUMENT_TEXT_GLUE). */
+const UploadFields = z.strictObject({
+  name: z.string(),
+  content: z.string().nullable(),
+  summary: z.string(),
+  actor: z.record(z.string(), z.unknown()).nullable(),
+  precondition: z.record(z.string(), z.unknown()).nullable(),
+  blank: z.boolean(),
+  sizeRefusal: ParserRefusal.nullable(),
+  stored: z.strictObject({ kind: z.string(), type: z.string() }).nullable(),
+  textRefusal: ParserRefusal.nullable(),
+  handlerRefusesText: z.boolean(),
+});
+export type UploadFields = z.infer<typeof UploadFields>;
+const multipartRead = { multipart: z.literal(true).optional() };
+/** An upload's read: its fields or its refusal, with `multipart` where the multipart reader read
+ *  it. */
+const UploadRead = z.union([
+  z.strictObject({ upload: UploadFields, ...multipartRead }),
+  z.strictObject({ refusal: ParserRefusal, ...multipartRead }),
+]);
 /** An answer that refuses nothing: an upload no role name refuses, or a read that refuses
  *  nothing. */
 const Read = z.strictObject({});
@@ -724,6 +755,29 @@ export class DispatchParser {
   readBody(route: string, body: string): { refusal: ParserRefusal | undefined; untyped: boolean } {
     const { refusal, untyped } = BodyRead.parse(this.#call("body", { route, body }));
     return { refusal, untyped: untyped === true };
+  }
+
+  /** An upload sent under `contentType` with the URL query `query`, as the upload route reads it
+   *  before it stores it (SkillScenariosReadUpload): the fields its JSON or multipart reader
+   *  leaves, with what the route then refuses of their text (UploadFields), or the refusal that
+   *  reader makes of `bytes`, or the route of an input type neither reader reads, and whether the
+   *  multipart reader read it. Base64 carries the bytes unchanged. */
+  readUpload(
+    contentType: string,
+    bytes: Uint8Array,
+    query: string
+  ): { upload: UploadFields | ParserRefusal; multipart: boolean } {
+    const read = UploadRead.parse(
+      this.#call("upload", {
+        contentType,
+        query,
+        bodyBytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+      })
+    );
+    return {
+      upload: "upload" in read ? read.upload : read.refusal,
+      multipart: read.multipart === true,
+    };
   }
   /** The name of each operation of `body`, an edit's, as the edit route reads its body before it
    *  reads the document, or that read's refusal, and whether the build read it without the

@@ -1284,6 +1284,25 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
         OwnerCasesRun,
         { ...caseRun, declares: without(caseRun.declares, "fileVersionTokens") },
       ],
+      "a row without the upload-precondition declaration": [
+        RunRow,
+        { ...OWNER_CASES_ROW, declares: without(OWNER_CASES_ROW.declares, "uploadPrecondition") },
+      ],
+      "a case.json without the upload-precondition declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "uploadPrecondition") },
+      ],
+      "a row with a nonboolean upload-precondition declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: { ...OWNER_CASES_ROW.declares, uploadPrecondition: "false" },
+        },
+      ],
+      "a case.json with a nonboolean upload-precondition declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: { ...caseRun.declares, uploadPrecondition: null } },
+      ],
       "unknown api form": [RunRow, { ...OWNER_CASES_ROW, glue: "unknown" }],
       "unknown docs form": [RunRow, { ...OWNER_CASES_ROW, docsGlue: "unknown" }],
       "missing filing count": [RunRow, without(OWNER_CASES_ROW, "uncheckedFilings")],

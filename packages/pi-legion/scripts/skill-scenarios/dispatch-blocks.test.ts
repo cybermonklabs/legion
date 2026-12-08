@@ -14,6 +14,7 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { blockSchemaRead } from "./block-schema";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -25,7 +26,9 @@ import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
   BLANK_UPLOAD_GLUE,
   blankUploadGlue,
+  DOCUMENT_TEXT_GLUE,
   docsGlueForm,
+  documentTextGlue,
   glueForm,
   INPUT_GLUE,
   inputGlue,
@@ -40,13 +43,16 @@ import {
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
+  UPLOAD_PRECONDITION_GLUE_SOURCES,
+  uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
   WRITTEN_ASK_GLUE,
   writtenAskGlue,
 } from "./dispatch-blocks-glue";
-import { repositoryParser } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
+import { ReplayWrites } from "./replay-writes";
 import { SCRIPT_RUN } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
@@ -276,6 +282,7 @@ function fakeBuild(builds: string[], commit: string) {
         roleFileConversion: true,
         filePreconditionRefusal: false,
         fileVersionTokens: true,
+        uploadPrecondition: true,
       },
     };
     writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
@@ -472,6 +479,7 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
       roleFileConversion: planted.includes("roleFileConversion"),
       filePreconditionRefusal: planted.includes("filePreconditionRefusal"),
       fileVersionTokens: false,
+      uploadPrecondition: false,
     });
   }
   expect(built.declares).toEqual({
@@ -480,6 +488,7 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
     roleFileConversion: true,
     filePreconditionRefusal: false,
     fileVersionTokens: true,
+    uploadPrecondition: true,
   });
   expect(openDispatchBlocks(built.binary).declares).toEqual(built.declares);
 });
@@ -524,6 +533,71 @@ test("file-version tokens follow the model Version field", () => {
     writeFileSync(path.join(model, "model.go"), source);
     writeFileSync(path.join(model, "model_test.go"), `type Version struct {\n${field}\n}`);
     expect(parserDeclarations(module).fileVersionTokens).toBe(tokens);
+  }
+});
+
+// A stale upload changes the document only when the api input declares no precondition.
+// Comments, another input and a test's field are absent-field controls, not served source builds.
+test("upload preconditions follow the api artifactUploadInput field through replacement state", async () => {
+  const field = "precondition *model.EditPrecondition";
+  const declaration = `type artifactUploadInput struct {\n${field}\n}`;
+  const at = "2026-01-01T00:00:00Z";
+  const artifact = {
+    id: "upload-input-proof",
+    name: "proof.md",
+    slug: "proof-md",
+    kind: "doc",
+    issue_key: "DEMO-21",
+    project: "DEMO",
+    versions: [{ number: 1, named: false, summary: null }],
+  };
+  const token = `sha256:${"a".repeat(64)}`;
+  const reads = [
+    blockSchemaRead(built.embeddedSchema()),
+    capturedAnswer(
+      "/api/v1/issues/DEMO-21",
+      dispatchIssue("DEMO-21", null, { created_at: at, artifacts: [artifact] })
+    ),
+    capturedAnswer(`/api/v1/artifacts/${artifact.id}/text`, {
+      markdown: "Before.\n",
+      token,
+      version: 1,
+    }),
+  ];
+  for (const [source, takes] of [
+    [declaration, true],
+    ["type artifactUploadInput struct {\nname string\n}", false],
+    [`type Other struct {\n${field}\n}\ntype artifactUploadInput struct {}`, false],
+    [`type artifactUploadInput struct {\n// ${field}\n}`, false],
+    [`type artifactUploadInput struct {\n/*\n${field}\n*/\n}`, false],
+    [`/*\n${declaration}\n*/`, false],
+    [`const example = \`\n${declaration}\n\``, false],
+  ] as const) {
+    const module = apiModule(source);
+    writeFileSync(
+      path.join(module, "internal", "dispatch", "api", "upload_test.go"),
+      `package api\n${declaration}\n`
+    );
+    const parsed = parserDeclarations(module);
+    const build = new DispatchBlocks(built.binary, built.commit, built.glue, built.docsGlue, {
+      ...built.declares,
+      uploadPrecondition: parsed.uploadPrecondition,
+    });
+    const writes = new ReplayWrites(reads, { at }, build);
+    const answer = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
+      name: artifact.name,
+      content: "After.\n",
+      precondition: { document: `sha256:${"b".repeat(64)}` },
+    });
+    expect([answer.status, answer.body.code]).toEqual(
+      takes ? [409, "PRECONDITION_FAILED"] : [201, undefined]
+    );
+    expect(writes.memory.document(artifact.id)).toMatchObject({
+      markdown: takes ? "Before.\n" : "After.\n",
+      versions: takes ? [{ number: 1 }] : [{ number: 1 }, { number: 2 }],
+    });
+    if (takes) expect(writes.memory.document(artifact.id)?.token).toBe(token);
+    else expect(writes.memory.document(artifact.id)?.token).not.toBe(token);
   }
 });
 
@@ -648,6 +722,69 @@ test("the role-name glue's form a module's declaration chooses builds there, and
   const mismatched = runProbe(roleNameModule(false, ROLE_NAME_GLUE_SOURCES.declared));
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: fileUnderRoleNameRefusal");
+});
+
+/** A planted module whose artifactUploadInput declares a precondition where `declares`, beside a
+ *  probe of the upload-precondition glue's selected form, or `form` for a mismatched control. */
+function uploadPreconditionModule(
+  declares: boolean,
+  form?: (typeof UPLOAD_PRECONDITION_GLUE_SOURCES)[keyof typeof UPLOAD_PRECONDITION_GLUE_SOURCES]
+): string {
+  const module = plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      ...(declares ? ["", `import "${DISPATCH}/model"`] : []),
+      "",
+      "type artifactUploadInput struct {",
+      ...(declares ? ["\tprecondition *model.EditPrecondition"] : []),
+      "}",
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      `import "${DISPATCH}/model"`,
+      "",
+      "func Probe() []*model.EditPrecondition {",
+      "\tvar absent, current artifactUploadInput",
+      ...(declares
+        ? ['\tcurrent.precondition = &model.EditPrecondition{Document: "current"}']
+        : []),
+      "\treturn []*model.EditPrecondition{",
+      "\t\tskillScenariosUploadPrecondition(absent),",
+      "\t\tskillScenariosUploadPrecondition(current),",
+      "\t}",
+      "}",
+    ],
+  });
+  return probedModule(
+    module,
+    [
+      [
+        "internal/dispatch/api/skill_scenarios_upload_precondition.go",
+        form ?? uploadPreconditionGlue(parserDeclarations(module)),
+      ],
+    ],
+    "api"
+  );
+}
+
+// Catches: choosing the upload-precondition glue by anything but artifactUploadInput's member,
+// dropping or changing that member's value, or the undeclared form reading a precondition. The
+// declaring form placed in a module without the member must fail to build, naming the member.
+test("the upload-precondition glue's form a module's declaration chooses builds there, and the declaring one reads artifactUploadInput's precondition", () => {
+  const called = runProbe(uploadPreconditionModule(true));
+  expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)).toEqual([null, { document: "current" }]);
+
+  const none = runProbe(uploadPreconditionModule(false));
+  expect(none.exitCode, none.stderr).toBe(0);
+  expect(JSON.parse(none.stdout)).toEqual([null, null]);
+
+  const mismatched = runProbe(
+    uploadPreconditionModule(false, UPLOAD_PRECONDITION_GLUE_SOURCES.declared)
+  );
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("input.precondition undefined");
 });
 
 /** A module of Dispatch's name, planted here and no served commit's, whose docs package declares,
@@ -1455,4 +1592,108 @@ test("the blank-upload glue's form is the one the api package's blank refusals c
   const mismatched = probe(blankUploadModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: createRoleNameRefusal");
+});
+
+/** A declaration of documentTextRefusal with Dispatch's generic signature, and one with a
+ *  different signature that no document-text glue form supports. Each names its arguments. */
+const DOCUMENT_TEXT_DECLARATIONS = {
+  declared:
+    'func documentTextRefusal[T string | []byte](content T, file bool) error { return fmt.Errorf("documentTextRefusal %x %t", content, file) }',
+  other:
+    'func documentTextRefusal(content []byte, file bool) error { return fmt.Errorf("documentTextRefusal %x %t", content, file) }',
+} as const;
+
+/** A planted module with `declaration`, or none, beside a probe of text at and past its own bound,
+ *  unstorable bytes and storable Unicode, each read as JSON and multipart. */
+function documentTextModule(declaration?: keyof typeof DOCUMENT_TEXT_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      ...(declaration === undefined ? [] : ["", 'import "fmt"']),
+      "",
+      "const maxDocumentMarkdownBytes = 5",
+      ...(declaration === undefined ? [] : ["", DOCUMENT_TEXT_DECLARATIONS[declaration]]),
+    ],
+    "internal/dispatch/text/text.go": [
+      "package text",
+      "",
+      'import "unicode/utf8"',
+      "",
+      "func StorableBytes(content []byte) bool { return utf8.Valid(content) }",
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      "func Probe() []any {",
+      "\tanswers := []any{}",
+      '\tfor _, content := range [][]byte{[]byte("small"), []byte("longer"), {0xff}, []byte("ü")} {',
+      "\t\tfor _, multipart := range []bool{false, true} {",
+      "\t\t\thandlerRefusesText, refusal := skillScenariosDocumentText(content, multipart)",
+      "\t\t\tvar refused string",
+      "\t\t\tif refusal != nil {",
+      "\t\t\t\trefused = refusal.Error()",
+      "\t\t\t}",
+      "\t\t\tanswers = append(answers, []any{handlerRefusesText, refused})",
+      "\t\t}",
+      "\t}",
+      "\treturn answers",
+      "}",
+    ],
+  });
+}
+
+// Catches: a document-text form chosen without its declaration, an unsupported signature accepted,
+// the declaring form changing the bytes or multipart flag it passes, or the undeclared form
+// missing either refusal condition or refusing storable text at or below the commit's bound.
+// Without a glue form the same probe must fail to build, naming its call of the form.
+test("the document-text glue's form is the one the api package's documentTextRefusal chooses, builds there and calls it, and another signature is a rig error", () => {
+  const commit = "8".repeat(40);
+  const { declared, undeclared } = DOCUMENT_TEXT_GLUE.forms;
+  const declaring = documentTextModule("declared");
+  const none = documentTextModule();
+  expect([declaring, none].map((module) => documentTextGlue(module, commit))).toEqual([
+    declared.source,
+    undeclared.source,
+  ]);
+  const other = documentTextModule("other");
+  expect(() => documentTextGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its document-text glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of documentTextRefusal: ${DOCUMENT_TEXT_DECLARATIONS.other}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[DOCUMENT_TEXT_GLUE.placed, source]], "api"));
+  for (const [module, answered] of [
+    [
+      declaring,
+      [
+        [false, "documentTextRefusal 736d616c6c false"],
+        [false, "documentTextRefusal 736d616c6c true"],
+        [false, "documentTextRefusal 6c6f6e676572 false"],
+        [false, "documentTextRefusal 6c6f6e676572 true"],
+        [false, "documentTextRefusal ff false"],
+        [false, "documentTextRefusal ff true"],
+        [false, "documentTextRefusal c3bc false"],
+        [false, "documentTextRefusal c3bc true"],
+      ],
+    ],
+    [
+      none,
+      [
+        [false, ""],
+        [false, ""],
+        [true, ""],
+        [true, ""],
+        [true, ""],
+        [true, ""],
+        [false, ""],
+        [false, ""],
+      ],
+    ],
+  ] as const) {
+    const called = probe(module, documentTextGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const missing = runProbe(probedModule(documentTextModule(), [], "api"));
+  expect(missing.exitCode).not.toBe(0);
+  expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
 });

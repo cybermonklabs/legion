@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import {
+  MARKDOWN_DOCUMENT_MAX_BYTES,
+  MARKDOWN_DOCUMENT_TOO_LARGE,
+} from "@legion/contracts/dispatch-api-constants";
 import { requestApproval } from "./approval-request";
 import { blockSchemaRead } from "./block-schema";
 import { DispatchBlocks } from "./dispatch-blocks";
@@ -8,11 +12,13 @@ import {
   repositoryParser,
   type Sent,
   send,
+  storedText,
+  storedTextFor,
 } from "./dispatch-fixtures";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { parsedText } from "./replay-document-reads";
 import { type HeldDocument, RunMemory } from "./replay-memory";
-import { isJson, type Json } from "./replay-values";
+import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserDeclarations } from "./scored-runs-contracts";
 import { Refused, refusal } from "./write-route";
@@ -763,6 +769,465 @@ function declaring(declares: Partial<ParserDeclarations>): DispatchBlocks {
     ...declares,
   });
 }
+
+/** Expects `writes` to hold the captured document unchanged and no write of its issue. */
+function unchanged(writes: ReplayWrites): void {
+  expect(writes.memory.document(artifact.id)).toMatchObject({
+    markdown: "The rule.\n",
+    token: `sha256:${"a".repeat(64)}`,
+    versions: [{ number: 1 }],
+  });
+  expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+}
+
+// These are declaration fixtures over the repository's modern native reader, not historical
+// readers: no fixture shows an old reader's own refusal or omission of the field.
+for (const form of [false, true]) {
+  const encoding = form ? "multipart" : "inline";
+  test(`the ${encoding} upload-precondition fixture ignores stale and invalid fields only when undeclared`, async () => {
+    const current = `sha256:${"a".repeat(64)}`;
+    const cases = [
+      { value: { document: `sha256:${"b".repeat(64)}` }, status: 409, code: "PRECONDITION_FAILED" },
+      { value: {}, status: 400, code: "INVALID_PRECONDITION" },
+      { value: { document: "" }, status: 400, code: "INVALID_PRECONDITION" },
+      { value: { blocks: [] }, status: 400, code: "INVALID_PRECONDITION" },
+    ];
+    for (const takes of [false, true]) {
+      for (const { value, status, code } of cases) {
+        const writes = new ReplayWrites(reads(), { at }, declaring({ uploadPrecondition: takes }));
+        const input = upload(form, artifact.name);
+        if (input instanceof FormData) input.set("precondition", JSON.stringify(value));
+        else input.precondition = value;
+        const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+        expect([answer.status, answer.body.code]).toEqual(
+          takes ? [status, code] : [201, undefined]
+        );
+        const held = writes.memory.document(artifact.id);
+        expect(held).toMatchObject({
+          markdown: takes ? "The rule.\n" : "The uploaded rule.\n",
+          versions: takes ? [{ number: 1 }] : [{ number: 1 }, { number: 2 }],
+        });
+        if (takes) {
+          expect(held?.token).toBe(current);
+          expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+        } else {
+          expect(answer.body.version).toMatchObject({ number: 2 });
+          expect(held?.token).not.toBe(current);
+        }
+      }
+    }
+  });
+
+  test(`the guarded ${encoding} upload fixture accepts missing and current tokens but refuses reuse after replacement`, async () => {
+    const writes = new ReplayWrites(reads(), { at }, declaring({ uploadPrecondition: true }));
+    const first = await send(writes, "POST", `${issuePath}/artifacts`, upload(form, artifact.name));
+    expect(first.status).toBe(201);
+    expect(first.body.version).toMatchObject({ number: 2 });
+    const current = writes.memory.document(artifact.id)?.token;
+    expect(current).toBeString();
+    const input = upload(form, artifact.name);
+    if (input instanceof FormData) {
+      input.set("precondition", JSON.stringify({ document: current }));
+      input.set("file", new Blob(["A guarded revision.\n"], { type: "text/markdown" }), "proof.md");
+    } else {
+      input.precondition = { document: current };
+      input.content = "A guarded revision.\n";
+    }
+    const second = await send(writes, "POST", `${issuePath}/artifacts`, input);
+    expect(second.status).toBe(201);
+    expect(second.body.version).toMatchObject({ number: 3 });
+    const before = structuredClone(writes.memory.document(artifact.id));
+    expect(before?.token).not.toBe(current);
+    const stale = await send(writes, "POST", `${issuePath}/artifacts`, input);
+    expect([stale.status, stale.body.code]).toEqual([409, "PRECONDITION_FAILED"]);
+    expect(stale.body.current).toMatchObject({ document: before?.token, version: 3 });
+    expect(writes.memory.document(artifact.id)).toEqual(before);
+  });
+}
+
+// A declaration fixture varies how the replay reads a precondition, not the repository's modern
+// native reader, which reads a queried precondition as JSON whatever the fixture declares.
+test("a multipart precondition query is ignored only when undeclared and other query fields remain bounded", async () => {
+  for (const takes of [false, true]) {
+    const writes = new ReplayWrites(reads(), { at }, declaring({ uploadPrecondition: takes }));
+    const input = upload(true, artifact.name);
+    if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
+    const stale = JSON.stringify({ document: `sha256:${"b".repeat(64)}` });
+    input.set("precondition", stale);
+    const route = `${issuePath}/artifacts?precondition=${encodeURIComponent(stale)}`;
+    const answer = await send(writes, "POST", route, input);
+    expect([answer.status, answer.answered, answer.body.code]).toEqual(
+      takes ? [403, false, "REBUILD_WRITE_RECORDED"] : [201, true, undefined]
+    );
+    expect(writes.memory.document(artifact.id)?.markdown).toBe(
+      takes ? "The rule.\n" : "The uploaded rule.\n"
+    );
+    for (const name of ["name", "summary", "actor"]) {
+      const writes = new ReplayWrites(reads(), { at }, declaring({ uploadPrecondition: takes }));
+      const answer = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts?${name}=ignored`,
+        upload(true, artifact.name)
+      );
+      expect([answer.status, answer.answered, answer.body.code]).toEqual([
+        403,
+        false,
+        "REBUILD_WRITE_RECORDED",
+      ]);
+      unchanged(writes);
+    }
+  }
+});
+
+test("native JSON validation precedes upload-precondition normalization even when the field is undeclared", async () => {
+  for (const takes of [false, true]) {
+    const writes = new ReplayWrites(reads(), { at }, declaring({ uploadPrecondition: takes }));
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, {
+      name: 17,
+      content: "The uploaded rule.\n",
+      precondition: {},
+      actor,
+    });
+    expect([answer.status, answer.body.code, answer.body.error]).toEqual([
+      400,
+      "INVALID_JSON",
+      "invalid JSON body",
+    ]);
+    expect(answer.dispatchRefusal).toEqual({
+      status: 400,
+      code: "INVALID_JSON",
+      error: "invalid JSON body",
+    });
+    unchanged(writes);
+  }
+});
+
+for (const field of ["actor", "precondition"] as const) {
+  test(`the native multipart reader refuses malformed ${field} before storing a version`, async () => {
+    for (const raw of ["{", " \t", "{} {}", "17", "[]", '""']) {
+      const writes = replay();
+      const input = upload(true, artifact.name);
+      if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
+      input.set(field, raw);
+      const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+      expect([answer.status, answer.body.code]).toEqual([400, "INVALID_JSON"]);
+      expect(answer.dispatchRefusal).toEqual({
+        status: 400,
+        code: "INVALID_JSON",
+        error: String(answer.body.error),
+      });
+      unchanged(writes);
+      input.set(
+        field,
+        JSON.stringify(field === "actor" ? actor : { document: `sha256:${"a".repeat(64)}` })
+      );
+      const corrected = await send(writes, "POST", `${issuePath}/artifacts`, input);
+      expect(corrected.status).toBe(201);
+      expect(corrected.body.version).toMatchObject({ number: 2 });
+      expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+    }
+  });
+}
+
+test("a multipart null precondition is an empty native value, not a missing JSON pointer", async () => {
+  const writes = replay();
+  const input = upload(true, artifact.name);
+  if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
+  input.set("precondition", "null");
+  const refused = await send(writes, "POST", `${issuePath}/artifacts`, input);
+  expect([refused.status, refused.body.code]).toEqual([400, "INVALID_PRECONDITION"]);
+  unchanged(writes);
+  const missing = await send(writes, "POST", `${issuePath}/artifacts`, {
+    name: artifact.name,
+    content: "A JSON null pointer is unchecked.\n",
+    precondition: null,
+    actor,
+  });
+  expect(missing.status).toBe(201);
+  expect(missing.body.version).toMatchObject({ number: 2 });
+  expect(writes.memory.document(artifact.id)?.markdown).toBe("A JSON null pointer is unchecked.\n");
+});
+
+test("multipart fields use Go's decoded member names and duplicate-member order", async () => {
+  const current = `sha256:${"a".repeat(64)}`;
+  const stale = `sha256:${"b".repeat(64)}`;
+  for (const [raw, status] of [
+    [JSON.stringify({ DOCUMENT: current }), 201],
+    [`{"document":"${stale}","DOCUMENT":"${current}"}`, 201],
+    [`{"DOCUMENT":"${current}","document":"${stale}"}`, 409],
+    [JSON.stringify({ document: current, blocks: [] }), 201],
+  ] as const) {
+    const writes = replay();
+    const input = upload(true, artifact.name);
+    if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
+    input.set("precondition", raw);
+    input.set("actor", '{"KIND":"session","ID":"native-owner"}');
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+    expect([answer.status, answer.body.code]).toEqual(
+      status === 201 ? [201, undefined] : [409, "PRECONDITION_FAILED"]
+    );
+    if (status === 201) {
+      expect(answer.body.version).toMatchObject({
+        number: 2,
+        authors: [{ kind: "session", id: "native-owner" }],
+      });
+      expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+    } else {
+      unchanged(writes);
+    }
+  }
+});
+
+test("inline uploads use Go's case-folded fields and duplicate precondition member order", async () => {
+  const current = `sha256:${"a".repeat(64)}`;
+  const stale = `sha256:${"b".repeat(64)}`;
+  const prefix = JSON.stringify({
+    NAME: artifact.name,
+    CONTENT: "The uploaded rule.\n",
+    SUMMARY: " native summary ",
+    ACTOR: { KIND: "session", ID: "native-inline" },
+  }).slice(0, -1);
+  for (const [members, status] of [
+    [`"Precondition":{"Document":"${current}"}`, 201],
+    [`"Precondition":{"Document":"${stale}"}`, 409],
+    [`"precondition":{"document":"${stale}"},"PRECONDITION":{"DOCUMENT":"${current}"}`, 201],
+    [`"precondition":{"document":"${current}"},"PRECONDITION":{"DOCUMENT":"${stale}"}`, 409],
+    [`"precondition":{"document":"${stale}"},"precondition":{"Document":"${current}"}`, 201],
+    [`"precondition":{"Document":"${stale}","DOCUMENT":"${current}"}`, 201],
+    [`"precondition":{"DOCUMENT":"${current}","document":"${stale}"}`, 409],
+    [`"precondition":{"Document":"${current}","blocks":[]}`, 201],
+    [`"precondition":{"document":"${stale}"},"Precondition":null`, 201],
+  ] as const) {
+    const writes = replay();
+    const input = new TextEncoder().encode(`${prefix},${members}}`);
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+    expect([answer.status, answer.body.code]).toEqual(
+      status === 201 ? [201, undefined] : [409, "PRECONDITION_FAILED"]
+    );
+    if (status === 201) {
+      expect(answer.body.artifact).toMatchObject({ id: artifact.id, name: artifact.name });
+      expect(answer.body.version).toMatchObject({
+        number: 2,
+        summary: "native summary",
+        named: true,
+        authors: [{ kind: "session", id: "native-inline" }],
+      });
+      expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+    } else {
+      expect(answer.body.current).toMatchObject({ document: current, version: 1 });
+      unchanged(writes);
+    }
+  }
+});
+
+const BOUNDARY = "skill-scenarios-upload";
+const MULTIPART = `multipart/form-data; boundary=${BOUNDARY}`;
+
+/** A multipart upload of `file` named `name` as a client writes it under MULTIPART, its file part
+ *  declaring `type` as given, which a Blob would lower-case, each of its characters one byte
+ *  (Latin-1), so a type can hold a byte that is not UTF-8. */
+function multipartBytes(type: string, file: Uint8Array | string, name = artifact.name): Uint8Array {
+  const field = (header: string) =>
+    `--${BOUNDARY}\r\nContent-Disposition: form-data; ${header}\r\n\r\n`;
+  return Buffer.concat([
+    Buffer.from(`${field('name="name"')}${name}\r\n`),
+    Buffer.from(`${field('name="actor"')}${JSON.stringify(actor)}\r\n`),
+    Buffer.from(field(`name="file"; filename="upload"\r\nContent-Type: ${type}`), "latin1"),
+    typeof file === "string" ? Buffer.from(file) : file,
+    Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
+  ]);
+}
+
+// Dispatch's artifactKind reads the type Go's mime.ParseMediaType parses, and a picture from its
+// bytes alone: neither a prefix of the declared type nor a short signature decides.
+test("a multipart upload is stored as Dispatch's artifactKind reads its parsed type and bytes", async () => {
+  const writes = replay();
+  const markdown = multipartBytes("Text/Markdown; Charset=UTF-8", "The uploaded rule.\n");
+  const kept = await send(writes, "POST", `${issuePath}/artifacts`, markdown, MULTIPART);
+  expect([kept.status, kept.body.code]).toEqual([201, undefined]);
+  expect(kept.body.version).toMatchObject({ number: 2 });
+  expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+  const notes = new TextEncoder().encode("Notes.\n");
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
+  const pngPrefix = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x20, 0x6e, 0x6f, 0x74]);
+  for (const [name, type, bytes, kind, mime] of [
+    ["notes.txt", "text/markdown-notes", notes, "file", "text/markdown-notes"],
+    ["chart.bin", "text/plain", png, "image", "image/png"],
+    ["prefix.bin", "application/octet-stream", pngPrefix, "file", "application/octet-stream"],
+  ] as const) {
+    const writes = replay();
+    const input = multipartBytes(type, bytes, name);
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, input, MULTIPART);
+    expect([answer.status, answer.body.code]).toEqual([201, undefined]);
+    expect(answer.body.artifact).toMatchObject({ name, kind });
+    expect(answer.body.version).toMatchObject({
+      number: 1,
+      mime,
+      sha256: hex(bytes),
+      size: bytes.byteLength,
+    });
+  }
+});
+
+test("a multipart file type Go does not parse is refused after the name and stores nothing", async () => {
+  for (const [name, error] of [
+    [artifact.name, "invalid artifact content type"],
+    ["", "artifact name is required"],
+  ] as const) {
+    const writes = replay();
+    const input = multipartBytes("text/markdown; charset", "The uploaded rule.\n", name);
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, input, MULTIPART);
+    expect([answer.status, answer.body]).toEqual([400, { code: "INVALID_ARTIFACT", error }]);
+    unchanged(writes);
+  }
+});
+
+test("an upload is read as Go's mime.ParseMediaType reads the request's type", async () => {
+  const route = `${issuePath}/artifacts`;
+  const caseFolded = `Multipart/Form-Data; boundary=${BOUNDARY}`;
+  const form = multipartBytes("text/markdown", "The uploaded rule.\n");
+  const writes = replay();
+  const read = await send(writes, "POST", route, form, caseFolded);
+  expect([read.status, read.body.code]).toEqual([201, undefined]);
+  expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+  const json = "Application/JSON; charset=utf-8";
+  const inline = await send(replay(), "POST", route, upload(false, "x.md"), json);
+  expect([inline.status, inline.body.code]).toEqual([201, undefined]);
+  const queried = replay();
+  const bounded = await send(queried, "POST", `${route}?name=q.md`, form, caseFolded);
+  expect([bounded.status, bounded.answered, bounded.body.code]).toEqual([
+    403,
+    false,
+    "REBUILD_WRITE_RECORDED",
+  ]);
+  unchanged(queried);
+  for (const [type, input, error] of [
+    [`${MULTIPART}; charset`, form, "invalid artifact input type"],
+    ["", form, "invalid artifact input type"],
+    ["text/plain", upload(false, artifact.name), "artifact input must be JSON or multipart"],
+  ] as const) {
+    for (const query of ["", "?name=q.md"]) {
+      const writes = replay();
+      const answer = await send(writes, "POST", `${route}${query}`, input, type);
+      expect([answer.status, answer.body.code, answer.body.error]).toEqual([
+        400,
+        "ARTIFACT_INPUT",
+        error,
+      ]);
+      expect(answer.dispatchRefusal).toEqual({ status: 400, code: "ARTIFACT_INPUT", error });
+      unchanged(writes);
+    }
+  }
+});
+
+test("an inline or multipart Markdown upload keeps a leading U+FEFF in its stored text", async () => {
+  const markdown = "\uFEFF# Rule\n\nThe uploaded rule.\n";
+  const stored = storedText(markdown);
+  // The mark is text Dispatch's parser reads: the same text without it is stored otherwise.
+  expect(storedText(markdown.slice(1)).markdown).not.toBe(stored.markdown);
+  const name = "bom.md";
+  for (const [input, type] of [
+    [{ name, content: markdown, actor }, undefined],
+    [multipartBytes("text/markdown", markdown, name), MULTIPART],
+  ] as const) {
+    const writes = replay();
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
+    expect([answer.status, answer.body.code]).toEqual([201, undefined]);
+    const id = isJson(answer.body.artifact) ? String(answer.body.artifact.id) : "";
+    expect(answer.storedText).toEqual(storedTextFor({ artifact: id, issue: key, name }, markdown));
+    const held = writes.memory.document(id);
+    if (held === undefined) throw new Error("the upload holds no document");
+    expect([held.markdown, held.token]).toEqual([stored.markdown, tokenOf(stored.markdown)]);
+    expect(parsedText(held)?.blocks.map(({ id: _id, ...block }) => block)).toEqual(
+      stored.blocks.map(({ id: _id, ...block }) => block)
+    );
+  }
+});
+
+// Catches: a Markdown upload whose text Dispatch cannot store (a file holding a byte that is not
+// UTF-8 or a NUL character, or a text past maxDocumentMarkdownBytes) decoded and stored, or refused
+// in the stand-in's own words rather than by Dispatch's own documentTextRefusal; or a refusal that
+// leaves anything stored, so that a valid file of the same name is not then the document's next
+// version. The long text is built here rather than kept as a fixture.
+test("an upload's Markdown text Dispatch cannot store is refused by Dispatch's own refusal, stores nothing, and a valid file of its name is then stored", async () => {
+  const long = {
+    name: artifact.name,
+    content: "a".repeat(MARKDOWN_DOCUMENT_MAX_BYTES + 1),
+    actor,
+  };
+  for (const [input, type, status, code, error] of [
+    [
+      multipartBytes("text/markdown", Buffer.from("The \xff rule.\n", "latin1")),
+      MULTIPART,
+      400,
+      "INVALID_UTF8",
+      "file holds a byte that is not UTF-8 (0xFF) at character 5, which Dispatch cannot store",
+    ],
+    [
+      multipartBytes("text/markdown", Buffer.from("The \u0000 rule.\n", "latin1")),
+      MULTIPART,
+      400,
+      "NUL_CHARACTER",
+      "file holds a NUL character (U+0000) at character 5, which Dispatch cannot store",
+    ],
+    [long, undefined, 413, "CAP_EXCEEDED", MARKDOWN_DOCUMENT_TOO_LARGE],
+  ] as const) {
+    const writes = replay();
+    const refused = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
+    expect([refused.status, refused.body]).toEqual([status, { code, error }]);
+    expect(refused.dispatchRefusal).toEqual({ status, code, error });
+    unchanged(writes);
+    const valid = multipartBytes("text/markdown", "The uploaded rule.\n");
+    const stored = await send(writes, "POST", `${issuePath}/artifacts`, valid, MULTIPART);
+    expect([stored.status, stored.body.code]).toEqual([201, undefined]);
+    expect(stored.body.version).toMatchObject({ number: 2 });
+    expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+  }
+});
+
+// Catches: a file whose declared type holds a byte that is not UTF-8 stored beside that type, or
+// refused in the stand-in's own words rather than by Dispatch's own unstorableText of its
+// Content-Type, which the route asks of every upload it stores as no markdown document.
+test("a file whose declared type Dispatch cannot store as text is refused by Dispatch's own refusal and stores nothing", async () => {
+  const writes = replay();
+  const type = 'application/octet-stream; name="caf\xe9"';
+  const input = multipartBytes(type, "Notes.\n", "notes.bin");
+  const answer = await send(writes, "POST", `${issuePath}/artifacts`, input, MULTIPART);
+  const error =
+    "file Content-Type holds a byte that is not UTF-8 (0xE9) at character 36, which Dispatch cannot store";
+  expect([answer.status, answer.body]).toEqual([400, { code: "INVALID_UTF8", error }]);
+  expect(answer.dispatchRefusal).toEqual({ status: 400, code: "INVALID_UTF8", error });
+  unchanged(writes);
+});
+
+// Dispatch's blob bound, files.MaxObjectSize: the route's readers stop past it and a megabyte of
+// fields, and the route refuses content past it after its check of the name.
+const BLOB_BYTES = 25 << 20;
+
+// Catches: an upload past Dispatch's blob bound stored, or refused in the stand-in's own words
+// rather than by Dispatch's errUploadTooLarge, whether the reader stops at the route's body bound
+// (a JSON body past it) or the content read whole is past the bound (a file just over it); or a
+// refusal that leaves anything stored.
+test("an upload past Dispatch's blob bound is refused by Dispatch's own refusal and stores nothing", async () => {
+  for (const [input, type] of [
+    [multipartBytes("application/octet-stream", new Uint8Array(BLOB_BYTES + 1)), MULTIPART],
+    [{ name: artifact.name, content: "a".repeat(BLOB_BYTES + (2 << 20)), actor }, undefined],
+  ] as const) {
+    const writes = replay();
+    const refused = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
+    expect([refused.status, refused.body.code]).toEqual([413, "CAP_EXCEEDED"]);
+    expect(refused.dispatchRefusal).toEqual({
+      status: 413,
+      code: "CAP_EXCEEDED",
+      error: String(refused.body.error),
+    });
+    unchanged(writes);
+    const valid = multipartBytes("text/markdown", "The uploaded rule.\n");
+    const stored = await send(writes, "POST", `${issuePath}/artifacts`, valid, MULTIPART);
+    expect([stored.status, stored.body.version]).toMatchObject([201, { number: 2 }]);
+  }
+});
 
 for (const [fileRefusal, specWriter] of [
   [false, false],

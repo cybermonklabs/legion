@@ -581,16 +581,15 @@ export class ReplayWrites {
     refuseClosed(issue, false);
     const input = await uploadInput(request, this.#parser);
     const name = input.name;
-    if (name === "") throw refusal(400, "INVALID_ARTIFACT", "artifact name is required");
     if (input.blank && !this.#parser.refusesBlankUploads())
       throw new NotAnswered(
         `the upload of ${name} to ${key} holds no content, which the Dispatch the case's parser was built from refuses in its upload handler (400 ARTIFACT_INPUT), by no function the parser can call`
       );
     let precondition: string | undefined;
-    if (input.precondition !== undefined && input.precondition !== null) {
+    if (input.precondition !== undefined) {
       if (input.kind !== "doc" && this.#parser.build.declares.filePreconditionRefusal)
         throw parserRefused(this.#parser.filePrecondition());
-      if (!isJson(input.precondition) || Array.isArray(input.precondition.blocks)) {
+      if (Array.isArray(input.precondition.blocks)) {
         throw refusal(
           400,
           "INVALID_PRECONDITION",

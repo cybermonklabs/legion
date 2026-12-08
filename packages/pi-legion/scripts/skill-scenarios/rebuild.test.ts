@@ -3005,6 +3005,7 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
             roleFileConversion: false,
             filePreconditionRefusal: true,
             fileVersionTokens: false,
+            uploadPrecondition: true,
           },
         }
       );

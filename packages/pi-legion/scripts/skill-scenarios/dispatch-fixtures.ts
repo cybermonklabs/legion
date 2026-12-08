@@ -253,12 +253,14 @@ export type Sent = {
 /** Each test write carries its own Idempotency-Key. */
 let sentWrites = 0;
 
-/** Sends JSON, raw bytes or multipart through the replay's write entry point. */
+/** Sends JSON, raw bytes or multipart through the replay's write entry point, under `contentType`
+ *  where given, else the type its encoding gives. */
 export async function send(
   writes: ReplayWrites,
   method: string,
   route: string,
-  input: unknown
+  input: unknown,
+  contentType?: string
 ): Promise<Sent> {
   const encoded = input instanceof FormData ? new Response(input) : undefined;
   const sentKey = `key-${++sentWrites}`;
@@ -267,7 +269,7 @@ export async function send(
     url: new URL(route, "http://127.0.0.1"),
     headers: new Headers({
       [IDEMPOTENCY_KEY_HEADER]: sentKey,
-      "content-type": encoded?.headers.get("content-type") ?? "application/json",
+      "content-type": contentType ?? encoded?.headers.get("content-type") ?? "application/json",
     }),
     bytes:
       input instanceof Uint8Array
