@@ -41,9 +41,18 @@ The script fails when a check step that ran has no declaration, or a declared ch
 Run the commands below from the repository root with Bun and the pinned Quint.
 `.github/actions/install-model-tools/install.sh <tools dir>` prints the settings to export
 (`tests/models/README.md`, "Run a model").
+The `witnesses` leg alone enables Java in `.github/actions/install-model-tools` among the fast legs.
+It installs the pinned JRE and Apalache in the runner, not a repository image.
+After tool installation succeeds, that leg starts the fixture's shared Apalache server on port 8822.
+The witness command requires this Java-enabled setup and runs only in CI, never in a development pod.
+For that setup, `.github/actions/install-model-tools/install.sh --java <tools dir>` prints the settings to export.
 Each Quint step calls `.github/scripts/quint-check.sh`.
 The script reads the `status` of Quint's `--out` JSON because exit 1 can mean either a violation or an error.
-`hold` accepts only `ok`, and `violate` accepts only `violation`.
+`hold` accepts only `ok`.
+For `violate`, simulator status `violation` passes immediately.
+If the simulator gives `ok`, the witness command's `--tlc-fallback` checks the same invariant in TLC.
+The fallback uses the fixture's 2G heap and one worker, and passes only on TLC exit 12.
+A simulator error or any other TLC exit fails the check.
 On a violation it prints the trace and keeps it under `$RUNNER_TEMP/traces`.
 Fast simulator calls use seed `0x6542`, 2,000 samples and 30 steps.
 Test calls use one sample.
@@ -63,13 +72,14 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
-# leg approved: one hold run of all 21 properties
+# leg approved: one hold run of all 24 properties
 ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 \
   attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone \
   closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures \
-  attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+  attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences \
+  attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
 # leg witnesses: each witness's negation on the fast check's module, which must break (violation)
-../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(<witness>)'
+../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 'not(<witness>)'
 ```
 
 The `gen` leg runs the test command through
@@ -86,12 +96,12 @@ The non-witness fast check ids are:
 
 Each witness has its own `plan-workflow-witnesses-<name>` id, with the camel-case witness split by hyphens.
 For example, `didFixNoCommit` reports `plan-workflow-witnesses-did-fix-no-commit`.
-The witness table below lists all 23 source names.
+The witness table below lists all 24 source names.
 
 
 The current fast limits are provisional: `checks` 6 minutes, `approved` 5, `witnesses` 10 and `gen` 5.
 Final-head measurements must establish the checker times and the five-minute fast-check bound.
-The workflow keeps all 21 properties in the approved hold run.
+The workflow keeps all 24 properties in the approved hold run.
 That configured expectation is not an exhaustive result or a claim that every witness was reached at the final head.
 
 `gen/`'s tests compare committed generated files with their writers.
@@ -134,7 +144,7 @@ The parts are:
 
 - **simulator**, `plan-workflow-simulator-approved`: `sim_deep.qnt`, seed `0x6542`, 2,000 samples and 60 steps.
 
-Each hold run checks the 16 `hold` properties and all five properties historically classified as `violate`.
+Each hold run checks the 19 `hold` properties and all five properties historically classified as `violate`.
 The workflow's `HOLDS`, `DEEP_KEEPS`, `FAMILY_KEEPS`, `CORPUS_KEEPS` and `SIM_KEEPS` supply those lists.
 Shards declare `SHARD_HOLDS` and `SHARD_KEEPS` from `gen/families.ts`.
 All kept lists and timeouts remain provisional until the changed approved model is measured.
@@ -172,7 +182,7 @@ development pod, which holds no JDK, it refuses with exit 2. These are the parts
 
 ```text
 # The variables below name the same property lists as the workflow.
-HOLDS='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases'
+HOLDS='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences'
 KEEPS='attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
 # part setups
 ../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-approved.json" $HOLDS $KEEPS
@@ -199,7 +209,7 @@ bun gen/families.ts plan ci_shape_1232 16 p6031 approved
 ```
 
 It writes `shards/plans_15.qnt` and `shards/p6031_approved.qnt`, at the family's bounds and reduction.
-The module declares all 21 properties.
+The module declares all 24 properties.
 Before writing, `writeFamilyPlan` checks the plan against `gen/plan-shapes.json` through `checkPlanShape`.
 The guard compares every task's parent, sub-owner, needs, merges, attestation targets and added-part status.
 It also compares every step's task, role, agent and position.
@@ -477,9 +487,9 @@ hold properties, where `terminates` cost a TLC run of its own, and the simulator
 
 ## Witnesses
 
-Each witness is a predicate on the state (a plain definition, so that `quint run --observation=<name>` and TLC look for it
-and nothing else counts it); the check fails when no run reaches it, so no property holds only because its case never
-happens.
+Each witness is a predicate on the state.
+The witness command checks its negation as an invariant, first in the simulator and then in TLC if the simulator finds no trace.
+The check passes only when that invariant breaks, so no property holds only because its case never happens.
 
 | Witness | The case it reaches | For the properties |
 | --- | --- | --- |
@@ -502,6 +512,7 @@ happens.
 | `didAddPart` | a sub-owner added a part after a return | `startOrder`, `completion` |
 | `didStopNoReturn` | a failed step had nowhere to return and its owner was told | `completion`, `noSilentStuck` |
 | `didStopAndRestart` | the owner stopped a task and a later version started it again | `restartable` |
+| `didVersion` | the model accepted a later version with a nonempty plan change | `versionEditable`, `versionOwned`, `versionReferences` |
 | `didRestartedDone` | a restarted task reached done | `restartable`, `completion` |
 | `didDefect` | a defect waited after the last step | `closeOnlyWhenDone` |
 | `didNextChange` | the next change took a waiting defect | `closeOnlyWhenDone` |

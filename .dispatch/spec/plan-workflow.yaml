@@ -172,7 +172,7 @@ id: plan-workflow-properties-are-reported-for-each-text
 kind: property
 text:
   - In the approved text only, each job reports every property's result over its exhaustive plans or its fixed-seed simulator samples, with each counterexample's trace in its log.
-  - Each hold run checks the 16 hold properties together with all five formerly violate properties; the exhaustive lists and timeouts remain provisional until the changed approved model is measured.
+  - Each hold run checks the 19 hold properties together with all five formerly violate properties; the exhaustive lists and timeouts remain provisional until the changed approved model is measured.
   - The deep run checks the setups, all 16 shards of the family of INFRA-1232 normal's shape (16,377 plans), the corpus parts and the simulator; no known family-plan break has an expected-violation run.
   - A property that breaks in the approved text is a finding with its plan and trace; historical variant measurements do not prove the approved text.
 ---
@@ -185,11 +185,11 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-approved-hold
   job: model-plan-workflow / model-plan-workflow
-claim: The 16 hold properties and all five formerly violate properties hold in the sampled runs of the main module of the plan workflow in the approved text, at seed 0x6542.
+claim: The 19 hold properties and all five formerly violate properties hold in the sampled runs of the main module of the plan workflow in the approved text, at seed 0x6542.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind hold on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps, the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Pass seed 0x6542, 2,000 samples, 30 steps, the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when Quint gives the status ok.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -203,13 +203,13 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-setups-deep-hold-approved
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold in every state that the deep module reaches in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold in every state that the deep module reaches in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the deep module, a trace file, the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Give it the deep module, a trace file, the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A done rule that lets a task become done while a fix of it runs or waits.
@@ -223,14 +223,14 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-setups-family-hold-approved
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on INFRA-1232 normal alone in the approved text, at its family's bounds.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on INFRA-1232 normal alone in the approved text, at its family's bounds.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
   - Give it the family module of INFRA-1232 normal in the approved text and a trace file.
-  - Give it the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Give it the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A merge rule that lets a task merge before each task that it needs is done.
@@ -244,7 +244,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard0
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -252,7 +252,7 @@ procedure_text:
   - From the repository root, write shard 0 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 0, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 0, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -266,7 +266,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard1
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -274,7 +274,7 @@ procedure_text:
   - From the repository root, write shard 1 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 1, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 1, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -288,7 +288,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard2
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -296,7 +296,7 @@ procedure_text:
   - From the repository root, write shard 2 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 2, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 2, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -310,7 +310,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard3
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -318,7 +318,7 @@ procedure_text:
   - From the repository root, write shard 3 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 3, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 3, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -332,7 +332,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard4
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -340,7 +340,7 @@ procedure_text:
   - From the repository root, write shard 4 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 4, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 4, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -354,7 +354,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard5
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -362,7 +362,7 @@ procedure_text:
   - From the repository root, write shard 5 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 5, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 5, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -376,7 +376,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard6
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -384,7 +384,7 @@ procedure_text:
   - From the repository root, write shard 6 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 6, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 6, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -398,7 +398,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard7
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -406,7 +406,7 @@ procedure_text:
   - From the repository root, write shard 7 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 7, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 7, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -420,7 +420,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard8
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -428,7 +428,7 @@ procedure_text:
   - From the repository root, write shard 8 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 8, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 8, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -442,7 +442,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard9
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -450,7 +450,7 @@ procedure_text:
   - From the repository root, write shard 9 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 9, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 9, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -464,7 +464,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard10
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -472,7 +472,7 @@ procedure_text:
   - From the repository root, write shard 10 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 10, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 10, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -486,7 +486,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard11
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -494,7 +494,7 @@ procedure_text:
   - From the repository root, write shard 11 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 11, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 11, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -508,7 +508,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard12
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -516,7 +516,7 @@ procedure_text:
   - From the repository root, write shard 12 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 12, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 12, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -530,7 +530,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard13
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -538,7 +538,7 @@ procedure_text:
   - From the repository root, write shard 13 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 13, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 13, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -552,7 +552,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard14
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -560,7 +560,7 @@ procedure_text:
   - From the repository root, write shard 14 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 14, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 14, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -574,7 +574,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-shard-approved-shard15
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
@@ -582,7 +582,7 @@ procedure_text:
   - From the repository root, write shard 15 of 16 of the family with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
-  - Give it the approved module of shard 15, a trace file and all 21 properties that the module declares, as the step does.
+  - Give it the approved module of shard 15, a trace file and all 24 properties that the module declares, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A start rule that lets a task start before each task that it needs passed its last step.
@@ -596,11 +596,11 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-simulator-hold-approved
   job: formal-models-deep / formal-models-deep
-claim: The 16 hold properties and all five formerly violate properties hold in every run that the simulator samples from the deep simulator module of the approved text, with plans of twelve tasks and three levels of parts among them, at seed 0x6542 and 60 steps.
+claim: The 19 hold properties and all five formerly violate properties hold in every run that the simulator samples from the deep simulator module of the approved text, with plans of twelve tasks and three levels of parts among them, at seed 0x6542 and 60 steps.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind hold on the deep simulator module.
-  - Pass seed 0x6542, 2,000 samples, 60 steps, the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Pass seed 0x6542, 2,000 samples, 60 steps, the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when Quint gives the status ok.
 failing_example:
   - A start rule that lets a part start before the task of its sub-owner runs.
@@ -621,12 +621,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-merge
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a task merged, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task merged.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A merge rule that never lets GitHub merge a task that merges by itself.
 ---
@@ -639,12 +645,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-return-after-attestation
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a failed attestation returned its task, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a failed attestation returned its task.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A settle rule that stops each task whose attestation failed, in place of its return.
 ---
@@ -657,12 +669,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-fix
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a fix after a failed CI check pushed a commit, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a fix after a failed CI check pushed a commit.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A fix rule that lets no fix push a commit.
 ---
@@ -675,12 +693,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-fix-no-commit
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a fix ended with no commit, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a fix ended with no commit.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A fix rule that makes each fix push a commit.
 ---
@@ -693,12 +717,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-stale-pass
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a later write made a pass stale, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a later write made a pass stale.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A start rule that starts an attesting step only after every write of its task, so that no pass becomes stale.
 ---
@@ -711,12 +741,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-sub-report
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a sub-owner reported its task passed, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a sub-owner reported its task passed.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A sub-owner rule that never lets a sub-owner report its task passed.
 ---
@@ -729,12 +765,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-add-part
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a sub-owner added a part after a return, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a sub-owner added a part after a return.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A return rule that returns a sub-owner task to its sub-owner with no part added.
 ---
@@ -747,14 +789,44 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-stop-and-restart
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which the owner stopped a task and a later version started it again, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the owner stopped a task and a later version started it again.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - An owner rule that never lets a later version restart a stopped task.
+---
+type: check
+id: plan-workflow-witnesses-did-version
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-version
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator or TLC run reaches an accepted later version with a nonempty plan change in the plan workflow's main module.
+procedure_text:
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
+failing_example:
+  - An owner rule that refuses every later version with a nonempty plan change.
 ---
 type: check
 id: plan-workflow-witnesses-did-restarted-done
@@ -765,12 +837,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-restarted-done
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a restarted task became done, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a restarted task became done.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A done rule that never lets a restarted task become done.
 ---
@@ -783,12 +861,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-close
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which the issue closed, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the issue closed.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A close rule that waits for a check that no step can pass.
 ---
@@ -801,12 +885,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-notice-failed
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which Legion told a started task's agent that a task it needs failed its attestation, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which Legion told a started task's agent that a task it needs failed its attestation.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A notice rule that never tells a started task's agent that a task it needs failed its attestation.
 ---
@@ -819,12 +909,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-take-head
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which an agent took an attested head that Legion told it, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which an agent took an attested head that Legion told it.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - An agent rule that never lets an agent take an attested head that Legion told it.
 ---
@@ -837,12 +933,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-agent-wait
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a ready step waited while its agent did another step, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a ready step waited while its agent did another step.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A refusal that refuses every plan in which two steps share an agent.
 ---
@@ -855,12 +957,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-retro
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a merger and its retro started, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a merger and its retro started.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A merge rule that starts the merger with no retro.
 ---
@@ -873,12 +981,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-merge-refused
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which GitHub refused a merge and the task returned, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which GitHub refused a merge and the task returned.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A GitHub rule that takes every merge and refuses none.
 ---
@@ -891,12 +1005,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-defect
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a defect waited after the last step, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a defect waited after the last step.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A role rule that never lets a role report a defect after the last step.
 ---
@@ -909,12 +1029,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-next-change
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which the next change took a waiting defect, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the next change took a waiting defect.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A rule that never starts the next change for a waiting defect.
 ---
@@ -927,12 +1053,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-stop-no-return
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a failed step had no step to return to, its task stopped and its owner was told, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a failed step had no step to return to, its task stopped and its owner was told.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A settle rule that leaves a failed step with no step to return to waiting, with no stop of its task.
 ---
@@ -945,12 +1077,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-early-start
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a task started before a task that it needs was attested, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task started before a task that it needs was attested.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A start rule that starts a task only after each task that it needs was attested.
 ---
@@ -963,12 +1101,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-joined-return
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a group of several steps returned once after every report, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a group of several steps returned once after every report.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A refusal that refuses every plan in which steps run together.
 ---
@@ -981,12 +1125,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-substitute
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state of the approved text in which a fresh agent took an attesting step whose agent wrote part of the change, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state of the approved text in which a fresh agent took an attesting step whose agent wrote part of the change.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - An attestation rule that keeps an attester whose agent wrote part of the change, with no fresh agent in its place.
 ---
@@ -999,12 +1149,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-confirm
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state of the approved text in which a stale pass ran again, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state of the approved text in which a stale pass ran again.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - An attestation rule that never runs a stale pass again at the head that holds the write.
 ---
@@ -1017,12 +1173,18 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-late-defect
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state of the approved text in which a later failure of a done task became a defect, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator or TLC run of the main module of the plan workflow reaches a state of the approved text in which a later failure of a done task became a defect.
 procedure_text:
-  - Install the pinned Quint as the install action for model tools does.
-  - From the model's directory, run the shared Quint script with the kind violate on the main module of the plan workflow.
-  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
-  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+  - Run this check only in CI, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the witness leg does.
+  - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
+  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Use the step's witness negation as the invariant.
+  - Enable TLC fallback with a heap of 2G and 1 worker.
+  - On simulator status ok, the script checks the same invariant in TLC.
+  - The check passes only on simulator status violation or TLC exit 12.
+  - Simulator errors and all other TLC exits fail the check.
 failing_example:
   - A report rule that records no defect when a done task fails later.
 ---
@@ -1042,14 +1204,14 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-corpus-infra4681-normal-approved
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on INFRA-4681 normal alone in the approved text, at one failed report for each step and every other count 0.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on INFRA-4681 normal alone in the approved text, at one failed report for each step and every other count 0.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
   - Give it the corpus module of INFRA-4681 normal in the approved text and a trace file.
-  - Give it the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Give it the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A done rule that lets an implementation task become done before each step that attests it passed at its head.
@@ -1063,14 +1225,14 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-corpus-infra3193-normal-approved
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on INFRA-3193 normal alone in the approved text, at one failed report for each step and every other count 0.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on INFRA-3193 normal alone in the approved text, at one failed report for each step and every other count 0.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
   - Give it the corpus module of INFRA-3193 normal in the approved text and a trace file.
-  - Give it the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Give it the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A done rule that lets an implementation task become done before each step that attests it passed at its head.
@@ -1084,14 +1246,14 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-corpus-infra3585-normal-approved
   job: formal-models-deep / formal-models-deep
-claim: TLC finds that the 16 hold properties and all five formerly violate properties hold on INFRA-3585 normal alone in the approved text, at one failed report for each step and every other count 0.
+claim: TLC finds that the 19 hold properties and all five formerly violate properties hold on INFRA-3585 normal alone in the approved text, at one failed report for each step and every other count 0.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - From the model's directory, run the shared Quint script with the tlc kind and hold.
   - Give it the corpus module of INFRA-3585 normal in the approved text and a trace file.
-  - Give it the names of the 16 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
+  - Give it the names of the 19 hold properties and of attested merge, only allowed starts, one retro per merge, completion and no silent stuck, as the step does.
   - The check passes only when TLC exits 0.
 failing_example:
   - A done rule that lets an implementation task become done before each step that attests it passed at its head.

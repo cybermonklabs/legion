@@ -369,9 +369,14 @@ jobs:
           token: ''
           cache: false
       - id: tools
-        name: Install the pinned Quint
+        name: Install the pinned model tools
         if: matrix.leg != 'gen'
         uses: ./.github/actions/install-model-tools
+        with:
+          java: ${{ matrix.leg == 'witnesses' }}
+      - name: Start the pinned Apalache server
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
+        run: *apalache-server
 
       - id: check-plan-workflow-checks-typecheck-plan-workflow
         name: Typecheck plan_workflow.qnt
@@ -403,15 +408,15 @@ jobs:
         run: ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 
       - id: check-plan-workflow-approved-hold
-        name: Hold all 21 properties in the approved text
+        name: Hold all 24 properties in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
-        run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
+        run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
 
       - id: check-plan-workflow-witnesses-did-merge
         name: Reach didMerge
         if: &fast-witnesses ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
         env: {WITNESS: didMerge}
-        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 "not($WITNESS)"
+        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 "not($WITNESS)"
       - id: check-plan-workflow-witnesses-did-return-after-attestation
         name: Reach didReturnAfterAttestation
         if: *fast-witnesses
@@ -446,6 +451,11 @@ jobs:
         name: Reach didStopAndRestart
         if: *fast-witnesses
         env: {WITNESS: didStopAndRestart}
+        run: *witness
+      - id: check-plan-workflow-witnesses-did-version
+        name: Reach didVersion
+        if: *fast-witnesses
+        env: {WITNESS: didVersion}
         run: *witness
       - id: check-plan-workflow-witnesses-did-restarted-done
         name: Reach didRestartedDone
@@ -739,7 +749,7 @@ jobs:
           HOLDS: >-
             attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
             closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
-            attestedMergeOnFixtures measureDecreases
+            attestedMergeOnFixtures measureDecreases versionEditable versionOwned versionReferences
           DEEP_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           CORPUS_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
