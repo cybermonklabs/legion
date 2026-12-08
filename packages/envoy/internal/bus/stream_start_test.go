@@ -28,8 +28,11 @@ func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T)
 	starts := make(chan start, 2)
 	for i := range 2 {
 		member, url := cluster.Name(i), cluster.Servers[i].URL()
+		// answered samples the give-up and registers a cleanup on t (movedAtTheGiveUp), so each
+		// start's options are made here, on the test goroutine, before its goroutine begins.
+		options := answered(t, WithReplicas(3))
 		go func() {
-			client, err := ConnectOwningStream([]string{url}, WithReplicas(3))
+			client, err := ConnectOwningStream([]string{url}, options...)
 			starts <- start{member, client, err}
 		}()
 	}
