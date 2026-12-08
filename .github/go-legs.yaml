@@ -305,7 +305,6 @@ packages/envoy:
       - internal/dispatch/workflowstore         # 21 s
       - internal/dispatch/events                # 17 s
       - internal/dispatch/access                # 9 s
-      - internal/dispatch/access/buckettest
       - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
       - internal/dispatch/tables

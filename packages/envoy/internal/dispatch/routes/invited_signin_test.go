@@ -27,9 +27,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/access/buckettest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -131,10 +131,10 @@ func unreadable() (bool, error) {
 // invitedSignInRig is the router main serves under Google sign-in with a domain, over a database of
 // its own: Dispatch's people, sessions, projects, access lists, groups and registrations in
 // Postgres (storetest.Open), the bucket envoy_private_projects on a hub of its own
-// (buckettest.StartHub), and a stand-in Google (oidctest) whose client lists the callbacks of the
-// canonical address, tableCanonical, and of the served one, tableServed. Its rule admits the
-// Workspace of rigDomain, whose other domain is alias.example, by the ID token's hd, and every
-// verified email outside the Workspace that an access list or a registration invites
+// (bustest.StartPrivateProjectsHub), and a stand-in Google (oidctest) whose client lists the
+// callbacks of the canonical address, tableCanonical, and of the served one, tableServed. Its rule
+// admits the Workspace of rigDomain, whose other domain is alias.example, by the ID token's hd, and
+// every verified email outside the Workspace that an access list or a registration invites
 // (identity.NewDomainRule over access.Invitations). rigGoogleEmail, a person of the Workspace,
 // signs in first: they are the administrator (DISPATCH_ADMINS), own the projects the rows create,
 // and write each project, access list, group and registration through the API's routes with their
@@ -168,7 +168,7 @@ func newInvitedSignInRig(t *testing.T) *invitedSignInRig {
 	t.Helper()
 	database := storetest.Open(t)
 	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	writer, putDenied := buckettest.StartHub(t)
+	writer, putDenied := bustest.StartPrivateProjectsHub(t)
 	rig := &invitedSignInRig{
 		signInRig:    &signInRig{issuer: oidctest.New(t), clock: clocktest.New(time.Unix(0, 0))},
 		database:     database,
@@ -511,11 +511,11 @@ func (rig *invitedSignInRig) memberKinds(t *testing.T) map[string]string {
 }
 
 // limitedMembers is the bucket's limited-members entry as the hub holds it, read through the
-// writer's client, and the entry's revision, as buckettest.LimitedMembers reads them: the zero
-// LimitedMembers at revision 0 while the hub holds no bucket or no such key.
+// writer's client, and the entry's revision, as bustest.PrivateProjectsLimitedMembers reads them:
+// the zero LimitedMembers at revision 0 while the hub holds no bucket or no such key.
 func (rig *invitedSignInRig) limitedMembers(t *testing.T) (privatebucket.LimitedMembers, uint64) {
 	t.Helper()
-	limited, _, revision := buckettest.LimitedMembers(t, rig.writer)
+	limited, _, revision := bustest.PrivateProjectsLimitedMembers(t, rig.writer)
 	return limited, revision
 }
 

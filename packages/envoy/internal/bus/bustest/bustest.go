@@ -1,7 +1,8 @@
 // Package bustest holds the deployed stream the start tests of envoy-listener and envoy-dispatch
 // both begin from, the check each makes of what a start left of it, the drift table each start
 // corrects, the fill the full-stream tests begin from, the narrowing of a hub move's quiesce with
-// its restore (narrow.go), and the close of a client through the shared wait. The bus's own tests
+// its restore (narrow.go), the close of a client through the shared wait, and the private-projects
+// hub and limited-members value, bytes and revision (private_projects.go). The bus's own tests
 // cannot import it (it imports the bus) and keep their own copies: the fixture
 // deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
 // narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in

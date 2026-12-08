@@ -1,8 +1,4 @@
-// Package buckettest is the hub a test of Dispatch's routes writes the bucket envoy_private_projects
-// on: one nats-server with JetStream, and the clients of a Dispatch that connects to it with a
-// service token. A test that serves a router or an API over a bucket calls StartHub rather than
-// starting a hub of its own, and reads the limited-members entry the hub holds with LimitedMembers.
-package buckettest
+package bustest
 
 import (
 	"errors"
@@ -17,16 +13,16 @@ import (
 	"github.com/sjawhar/envoy/privatebucket"
 )
 
-// maxPayload is the hub's max payload: small, so a project that lists a few hundred people has a
-// value past it, and large enough for every request a write sends.
-const maxPayload = 8192
+// privateProjectsMaxPayload is the hub's max payload: small, so a project that lists a few hundred
+// people has a value past it, and large enough for every request a write sends.
+const privateProjectsMaxPayload = 8192
 
-// StartHub starts one nats-server with JetStream and connects two clients to it, as a Dispatch that
-// connects with a service token does: writer, whose user holds every subject, and putDenied, whose
-// user holds every subject but the bucket's keys ($KV.envoy_private_projects.>), so it opens and
-// creates the bucket, and the hub refuses each key it puts. Both close, and the hub stops, when t
-// ends.
-func StartHub(t testing.TB) (writer, putDenied *bus.Client) {
+// StartPrivateProjectsHub starts one nats-server with JetStream and connects two clients to it, as
+// a Dispatch that connects with a service token does: writer, whose user holds every subject, and
+// putDenied, whose user holds every subject but the bucket's keys ($KV.envoy_private_projects.>),
+// so it opens and creates the bucket, and the hub refuses each key it puts. Both close, and the
+// hub stops, when t ends.
+func StartPrivateProjectsHub(t testing.TB) (writer, putDenied *bus.Client) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, fmt.Sprintf(`max_payload: %d
 jetstream {}
@@ -36,7 +32,7 @@ authorization {
     { user: putdenied, password: putdenied, permissions: { publish: { allow: [">"], deny: ["$KV.%s.>"] }, subscribe: { allow: [">"] } } }
   ]
 }
-`, maxPayload, privatebucket.Bucket), []string{"-js"}, false)
+`, privateProjectsMaxPayload, privatebucket.Bucket), []string{"-js"}, false)
 	connect := func(user string) *bus.Client {
 		t.Helper()
 		target, err := url.Parse(uri)
@@ -54,11 +50,11 @@ authorization {
 	return connect("writer"), connect("putdenied")
 }
 
-// LimitedMembers is the bucket's limited-members entry as the hub holds it, read through writer,
-// with the entry's bytes and its revision: the zero LimitedMembers, no bytes and revision 0 while
-// the hub holds no bucket or no such key. It fails t when the bucket or the key cannot be read, or
-// the key holds no limited-members record.
-func LimitedMembers(t testing.TB, writer *bus.Client) (privatebucket.LimitedMembers, []byte, uint64) {
+// PrivateProjectsLimitedMembers is the bucket's limited-members entry as the hub holds it, read
+// through writer, with the entry's bytes and its revision: the zero LimitedMembers, no bytes and
+// revision 0 while the hub holds no bucket or no such key. It fails t when the bucket or the key
+// cannot be read, or the key holds no limited-members record.
+func PrivateProjectsLimitedMembers(t testing.TB, writer *bus.Client) (privatebucket.LimitedMembers, []byte, uint64) {
 	t.Helper()
 	kv, err := writer.JS().KeyValue(privatebucket.Bucket)
 	if errors.Is(err, natsgo.ErrBucketNotFound) {

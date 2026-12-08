@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/access/buckettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,7 +73,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 		colleague = "colleague@example.com" // a full member of the Workspace, and no administrator
 		members   = "/api/v2/members"
 	)
-	writer, _ := buckettest.StartHub(t)
+	writer, _ := bustest.StartPrivateProjectsHub(t)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		admins: []string{admin},
 		registrationKind: func(email string) model.MemberKind {
@@ -141,7 +141,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 	}
 	limitedProjects := func(t *testing.T, email string) ([]string, bool) {
 		t.Helper()
-		entry, _, _ := buckettest.LimitedMembers(t, writer)
+		entry, _, _ := bustest.PrivateProjectsLimitedMembers(t, writer)
 		return entry.Projects(email)
 	}
 	read := func(t *testing.T, email string) removalState {
@@ -156,7 +156,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 		case !errors.Is(err, pgx.ErrNoRows):
 			t.Fatalf("read the people row of %s: %v", email, err)
 		}
-		_, entry, revision := buckettest.LimitedMembers(t, writer)
+		_, entry, revision := bustest.PrivateProjectsLimitedMembers(t, writer)
 		state.Entry, state.Revision = string(entry), revision
 		return state
 	}

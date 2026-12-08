@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/access/buckettest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -66,7 +66,7 @@ func TestTheAccessRoutesAnswerTheBucketNamingNoProjectAndTakeItsLockLast(t *test
 		unavailable = "the bucket envoy_private_projects did not take this access change, so nothing was changed; try again"
 		tooLarge    = "this access change would leave a value of the bucket envoy_private_projects larger than the hub's max payload, so nothing was changed"
 	)
-	writer, putDenied := buckettest.StartHub(t)
+	writer, putDenied := bustest.StartPrivateProjectsHub(t)
 	var client atomic.Pointer[bus.Client]
 	client.Store(writer)
 	handler, database, _ := newTestServer(t, testServerOptions{admins: []string{owner}, privateBucket: func(system *store.Store) *access.Bucket {
