@@ -25,7 +25,7 @@ import (
 
 // createdBucketSendWait is the JetStream wait of the row below: the known-session bucket's, the
 // shortest a production caller opens a bucket with (internal/session/known.go,
-// KnownBucketOpenWait).
+// knownBucketOpenWait).
 const createdBucketSendWait = 2 * time.Second
 
 // A start creates a three-copy bucket however long the bucket's first leader election takes. The

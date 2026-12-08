@@ -351,7 +351,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
 	}
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, KnownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
@@ -402,9 +402,9 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatal("no store over a bucket its user may not open; the listener has nothing to answer reads with")
 	}
 	t.Cleanup(known.StopWatch)
-	if opening > 2*KnownBucketOpenWait {
+	if opening > 2*knownBucketOpenWait {
 		t.Fatalf("the open took %s, want it bounded by the %s one attempt waits: the listener's start waits here before it opens /v1",
-			opening, KnownBucketOpenWait)
+			opening, knownBucketOpenWait)
 	}
 	t.Logf("the open over a denied bucket took %s", opening)
 

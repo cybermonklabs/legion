@@ -90,7 +90,6 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm interest and role claim caches: %v", err)
 	}
@@ -98,7 +97,6 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm session cache: %v", err)
 	}

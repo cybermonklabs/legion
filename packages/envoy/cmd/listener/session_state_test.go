@@ -95,7 +95,6 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,

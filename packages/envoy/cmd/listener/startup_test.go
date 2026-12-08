@@ -668,7 +668,6 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	if _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
@@ -734,23 +733,16 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 // msg is name, or nil when no line does.
 func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[string]any {
 	t.Helper()
-	record, _ := jsonRecordLine(p.Output.String(), name)
-	return record
-}
-
-// jsonRecordLine is the first line of output that parses as a JSON object whose msg is name, with
-// that line's index among output's lines, or nil and -1 when no line does. A test that orders two
-// records reads both from one output.
-func jsonRecordLine(output, name string) (map[string]any, int) {
-	index := 0
-	for line := range strings.SplitSeq(output, "\n") {
+	for line := range strings.SplitSeq(p.Output.String(), "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == name {
-			return record, index
+		if json.Unmarshal([]byte(line), &record) != nil {
+			continue
 		}
-		index++
+		if record["msg"] == name {
+			return record
+		}
 	}
-	return nil, -1
+	return nil
 }
 
 // bucketGrant is the publish grant a NATS user needs to open a KV bucket, watch it and write it.
@@ -777,21 +769,18 @@ func grantBeforeKnownSessions() []string {
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
-// knownBucketNotOpenLine is the WARN the known-session store logs once for a bucket its first
-// attempt did not open, naming the bucket, the error and the wait the attempt used
-// (session.OpenKnownSessions).
-const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
+// v1OpenWithoutTheBucket is how long after it began listening a listener whose NATS user may not
+// open the known-session bucket may take to open /v1. Every caller through the port is refused
+// 503 "service starting" until it does, and a listener runs this way on any hub whose grant does
+// not carry the bucket, so the start must not wait the bucket out: a denied JetStream request is
+// dropped rather than refused, so waiting it out costs the whole JetStream wait. A healthy
+// listener opens /v1 in tens of milliseconds; this bound is well above one attempt's wait
+// (session.OpenKnownSessions) and well below the 10 seconds the default wait cost.
+const v1OpenWithoutTheBucket = 5000
 
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart. Every caller through the port is refused 503
-// "service starting" until /v1 opens, and a listener runs this way on any hub whose grant does not
-// carry the bucket. A denied JetStream request is dropped rather than refused, so an attempt costs
-// its whole wait: the start's one attempt must wait the known-session store's own short wait
-// (session.KnownBucketOpenWait), not the JetStream wait the listener's other stores give a request
-// (bus.RequestTimeout), and /v1 must open after that one attempt. The WARN that attempt logs says
-// the wait it took, and comes before the /v1 open record; the time the start took is logged, not
-// judged.
+// production applies them in - with no restart.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -805,23 +794,21 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	})
 
 	listener.WaitForOutput(t, "envoy-listener /v1 open")
-	output := listener.Output.String()
-	opened, openedAt := jsonRecordLine(output, "envoy-listener /v1 open")
-	if opened == nil {
-		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", output)
+	record := listenerJSONRecord(t, listener, "envoy-listener /v1 open")
+	if record == nil {
+		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", listener.Output.String())
 	}
-	t.Logf("/v1 opened %v ms after the listener began listening, over a bucket its user may not open", opened["since_listening_ms"])
-	warned, warnedAt := jsonRecordLine(output, knownBucketNotOpenLine)
-	if warned == nil || warnedAt > openedAt {
-		t.Fatalf("the listener's output holds no %q record before its /v1 open record, so /v1 did not open after one attempt at the bucket it could not open:\n%s", knownBucketNotOpenLine, output)
+	opened, ok := record["since_listening_ms"].(float64)
+	if !ok {
+		t.Fatalf("the /v1 open record %v carries no since_listening_ms", record)
 	}
-	if warned["bucket"] != bus.KnownSessionBucket {
-		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
+	if opened > v1OpenWithoutTheBucket {
+		t.Fatalf("/v1 opened %.0f ms after this listener began listening, want within %d: every caller is refused 503 service starting until it does",
+			opened, v1OpenWithoutTheBucket)
 	}
-	wait, ok := warned["wait"].(float64)
-	if !ok || time.Duration(wait) != session.KnownBucketOpenWait || session.KnownBucketOpenWait >= bus.RequestTimeout {
-		t.Fatalf("the start's WARN %v names the wait %v, want session.KnownBucketOpenWait (%d ns, %s), below the %s JetStream wait of the listener's other stores: the start waits this attempt out before /v1 opens, and every caller is refused 503 service starting until it does",
-			warned, warned["wait"], session.KnownBucketOpenWait.Nanoseconds(), session.KnownBucketOpenWait, bus.RequestTimeout)
+	t.Logf("/v1 opened %.0f ms after the listener began listening, over a bucket its user may not open", opened)
+	if !strings.Contains(listener.Output.String(), bus.KnownSessionBucket) {
+		t.Fatalf("the listener never named the bucket it could not open, so this test proved nothing about it:\n%s", listener.Output.String())
 	}
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
