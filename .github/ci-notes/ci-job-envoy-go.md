@@ -96,6 +96,8 @@ It requires a `pass` event whose `Test` is each of the 14 whole names.
 A subtest's name contains `/` and cannot stand in for its parent's pass.
 A missing file, a renamed test, a test moved under `testhooks` or a `-run` matching nothing therefore fails the check.
 `.github/scripts/ci-bazel-jobs.test.sh#PRODUCTION_UNITS` names this unit and requires it to exist and stay untagged.
+That script's `envoy-build-tags` case also requires each top-level test of a `!testhooks` `_test.go` file of the module to be in the `-run` list and in this step's names, and its package among the target's packages.
+So a test added to such a file, or a name removed from both lists, fails that case rather than dropping out of the run unnoticed.
 
 ## What the natslive step runs
 
