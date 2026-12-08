@@ -866,8 +866,11 @@ type AirlockSecret struct {
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
-	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
+	// The proxy holds an App JWT to GET/HEAD under /app, unless GitHubOperations narrows it.
 	GitHubValue string
+	// GitHubOperations is the profile's github.operations: empty for the default App scope,
+	// or policy.GitHubOperationsWebhookDeliveries for only the delivery list and redelivery.
+	GitHubOperations string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -952,7 +955,11 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure,
 		}
-		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
+		served := checked.set.Secrets[released.name]
+		if profile := served.Profile; profile != nil && profile.GitHub != nil {
+			value.GitHubOperations = profile.GitHub.Operations
+		}
+		if served.ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels
 			}

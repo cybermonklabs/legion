@@ -473,6 +473,7 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 			listOr("github.repositories", b.Repositories, everyRepository),
 			listField("github.permissions", permissions),
 			textField("github.value", b.Value),
+			textField("github.operations", cmp.Or(b.Operations, noneWord)),
 		}
 	}
 	google := reportBlock{name: "google"}

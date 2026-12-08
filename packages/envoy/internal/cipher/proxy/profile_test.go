@@ -610,6 +610,7 @@ func TestAWordGetsNoAppToken(t *testing.T) {
 		headers              []string
 	}{
 		{"an installation token's request", http.MethodPost, "https://" + gitHubHost + "/app/installations/1/access_tokens", nil},
+		{"a webhook redelivery without its selector", http.MethodPost, "https://" + gitHubHost + "/app/hook/deliveries/73/attempts", nil},
 		{"a delete of an installation", http.MethodDelete, "https://" + gitHubHost + "/app/installations/1", nil},
 		{"a change to the App's hook", http.MethodPatch, "https://" + gitHubHost + "/app/hook/config", nil},
 		{"a PUT of /app", http.MethodPut, "https://" + gitHubHost + "/app", nil},

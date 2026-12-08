@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -384,11 +385,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		RawPath: r.URL.EscapedPath(),
 		Headers: headersOf(r.Header),
 		Query:   r.URL.RawQuery,
-		// The decision never reads the body. The airlock swaps headers alone, so nothing it
-		// decides depends on the body; reading one would mean holding every upload a command
-		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
+		// The model never reads the body. The proxy streams normal requests unchanged.
+		// App redelivery checks the actual HTTP request's body framing below, and a Limited
+		// name's Slack post is read, bounded, by slackPostAllowed.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -520,13 +519,24 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
-		(request.ConnectHost != s.gitHubAPIHost ||
-			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
-			!proxyrules.PathUnder("/app", request)) {
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
-			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
-		return
+	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp {
+		allowed := false
+		if secret.GitHubOperations == "" {
+			allowed = request.ConnectHost == s.gitHubAPIHost &&
+				(request.Method == http.MethodGet || request.Method == http.MethodHead) &&
+				proxyrules.PathUnder("/app", request)
+		} else {
+			allowed = secret.GitHubOperations == policy.GitHubOperationsWebhookDeliveries &&
+				request.ConnectHost == s.gitHubAPIHost && webhookDeliveryAllowed(r, request)
+		}
+		if !allowed {
+			reason := "the App's JSON Web Token goes into GET and HEAD under /app on " + s.gitHubAPIHost + " alone"
+			if secret.GitHubOperations != "" {
+				reason = "the App's JSON Web Token with operations webhook-deliveries goes only into GET /app/hook/deliveries with per_page, cursor and status query keys, or bodyless POST /app/hook/deliveries/<decimal-id>/attempts with no query on " + s.gitHubAPIHost
+			}
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
+			return
+		}
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
@@ -815,6 +825,52 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		fields = append(fields, "cache", result.cache)
 	}
 	s.log.Info(callMessage, fields...)
+}
+
+// webhookDeliveryAllowed narrows the App scope after the shared path and override safety check.
+// POST bodies are refused by their actual HTTP framing, including unknown-length chunked bodies.
+// No body is read or buffered, so unrelated requests keep streaming.
+func webhookDeliveryAllowed(r *http.Request, request *proxyrules.Request) bool {
+	const deliveries = "/app/hook/deliveries"
+	if !proxyrules.PathUnder(deliveries, request) {
+		return false
+	}
+	switch request.Method {
+	case http.MethodGet:
+		if request.Path != deliveries {
+			return false
+		}
+		query, err := url.ParseQuery(request.Query)
+		if err != nil {
+			return false
+		}
+		for key := range query {
+			if key != "per_page" && key != "cursor" && key != "status" {
+				return false
+			}
+		}
+		return true
+	case http.MethodPost:
+		if request.Query != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return false
+		}
+		id, found := strings.CutPrefix(request.Path, deliveries+"/")
+		if !found {
+			return false
+		}
+		id, found = strings.CutSuffix(id, "/attempts")
+		if !found || id == "" {
+			return false
+		}
+		for i := range len(id) {
+			if id[i] < '0' || id[i] > '9' {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // commandSide is the command's side of one carried call, which the call's watcher ends as well
