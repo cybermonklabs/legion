@@ -1,73 +1,87 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { Actor, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { TruncatedText } from "../../components/TruncatedText";
-import { UrgencyWord } from "../../components/UrgencyWord";
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import type { DispatchReferenceRoute } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
 import { formatAskAge } from "./ask-age";
-import { isUrgent } from "./ask-urgency";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
-import { type AnsweredAsk, rowId, rowLastActivityAt, rowUrgency, threadOwner } from "./list-row";
+import {
+  type AnsweredAsk,
+  rowAuthor,
+  rowGate,
+  rowId,
+  rowLastActivityAt,
+  rowPriority,
+  rowUrgency,
+  threadOwner,
+} from "./list-row";
 import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { threadWordsTone } from "./ThreadTitle";
-
-/** Where a phone row's item is, as the row's key names it: an issue's key, which is never cut,
- *  or a project document's name, which shortens; the owner its hover card reads; and where the
- *  key links. */
-interface PhonePlace {
-  readonly name: string;
-  readonly reference: DispatchReferenceRoute;
-  readonly to: string;
-  readonly whole: boolean;
-}
+import { RowApprovalMark, RowPriorityTag, RowStatusMark, RowUrgencyColumn } from "./RowMarks";
+import {
+  AnsweredQuestion,
+  ownerPlace,
+  placeWords,
+  type RowPlace,
+  ThreadReplyLine,
+} from "./RowParts";
 
 /**
- * A row of the phone layout, below the split width, in two named groups in this order:
+ * A row of the phone layout, below the split width (spec R9; the panels design, 18.2): one
+ * compact row of 56 px, with no gap to the row above, in two named lines in this order:
  *
- * - Line one, **Head**: the mark checkbox, who wrote, where (the issue's key, or the project
- *   document's name; an Agent row has neither), when, and an urgent ask's urgency mark. It never
- *   wraps: who wrote and a document's name are the parts that shorten, each ending in an
- *   ellipsis, and an issue's key is never cut.
- * - **Text**: what the row's writer wrote, on at most two lines that end in an ellipsis.
+ * - Line one, **Head**: the mark checkbox, as `main` draws it; who wrote; the issue's status mark
+ *   with no word and its key, never cut, or the project document's name in the key's place and no
+ *   status mark (an Agent row has neither); the priority in a 36 px column; and the urgency's
+ *   word, for every urgency, in a 64 px column. Who wrote and a project document's name are the
+ *   parts that shorten, each ending in an ellipsis, the name to no less than 64 px
+ *   (`placeWords`). Who wrote keeps its whole name in the row's accessibility tree, since a
+ *   finger has no hover to show a tooltip, and a pointer still gets it as the name's tooltip;
+ *   the document's name keeps it in the key's words. The columns after the name keep their width
+ *   whether or not the row wears their mark, so every key, priority and urgency stands at one x
+ *   down the list.
+ * - Line two, under the name (`pl-6`): the approval mark as words where the item's read carries
+ *   one, one line of the item's text ending in an ellipsis, and the age at the line's end - the
+ *   one part line one has no room for at 390 px with every other part whole (18.2).
  *
- * The row holds no control but its checkbox and its key, and no other mark: the opened item
- * holds the rest, and the row says what it holds unopened. Line one keeps its words' height
- * (`[data-inbox-row-head]` in styles.css): the row is its key's target, so the first row's words
- * start right under the page's one bar.
+ * The row holds no control but its checkbox and its key, and no chip, pill or badge: the opened
+ * item holds the rest. Line one keeps its words' height (`[data-inbox-row-head]` in styles.css):
+ * the row is its key's target.
  */
 function PhoneRowFrame({
-  author,
   check,
   group: groupKey,
+  handled,
   onRelease,
   onSelect,
   place,
   row,
   section,
   selected,
+  status,
   text,
 }: Pick<InboxRowProps, "group" | "onRelease" | "row" | "section"> &
   ShortRowProps & {
-    /** Who wrote what the row shows; null where the reader wrote it, who reads as "You": an
-     *  answered ask's row in Done. */
-    author: Actor | null;
     check: ReactNode;
+    /** How the row got to Done, where it stands in Done: it stands in the approval mark's
+     *  place (the panels design, 6.4). */
+    handled?: string | undefined;
     /** Where the item is, or null for an item that is nowhere, as an Agent row is. */
-    place: PhonePlace | null;
-    /** What the row's writer wrote. */
+    place: RowPlace | null;
+    /** The status of the row's issue, as the list's own read carries it. */
+    status: string | undefined;
+    /** What the row's writer wrote, on one line that ends in an ellipsis. */
     text: ReactNode;
   }): ReactNode {
-  const urgency = rowUrgency(row);
+  // Who wrote what the row shows; null where the reader wrote it, who reads as "You": an
+  // answered ask's row in Done.
+  const author = rowAuthor(row);
   return (
     <InboxRowShell
       group={groupKey}
@@ -77,82 +91,75 @@ function PhoneRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-1 py-1">
-        {/* Line one: the mark, who wrote, the item's key, the age and the urgency. The name is
-            the one part that gives way (`grow`, `truncate`), so what follows it stands at the
-            row's right end rather than after the name's own words, and the age and the mark
-            after the key keep a column of their own whether or not the row wears them: the key
-            then starts at one x down the list and every age stands at one x (the design's
-            Part 2, 10.1 row 2; Part 5, 21.2 rule 6). Without that the key moved with the
-            name's length - "INFRA-6366" at x 368 on one row and 376 on the next - and "1h" and
-            "2 hours ago" ended in different places (`inbox-list-390x844-whole-6.png`). The age
-            comes before the mark, the order the row's own rule reads
-            (`e2e/inbox-layout-widths.e2e.ts`'s `phoneRowBreak`, and `Inbox.layout.test.tsx`). */}
-        <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
+      <div className="flex h-14 flex-col justify-center gap-1" data-inbox-phone-row="">
+        <div className="flex h-5 min-w-0 items-center gap-2" data-inbox-row-head="">
           {check}
-          {author === null ? (
-            <span className="min-w-0 grow truncate text-sm font-semibold">You</span>
-          ) : (
-            // The name cuts inside its own run, so the state mark before it stays whole: cut
-            // as one run with the mark, the name and the mark drew 12 px past the box at
-            // 390 px (the audit of boxes, the design's Part 5, 22.3). The cut run gives the
-            // whole name back as its tooltip (rule 4).
-            <AgentName
-              actor={author}
-              className="min-w-0 grow truncate text-sm font-semibold"
-              kind="static"
-              oneLine
-              oneLineTitle
-              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-            />
-          )}
+          {/* Who wrote, the one part of the line that shortens: a session's name and a person's
+              login alike stand in this one box (`data-inbox-author`), which takes the line's room. */}
+          <span className="flex min-w-0 grow" data-inbox-author="">
+            {author === null ? (
+              <span className="min-w-0 truncate text-sm font-semibold" title="You">
+                You
+              </span>
+            ) : (
+              // The name cuts inside its own run (`oneLine`), and gives the whole name back as
+              // its tooltip (`oneLineTitle`; rule 4).
+              <AgentName
+                actor={author}
+                className="min-w-0 truncate text-sm font-semibold"
+                kind="static"
+                oneLine
+                oneLineTitle
+                unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+              />
+            )}
+          </span>
+          <RowStatusMark status={status} />
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
-          {/* When the row was last written in, in the list's one short form ("1h"): reply rows
-              said "2 hours ago" beside the asks' "1h" (the Inbox list's item 5). */}
+          <RowPriorityTag compact priority={rowPriority(row)} />
+          <RowUrgencyColumn urgency={rowUrgency(row)} />
+        </div>
+        <div className="flex h-4 min-w-0 items-center gap-2 pl-6 text-xs" data-inbox-row-line="two">
+          {handled === undefined ? (
+            <RowApprovalMark gate={rowGate(row)} />
+          ) : (
+            <span className="shrink-0 whitespace-nowrap" data-inbox-row-handled="">
+              {handled}
+            </span>
+          )}
+          <span className="min-w-0 flex-1 truncate" data-inbox-row-text="">
+            {text}
+          </span>
+          {/* When the row was last written in, in the list's one short form ("1h"). */}
           <time
-            className={`w-20 shrink-0 text-right text-xs ${textMutedOnSurfaceMuted}`}
+            className={`shrink-0 whitespace-nowrap ${textMutedOnSurfaceMuted}`}
             data-inbox-row-age=""
             dateTime={rowLastActivityAt(row)}
           >
             {formatAskAge(rowLastActivityAt(row))}
           </time>
-          {/* The urgency's column is as wide as its widest entry, "Blocking", as the list's own
-              row draws it (`Inbox.tsx`'s `ShortRowFrame`; the design's Part 2, 10.1 row 2): a
-              16 px column drew the "High" pill 14 px past its own box at 390 px, which the
-              audit of boxes reads. The name beside it is what gives way. */}
-          <span className="flex w-20 shrink-0 justify-center" data-inbox-row-urgency="">
-            <UrgencyWord
-              place="row"
-              urgency={urgency !== null && isUrgent(urgency) ? urgency : null}
-            />
-          </span>
-        </div>
-        <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
-          {text}
         </div>
       </div>
     </InboxRowShell>
   );
 }
 
-/** Where a phone row's item is, as the link `o` follows: the issue's key or the project
- *  document's name, and nothing else of the owner. A document's name shortens, to at most half
- *  the line, so who wrote stays readable beside it. The link opens the owner's hover card
- *  (`referenceTriggerProps`), which shows the whole key and title or project and name, so it
- *  carries no native title, which would draw a second tooltip over that card. A plain click on
- *  the key opens the row in place (`onOpen`), as a press anywhere else on the row does, whatever
- *  the row holds, so the row itself is the key's target (WCAG 2.2's 2.5.8; INFRA-6758's
- *  architect's ruling, dispatch://INFRA-6758/comment/92d3f6f2-b86a-47c6-83c5-bc392de6ee58); a
+/** Where a phone row's item is, as the link `o` follows: the issue's key, whole, or the project
+ *  document's name, which shortens to no less than 64 px with its whole name in the link's words
+ *  and as their tooltip (`placeWords`), and nothing else of the owner. The link opens the owner's
+ *  hover card (`referenceTriggerProps`), which shows the whole key and title or project and name.
+ *  A plain click on the key opens the row in place (`onOpen`), as a press anywhere else on the
+ *  row does, whatever the row holds, so the row itself is the key's target (WCAG 2.2's 2.5.8); a
  *  modified or middle click, and `o`, follow the link: a question to the ask in its issue or
  *  document, a thread to its own page. */
-function PhoneRowKey({ onOpen, place }: { onOpen: () => void; place: PhonePlace }): ReactNode {
+function PhoneRowKey({ onOpen, place }: { onOpen: () => void; place: RowPlace }): ReactNode {
+  const { fit, words } = placeWords(place);
   return (
     <Link
-      className={`text-sm font-semibold ${linkText} ${linkHoverText} ${
-        place.whole ? "shrink-0" : "min-w-0 max-w-[50%]"
-      }`}
+      className={`${fit} text-sm font-semibold ${linkText} ${linkHoverText}`}
+      data-inbox-key=""
       data-inbox-owner=""
       onClick={(event) => {
         if (!isPlainClick(event.nativeEvent)) return;
@@ -162,28 +169,14 @@ function PhoneRowKey({ onOpen, place }: { onOpen: () => void; place: PhonePlace 
       to={place.to}
       {...referenceTriggerProps(place.reference)}
     >
-      {place.whole ? place.name : <TruncatedText>{place.name}</TruncatedText>}
+      {words}
     </Link>
   );
 }
 
-/** Where a phone row says its item is, from the item's owner and where its key links: the key
- *  of its issue or the name of its project document; null for an item on neither. */
-function ownerPlace(owner: OpenAskOwner | null, to: string | undefined): PhonePlace | null {
-  if (owner === null || to === undefined) return null;
-  if (owner.issue !== undefined) {
-    const { key } = owner.issue;
-    return { name: key, reference: { key, kind: "issue" }, to, whole: true };
-  }
-  if (owner.document !== undefined) {
-    const { name, project, slug } = owner.document;
-    return { name, reference: { kind: "document", project, slug }, to, whole: false };
-  }
-  return null;
-}
-
-/** An open question on the phone layout: who asked, the issue's key or the document's name, how
- *  long it has waited, an urgent question's mark, and the question's first two lines. */
+/** An open question on the phone layout: who asked, the issue's status and key or the document's
+ *  name, the priority and the urgency, then the issue's approval, the question's first line and
+ *  how long it has waited. */
 export function PhoneAskRow({
   ask,
   group: groupKey,
@@ -199,7 +192,6 @@ export function PhoneAskRow({
   const owner = inboxAskOwner(ask);
   return (
     <PhoneRowFrame
-      author={ask.author}
       check={<AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />}
       group={groupKey}
       onRelease={onRelease}
@@ -208,13 +200,15 @@ export function PhoneAskRow({
       row={row}
       section={section}
       selected={selected}
+      status={ask.issue?.status}
       text={
-        // The question's first two lines, drawn by the one renderer; `fullTitle` gives the
-        // lines it cuts their whole text as a title.
+        // The question's first line, drawn by the one renderer as the line's inline text, so the
+        // line's own cut puts the ellipsis at its end; `fullTitle` gives the line its whole text
+        // as a title.
         <MarkdownPreview
-          className=""
+          className="inline"
           fullTitle
-          lines={2}
+          lines={1}
           pictures="line"
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
@@ -226,10 +220,10 @@ export function PhoneAskRow({
   );
 }
 
-/** A Reply or an Agent row on the phone layout: who replied, the issue's key or the document's
- *  name (an Agent row has neither), when, and the first line of what they wrote, in bold while
- *  the thread is unread. In Done its text starts with how it got there (`handled`), in the
- *  quiet colour (the panels design, 6.4). */
+/** A Reply or an Agent row on the phone layout: who replied, the issue's status and key or the
+ *  document's name (an Agent row has neither), then the first line of what they wrote, in bold
+ *  while the thread is unread, and when. In Done its text starts with how it got there
+ *  (`handled`), in the quiet colour (the panels design, 6.4). */
 export function PhoneThreadRow({
   group: groupKey,
   handled,
@@ -242,40 +236,29 @@ export function PhoneThreadRow({
   selected,
   thread,
 }: InboxRowProps & ShortRowProps & { handled?: string; thread: MyReplyRow }): ReactNode {
-  const place = ownerPlace(threadOwner(thread), thread.ref);
   return (
     <PhoneRowFrame
-      author={thread.reply.author}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }
       group={groupKey}
+      handled={handled}
       onRelease={onRelease}
       onSelect={onSelect}
-      place={place}
+      place={ownerPlace(threadOwner(thread), thread.ref)}
       row={row}
       section={section}
       selected={selected}
-      text={
-        handled === undefined ? (
-          <PhoneThreadText thread={thread} />
-        ) : (
-          <div className="flex min-w-0 gap-1">
-            <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>{`${handled} ·`}</span>
-            <div className="min-w-0">
-              <PhoneThreadText thread={thread} />
-            </div>
-          </div>
-        )
-      }
+      status={thread.issue?.status}
+      text={<ThreadReplyLine className="" thread={thread} />}
     />
   );
 }
 
 /** An ask the reader answered or replied to, on the phone layout in Done (the panels design,
- *  6.4): the reader, the issue's key or the document's name, the time they last handled it, an
- *  urgent ask's mark, and two lines that start with how it got there, then the question. Its
- *  record and its "In Inbox" are in the opened item. */
+ *  6.4): the reader, the issue's key or the document's name, the priority and the urgency, then
+ *  how it got there and the question, and the time they last handled it. Its record and its "In
+ *  Inbox" are in the opened item. */
 export function PhoneAnsweredRow({
   answered,
   group: groupKey,
@@ -289,67 +272,19 @@ export function PhoneAnsweredRow({
   selected,
 }: InboxRowProps & ShortRowProps & { answered: AnsweredAsk; handled?: string }): ReactNode {
   const [newest] = answered.entries;
-  const to = askOwnerPath(newest.owner, answered.id);
   return (
     <PhoneRowFrame
-      author={null}
       check={<AnsweredMarkCheckbox answered={answered} marked={marked} onMark={onMark} />}
       group={groupKey}
+      handled={handled}
       onRelease={onRelease}
       onSelect={onSelect}
-      place={ownerPlace(newest.owner, to)}
+      place={ownerPlace(newest.owner, askOwnerPath(newest.owner, answered.id))}
       row={row}
       section={section}
       selected={selected}
-      text={
-        <p className="line-clamp-2 [overflow-wrap:anywhere]">
-          {handled === undefined ? null : (
-            <span className={textMutedOnSurfaceMuted}>{`${handled} · `}</span>
-          )}
-          <MarkdownPreview
-            className="inline"
-            fullTitle
-            lines={2}
-            pictures="line"
-            markdown={newest.question}
-            source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
-            surface="answers-subject"
-            tree={newest.question_tree}
-          />
-        </p>
-      }
-    />
-  );
-}
-
-/** The record a thread row's newest reply is, as the server reads it by the thread's kind
- *  (`api/replies.go`): a message on a message thread and on an Agent row, the ask itself where
- *  the newest write on an ask is its answer, and a comment everywhere else. */
-function replyRecord(thread: MyReplyRow): "ask" | "comment" | "message" {
-  if (thread.kind === "agent" || thread.kind === "message") return "message";
-  return thread.reply.kind === "answer" ? "ask" : "comment";
-}
-
-/** A phone row's text for a thread: the first line of the newest reply, or its deleted line where
- *  its author deleted it, in the unread look while the thread is unread (`threadWordsTone`). */
-function PhoneThreadText({ thread }: { thread: MyReplyRow }): ReactNode {
-  const agentText = useAgentText();
-  const deleted = postDeletion(thread.reply);
-  const tone = `[overflow-wrap:anywhere] ${threadWordsTone(thread.unread)}`;
-  if (deleted !== null) {
-    return <p className={`line-clamp-2 italic ${tone}`}>{deletedLineText(deleted, agentText)}</p>;
-  }
-  return (
-    // The line reaches the page with no tree: the replies read sends none, so the preview parses
-    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`), against the record the reply is.
-    <MarkdownPreview
-      className={tone}
-      fullTitle
-      lines={2}
-      pictures="line"
-      markdown={thread.reply.first_line}
-      source={textSourceOf(replyRecord(thread), thread.reply.id, thread.issue?.key)}
-      surface="inbox-phone-reply"
+      status={newest.owner.issue?.status}
+      text={<AnsweredQuestion answered={answered} />}
     />
   );
 }

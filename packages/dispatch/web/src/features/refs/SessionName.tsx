@@ -4,7 +4,15 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import { Fragment, type MouseEventHandler, type ReactNode } from "react";
+import {
+  Fragment,
+  type MouseEventHandler,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
@@ -256,35 +264,73 @@ function splitKeyTail(name: string): { lead: string; tail: string } | undefined 
   return at <= 0 ? undefined : { lead: name.slice(0, at), tail: name.slice(at) };
 }
 
-/** The words a one-line host cuts, each an atomic box of its own after an empty one, so the cut
- *  falls after a whole word, with "…" after it: a line's ellipsis hides an atomic inline whole,
- *  but clips the line's first one (CSS Overflow 3, `text-overflow`). The empty box is that first
- *  one, so a first word wider than the whole run is hidden whole too, and the line draws "…"
- *  alone. The card's byline cut a name inside a word on a phone, "NIGHT: Delegate dashboard bu…"
- *  (the design's Part 5, 21.2 rule 4). The name stays whole in the text and the accessible name,
- *  and the words and the spaces between them are the name's own characters. */
-function wordRuns(text: string): ReactNode {
+/** A one-line name's words, each an atomic box of its own, so the ellipsis hides a word whole
+ *  and the cut ends after a whole word. A word whose box ends past the run's edge is also
+ *  clipped to nothing (`clip-path: inset(50%)`, the clip of `sr-only`), so none of it is drawn
+ *  past the edge or beside the ellipsis. A clip moves no box: every word keeps its width and its
+ *  place in the line and in the accessible name, with the name's own spaces and no duplicate
+ *  text, and a clipped word is drawn whole again once the run is wide enough for its box.
+ *
+ *  The empty first box keeps even an oversized first word from being clipped halfway (CSS
+ *  Overflow 3, `text-overflow`): such a run draws its ellipsis alone. Read the actual word boxes
+ *  before paint and on resize or font loading: a character limit cannot tell which words the
+ *  current face and width hold. */
+function WordRuns({ text, title }: { text: string; title: string | undefined }): ReactNode {
+  const words = useMemo(() => text.split(" "), [text]);
+  const [fit, setFit] = useState(Number.POSITIVE_INFINITY);
+  const visible = Math.min(fit, words.length);
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const run = ref.current;
+    if (run === null) return;
+    const read = () => {
+      const edge = run.getBoundingClientRect();
+      if (edge.width <= 0) return;
+      let count = 0;
+      // Child zero is the empty first box. A clipped word keeps its box, so each word's end is
+      // read where it stands whether it is drawn or not, including words that can return when
+      // the run widens.
+      for (let word = run.children.item(1); word !== null; word = word.nextElementSibling) {
+        if (word.getBoundingClientRect().right > edge.right) break;
+        count++;
+      }
+      if (count !== visible) setFit(count);
+    };
+    read();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
+    sizes?.observe(run);
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    fonts?.addEventListener("loadingdone", read);
+    return () => {
+      sizes?.disconnect();
+      fonts?.removeEventListener("loadingdone", read);
+    };
+  }, [visible, words]);
   let at = 0;
   return (
-    <>
+    <span className="min-w-0 truncate" data-name-cut="" ref={ref} title={title}>
       <span aria-hidden="true" className="inline-block" />
-      {text.split(" ").map((word, index) => {
+      {words.map((word, index) => {
         const start = at;
         at += word.length + 1;
         return (
           <Fragment key={start}>
             {index === 0 ? null : " "}
-            <span className="inline-block">{word}</span>
+            <span
+              className={index < visible ? "inline-block" : "inline-block [clip-path:inset(50%)]"}
+            >
+              {word}
+            </span>
           </Fragment>
         );
       })}
-    </>
+    </span>
   );
 }
 
 /** The name as the host draws it: the page's word for a session nothing names in its own mark
  *  (`fallbackMark`); else the name, in a run the host cuts where it draws it on one line
- *  (`oneLine`), after a whole word where it asks for that (`byWords`, `wordRuns`), and with the
+ *  (`oneLine`), after a whole word where it asks for that (`byWords`, `WordRuns`), and with the
  *  issue key its title ends in (`parts`) a run of its own that never breaks, beside the role's
  *  words the host cuts. `cutTitle` is the cut run's tooltip. */
 function shownNameOf(
@@ -296,16 +342,8 @@ function shownNameOf(
   cutTitle: string | undefined
 ): ReactNode {
   if (fallbackMark !== undefined) return <span {...fallbackMark}>{name}</span>;
-  if (parts === undefined) {
-    return oneLine ? (
-      <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
-        {byWords ? wordRuns(name) : name}
-      </span>
-    ) : (
-      name
-    );
-  }
   if (!oneLine) {
+    if (parts === undefined) return name;
     return (
       <>
         {parts.lead}
@@ -315,11 +353,18 @@ function shownNameOf(
       </>
     );
   }
+  const cutText = parts?.lead ?? name;
+  const cut = byWords ? (
+    <WordRuns text={cutText} title={cutTitle} />
+  ) : (
+    <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
+      {cutText}
+    </span>
+  );
+  if (parts === undefined) return cut;
   return (
     <>
-      <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
-        {byWords ? wordRuns(parts.lead) : parts.lead}
-      </span>
+      {cut}
       <span className="shrink-0 whitespace-pre" data-name-key="">
         {parts.tail}
       </span>
@@ -368,7 +413,7 @@ export function SessionAgentName({
   subject: SessionRef;
   unnamedAs: string | undefined;
   variant: AgentVariant;
-  /** Whether the run a one-line host cuts ends after a whole word (`wordRuns`): the ask card's
+  /** Whether the run a one-line host cuts ends after a whole word (`WordRuns`): the ask card's
    *  byline asks for it (`AgentName`'s `wholeWords`). */
   wholeWords?: boolean;
 }): ReactNode {

@@ -1,0 +1,111 @@
+[
+  {
+    "id": "ead7ee72-2c4c-4c8e-b114-d4cf611a82f8",
+    "issue_key": null,
+    "artifact_id": "c5f18efe-1c1f-406f-9550-eb94e9f80d90",
+    "block_id": null,
+    "author": {
+      "kind": "session",
+      "id": "session-0123456789abcdef"
+    },
+    "kind": "question",
+    "question": "Which notes stay?",
+    "multiple": false,
+    "urgency": "med",
+    "anchor": null,
+    "state": "open",
+    "opened_event_id": 5,
+    "created_at": "2026-12-06T09:11:44.093775Z",
+    "referenced_by_count": 0,
+    "revision": 1,
+    "edited_at": null,
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on": "human",
+    "waiting_on_person": "alice",
+    "options": [],
+    "answer": null,
+    "document": {
+      "project": "TEST",
+      "slug": "design-notes",
+      "name": "Design notes"
+    },
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "last_reply": null,
+    "snoozed_until": null,
+    "thread": {
+      "replies": [],
+      "edits": [],
+      "answers": [],
+      "followers": [
+        {
+          "session_id": "session-0123456789abcdef",
+          "since": "2026-12-06T09:11:44.093775Z"
+        }
+      ],
+      "claimant": null,
+      "route": null,
+      "route_status": null,
+      "route_holder": null,
+      "route_status_reason": null
+    }
+  },
+  {
+    "id": "1abd5cbe-61d7-41a0-a6b0-9c99fd134f8b",
+    "issue_key": "TEST-1",
+    "artifact_id": null,
+    "block_id": null,
+    "author": {
+      "kind": "session",
+      "id": "session-0123456789abcdef"
+    },
+    "kind": "question",
+    "question": "Which approach?",
+    "multiple": false,
+    "urgency": "med",
+    "anchor": null,
+    "state": "open",
+    "opened_event_id": 3,
+    "created_at": "2026-12-06T09:11:44.064932Z",
+    "referenced_by_count": 0,
+    "revision": 1,
+    "edited_at": null,
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on": "human",
+    "waiting_on_person": "alice",
+    "options": [],
+    "answer": null,
+    "issue": {
+      "key": "TEST-1",
+      "title": "A status on its Inbox row",
+      "assignee": "alice",
+      "status": "triage"
+    },
+    "priority": null,
+    "resolved_priority": null,
+    "priority_from": null,
+    "last_reply": null,
+    "snoozed_until": null,
+    "thread": {
+      "replies": [],
+      "edits": [],
+      "answers": [],
+      "followers": [
+        {
+          "session_id": "session-0123456789abcdef",
+          "since": "2026-12-06T09:11:44.064932Z"
+        }
+      ],
+      "claimant": null,
+      "route": null,
+      "route_status": null,
+      "route_holder": null,
+      "route_status_reason": null
+    }
+  }
+]

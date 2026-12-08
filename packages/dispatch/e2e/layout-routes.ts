@@ -339,30 +339,26 @@ const inboxBackToList: LayoutState = {
 /** The lists of chips today's issue page draws from the stress issue's data: its 13 labels, its
  *  13 components, its 15 pull requests, and its links that are no pull request. Each is a list of
  *  R3, which `components/CappedGroup.tsx` marks with these names. Every one of them is a row of
- *  the page's sidebar now - the labels moved there from the header (the design's Part 2, 11.2
- *  and 11.4) - and from 761 to 1279 px the page folds the sidebar to one line of its group names
- *  until the reader opens it, so the page as it loads draws none of them at every width, and
- *  the state that opens the sidebar (`issueDetailsOpen`) requires all four at every width. */
-const ISSUE_HEADER_GROUPS: readonly string[] = [];
+ *  the page's sidebar (the design's Part 2, 11.2 and 11.4), and from 761 to 1279 px the page
+ *  folds the sidebar to one line of its group names until the reader opens it, so the page as it
+ *  loads draws none of them at every width, and the state that opens the sidebar
+ *  (`issueDetailsOpen`) requires all four at every width. */
 const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
 
-/** Opens today's issue header's Details as a reader does (`openIssueDetails`). */
-async function openIssueHeaderDetails(page: Page): Promise<void> {
-  await openIssueDetails(page);
-}
-
-/** Today's issue header with its Details open. */
+/** Today's issue page with its sidebar open, as a reader opens it (`openIssueDetails`). */
 const issueDetailsOpen: LayoutState = {
-  act: openIssueHeaderDetails,
+  act: async (page) => {
+    await openIssueDetails(page);
+  },
   name: "details-open",
   requiredGroups: ISSUE_DETAILS_GROUPS,
 };
 
-/** Details open, and every capped group on the page opened by its "+N", each then showing every
- *  entry by the reader's own choice (`data-layout-open`). */
+/** The sidebar open, and every capped group on the page opened by its "+N", each then showing
+ *  every entry by the reader's own choice (`data-layout-open`). */
 const issueGroupsExpanded: LayoutState = {
   act: async (page) => {
-    await openIssueHeaderDetails(page);
+    await openIssueDetails(page);
     await openCappedGroups(page, { atLeast: 1 });
   },
   name: "groups-expanded",
@@ -433,7 +429,7 @@ const additions: Readonly<
   // Each child's links are a capped group of their own, in every state: a state's groups replace
   // the route's.
   "issue-children": {
-    requiredGroups: [...ISSUE_HEADER_GROUPS, "child-links"],
+    requiredGroups: ["child-links"],
     states: ISSUE_STATES.map((state) => ({
       ...state,
       requiredGroups: [...(state.requiredGroups ?? []), "child-links"],
@@ -463,10 +459,9 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
     pattern,
     ready,
     // Today's issue page, whichever tab: its sidebar draws the labels, the components and the
-    // pull requests once the reader has it open (`ISSUE_HEADER_GROUPS`).
-    ...(name.startsWith("issue-")
-      ? { requiredGroups: ISSUE_HEADER_GROUPS, states: ISSUE_STATES }
-      : {}),
+    // pull requests once the reader has it open, which its states require
+    // (`ISSUE_DETAILS_GROUPS`).
+    ...(name.startsWith("issue-") ? { states: ISSUE_STATES } : {}),
     ...additions[name],
   }));
 

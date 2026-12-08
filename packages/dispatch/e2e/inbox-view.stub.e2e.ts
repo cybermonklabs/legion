@@ -45,26 +45,24 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   const { rows } = scene;
   // The list opens grouped by priority, and a list grouped by priority says the priority in the
   // band over its rows, so no row of it repeats the tag (the design's Part 2, 10.1 row 2; step
-  // 9's review, fix 16; `RowPriorityTag`). Every row wears its own priority tag in the list
-  // grouped by nothing, so the marks are read there, each beside the others.
+  // 9's review, fix 16; `RowPriorityTag`). Every row wears its own priority in the list grouped
+  // by nothing, so the marks are read there, each beside the others.
   await page.goto(`${INBOX}&group=none`);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
 
-  // Every row starts with its kind's icon, at one left edge, before its title and its marks. The
-  // count above waited for every seeded row, so the read measures each of them.
+  // Every row's kind is the badge on its avatar, at one left edge, before the key, the title and
+  // the marks (spec R15). The count above waited for every seeded row, so each is measured.
   const geometry = await page.locator("[data-inbox-row]").evaluateAll((nodes) =>
     nodes.map((node) => {
       const box = (element: Element | null) => element?.getBoundingClientRect() ?? null;
       const icon = node.querySelector("[data-inbox-kind]");
-      const title = node.querySelector("a[data-inbox-owner], span.grow");
-      const key = [...node.querySelectorAll("a > span")].find((span) =>
-        /^[A-Z][A-Z0-9]*-\d+$/.test((span.textContent ?? "").trim())
-      );
+      const title = node.querySelector("[data-inbox-row-title]");
+      const key = node.querySelector("[data-inbox-key]");
       return {
         icon: box(icon),
         id: node.getAttribute("data-inbox-row") ?? "",
         key:
-          key === undefined
+          key === null
             ? null
             : {
                 box: key.getBoundingClientRect(),
@@ -205,11 +203,11 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
       // panels design, F9): each value stands in view in the open field.
       await expect(page.getByRole("combobox", { name: `Search ${field}` })).toHaveCount(0);
       // The open field's options were counted when it opened, so this list is settled.
-      for (const option of await offeredOptions.all()) {
-        await expect(
-          option,
-          `${field}: ${await option.getAttribute("aria-label")}`
-        ).toBeInViewport();
+      const labels = await offeredOptions.evaluateAll((all) =>
+        all.map((option) => option.getAttribute("aria-label"))
+      );
+      for (const [index, label] of labels.entries()) {
+        await expect(offeredOptions.nth(index), `${field}: ${label}`).toBeInViewport();
       }
     }
 

@@ -669,10 +669,10 @@ export const PULL_REQUEST_AT_390 = { height: 68, lines: 2 } as const;
 
 /**
  * The header's limit at `width`: at 1440 px 3 lines and 130 px of header, and 4 lines and 130 px
- * where the issue's project gates two steps, since the header then draws one approval
- * entry for each (R3, decision 213); at 390 px `AROUND_THE_TITLE_AT_390`, which bounds what
- * stands around the title and not the title itself, with `PULL_REQUEST_AT_390` besides where the
- * issue draws a pull request under it. No other width has a limit.
+ * where the issue's project gates two steps, since the header then draws one approval entry for
+ * each (R3, decision 213); at 390 px `AROUND_THE_TITLE_AT_390`, which bounds what stands around
+ * the title and not the title itself, with `PULL_REQUEST_AT_390` besides where the issue draws a
+ * pull request under it. No other width has a limit.
  */
 export function headerLimit(
   width: number,

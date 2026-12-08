@@ -97,6 +97,10 @@ export interface PaneSelectionOptions {
    *  `?item=` is the list with nothing open, and a row the reader opens is a new history entry
    *  whose reading view takes the list's place. */
   columns: boolean;
+  /** Draws the row at zero-based `index` in band `key` for an `?item=` naming it, opening the
+   *  band and drawing more pages where needed. A link is no press of the reader's, so the folds
+   *  they keep stay as they left them. */
+  drawAddressedRow: (key: string, index: number) => void;
   /** The address this list is on. The selection is written into its `?item=`. */
   filter: InboxRoute;
   /** A host that owns the filter (the Inbox drawer's `onFilterChange`), which the selection is
@@ -112,9 +116,6 @@ export interface PaneSelectionOptions {
   /** Below the column's width, the row with this id, which the reading view showed, left the list
    *  without the reader's own write, and the list is back at that place. */
   onOpenRowLeft: (id: string) => void;
-  /** Opens folded band `key` for this view alone, for an `?item=` naming a row in it: a link is
-   *  no press of the reader's, so the folds they keep stay as they left them. */
-  openFoldedBand: (key: string) => void;
   /** Whether this list selects at all: the Inbox page does at every width, the drawer never
    *  does. Without it there is no selection, no reading view shows the row, and nothing is
    *  written to the address. */
@@ -229,12 +230,12 @@ export function usePaneSelection({
   bulkSnoozing,
   candidates,
   columns,
+  drawAddressedRow,
   filter,
   leftByReader,
   listRef,
   onHostFilter,
   onOpenRowLeft,
-  openFoldedBand,
   pane,
   presented,
   region,
@@ -253,7 +254,8 @@ export function usePaneSelection({
    *  behind every `j`. */
   const shownItem = useRef<string | undefined>(undefined);
 
-  /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
+  /** Every row this list holds, before a fold or a page cuts a band: what `?item=` is answered
+   *  against, so a link can draw a row past its band's first page. */
   const listedRows = useRef<readonly PlacedRow[]>([]);
   /** The row the column is showing, as the Inbox last held it, and whether it is being kept
    *  there past its row. */
@@ -683,9 +685,9 @@ export function usePaneSelection({
 
   /** The step both widths share: the address is read as the reader's own move - the first
    *  visit, a link, a reload, the browser's Back - exactly while it says something this list has
-   *  not already answered. A row it holds is selected, its band opened first, for this view
-   *  alone, if the address names a row in a folded one: following the link is what they asked
-   *  for, and the folds they keep are theirs. */
+   *  not already answered. A row it holds is selected, with its band opened and drawn down to it
+   *  for this view alone: following the link is what they asked for, and the folds they keep are
+   *  theirs. */
   const readAddress = (visible: readonly PlacedRow[]): AddressReading => {
     if (filter.item === shownItem.current) return "answered";
     shownItem.current = filter.item;
@@ -694,7 +696,14 @@ export function usePaneSelection({
     const id = rowId(wanted.row);
     revealNext.current = true;
     setSelectedId(id);
-    if (!shown(visible, id)) openFoldedBand(wanted.group);
+    if (!shown(visible, id)) {
+      let index = 0;
+      for (const placed of listedRows.current) {
+        if (placed === wanted) break;
+        if (placed.group === wanted.group) index += 1;
+      }
+      drawAddressedRow(wanted.group, index);
+    }
     return "listed";
   };
 

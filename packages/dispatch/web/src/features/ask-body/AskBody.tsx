@@ -37,7 +37,6 @@ import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
-import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -164,10 +163,6 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
-  /** Whether the body draws the ask's urgency word ("Blocking", "High") beside its kind on the
-   *  first line, where an urgency so high carries one (R17). Off, it draws none: the card's
-   *  notch says it. */
-  urgencyWord: boolean;
   /** The approval's state, drawn under the question and over the approval it follows
    *  (`inbox/AskCard.tsx`'s `approvalState`; the design's Part 2, 9.6 row 2). */
   approvalState?: ReactNode;
@@ -282,7 +277,6 @@ export function AskBody({
   record,
   renderText,
   threadWithBox,
-  urgencyWord,
 }: AskBodyProps): ReactNode {
   // Every state the body draws is the form's, which lives as long as the form does: the card
   // draws one body for the form and another for its record, and each draws what the one before it
@@ -427,13 +421,6 @@ export function AskBody({
       {name}
     </TruncatedText>
   );
-  const urgency = askUrgency(displayedAsk.urgency);
-  // The urgency word a caller asked for stands beside the kind, where the card's notch would say
-  // it: for an ask so urgent it carries one.
-  const urgencyText =
-    urgencyWord && (urgency === "blocking" || urgency === "high")
-      ? ASK_LINE_WORDS.urgency[urgency]
-      : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   // The card's line of whose turn it is: after an ask-back the agent it waits on, in words, then
   // the person it is asked of as the control that hands it on; otherwise that control alone,
@@ -882,10 +869,10 @@ export function AskBody({
     ) : (
       askerControl(askerName(authored(marks, agentText.label(sessionAuthor))))
     );
-  // The first line: an approval request's mark and the urgency word a caller asked for beside the
-  // kind, the kind in its colour (the new page's tag, `NodeRow.tsx`'s `RowMargin`), then who asked
-  // and when. Above an open ask's words it stands on a line of its own, from the words' left edge
-  // beside the bullet, so the words take the body's whole width at every width of the body
+  // The first line: an approval request's mark, the kind in its colour (the new page's tag,
+  // `NodeRow.tsx`'s `RowMargin`), then who asked and when. Above an open ask's words it stands on
+  // a line of its own, from the words' left edge beside the bullet, so the words take the body's
+  // whole width at every width of the body
   // (dispatch://INFRA-6757/spec#b-r-source-line): beside the words it took up to three quarters
   // of the row and left the words the left half of the Inbox's card. Outside `NoTooltips` it is
   // one line, and the asker's name is what gives up width, cut with its tooltip; inside it no
@@ -920,14 +907,6 @@ export function AskBody({
               {dot}
             </>
           ) : null}
-          {urgencyText === undefined ? null : (
-            <>
-              <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-                {urgencyText}
-              </span>
-              {dot}
-            </>
-          )}
           {/* The kind's word is the ask's own: an approval request's is "Approval requested",
               which stands at the head of this line, so "question" never stands beside it
               (c-fixes row 13; PreviewSmoke read "Approval requested · High · question" on

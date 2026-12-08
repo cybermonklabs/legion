@@ -137,20 +137,6 @@ test("the frame's head is the kind, and the first line under it the bullet, the 
   }
 });
 
-test("the text is drawn below its own heading by the caller's renderer", () => {
-  const { card, view } = drawCard(WHOLE);
-  try {
-    // The heading the card draws above it is the text's own first line, so the text below it is
-    // what the renderer is handed: the title stands once (the design's Part 5, 21.2 rule 8;
-    // step 9's review, fix 27).
-    expect(within(card).getByTestId("decision-words").textContent).toBe(
-      "A table keeps them queryable."
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
 // The uncertainty goes with who decided and when, above the text: the design's Part 2, 9.7 row
 // 2 comes before row 3 (the triage's item 18, "A decision record draws its uncertainty after
 // its text").
@@ -385,9 +371,8 @@ test("a write the reader stopped draws the words the tab drew on main", async ()
   }
 });
 
-/** A decision shaped as INFRA-1150's `entries` would hand it: its author, its level and its
- *  reason apart from its text, the person who kept it, and a change a person asked of it. Built
- *  directly: no adapter for that read exists on `main`. */
+/** A decision's card model: its author, uncertainty, reason, keeper and a requested change.
+ *  Built directly to exercise the card independently of `fromEntry`. */
 const ENTRY: CardDecision = {
   asks: [],
   change: { author: { id: "carol", kind: "user" } },

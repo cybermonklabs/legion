@@ -103,6 +103,11 @@ export function AskOwnerLink({
 
 /** Where an ask's owner opens: with `askId`, the ask inside its issue or project document, else
  *  the owner itself; undefined for an owner with neither arm. */
+export function askOwnerPath(
+  owner: OpenAskOwner & { document: NonNullable<OpenAskOwner["document"]> },
+  askId?: string
+): string;
+export function askOwnerPath(owner: OpenAskOwner, askId?: string): string | undefined;
 export function askOwnerPath(owner: OpenAskOwner, askId?: string): string | undefined {
   if (owner.issue !== undefined) {
     const { key } = owner.issue;

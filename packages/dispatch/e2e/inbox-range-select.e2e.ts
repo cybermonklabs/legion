@@ -1390,24 +1390,24 @@ test("a range action whose next row stands wholly out of sight lands on that row
     const previous = drawn.at(-5) ?? "";
 
     // The seed and the press are the third test's, but the list is scrolled back up until the
-    // row before the three, which lands, stands wholly below the view, its top edge more than its
-    // own height below the view's bottom edge. The row before it stands partly in sight, so a
-    // landing that passes over a row out of sight lands on a row in sight. Once the three have
-    // gone, the landing row is the list's last, and the list can still scroll down by its cut.
+    // row before the three, which lands, stands wholly below the view, its top edge CUT_PX below
+    // the view's bottom edge. The rows stand with no gap between them (spec R15), so the row
+    // before it stands partly in sight: a landing that passes over a row out of sight lands on a
+    // row in sight. Once the three have gone, the landing row is the list's last, and the list
+    // can still scroll down by its cut.
     const placing = await sightOf(page, landing, "row");
-    const height = placing.bottom - placing.top;
     await inboxList(page).evaluate(
       (list, by) => {
         list.scrollTop += by;
       },
-      placing.top - (placing.seenBottom + height + CUT_PX)
+      placing.top - (placing.seenBottom + CUT_PX)
     );
     await frameAndTask(page);
     const out = await sightOf(page, landing, "row");
     expect(
       out.top - out.seenBottom,
-      `the row before the three stands wholly below the view, its top edge at least its own height of ${height} px below the view's bottom edge; ${sightWords(out)}`
-    ).toBeGreaterThanOrEqual(height);
+      `the row before the three stands wholly below the view, its top edge at least ${CUT_PX} px below the view's bottom edge; ${sightWords(out)}`
+    ).toBeGreaterThanOrEqual(CUT_PX - EDGE_SLACK_PX);
     const near = await sightOf(page, previous, "row");
     expect(
       near.top < near.seenBottom && near.bottom > near.seenTop,

@@ -1,8 +1,17 @@
 kind: Added
 body: |-
-  An Inbox row's issue (`GET /api/v1/inbox`, `issue`) now carries the issue's `status`, so the
-  row and its ask card can draw the status as an icon beside the key. The field is optional in
-  the shape, and the other reads that carry it leave it out.
+  The Inbox lists each item as a compact row of two lines at every width. The first line names
+  the item, with its priority and urgency where it has them, each in a column of its own that
+  lines up down the list; the second line holds one line of the item's text and its age. A row
+  on an issue draws the issue's status with the same mark as its ask card. `GET /api/v1/inbox`
+  and `GET /api/v1/me/replies` now carry an optional `issue.status`, left out when the status is
+  unavailable.
+
+  An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down
+  to the named row.
+
+  In the issue sidebar's issue lists, a short status word moves below a crowded issue key instead
+  of splitting, and a long custom status wraps inside its entry.
 time: 2026-11-30T06:00:00Z
 custom:
     Issue: INFRA-6758

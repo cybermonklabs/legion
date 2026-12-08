@@ -136,10 +136,8 @@ export function textBelowHeading(
   };
 }
 
-/** The decision's own place, which its heading links and its frame head's "⋯" menu opens (the
- *  design's Part 2, 9.7 row 1): the record it was made in, as the decision's own reference
- *  names it. None where that reference names no page this app draws - a person's decision
- *  (R5) - and the heading then stands as the caller's own words. */
+/** The decision's own record, which its heading links and its frame head's "⋯" menu opens.
+ *  None where its reference names no page this app draws. */
 export function decisionPlace(decision: Pick<DecisionEntry, "ref">): string | undefined {
   const route = parseDispatchReference(decision.ref);
   return route === undefined ? undefined : referenceHref(route);

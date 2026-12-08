@@ -426,7 +426,6 @@ function AskCardContent({
       record={record}
       renderText={markdownText}
       threadWithBox={completed === null ? threadWithBox : undefined}
-      urgencyWord={false}
     />
   );
 

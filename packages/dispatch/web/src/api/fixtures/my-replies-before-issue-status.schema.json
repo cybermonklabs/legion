@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "GET /api/v1/me/replies: the 200 response schema from packages/contracts/schemas/dispatch-openapi.json at merge base 3602398c6760cb5077f1ef74e8eec0e31fa669af. This document is the input to packages/contracts/scripts/gen-api.ts, which generates the web client's types. Referenced components are preserved under $defs with only their reference prefixes changed. See README.md for the recorded response provenance.",
+  "$ref": "#/$defs/MyRepliesResponse",
+  "$defs": {
+    "Actor": {
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/ActorAct"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/ActorOrigin"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "proven": {
+          "type": "boolean"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "id"],
+      "type": "object"
+    },
+    "ActorAct": {
+      "properties": {
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session": {
+          "type": "string"
+        },
+        "session_proven": {
+          "type": "boolean"
+        },
+        "token_id": {
+          "type": "string"
+        },
+        "token_name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ActorOrigin": {
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "pane": {
+          "type": "string"
+        },
+        "session_title": {
+          "type": "string"
+        },
+        "tmux": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Anchor": {
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "block_id": {
+          "type": ["null", "string"]
+        },
+        "mark_id": {
+          "type": "string"
+        },
+        "orphaned": {
+          "type": "boolean"
+        },
+        "quote": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": ["artifact_id", "block_id", "mark_id", "version", "quote", "orphaned"],
+      "type": "object"
+    },
+    "MyRepliesResponse": {
+      "properties": {
+        "as_of": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "next_cursor": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/MyReplyRow"
+          },
+          "type": ["array", "null"]
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": ["rows", "total", "limit", "offset", "as_of"],
+      "type": "object"
+    },
+    "MyReplyReply": {
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "deleted_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "deleted_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "first_line": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "kind", "author", "first_line", "created_at"],
+      "type": "object"
+    },
+    "MyReplyRow": {
+      "properties": {
+        "anchor": {
+          "$ref": "#/$defs/Anchor"
+        },
+        "deleted_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "deleted_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "dismissed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "document": {
+          "$ref": "#/$defs/OpenAskDocument"
+        },
+        "edited_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "issue": {
+          "$ref": "#/$defs/OpenAskIssue"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "priority_from": {
+          "type": ["null", "string"]
+        },
+        "project": {
+          "type": "string"
+        },
+        "read_through": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "reply": {
+          "$ref": "#/$defs/MyReplyReply"
+        },
+        "resolved_priority": {
+          "type": ["null", "integer"]
+        },
+        "root_author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "session": {
+          "$ref": "#/$defs/MyReplySession"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "subject_tree": {
+          "additionalProperties": true,
+          "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": ["type"],
+          "type": "object"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "unread_count": {
+          "type": "integer"
+        },
+        "unread_reply_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "thread_id",
+        "kind",
+        "ref",
+        "resolved_priority",
+        "priority_from",
+        "subject",
+        "reply",
+        "unread",
+        "unread_count"
+      ],
+      "type": "object"
+    },
+    "MyReplySession": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "name"],
+      "type": "object"
+    },
+    "OpenAskDocument": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": ["project", "slug", "name"],
+      "type": "object"
+    },
+    "OpenAskIssue": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["key", "title"],
+      "type": "object"
+    }
+  }
+}

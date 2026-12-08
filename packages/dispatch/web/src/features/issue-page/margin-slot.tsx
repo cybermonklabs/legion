@@ -39,7 +39,7 @@ const MarginDrawsSlotContext = createContext(false);
  * The margin as a drawer: on the issue page the panel opens over the right of the page, the
  * Details drawer, instead of keeping a column of its own, so the page's own column is the window
  * less the navigation rail. The shell holds whether it is open, as it holds every other
- * preference of the margin's, and a page reads it to draw the control that opens it. Undefined
+ * preference of the margin's, and a page opens or closes it through `setOpen`. Undefined
  * wherever the margin is a column, which is every other page.
  */
 export interface MarginDrawer {
@@ -61,12 +61,6 @@ export interface MarginDrawer {
 export interface MarginDrawerPage {
   /** The attributes that mark the drawer's own words as the page's own. */
   readonly chrome: Readonly<Record<string, string>>;
-  /** Asks the drawer's next open from the phone's width up to leave the focus where it is rather
-   *  than put it on the drawer's Close: the new page's Details control calls it right before
-   *  `setOpen(true)`, since Details follows the focus there and the node the reader stands on
-   *  keeps it (`IssueIdentityRow.tsx`). Consumed once by `takesLeaveFocus`, and cleared when the
-   *  drawer closes so an unconsumed request never reaches a later open. */
-  readonly leaveFocusOnNextOpen: () => void;
   /** The item the address names, by its id, and whether it stands beside the document the
    *  address opens (`?mark=`, or an item at a pinned version) rather than as a node of the
    *  outline; `undefined` where the address names no item. */
@@ -75,20 +69,14 @@ export interface MarginDrawerPage {
     readonly pathname: string;
     readonly search: string;
   }) => { readonly besideDocument: boolean; readonly id: string } | undefined;
-  /** Reads and clears whether the drawer's open asked to leave the focus where it is
-   *  (`leaveFocusOnNextOpen`). False, the drawer puts the focus on its Close, as on `main`
-   *  (#4189); the drawer's `page` itself is absent on every page but the new one, so those pages
-   *  focus Close too. */
-  readonly takesLeaveFocus: () => boolean;
   /** The drawer's head words: its name, and the name of the control that closes it. */
   readonly words: { readonly close: string; readonly details: string };
 }
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
-/** The attribute the Details drawer and the control that opens it carry, so the outline can tell
- *  the focus moving to Details - where the facts of the node it leaves are read - from the focus
- *  leaving for the rest of the page (`IssueTree.tsx`'s `releaseFocus`). */
+/** The attribute the Details drawer carries, so focus and scroll helpers can tell its contents
+ *  from the rest of the page (`focus-keeper.ts`, `identity-block.ts`). */
 export const DETAILS_ATTRIBUTE = "data-details";
 
 /** The box at the head of the margin's column that today's issue page draws its sidebar's

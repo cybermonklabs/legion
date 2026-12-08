@@ -171,9 +171,9 @@ test("the answered record keeps the card's state once, who asked and the copy co
     expect(view.container.querySelectorAll("[data-ask-state]")).toHaveLength(1);
     const byline = view.container.querySelector<HTMLElement>("[data-ask-byline]");
     if (byline === null) throw new Error("the card drew no byline");
-    // The asker's name is the byline's agent name, whose one-line run draws each word after the
-    // first as a box of its own so its cut ends after a whole word (`SessionName`'s `wordRuns`):
-    // the name is that element's whole text, not one text node's.
+    // The asker's name is the byline's agent name. `SessionName`'s `WordRuns` draws each word as
+    // a box of its own and clips each word past the run's edge to nothing, so the cut ends after
+    // a whole word: the name is that element's whole text, not one text node's.
     await waitFor(() =>
       expect(byline.querySelector("[data-agent-name]")?.textContent).toContain(
         "Architect for CORE-1"

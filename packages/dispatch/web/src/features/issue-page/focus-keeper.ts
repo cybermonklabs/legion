@@ -144,9 +144,8 @@ function firstHolder(fallbacks: readonly FocusFallback[], loss: FocusLoss): HTML
  * - Its click. A tap moves the focus only after its pointer is up, from the mousedown the browser
  *   sends it then, so a press of the primary button that has moved no focus by its pointerup is
  *   still under way until its click. That click is heard in the capture phase on the page, before
- *   the target's own handler: the header's Details control cancels its mousedown so the focus
- *   stays where it is, and closes Details from its click, which must not read as the press moving
- *   the focus.
+ *   the target's own handler, so a focus lost when that handler closes a layer does not count as
+ *   the press moving the focus.
  * - Its pointercancel. A press the browser cancels, as it does a touch it turns into a scroll and
  *   as Chromium does a press it turns into a drag, sends neither a pointerup nor a click.
  * - Its dragend. A press that becomes a drag sends no pointerup and no click, so the drag's end
@@ -219,14 +218,13 @@ export function hearPresses<T>(
  * - the opener can no longer hold the focus: it is removed, disabled, hidden or inert;
  * - no press of the reader's put the focus on the body. A press outside the layer that moved the
  *   focus off an element still in the page onto the page, with no element focused since, is the
- *   reader putting it there. A press that moved no focus is no move of the reader's: the header's
- *   Details control keeps the focus where it is and closes Details. Nor is a fall to the body
- *   from an element that went as the press began: a popover that closes on a pointerdown, as an
- *   `AnchoredPanel` does, takes the control focused in it along and drops the focus to the body
- *   before the press's mousedown. Nor is a press that moved the focus to an element, as one in a
- *   popover the layer opened: a later fall to the body is not its doing. A press is read once its
- *   own move is done (`hearPresses`), and its click is read before the target's own handler, so a
- *   click that closes the layer is read before it does.
+ *   reader putting it there. A press that moved no focus is no move of the reader's, even if its
+ *   click closes the layer. Nor is a fall to the body from an element that went as the press began:
+ *   a popover that closes on a pointerdown, as an `AnchoredPanel` does, takes the control focused
+ *   in it along and drops the focus to the body before the press's mousedown. Nor is a press that
+ *   moved the focus to an element, as one in a popover the layer opened: a later fall to the body
+ *   is not its doing. A press is read once its own move is done (`hearPresses`), and its click is
+ *   read before the target's own handler, so a click that closes the layer is read before it does.
  *
  * The loss names no added elements, since nothing watched the region while the layer was open,
  * and its place is read from where the opener stood when the watch began (`FocusLoss.place`).
@@ -404,10 +402,10 @@ export function useFocusKeeper(
      *  a mouse press on the page blurs the control to the body as its button goes down, and the
      *  handler that blur runs may remove the control before the check below runs, all before the
      *  press's pointerup. A press that is done keeps the mark when it moved the focus and clears
-     *  it when it moved none: a control that cancels its own mousedown, as the header's Details
-     *  control does, leaves the focus on `held`, and a write that then takes `held` away is a loss
-     *  the keeper owes the reader. A press on `held` clears it as it begins, and so do a key,
-     *  which acts from where the focus is, and a focus on an element of the region (`hold`). */
+     *  it when it moved none: a control that cancels its own mousedown leaves the focus on `held`,
+     *  and a write that then takes `held` away is a loss the keeper owes the reader. A press on
+     *  `held` clears it as it begins, and so do a key, which acts from where the focus is, and a
+     *  focus on an element of the region (`hold`). */
     let pointerMoved = false;
     /** Ends the hearing of the reader's presses (`hearPresses`), which runs while the keeper holds
      *  an element, or is undefined while it holds none. */

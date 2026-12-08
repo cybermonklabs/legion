@@ -1,16 +1,36 @@
 /**
- * The marks every Inbox row wears, drawn the same way in the short row beside the reading pane
- * and in the card below its width: what kind of row it is and how its issue is prioritised; the
- * question's urgency is the shared urgency word in its `row` place (`components/UrgencyWord.tsx`).
- * Each one is `shrink-0` and never wraps, so none of them can grow over the title or over the
- * issue key beside it - the row's own text is what shortens.
+ * The marks every Inbox row wears, drawn the same way in the compact row beside the reading pane
+ * and in the phone's row below its width: what kind of row it is, who wrote it, its issue's
+ * status, how its issue is prioritised, how urgent the question is and where its issue's
+ * approval stands. The status is the shared icon in the set the reader chose
+ * (`components/StatusGlyph.tsx`) and the urgency the shared word in its `row` place
+ * (`components/UrgencyWord.tsx`), each in this module's fixed column. Each one is `shrink-0`
+ * and never wraps, so none of them can grow over the title or over the issue key beside it -
+ * the row's own text is what shortens.
  */
 
 import { createContext, type ReactNode, useContext } from "react";
 
-import { pageHairBorder, priorityBadge } from "../../theme/classes";
-import { pageMutedText } from "../../theme/shell-classes";
+import type { Actor, ApprovalGateLine, AskUrgency } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { UrgencyWord } from "../../components/UrgencyWord";
+import {
+  dsStatusDoneText,
+  pageHairBorder,
+  pagePaperBg,
+  priorityBadge,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  pageMutedText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { isDesignGateStep, STEP_LABELS } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
+import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
+import { useAgentText } from "../refs/AgentName";
 import type { InboxGroupBy } from "../refs/routes";
 import { ASK_KIND_GLYPHS } from "./ask-decision";
 import { TYPE_LABELS } from "./grouping";
@@ -35,15 +55,157 @@ const TYPE_GLYPHS: Record<InboxRowType, string> = {
  *  row's mark and its card's are one mark (the design's Part 2, 9.2 row 1; Part 5, 21.2 rule 7;
  *  the Inbox list's item 7). The glyph is decoration; the name is the image's own label, so a
  *  reader who cannot see it is told the kind just the same. */
-export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
+export function RowKindIcon({
+  badge = false,
+  type,
+}: {
+  badge?: boolean;
+  type: InboxRowType;
+}): ReactNode {
   return (
-    <span aria-label={TYPE_LABELS[type]} className={KIND_SQUARE} data-inbox-kind={type} role="img">
+    <span
+      aria-label={TYPE_LABELS[type]}
+      className={`${KIND_SQUARE} ${badge ? pagePaperBg : ""}`}
+      data-inbox-kind={type}
+      role="img"
+    >
       <span aria-hidden="true">{TYPE_GLYPHS[type]}</span>
     </span>
   );
 }
 
 const KIND_SQUARE = `grid size-5 shrink-0 place-items-center rounded-md border text-xs leading-none font-semibold ${pageHairBorder} ${pageMutedText}`;
+
+/** Who wrote the row, at its start in the compact row beside the reading pane (spec R15; the
+ *  panels design, 18.2): a 36 px tile with their initials, round for a person and square for a
+ *  session, as a turn's avatar draws them (`conversation/Avatar.tsx`), and the row's kind as a
+ *  20 px badge on its corner, in the kind's own square (`RowKindIcon`), inside the tile's box so
+ *  nothing of the lead draws past it (the audit of boxes, the design's Part 5, 22.3). The tile
+ *  is decoration: the row names who wrote on its line two, and the badge names the kind.
+ *  `actor` is null where the reader wrote it, an answered ask's row in Done. */
+export function RowAvatar({ actor, type }: { actor: Actor | null; type: InboxRowType }): ReactNode {
+  const text = useAgentText();
+  return (
+    <span className="relative flex size-9 shrink-0" data-inbox-avatar="">
+      <span
+        aria-hidden="true"
+        className={`grid size-9 place-items-center text-sm font-semibold ${
+          actor?.kind === "session" ? "rounded-lg" : "rounded-full"
+        } ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
+        data-avatar=""
+      >
+        {actor === null ? "Y" : text.initials(actor)}
+      </span>
+      <span className="absolute right-0 bottom-0 flex">
+        <RowKindIcon badge type={type} />
+      </span>
+    </span>
+  );
+}
+
+/** The issue's status as its one compact mark with no word beside it (spec R2's icon; the
+ *  panels design, 18.2), read from the list's own read: the status's icon in the set the reader
+ *  chose in Settings, as the ask card's head draws it, an image named and titled by the status's
+ *  words (`StatusGlyph`'s `chosen` set). Its fixed box gives it the design's 16 px (Part 5, 21.2
+ *  rule 3). A row with no issue, or read from a server that sends no status, draws none. */
+export function RowStatusMark({ status }: { status: string | undefined }): ReactNode {
+  if (status === undefined || status === "") return null;
+  return (
+    <span
+      className="flex size-4 shrink-0 items-center text-[16px] leading-none"
+      data-inbox-status={status}
+    >
+      <StatusGlyph set="chosen" status={status} />
+    </span>
+  );
+}
+
+/** The urgency's word in its `row` place (`UrgencyWord`) in a fixed 64 px column beside the
+ *  priority's, kept empty on a row with none, so every row's urgency stands at one x. The
+ *  architect approved 64 px at both layouts instead of the mock's 56 px: Blocking measures
+ *  57.84375 px in the Inbox's existing font (plan v65,
+ *  dispatch://INFRA-6758/comment/d19a2ccb-6ad8-4f7f-a4ef-3f5932450810). */
+export function RowUrgencyColumn({ urgency }: { urgency: AskUrgency | null }): ReactNode {
+  return (
+    <span className="flex w-16 shrink-0 items-center" data-inbox-urgency-column="">
+      <UrgencyWord place="row" urgency={urgency} />
+    </span>
+  );
+}
+
+/** The words of a step's document's approval, as the issue page says them (INFRA-4948's R2): no
+ *  document, or one still a draft, is "Not requested". */
+function approvalWords(line: ApprovalGateLine): {
+  readonly changed: boolean;
+  readonly state: string;
+  readonly words: string;
+} {
+  const { approval } = line;
+  if (approval === null || approval.state === "draft") {
+    return { changed: false, state: "not_requested", words: "Not requested" };
+  }
+  const version = approval.version ?? approval.latest_version;
+  switch (approval.state) {
+    case "approved":
+      return { changed: false, state: "approved", words: `Approved v${version}` };
+    case "stale":
+      return { changed: true, state: "stale", words: `Approved v${version}` };
+    case "awaiting":
+      return { changed: false, state: "awaiting", words: "Awaiting approval" };
+    case "changes_requested":
+      return { changed: false, state: "changes_requested", words: "Changes requested" };
+    default:
+      return { changed: false, state: approval.state, words: approval.state };
+  }
+}
+
+/** Each state's colour (the panels design, 18.2): an approval in the green Part 5's rule 7 gives
+ *  it, a state that waits on a person in the text colour, and "Not requested" quiet. The words
+ *  state each state, so the colour alone states nothing. */
+const APPROVAL_TONES: Record<string, string> = {
+  approved: dsStatusDoneText,
+  awaiting: textPrimaryOnSurface,
+  changes_requested: textPrimaryOnSurface,
+  not_requested: textMutedOnSurface,
+  stale: dsStatusDoneText,
+};
+
+/**
+ * Where the row's issue's approval stands, as words at the start of line two (the panels
+ * design, 18.2; the architect's ruling, dispatch://INFRA-6758/comment/a06cf9db-14f3-46c6-8d48-38ebda7f2cc7):
+ * `Approved v<N>`, `Approved v<N> · changed since`, `Awaiting approval`, `Changes requested` or
+ * `Not requested`, the step's word first where the project gates more than one step
+ * (`Verification · Awaiting approval`). The step it names is the first the issue has not had
+ * approved, else the last, as cybermonklabs/legion#6927's mark picks it. It is words at 12 px,
+ * not a pill, so neither row holds a chip. A row whose read carries no gate - an issue whose
+ * project gates no step, an item on no issue, and every read before #6927 - draws none.
+ */
+export function RowApprovalMark({
+  gate,
+}: {
+  gate: readonly ApprovalGateLine[] | undefined;
+}): ReactNode {
+  if (gate === undefined) return null;
+  const line = gate.find((each) => each.approval?.state !== "approved") ?? gate.at(-1);
+  if (line === undefined) return null;
+  const { changed, state, words } = approvalWords(line);
+  const stepWord = gate.length > 1 ? line.step : undefined;
+  const step =
+    stepWord !== undefined && isDesignGateStep(stepWord) ? STEP_LABELS[stepWord] : stepWord;
+  return (
+    <span className="shrink-0 text-xs font-medium whitespace-nowrap" data-inbox-approval={state}>
+      {step === undefined ? null : <span className={textMutedOnSurface}>{`${step} · `}</span>}
+      <span
+        className={
+          Object.hasOwn(APPROVAL_TONES, state) ? APPROVAL_TONES[state] : textPrimaryOnSurface
+        }
+      >
+        {words}
+      </span>
+      {changed ? <span className={textMutedOnSurface}> · changed since</span> : null}
+    </span>
+  );
+}
 
 /** The kind of a thread's card in the reading column, drawn as the ask card's head draws its
  *  own (`AskFrameHead`'s `KindLabel`): the row's glyph in its square and the row's word,
@@ -64,27 +226,63 @@ export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
   );
 }
 
-/** The owning issue's priority, as the coloured tag the board and the issue header use; a row
- *  whose issue has none, and every row with no issue at all, wears nothing. The tag draws the
- *  level the issue works at. A row has no room for the link the board and the issue page draw
- *  beside an inherited one, so the tag says where it comes from in its name and its tooltip
- *  instead: "P0, from ACME-1" (`inheritedPriorityWords`).
+/** The owning issue's priority; a row whose issue has none, and every row with no issue at all,
+ *  wears no tag. The tag draws the level the issue works at. A row has no room for the link the
+ *  board and the issue page draw beside an inherited one, so the tag says where it comes from in
+ *  its name and its tooltip instead: "P0, from ACME-1" (`inheritedPriorityWords`).
  *
  *  A list grouped by priority says it in the band over the rows, so no row of it repeats the
- *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16). */
-export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactNode {
+ *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16).
+ *
+ *  Each face keeps the place it is drawn in:
+ *
+ *  - by default, a thread's card (`ThreadRowCard.tsx`): the coloured tag the board and the issue
+ *    header use, and nothing at all where the row wears no tag;
+ *  - `compact`, the compact row beside the reading pane and the phone's row: Part 3's form, its
+ *    bars - the exclamation square for P0 - and its label, "P1", in a 36 px column that a row
+ *    wearing no tag keeps empty, so the urgency after it stands at one x on every row (the
+ *    panels design, 18.2 and 18.6's K1). */
+export function RowPriorityTag({
+  compact = false,
+  priority,
+}: {
+  compact?: boolean;
+  priority: PriorityView;
+}): ReactNode {
   const { from, level } = priority;
   const groupedBy = useContext(InboxGroupedByContext);
-  if (level === null || groupedBy === "priority") return null;
-  const tone = priorityBadge[level];
-  const words = from === null ? undefined : inheritedPriorityWords(level, from);
+  let tag: ReactNode = null;
+  if (level !== null && groupedBy !== "priority") {
+    const words = from === null ? undefined : inheritedPriorityWords(level, from);
+    const named = words === undefined ? {} : { "aria-label": words, role: "img", title: words };
+    if (compact) {
+      tag = (
+        <span
+          className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${textPrimaryOnSurface}`}
+          data-inbox-priority={`P${level}`}
+          {...named}
+        >
+          {level === 0 ? <UrgentSquare /> : <PriorityBars priority={level} />}
+          {`P${level}`}
+        </span>
+      );
+    } else {
+      const tone = priorityBadge[level];
+      tag = (
+        <span
+          className={`inline-flex h-5 shrink-0 items-center rounded-sm px-1 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+          data-inbox-priority={`P${level}`}
+          {...named}
+        >
+          P{level}
+        </span>
+      );
+    }
+  }
+  if (!compact) return tag;
   return (
-    <span
-      className={`inline-flex h-5 shrink-0 items-center rounded-sm px-1 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-priority={`P${level}`}
-      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
-    >
-      P{level}
+    <span className="flex w-9 shrink-0 items-center" data-inbox-priority-column="">
+      {tag}
     </span>
   );
 }

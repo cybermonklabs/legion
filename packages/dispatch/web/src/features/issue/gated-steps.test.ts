@@ -122,7 +122,8 @@ test("a step word this build has no name for is left out and the rest keep their
 });
 
 // A Dispatch of the release before may still answer the retired `decisions` step in a project's
-// list; the header draws no step for it and asks for no document by that role.
+// list; the header draws no step for it and asks for no document by that role. The spec's step
+// leads the steps it draws (`specFirst`).
 test("the retired decisions step is left out and the rest keep their order", () => {
   expect(gatedStepEntries(gating("decisions", "criteria", "spec"), root)).toEqual([
     { step: "spec", label: "Spec", document: specArtifact, holds: false },

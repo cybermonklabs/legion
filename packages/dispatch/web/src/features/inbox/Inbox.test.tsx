@@ -323,10 +323,12 @@ test("Inbox labels an artifact-owned ask with its project and document page link
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
-    // The row's own owner link, which the open question's head in the column repeats.
-    expect(
-      within(shortRow("ask-1")).getByRole("link", { name: "CORE · Design notes" })
-    ).toHaveAttribute("href", "/projects/CORE/documents/design-notes?ask=ask-1");
+    // The row's own owner link, the document's name in the key's place (spec R15), which the
+    // open question's head in the column names with its project.
+    expect(within(shortRow("ask-1")).getByRole("link", { name: "Design notes" })).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/design-notes?ask=ask-1"
+    );
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2477,6 +2479,29 @@ test("an address naming somebody who has never signed in lists nothing and refus
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     // A filter read from the address says what it is filtering by, listed person or not.
     expect((await assigneeShown(user)).textContent).toBe("zoe@example.com");
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("an address's new assignee filter removes the row under the pointer and shows why the list is empty", async () => {
+  const rows = filterRows();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox([
+    "/?assignee=nobody@example.invalid",
+    "/?item=ask-mine&assignee=alice",
+  ]);
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-mine"]));
+    // The pointer stays over this row while the address changes, as it can after a browser's
+    // Back. A server edit would keep the row under it; the reader's new filter must not.
+    fireEvent.pointerOver(rowOf("ask-mine"));
+    act(() => screen.getByRole("button", { name: "History back" }).click());
+    await screen.findByText("Nothing matches this filter");
+    expect(rowIds()).toEqual([]);
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -6937,6 +6962,32 @@ test("?item= naming a row in the folded Later band opens the band and selects it
       "aria-expanded",
       "true"
     );
+  } finally {
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("?item= naming a row past an open band's first page draws and selects it without changing the address", async () => {
+  const narrow = widenToReadingPane();
+  // These asks share a priority and a timestamp, so their padded ids set their order in the band.
+  const rows = Array.from({ length: 55 }, (_, index) => {
+    const number = String(index + 1).padStart(2, "0");
+    return inboxIssue(`ask-${number}`, `CORE-${index + 1}`, `Question ${number}?`);
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?item=ask-53");
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(rowIds()).toEqual(rows.map((row) => row.id)));
+    expect(selectedIds()).toEqual(["ask-53"]);
+    expect(address()).toBe("/?item=ask-53");
   } finally {
     unmount();
     narrow();
@@ -11638,11 +11689,11 @@ test("on a phone, a second press on a marked card's held Snooze while the bar's 
   });
 });
 
-// The same Snooze of the bar's out over two marked cards, and the reader presses another row's
-// own Dismiss, a thread's, which the bar's action does not hold: that is the reader's next act,
-// and it ends the bar's press, as any press of theirs outside the bar and the controls its action
-// holds in a marked row does.
-test("on a phone, another row's own Dismiss pressed while the bar's Snooze is out ends the bar's press", async () => {
+// The same Snooze of the bar's out over two marked cards, and the reader presses the Dismiss of
+// the thread the drawer has open - its card's, as a closed row draws none (spec R15) - which the
+// bar's action does not hold: that is the reader's next act, and it ends the bar's press, as any
+// press of theirs outside the bar and the controls its action holds in a marked row does.
+test("on a phone, the open thread's Dismiss pressed while the bar's Snooze is out ends the bar's press", async () => {
   const user = userEvent.setup();
   const widthWas = setWindowWidth(390);
   const asks = [
@@ -11661,6 +11712,15 @@ test("on a phone, another row's own Dismiss pressed while the bar's Snooze is ou
   const { unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toHaveLength(4));
+    // The thread opens in place first, so its card's Dismiss is there to press once the bar's
+    // Snooze is out.
+    const thread = rowIds().find((id) => !id.startsWith("ask-")) ?? "";
+    await user.click(
+      document.querySelector<HTMLElement>(`[data-inbox-row="${thread}"] time`) as HTMLElement
+    );
+    await waitFor(() =>
+      expect(document.querySelector(`[data-inbox-dismiss="${thread}"]`)).not.toBeNull()
+    );
     await user.click(markOf("ask-c"));
     await user.click(markOf("ask-b"));
     await screen.findByText("2 selected");
@@ -11668,7 +11728,7 @@ test("on a phone, another row's own Dismiss pressed while the bar's Snooze is ou
     await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
     const whileOut = pressMadeIn(bar);
-    const thread = rowIds().find((id) => !id.startsWith("ask-")) ?? "";
+    // The card's Dismiss, the one the open thread draws.
     const dismiss = document.querySelector<HTMLElement>(`[data-inbox-dismiss="${thread}"]`);
     if (dismiss === null) throw new Error(`${thread} Dismiss missing`);
     await user.click(dismiss);

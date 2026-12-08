@@ -3305,13 +3305,14 @@ test("a document ask links its project and document page", async () => {
   );
 
   try {
-    // The row's own owner link, which the open question's head in the column beside it repeats.
+    // The row's own owner link, the document's name in the key's place (spec R9, R15), which the
+    // open question's head in the column beside it names with its project.
     const row = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
       if (found === null) throw new Error("the document ask's row is not drawn");
       return found;
     });
-    expect(within(row).getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
+    expect(within(row).getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-1"
     );

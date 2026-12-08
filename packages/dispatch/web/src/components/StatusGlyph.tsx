@@ -54,8 +54,10 @@ type StatusGlyphProps =
  *  an issue draws: its group's shape in its group's colour, an image named by the status's words,
  *  the same markup, attribute for attribute, as `statusGlyphElement` builds. Given a `glyph`
  *  alone, the shape it names in its slot's colour, hidden from assistive technology, for a place
- *  whose words beside it say the status already: the issue page's status pill, and the icon of
- *  its Status row.
+ *  whose words beside it say the status already. No place draws one now: the status control of
+ *  the issue header (`issue/IssueHeader.tsx`) and of the issue page's properties row
+ *  (`issue-page/IssuePropertiesRow.tsx`) draws the status's icon in the chosen set (`set`,
+ *  below), an image that names the status itself, with no word beside it.
  *
  *  Given a `set` too, the status's icon in one of the prototype's three sets, which the owner
  *  chooses between (`prototype-choices.ts`): one icon for each

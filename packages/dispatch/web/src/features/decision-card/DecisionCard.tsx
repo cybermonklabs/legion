@@ -245,16 +245,6 @@ function levelWord(decision: CardDecision, authorLine: boolean): string | undefi
   return decision.unsure || level === "high" ? DECISION_LINE_WORDS.unsure : undefined;
 }
 
-/** What the card hands its host's renderer: a person's explicit answer, else the decision's
- *  complete text and reading. The host removes the heading with `textBelowHeading` once,
- *  using the source entry to distinguish a decision's own name from an ask's question. */
-function cardText(decision: CardDecision): DecisionText {
-  if (decision.kind === "person" && decision.answer !== undefined) {
-    return { markdown: decision.answer };
-  }
-  return { markdown: decision.text, tree: decision.text_tree };
-}
-
 /** One statement the decision shaped, as a link by its first line, with "Changed since" and
  *  "out of date" where they apply. Its words are the link's own (`CardLink.text`), which the
  *  caller filled from one batched read of the statements' names where the decision's read holds
@@ -362,7 +352,12 @@ export function DecisionCard({
         : decision.kept_by === undefined
           ? undefined
           : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
-  const text = cardText(decision);
+  // The host receives the complete text and reading, then removes the decision's own heading
+  // with `textBelowHeading` once. An ask's question is not a heading of the person's answer.
+  const text: DecisionText =
+    decision.kind === "person" && decision.answer !== undefined
+      ? { markdown: decision.answer }
+      : { markdown: decision.text, tree: decision.text_tree };
   const acts = decision.waiting_review && !decision.replaced;
   // The dot between two parts of the line is the card's own mark, which `Dot` takes none of: a
   // host that hands `marks` gets it inside the mark of the card's words, in an element that

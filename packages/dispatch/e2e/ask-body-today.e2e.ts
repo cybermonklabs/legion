@@ -108,6 +108,19 @@ function block(page: Page | Locator): Locator {
   return page.locator(`[data-dispatch-ask-block="${ASK_TODAY.blockId}"]`);
 }
 
+/** The elements carrying `attribute` - its body, `data-ask-body`, or its byline,
+ *  `data-ask-byline` - of the record `ask-<id>` under `scope`, and no other record's. A card that
+ *  draws a document - a block ask's card in the Inbox's reading column - holds that document's
+ *  other ask blocks, each a record (`data-testid="ask-<id>"` on the `article` of
+ *  `inbox/AskCard.tsx`, or of `ask-body/AskCompletionCard.tsx` for a settled ask) with its own
+ *  body and byline. A part is this record's where the nearest record around it is this one, so a
+ *  second such part of this record still fails a strict read. */
+function recordPart(scope: Page | Locator, id: string, attribute: string): Locator {
+  return ask(scope, id).locator(
+    `xpath=.//*[@${attribute}][ancestor::article[starts-with(@data-testid, "ask-")][1][@data-testid="ask-${id}"]]`
+  );
+}
+
 function answerRow(page: Page, id: string): Locator {
   return page.locator(`[data-answer-row="${id}"]`).filter({
     has: page.getByRole("button", { exact: true, name: "Change answer" }),
@@ -904,19 +917,48 @@ test("the reading pane draws its approval in the card and the block draws the bo
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
   // The urgency stands in the card's head now, once: the card around the document draws the
   // kind and the urgency, so the block inside it draws neither a second time
-  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13).
-  await expect(
-    pane.locator(`[data-ask-card="${data.records.block}"] [data-ask-urgency]`)
-  ).toHaveText("High");
+  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13). The
+  // document inside the card also draws the spec's other ask blocks - the seed's answered
+  // decision among them - each with that ask's own urgency in its own header, so the marks are
+  // read per record: this ask's one in the card's head, none in this ask's own block, and every
+  // other mark in the card inside another ask's block.
+  const blockCard = pane.locator(`[data-ask-card="${data.records.block}"]`);
+  await expect(blockCard.locator("[data-ask-card-head] [data-ask-urgency]")).toHaveText("High");
+  await expect(frame.locator("[data-ask-urgency]")).toHaveCount(0);
+  // One read of the card per poll: each urgency mark in it, less one whose nearest ask block
+  // inside the card is another block's, so a block landing mid-read cannot mix two frames.
+  await expect
+    .poll(
+      () =>
+        blockCard.evaluate((card, own) => {
+          let marks = 0;
+          for (const mark of card.querySelectorAll("[data-ask-urgency]")) {
+            const block = mark.closest("[data-dispatch-ask-block]");
+            const foreign =
+              block !== null &&
+              card.contains(block) &&
+              block.getAttribute("data-dispatch-ask-block") !== own;
+            if (!foreign) marks += 1;
+          }
+          return marks;
+        }, ASK_TODAY.blockId),
+      { message: "the block ask's card draws its urgency other than once, in its head" }
+    )
+    .toBe(1);
   // The card around the document draws the question, who asked and the answer, so the block
   // inside that document draws no card of its own (dispatch://INFRA-6758; the design's Part 2,
   // 9.6 row 3, and c-fixes row 11).
   await expect(ask(frame, data.records.block)).toHaveCount(0);
-  const body = ask(pane, data.records.block).locator(BODY);
+  // The card's own body and byline: the document inside it holds the spec's other ask blocks,
+  // the seed's answered decision among them, each with a body and a byline of its own
+  // (`recordPart`).
+  const body = recordPart(pane, data.records.block, "data-ask-body");
   await expect(body).toBeVisible();
   await expect(body.getByText(KIND)).toHaveCount(0);
-  await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
-  await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
+  const byline = recordPart(pane, data.records.block, "data-ask-byline");
+  await expect(byline).toBeVisible();
+  await expect(byline.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
+  await expect(byline.locator("time").first()).toHaveAttribute("datetime", /.+/);
 
   // The card of the row the drawer opens names the kind in its head, and the request's earlier
   // approval and Show diff are drawn on that card in the drawer, not duplicated under the
@@ -1495,7 +1537,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     // Done, which `/answers` opens (the panels design, 6.3): the answers read and the dismissed
     // threads' read, which make its rows, the Inbox's own read of the asks, which says which of
-    // them the Inbox lists ("In Inbox"), and the read of each ask its reading column opens.
+    // them the Inbox lists ("In Inbox"), the read of each ask its reading column opens, and the
+    // targets the person's answer cites (`citedByPersonAnswer`).
     if (answers) {
       return (
         sent.pathname === `${api}/me/answers` ||
@@ -1519,11 +1562,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // The header's count of what waits on the reader, which today's page draws on every tab as
     // the new page's does (spec R5, the reviewed design's Part 2, 11.1 row 6, root R45), where
     // `main`'s page counted the open asks the issue read already carries and read none of
-    // these: the issue's decisions, its coverage, and the comments of its decisions document,
-    // which hold the Changes among those items (`features/dashboard/useWaitingItems.ts`). The
-    // reader's unread replies are allowed above, beside the shell's own read of them, and the
-    // issue's asks are the page's own read, which the count takes the open ones from (the
-    // architect's ruling of 2026-12-04,
+    // these: the issue's decisions, its coverage, and the comments of the document its decisions
+    // stand in, the spec, which hold the Changes among those items
+    // (`features/dashboard/useWaitingItems.ts`). The reader's unread replies are allowed above,
+    // beside the shell's own read of them, and the issue's asks are the page's own read, which
+    // the count takes the open ones from (the architect's ruling of 2026-12-04,
     // dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66).
     if (
       path === `${issue}/decisions` ||

@@ -201,8 +201,8 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       // as the store holds it and the option they picked marked. The answer is drawn by the
       // renderer, a paragraph to each block of its words, so it is read paragraph by paragraph:
       // each paragraph's words and inner spaces as stored, and only the indentation a
-      // paragraph's first line may carry, up to three spaces, which markdown reads as no part
-      // of it, left out (part Q's decision 416).
+      // paragraph's first line may carry, up to three spaces, which markdown reads as no part of
+      // it, left out (part Q's decision 416).
       const asked = nodeRow(page, seeded.optionedAskId).first();
       const askedCard = asked.locator(`[data-ask-card="${seeded.optionedAskId}"]`).first();
       await expect(askedCard, `the answered ask draws no card ${at}`).toBeVisible();

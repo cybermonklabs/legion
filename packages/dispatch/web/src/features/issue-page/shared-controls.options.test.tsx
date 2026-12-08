@@ -562,8 +562,6 @@ test("the design variant draws P0 by the mark its owning page names, inside NoTo
  *  has asked to review. A gate has two steps, so the cases draw a gate for each. */
 type LayoutVerification = "not requested" | "sent back";
 
-const LAYOUT_VERIFICATIONS: readonly LayoutVerification[] = ["sent back", "not requested"];
-
 /** A gate's two steps as the layout cases draw them: the spec awaiting its review, and the
  *  verification where `verification` says it stands. */
 function layoutEntries(verification: LayoutVerification): StepEntry[] {
@@ -710,7 +708,7 @@ test("ApprovalSteps with layout contents keeps each entry's two actions in one b
 
 // A gate has two steps, so the step with no request the case above has no step left for is a
 // gate of its own: at `layout="contents"` its "Not requested" pill is an item of the caller's
-// line too. `layout` acts on every surface.
+// line. `layout` acts on every surface.
 test("ApprovalSteps with layout contents draws a step with no request as an item of the line", () => {
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(

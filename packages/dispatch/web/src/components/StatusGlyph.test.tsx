@@ -115,9 +115,10 @@ test("a status Dispatch does not know draws the empty ring, named by the status 
   });
 });
 
-// The issue page's status pill and its Status row write the status's words beside the shape, so
-// the shape there is drawn by its glyph alone: hidden from assistive technology rather than read
-// twice, and in the colour of its slot, which the pill gives the status's tone.
+// A place whose words beside it say the status already draws the shape by its glyph alone: hidden
+// from assistive technology rather than read twice, and in the colour of its slot. No place draws
+// one now: the issue header's status control and the issue page's properties row draw the chosen
+// set's icon, which names the status itself.
 test("a shape drawn by its glyph alone is hidden, names nothing and takes its slot's colour", () => {
   const view = render(<StatusGlyph glyph="◐" />);
   try {

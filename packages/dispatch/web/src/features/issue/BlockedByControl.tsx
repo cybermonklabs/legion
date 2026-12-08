@@ -130,7 +130,12 @@ export function IssueKeyLine({
         </span>
         {issue === undefined ? null : (
           <>
-            <span className={`mx-2 text-xs ${textMutedOnSurface}`} {...page?.pageChrome}>
+            {/* The status word is one box: it moves under the key whole, never breaking inside
+                a word, and a longer custom status wraps inside it, never wider than the line. */}
+            <span
+              className={`mx-2 inline-block max-w-full text-xs ${textMutedOnSurface}`}
+              {...page?.pageChrome}
+            >
               {statusText(issue.status)}
             </span>
             <span className={textPrimaryOnSurface}>{issue.title}</span>

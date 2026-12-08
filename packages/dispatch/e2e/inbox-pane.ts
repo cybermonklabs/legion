@@ -7,17 +7,16 @@ import { expandedState, settledState } from "./settled";
  * The Inbox's reading column and, below the split width, its phone layout's reading view, for
  * the specs that drive the Inbox at whatever width their project gives them.
  *
- * The Inbox page draws short rows in `inbox-list` at every width: beside the column a row keeps
- * its checkbox, its owner link, a kind badge, the question's first line and its age, and on the
- * phone layout its checkbox, who wrote, its key, its age and two lines of its text. The row the
- * reader picks shows its own surface - its document, or its card - in `inbox-pane`, whose head
- * carries that question's Snooze, its priority and its "Assign to me". From `SPLIT_WIDTH`
- * (`e2e/reading-pane.ts`) that pane is a column beside the list, a row is always selected, and the
- * selected row carries `data-inbox-selected="true"`. Below it a row the reader opens is read in
- * `inbox-reading-view` in place of the list and its header, which stay hidden until the view's
- * own Back (or the browser's Back) brings them back at that row, and the head's controls are
- * under the view's More. The drawer, at any width, is the list of cards it has always been: each
- * row holds its own card and its own controls.
+ * The Inbox page draws compact rows of two lines in `inbox-list` at every width (spec R9 below
+ * the split width, R15 from it). The row the reader picks shows its own surface in `inbox-pane`:
+ * the item in a card's frame, whose head carries every control of the item (`headControls`),
+ * with the document an approval or a decision block is about inside the card (the design's
+ * Part 2, 9.1). From `SPLIT_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside the
+ * list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
+ * Below it a row the reader opens is read in `inbox-reading-view` in place of the list and its
+ * header, which stay hidden until the view's own Back (or the browser's Back) brings them back
+ * at that row. The drawer, at any width, opens one of its rows at a time as its card, every
+ * other row a short row (`openDrawerRow` in `e2e/inbox-drawer.ts`).
  *
  * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
@@ -80,9 +79,9 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
   // two after the window shrinks: until it has, the list still stands beside the reading column
   // and the row is still visible in it, so the state read here would be the old layout's. A
   // click aimed at the row then landed on a row the switch hid a millisecond later, and waited
-  // out its whole timeout (`inbox-approval-message.e2e.ts`, the keeps run at `ce373ed7`). The
-  // page is in its phone layout once a reading view stands over the list, or once the column
-  // has gone from beside it.
+  // out its whole timeout (`inbox-approval-message.e2e.ts`'s draft row, which narrows the window
+  // and opens the row at once). The page is in its phone layout once a reading view stands over
+  // the list, or once the column has gone from beside it.
   await expect
     .poll(
       async () => (await readingView(page).isVisible()) || !(await inboxPane(page).isVisible()),
@@ -123,12 +122,25 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
+/** The card the open row's surface (`inboxPane`) draws the question `askId` in, for a row the
+ *  page has already opened: an approval request's card holds Approve, the request for changes
+ *  and its reason (the design's Part 2, 9.4 and 9.6 row 4). */
+export function paneCardOf(page: Page, askId: string): Locator {
+  return inboxPane(page).locator(`[data-ask-card="${askId}"]`).first();
+}
+
+/** The approval request `askId`'s card (`paneCardOf`), once its row is picked (`selectRow`). */
+export async function paneApprovalCard(page: Page, askId: string): Promise<Locator> {
+  await selectRow(page, askId);
+  return paneCardOf(page, askId);
+}
+
 /** The open row's head: the card's frame head, which holds every control of the item - a
  *  question's kind, its urgency, its priority, "Assign to me", its Snooze and the issue beside
  *  them, a thread's kind, its issue line, Dismiss - and the "⋯" menu with Open page and the copy
  *  control (`AskFrameHead`, `ReadingPaneHead`'s `ThreadFrameHead`). The column draws no head
  *  line of its own over the card at any width, and the phone's reading view draws no More, since
- *  its panel would hold nothing (the design's Part 2, 9.4; step 9's review, fix 5). */
+ *  its panel would hold nothing (the design's Part 2, 9.4). */
 export async function headControls(page: Page): Promise<Locator> {
   const surface = hasReadingPane(page) ? inboxPane(page) : readingView(page);
   const head = surface.locator("[data-ask-card-head]").first();

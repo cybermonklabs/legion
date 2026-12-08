@@ -44,6 +44,7 @@ import {
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { openField } from "./inbox-view";
+import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 
 const WIDTHS = [1440, 1024, 390] as const;
@@ -53,6 +54,14 @@ const FIXED_CHOICES = {
   Urgency: ["Blocking", "High", "Medium", "Low", "No urgency"],
   Type: ["Question", "Decision", "Approval", "Reply", "Agent message"],
 } as const;
+/** The value the census picks in each Filter field, which the field's Clear then takes off. */
+const CENSUS_PICK = {
+  Assignee: "bob",
+  Priority: "P1",
+  Project: "CEN",
+  Type: "Question",
+  Urgency: "High",
+} as const satisfies Record<(typeof FIELDS)[number], string>;
 const VIEW = [
   {
     group: "List",
@@ -92,6 +101,14 @@ function filterRows(panel: Locator): Locator {
 async function shutPanel(page: Page, panel: Locator): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
+}
+
+/** Whether the reader's thread rows in `state` (`listMyReplies`) list the thread `id`. */
+async function threadListed(
+  state: "dismissed" | "inbox",
+  id: string
+): Promise<boolean | undefined> {
+  return (await listMyReplies({ state })).rows?.some((row) => row.thread_id === id);
 }
 
 async function seedPanels(key: string) {
@@ -145,9 +162,7 @@ async function seedPanels(key: string) {
   // The first answer must reach Done through the answers read, not through the dismissed read.
   // Restore also makes this seed valid after the server starts dismissing an own answer's thread.
   await dismissInbox({ restore: true, threads: [replyRowId(answered.id)] });
-  expect(
-    (await listMyReplies({ state: "dismissed" })).rows?.some((row) => row.thread_id === answered.id)
-  ).toBe(false);
+  expect(await threadListed("dismissed", answered.id)).toBe(false);
   expect((await listMyAnswers()).rows?.some((row) => row.ask_id === answered.id)).toBe(true);
   return {
     answered: answered.id,
@@ -181,7 +196,8 @@ test("c-panels: Filter has one control height and fits its controls, and View ho
     const panel = await openFilterFields(page);
     await expect(filterRows(panel)).toHaveCount(5);
     const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
-    const fields = width < 1024 ? panel.getByRole("group", { exact: true, name: "Filter" }) : panel;
+    const fields =
+      width < SPLIT_WIDTH ? panel.getByRole("group", { exact: true, name: "Filter" }) : panel;
     const measure = async () => {
       // The panel and its opened choices were awaited before their drawn controls are measured.
       const measurements = await fields.locator("button, input, a[href]").evaluateAll((rows) =>
@@ -280,16 +296,8 @@ test("c-panels: Done unites dismissed threads and answered asks, keeps You and a
     await inboxPane(page)
       .getByRole("button", { name: /^Move to Inbox:/ })
       .click();
-    await expect
-      .poll(async () =>
-        (await listMyReplies({ state: "dismissed" })).rows?.some(
-          (row) => row.thread_id === seed.threadID
-        )
-      )
-      .toBe(false);
-    expect(
-      (await listMyReplies({ state: "inbox" })).rows?.some((row) => row.thread_id === seed.threadID)
-    ).toBe(true);
+    await expect.poll(async () => threadListed("dismissed", seed.threadID)).toBe(false);
+    expect(await threadListed("inbox", seed.threadID)).toBe(true);
     await page.goto("/?show=done");
     await expect(inboxRow(page, seed.thread)).toHaveCount(0);
     await selectRow(page, seed.answered);
@@ -362,16 +370,7 @@ test("c-nothing-lost: the census reaches every Filter narrowing and every View c
       await expect(options.getByRole("option").first()).toContainText("bob");
       await search.fill("");
     }
-    const chosen =
-      field === "Assignee"
-        ? "bob"
-        : field === "Project"
-          ? "CEN"
-          : field === "Priority"
-            ? "P1"
-            : field === "Urgency"
-              ? "High"
-              : "Question";
+    const chosen = CENSUS_PICK[field];
     await options.getByRole("option", { name: new RegExp(`^${chosen},`) }).click();
     await expect(
       page.getByRole("button", { exact: true, name: `Clear ${field.toLowerCase()}` }),
@@ -437,13 +436,15 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
   await page.goto("/?show=dismissed");
   await expect(page).toHaveURL(/show=done/);
   await expect(inboxRow(page, seed.thread)).toBeVisible();
-  if ((page.viewportSize()?.width ?? 0) >= 1024) {
+  if (hasReadingPane(page)) {
     const row = inboxRow(page, seed.thread);
     await row.hover();
+    // Copy reference left the row for the open item's head (spec R15), which the census reads
+    // below; the view of handled items keeps its Move to Inbox on the row.
     await expect(
       row.getByRole("button", { name: /^Copy reference/ }),
-      "census row Copy reference"
-    ).toBeVisible();
+      "census row: no Copy reference of its own"
+    ).toHaveCount(0);
     await expect(
       row.getByRole("button", { name: /^Move to Inbox:/ }),
       "census row Move to Inbox"
@@ -467,20 +468,16 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
   await paneScroller(page).focus();
   await page.keyboard.press("e");
   await expect
-    .poll(
-      async () =>
-        (await listMyReplies({ state: "dismissed" })).rows?.some(
-          (row) => row.thread_id === seed.threadID
-        ),
-      { message: "census e moves the thread to Inbox" }
-    )
+    .poll(async () => threadListed("dismissed", seed.threadID), {
+      message: "census e moves the thread to Inbox",
+    })
     .toBe(false);
   await dismissInbox({ dismiss_through: new Date().toISOString(), issue: seed.threadIssue });
   await page.goto("/?show=done");
   await inboxRow(page, seed.thread).getByRole("checkbox").check();
   const selected = page.getByRole("toolbar", { exact: true, name: "Selected rows" });
   await expect(selected).toContainText("1 selected");
-  const phone = (page.viewportSize()?.width ?? 0) < 1024;
+  const phone = !hasReadingPane(page);
   if (phone) {
     await selected.getByRole("button", { exact: true, name: "More selection actions" }).click();
     await page
@@ -502,13 +499,9 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
     .getByRole("button", { exact: true, name: "Move to Inbox selected threads" })
     .click();
   await expect
-    .poll(
-      async () =>
-        (await listMyReplies({ state: "dismissed" })).rows?.some(
-          (row) => row.thread_id === seed.threadID
-        ),
-      { message: "census bulk Move to Inbox" }
-    )
+    .poll(async () => threadListed("dismissed", seed.threadID), {
+      message: "census bulk Move to Inbox",
+    })
     .toBe(false);
   await dismissInbox({ dismiss_through: new Date().toISOString(), issue: seed.threadIssue });
   await page.goto(`/issues/${seed.threadIssue}`);

@@ -2581,7 +2581,7 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "inbox-phone-reply",
     text: "thread.reply.first_line",
-    why: "A thread row's newest reply reaches the Inbox with no tree: the replies read (`api/replies.go`) sends the first line of the reply's text (`refs.FirstLine`) and no reading of it, so the phone row's preview parses that line on the page.",
+    why: "A thread row's newest reply reaches the Inbox with no tree: the replies read (`api/replies.go`) sends the first line of the reply's text (`refs.FirstLine`) and no reading of it, so the compact rows' preview of it (`ThreadReplyLine`) parses that line on the page.",
   },
 ];
 

@@ -1640,13 +1640,12 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * Tab, or by a press once it is over (`useNodeEditing.ts`) - is them gone, and lets go of the row
  * then, as a blur to where the focus is would have.
  *
- * The panel goes back to the issue's own facts whenever the focus leaves the tree, except for
- * Details, or the control that opens it: Details is where a reader reads the node's facts, and
- * the next row focused replaces them. Nor does it while the focus is in the box at the page's
- * foot (`BOXES_BELOW_THE_BODY`), which Tab reaches from a row before the sidebar where the
- * outline, so the row's controls in Details' facts are reached by Tab too (decision 570): the
- * focus leaving the box is read as leaving the tree, kept for Details and let go for anywhere
- * else but the tree, whose row the focus comes back to sets its own facts.
+ * The sidebar keeps the node's facts while the focus is in the sidebar or a box below the body
+ * (`BOXES_BELOW_THE_BODY`): the box at the page's foot or what references the issue above it.
+ * Tab reaches these boxes from a row before the sidebar, so the row's controls there are reached
+ * by Tab too (decision 570). The focus leaving either box follows the same rule: facts stay for
+ * the sidebar or another such box. A return to the tree sets that row's facts. Moving anywhere
+ * else restores the issue's own facts.
  */
 export function useReleaseFocus({
   editing,

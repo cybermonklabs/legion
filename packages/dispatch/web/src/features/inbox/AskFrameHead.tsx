@@ -26,9 +26,11 @@ import { PriorityControl, type PriorityUrgentMark } from "../issue/PriorityContr
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
+import { askOwnerPath } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
 import { ASK_KIND_GLYPHS, type AskKind, askKind } from "./ask-decision";
@@ -608,9 +610,9 @@ export function AskFrameHead({
     head.snoozes !== true || state !== undefined ? null : (
       <SnoozeControl askId={ask.id} label={label} look="design" snoozedUntil={snoozedUntil} />
     );
-  // The issue as one unit, or a project document's ask's document. It stands on one line: a
-  // title too long for the room it has ends after a whole word, its whole text the link's
-  // tooltip (the design's Part 5, 21.2 rule 4; c-fixes row 16).
+  // The issue keeps its one-line title; a project document keeps its whole name and may wrap
+  // within the head's owner line. One text box inside the link keeps that wrapping under the
+  // touch floor's inline-flex display too.
   const owner =
     issueKey !== null ? (
       <IssueUnit
@@ -620,12 +622,22 @@ export function AskFrameHead({
         title={issue?.title ?? issueKey}
       />
     ) : ask.document === undefined ? null : (
-      <span className={`min-w-0 flex-1 py-1 text-sm ${pageInkText}`}>
-        <span className={pageMutedText}>{ask.document.project}</span> {ask.document.name}
-        <span
-          className={`whitespace-nowrap ${pageMutedText}`}
-        >{` · ${ASK_CARD_WORDS.project_document}`}</span>
-      </span>
+      <Link
+        className={`flex min-w-0 flex-1 py-1 text-sm hover:underline ${pageInkText}`}
+        to={askOwnerPath({ document: ask.document }, ask.id)}
+        {...referenceTriggerProps({
+          kind: "document",
+          project: ask.document.project,
+          slug: ask.document.slug,
+        })}
+      >
+        <span className="min-w-0">
+          <span className={pageMutedText}>{ask.document.project}</span> {ask.document.name}
+          <span
+            className={`whitespace-nowrap ${pageMutedText}`}
+          >{` · ${ASK_CARD_WORDS.project_document}`}</span>
+        </span>
+      </Link>
     );
   // In the phone's reading view Assign to me stands in this menu: the head's one line has no
   // room for it there (`inReadingView`).

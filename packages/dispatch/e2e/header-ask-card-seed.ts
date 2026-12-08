@@ -166,6 +166,20 @@ export async function seedOpenAsk({
   return { askId: ask.id, issueKey: issue.key };
 }
 
+/** A project document's question, with no issue owner, for the head's navigation (row 81). */
+export async function seedProjectDocumentAsk(): Promise<{ askId: string; document: Artifact }> {
+  const { artifact: document } = await createProjectDocument(await project(), {
+    content: "# Ledger restore\n\nRestart, reseed, reopen.\n",
+    name: "Ledger restore runbook",
+  });
+  const ask = await createArtifactAsk(
+    document.id,
+    { question: "Who owns the ledger's restore drill?" },
+    asker
+  );
+  return { askId: ask.id, document };
+}
+
 /** An answered question with `replies` replies, as c-fixes row 12 reads a settled one: the card
  *  draws its record where the open question's answer box stood, and the thread keeps its own
  *  reply box beside its newest reply. */
@@ -873,8 +887,7 @@ export async function seedR1Shapes(): Promise<R1Seeds> {
     listed,
     longDashboard,
     question,
-    // `seedThreadRows` answers the reader's comment as `THREAD_SESSION`, the one listed session.
-    reply: { name: THREAD_SESSION.title, rowId: threads.reply.rowId },
+    reply: { name: threads.reply.name, rowId: threads.reply.rowId },
     root,
   };
 }
@@ -2038,10 +2051,12 @@ interface SidebarUnitsSeed {
  *  Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
  *  ("INFRA-" over "4869") and the pull request's number broke after its "#"
  *  (`issue-481-today-1440x900.png`, `sidebar-1196-new-1440x900-whole-2.png`; the triage's
- *  items 25 and 38). Every title here is long, and the repository's name is as long as
- *  `cybermonklabs/legion`, so each value wraps in the sidebar's column at every width this
- *  part reads. No fake GitHub stands behind the link, as none stood behind the picture's: the
- *  repository and the number are the address's own, which the page draws before any read. */
+ *  items 25 and 38). Every title here is long, so each wraps in the sidebar's column at every
+ *  width this part reads. The repository's name is 41 letters and digits with no hyphen to break
+ *  at, too long for the column, so the repository gives way inside its name and only the
+ *  number's own run keeps "#2813" whole. No fake GitHub stands behind the link, as none stood
+ *  behind the picture's: the repository and the number are the address's own, which the page
+ *  draws before any read. */
 export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
   const parent = await newIssue(
     "The ledger's move to the new region, with the mirror's copy and the cutover night"
@@ -2051,7 +2066,7 @@ export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
   const blocker = await newIssue(
     "The design research the page waits on, read end to end before the cutover"
   );
-  const repository = `cybermonklabs/hac-ledger-${crypto.randomUUID().slice(0, 8)}`;
+  const repository = `cybermonklabs/hacledger${crypto.randomUUID().replaceAll("-", "")}`;
   const number = 2813;
   await patchIssue(issue.key, {
     blocked_by: [blocker.key],
@@ -2148,20 +2163,27 @@ interface ThreadRowsSeed {
    *  is the first message its conversation holds. */
   agent: { first: string; rowId: string };
   issueKey: string;
-  /** The reply thread: the `?item=` of its row, and the comment the reader wrote, which is the
-   *  first message its thread holds. */
-  reply: { first: string; rowId: string };
+  /** The reply thread: the `?item=` of its row, the comment the reader wrote, which is the first
+   *  message its thread holds, and the title of the session that answered it. */
+  reply: { first: string; name: string; rowId: string };
 }
 
+/** The title of the session that answers the reader's comment: too long for the phone row's
+ *  line one beside the issue's key at 390 px, so the row cuts it (`readCutAgentName`). The
+ *  compact row (spec R9) leaves a short title such as `THREAD_SESSION`'s whole. */
+const LONG_REPLIER_TITLE = "Release coordinator of the mirror's nightly window";
+
 export async function seedThreadRows(): Promise<ThreadRowsSeed> {
+  const replier = liveSession("hac-reply-long-title", LONG_REPLIER_TITLE);
+  await setLiveSessions([THREAD_SESSION, replier]);
   const issue = await newIssue("The mirror's nightly window over the ledger");
   const root = "The mirror's window moved an hour later last night, and nobody said why.";
   const threadId = await seedCommentThread(
     issue.key,
     root,
-    "The window moves back once the ledger's cap is read."
+    "The window moves back once the ledger's cap is read.",
+    replier
   );
-  await setLiveSessions([THREAD_SESSION]);
   const sent = "Take the mirror's window back to its old hour tonight.";
   const messageId = await seedAgentThread({
     body: sent,
@@ -2170,7 +2192,7 @@ export async function seedThreadRows(): Promise<ThreadRowsSeed> {
   return {
     agent: { first: sent, rowId: agentRowId(messageId) },
     issueKey: issue.key,
-    reply: { first: root, rowId: replyRowId(threadId) },
+    reply: { first: root, name: replier.title, rowId: replyRowId(threadId) },
   };
 }
 
@@ -2798,6 +2820,37 @@ export async function seedRowKinds(): Promise<RowKindsSeed> {
   };
 }
 
+/** What row 62 reads: row 31's six rows (`seedRowKinds`), and two rows on one issue of their own
+ *  whose texts are a few words each. */
+interface PhoneRowColumnsSeed extends RowKindsSeed {
+  /** The key of the issue the two short rows stand on, which the list draws on both of them. */
+  readonly repeatedKey: string;
+  /** The two short rows, by the id the list draws each under, and the text each draws whole. */
+  readonly short: readonly { readonly id: string; readonly text: string }[];
+}
+
+/** Row 31's rows (`seedRowKinds`), unchanged, and two more rows on one new issue: a three-word
+ *  question by the asking session and a comment thread whose newest reply, by `THREAD_SESSION`,
+ *  is one word. Row 62 reads ages after these short texts as well as after row 31's long ones,
+ *  and reads the new issue's key on two rows, a question and a thread, under writers' names of
+ *  different lengths. */
+export async function seedPhoneRowColumns(): Promise<PhoneRowColumnsSeed> {
+  const kinds = await seedRowKinds();
+  const issue = await newIssue("Sign-off for the mirror's nightly window after the cutover");
+  const question = "Ship it tonight?";
+  const asked = await createAsk(issue.key, { question }, asker);
+  const reply = "Green";
+  const thread = await seedCommentThread(issue.key, "Is the mirror's replay done?", reply);
+  return {
+    ...kinds,
+    repeatedKey: issue.key,
+    short: [
+      { id: asked.id, text: question },
+      { id: replyRowId(thread), text: reply },
+    ],
+  };
+}
+
 /** What row 30 hovers: one open question whose own row names its issue, and whose question names
  *  a reference of each kind the reading pane draws. */
 interface HoverRefsSeed {
@@ -2851,6 +2904,10 @@ export async function seedHoverRefs(): Promise<HoverRefsSeed> {
   return { askId: opened.id, issueKey: host.key, references };
 }
 
+/** Row 32's project: its keys are wide enough that, at 1440 px on the new page, a key leaves a
+ *  status word room to start on its line and too little to end there. */
+const BLOCKED_BY_PROJECT = "WAREHOUSE";
+
 /** Row 32's issues: one that waits on two and blocks a third, each blocker in a status of its
  *  own with a title of its own, so the sidebar's Blocked by and Blocks rows draw a status, a
  *  key, a status word and a title for each (Verification v59 row 32; root R13, "what blocks it
@@ -2861,14 +2918,18 @@ export async function seedBlockedBy(): Promise<{
   issueKey: string;
   spare: string;
 }> {
-  const first = await newIssue("The ledger's nightly export holds its window");
+  await createProject({ key: BLOCKED_BY_PROJECT, name: "The sidebar's wide keys" });
+  /** A new issue of the project, past the possible-duplicate guard, as `newIssue` makes one. */
+  const wideKeyIssue = (title: string) =>
+    createIssue({ force: true, project: BLOCKED_BY_PROJECT, title });
+  const first = await wideKeyIssue("The ledger's nightly export holds its window");
   await patchIssue(first.key, { status: "in_progress" });
-  const second = await newIssue("The cutover's rollback path is written down");
+  const second = await wideKeyIssue("The cutover's rollback path is written down");
   await patchIssue(second.key, { status: "testing" });
-  const issue = await newIssue("The ledger's cutover night");
-  const blocked = await newIssue("The ledger's first month under the new rates");
+  const issue = await wideKeyIssue("The ledger's cutover night");
+  const blocked = await wideKeyIssue("The ledger's first month under the new rates");
   await patchIssue(blocked.key, { status: "backlog" });
-  const spare = await newIssue("The ledger's second month under the new rates");
+  const spare = await wideKeyIssue("The ledger's second month under the new rates");
   await patchIssue(issue.key, { blocked_by: [first.key, second.key] });
   await patchIssue(blocked.key, { blocked_by: [issue.key] });
   expect(
@@ -2921,30 +2982,24 @@ export async function seedLongClaim(): Promise<{ holder: string; issueKey: strin
   return { holder: holder.title, issueKey: issue.key };
 }
 
-/** Gives `issue` a Verification and a Decisions document and puts its three design gates - its
- *  spec, its Verification and its Decisions - with the tree held on the `criteria` step alone,
- *  then reads the issue back. */
+/** Gives `issue` a Verification document and puts its two design gates - its spec and its
+ *  Verification - with the tree held on the `criteria` step alone, then reads the issue back. */
 async function holdOnCriteria(issue: { key: string; primary_artifact_id: string }) {
   const verification = await createIssueArtifact(issue.key, {
     content: "# Verification\n\nThe mirror answers within a minute of the cutover.\n",
     name: "verification.md",
   });
-  const decisions = await createIssueArtifact(issue.key, {
-    content: "# Decisions\n\nThe cutover runs after the drain.\n",
-    name: "decisions.md",
-  });
   await putIssueDesignGates(issue.key, [
     { artifact_id: issue.primary_artifact_id, holds: false, step: "spec" },
     { artifact_id: verification.artifact.id, holds: true, step: "criteria" },
-    { artifact_id: decisions.artifact.id, holds: false, step: "decisions" },
   ]);
   return getIssue(issue.key);
 }
 
-/** A root issue the deployment's design gate holds, as the Legion daemon records it: its spec,
- *  its Verification and its Decisions documents, each named by a gate of the issue
+/** A root issue the deployment's design gate holds, as the Legion daemon records it: its spec
+ *  and its Verification document, each named by a gate of the issue
  *  (`PUT /api/v1/issues/{key}/design-gates`), with the gate holding the tree on the `criteria`
- *  step alone and no document approved. The sidebar's Review group names each of the three and
+ *  step alone and no document approved. The sidebar's Review group names each of the two and
  *  says "The tree waits on its approval." under the step that holds (step 9's review, fix 13;
  *  the design's 11.2, Review). */
 export async function seedGatedTree(): Promise<{ issueKey: string }> {
@@ -2952,13 +3007,13 @@ export async function seedGatedTree(): Promise<{ issueKey: string }> {
   const stored = await holdOnCriteria(issue);
   expect(
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
-    `${issue.key} records its three gates`
-  ).toEqual(["criteria", "decisions", "spec"]);
+    `${issue.key} records its two gates`
+  ).toEqual(["criteria", "spec"]);
   return { issueKey: issue.key };
 }
 
 /** A gated issue that is not a root of its project, as INFRA-481 is: it sits under another
- *  issue of the same project and carries its own three gates, with the tree held on its
+ *  issue of the same project and carries its own two gates, with the tree held on its
  *  Verification. Its Review group named no gated document and never said "The tree waits on
  *  its approval", because only a project's root drew any step at all (the triage's item 10;
  *  `issue-481-today-1440x900.png`). */
@@ -2971,8 +3026,8 @@ export async function seedGatedChild(): Promise<{ issueKey: string; parentKey: s
   expect(stored.parent, `${issue.key} sits under ${parent.key}, so it is no root`).toBe(parent.key);
   expect(
     (stored.design_gates ?? []).map((gate) => gate.step).sort(),
-    `${issue.key} records its three gates`
-  ).toEqual(["criteria", "decisions", "spec"]);
+    `${issue.key} records its two gates`
+  ).toEqual(["criteria", "spec"]);
   return { issueKey: issue.key, parentKey: parent.key };
 }
 

@@ -94,13 +94,25 @@ test("2 px below the split width the Inbox page draws the phone layout: one bar 
   }
 });
 
-test("on the phone layout a row holds who wrote, its key, its age, an urgent ask's mark and its text, in that order, and no button, kind or priority", async () => {
+test("on the phone layout a row holds, in order, its checkbox, who wrote, its status mark, its key, its priority and its urgency, then its approval mark, its text and its age, and no button or kind", async () => {
   const restore = setWindowWidth(390);
   const urgent = inboxIssue("ask-urgent", "CORE-1", "Ship the lease handover now?", {
+    approval_gate: [
+      {
+        approval: { latest_version: 2, state: "approved", version: 2 },
+        artifact_id: "a-1",
+        step: "spec",
+      },
+      { approval: { latest_version: 1, state: "awaiting" }, artifact_id: "a-2", step: "criteria" },
+    ],
+    issue: { assignee: "alice", key: "CORE-1", status: "in_progress", title: "CORE-1 title" },
     priority: 1,
     urgency: "high",
   });
-  const plain = inboxIssue("ask-plain", "CORE-2", "Which format?", { urgency: "med" });
+  const plain = inboxIssue("ask-plain", "CORE-2", "Which format?", {
+    approval_gate: [{ approval: null, artifact_id: null }],
+    urgency: "med",
+  });
   const onDocument = issueAsk({
     document: { name: "Runbook", project: "CORE", slug: "runbook" },
     id: "ask-document",
@@ -121,21 +133,24 @@ test("on the phone layout a row holds who wrote, its key, its age, an urgent ask
     ],
     total: 2,
   });
-  const { unmount } = renderInbox();
+  // Grouped by nothing, so every row wears its own priority: a list grouped by priority says it
+  // in its bands (`RowPriorityTag`).
+  const { unmount } = renderInbox("/?group=none");
 
   // Each part of a row, by what draws it; a row without the part has none.
   const parts = (id: string) => {
     const row = shortRow(id);
-    const key = [...row.querySelectorAll("span, a")].find((element) =>
-      ["CORE-1", "CORE-2", "CORE-3", "Runbook"].includes(element.textContent?.trim() ?? "")
-    );
     return {
+      approval: row.querySelector("[data-inbox-approval]"),
       author: row.querySelector("[data-agent-name]"),
-      key: key ?? null,
       age: row.querySelector("time"),
-      urgency: row.querySelector("[data-inbox-urgency]"),
-      text: row.querySelector("[data-inbox-row-text]"),
+      check: row.querySelector('input[type="checkbox"]'),
+      key: row.querySelector("[data-inbox-key]"),
+      priority: row.querySelector("[data-inbox-priority]"),
       row,
+      status: row.querySelector("[data-inbox-status]"),
+      text: row.querySelector("[data-inbox-row-text]"),
+      urgency: row.querySelector("[data-inbox-urgency]"),
     };
   };
   const inOrder = (elements: readonly (Element | null)[]) =>
@@ -148,29 +163,48 @@ test("on the phone layout a row holds who wrote, its key, its age, an urgent ask
             Node.DOCUMENT_POSITION_FOLLOWING) !==
             0
       );
+  const order = (id: string) => {
+    const { age, approval, author, check, key, priority, status, text, urgency } = parts(id);
+    return inOrder([check, author, status, key, priority, urgency, approval, text, age]);
+  };
 
   try {
     await waitFor(() => expect(rowIds()).toHaveLength(5));
     for (const id of ["ask-urgent", "ask-plain", "ask-document", "reply:thread-reply"]) {
-      const { age, author, key, row, text, urgency } = parts(id);
+      const { age, author, check, key, row, text } = parts(id);
+      expect(check).not.toBeNull();
       expect(author).not.toBeNull();
       expect(key).not.toBeNull();
       expect(age).not.toBeNull();
       expect(text).not.toBeNull();
-      expect(inOrder([author, key, age, urgency, text])).toBe(true);
+      expect(order(id)).toBe(true);
       expect(within(row).queryAllByRole("button")).toEqual([]);
       expect(row.querySelector("[data-inbox-kind]")).toBeNull();
-      expect(row.querySelector("[data-inbox-priority]")).toBeNull();
       expect(within(row).getAllByRole("checkbox")).toHaveLength(1);
     }
-    expect(parts("ask-urgent").urgency?.textContent).toBe("High");
-    expect(parts("ask-plain").urgency).toBeNull();
+    const urgentRow = parts("ask-urgent");
+    expect(urgentRow.status?.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "In progress"
+    );
+    expect(urgentRow.priority?.textContent).toBe("P1");
+    expect(urgentRow.urgency?.textContent).toBe("High");
+    expect(urgentRow.approval?.textContent).toBe("Verification · Awaiting approval");
+    // Every urgency has its word, not only an urgent one's (INFRA-6778's R3 drew `high` and
+    // `blocking` alone).
+    expect(parts("ask-plain").urgency?.textContent).toBe("Medium");
+    expect(parts("ask-plain").priority).toBeNull();
+    expect(parts("ask-plain").approval?.textContent).toBe("Not requested");
+    // A project document's ask names its document in the key's place, with no status mark and
+    // no approval mark.
     expect(parts("ask-document").key?.textContent?.trim()).toBe("Runbook");
+    expect(parts("ask-document").status).toBeNull();
+    expect(parts("ask-document").approval).toBeNull();
     expect(parts("reply:thread-reply").text?.textContent).toContain("Done.");
     const agent = parts("agent:thread-agent");
     expect(agent.author).not.toBeNull();
     expect(agent.key).toBeNull();
-    expect(inOrder([agent.author, agent.age, agent.text])).toBe(true);
+    expect(agent.status).toBeNull();
+    expect(order("agent:thread-agent")).toBe(true);
     expect(within(agent.row).queryAllByRole("button")).toEqual([]);
   } finally {
     unmount();

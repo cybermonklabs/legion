@@ -19,7 +19,7 @@ import {
 } from "./api";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, paneApprovalCard } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { watchWrites } from "./keyed-writes";
 import { expect, type Page, test } from "./test";
@@ -69,7 +69,7 @@ const changesReason = [
 const approvalRefusal =
   "Dispatch refused this approval, because 1 text breaks the form of The Spec.";
 /** A laptop's width, where the Inbox drawer opens over the Agents page and draws an approval as
- *  its own card with the two options and Answer. */
+ *  its own card, answered by Approve and the request for changes. */
 const CARD_WIDTH = 1100;
 /** The agent's own writes, as the session the command runs as. */
 const agent = { actor: { id: cliSession, kind: "session" as const }, as: "agent" as const };
@@ -218,13 +218,10 @@ async function seedApprovedTerms(page: Page, home: string): Promise<{ terms: str
     "Dispatch read the form of 0 statements, 0 claims, 0 purposes and 1 definition: no text breaks it."
   );
   await page.goto("/");
-  // The card the reading column draws the request in holds Approve, where the pane's head held
-  // it until dispatch://INFRA-6758 (the design's Part 2, 9.6 row 4).
+  // The card the reading column draws the request in holds Approve (the design's Part 2, 9.6
+  // row 4).
   const askId = await theOpenRequest(ROOT);
-  await selectRow(page, askId);
-  await inboxPane(page)
-    .locator(`[data-ask-card="${askId}"]`)
-    .first()
+  await (await paneApprovalCard(page, askId))
     .getByRole("button", { exact: true, name: "Approve" })
     .click();
   await expect
@@ -368,10 +365,9 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
   await withHome(async (home) => {
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: CARD_WIDTH });
-    // Since INFRA-575 the Inbox page's reading column shows the document under review, and the
-    // question's own card - the options, the note field and the refusal - is the drawer's, at
-    // every width. So the card is read there, over another page, in the row a press opens: the
-    // drawer's other rows are short rows with their mark checkboxes (the design's Part 2, 9.1).
+    // This row reads the question's own card in the drawer, over another page, in the row a
+    // press opens: the drawer's other rows are short rows with their mark checkboxes (the
+    // design's Part 2, 9.1). The next row reads the reading column's card.
     await page.goto("/agents");
     await peekTrigger(page).click();
     await openDrawerRow(page, tree.asks.card);
@@ -831,7 +827,7 @@ test("the Inbox card's reason field at 390 px shows a refusal of three findings 
     const three = await brokenRequestUnderRoot(tree.outside, 3);
     const many = await brokenRequestUnderRoot(tree.outside, 25);
     await page.setViewportSize({ height: 844, width: 390 });
-    // The question's own card, with its reason field, is the drawer's at every width (INFRA-575).
+    // The question's own card, with its reason field, read in the drawer at a phone's width.
     await page.goto("/agents");
     // One Peek: the drawer holds both questions, and a second press would close it.
     await peekTrigger(page).click();

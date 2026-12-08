@@ -13,6 +13,8 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down to the named row.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -37,6 +39,7 @@ That column stays below the sticky header and scrolls independently when its gro
 Scrolling the body still scrolls the page.
 From 761 to 1279 px the properties remain in the expandable group line under the header, and at 760 px and below they remain after the body.
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
+In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
 
 In Threads, a thread opened by its address draws the record card's frame while it loads.
 The same frame surrounds the missing-thread and failed-read messages.
