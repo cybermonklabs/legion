@@ -4,8 +4,9 @@
  *  `e2e/tools/forced-bounded-diagnostic.sh` does for `test:harness`, and it must return on a
  *  command whose words hold a form feed, a vertical tab, a no-break space or a byte-order mark.
  *  It must place a script loaded through transitive runtime imports of shared test support,
- *  including a cycle, but not through type-only imports, arbitrary support literals, constructed
- *  support paths or unreachable support modules.
+ *  including a cycle. A constructed URL can place a script, but must not cause traversal of an
+ *  unimported support module. Type-only bindings and arbitrary literals in support modules, support
+ *  outside the test directories and unreachable support modules must not place scripts.
  *  Run by the census runner over this repository, it must give each file of the runner's
  *  `groups/` the runner as a place, which the runner's loader line gives.
  */
@@ -177,6 +178,7 @@ export { type TypeOnlyScript } from "../tools/type-only.ts";
           'export const fixture = () => import("./support-leaf");\n',
         "packages/dispatch/e2e/__tests__/support-leaf.ts": `
 import "./support-entry";
+import "../outside-support";
 export const preload = new URL("../tools/reached.cjs", import.meta.url);
 export const mention = "../tools/literal-only.cjs";
 export const supportPath = new URL("./url-only-support.ts", import.meta.url);
@@ -193,10 +195,13 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
           'export const preload = new URL("../tools/url-only.cjs", import.meta.url);\n',
         "packages/dispatch/e2e/__tests__/unreachable-support.ts":
           'export const preload = new URL("../tools/unreachable.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/outside-support.ts":
+          'export const preload = new URL("./tools/outside.cjs", import.meta.url);\n',
         "packages/dispatch/e2e/tools/reached.cjs": "module.exports = {};\n",
         "packages/dispatch/e2e/tools/type-only.ts": "export type TypeOnlyScript = string;\n",
         "packages/dispatch/e2e/tools/inline-type-only.cjs": "module.exports = {};\n",
         "packages/dispatch/e2e/tools/literal-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/outside.cjs": "module.exports = {};\n",
         "packages/dispatch/e2e/tools/url-only.cjs": "module.exports = {};\n",
         "packages/dispatch/e2e/tools/unreachable.cjs": "module.exports = {};\n",
       },
@@ -208,12 +213,13 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
       [
         "packages/dispatch/e2e/tools/inline-type-only.cjs",
         "packages/dispatch/e2e/tools/literal-only.cjs",
+        "packages/dispatch/e2e/tools/outside.cjs",
         "packages/dispatch/e2e/tools/type-only.ts",
         "packages/dispatch/e2e/tools/unreachable.cjs",
         "packages/dispatch/e2e/tools/url-only.cjs",
       ].map((path) => expect.objectContaining({ path }))
     );
-    expect(result.counts).toEqual({ items: 6, placed: 1, unplaced: 5 });
+    expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
   },
   rowLimit("short", "short", "short")
 );

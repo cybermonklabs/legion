@@ -19,7 +19,9 @@
  *    name. This kind is applied until no item gets a new place.
  * 3. A test that CI runs imports it or names its path in a string, or loads it through tracked
  *    support modules in the test directories, following relative runtime imports and re-exports.
- *    A support module's accepted load forms count; its other string literals do not.
+ *    Runtime imports/re-exports and `new URL` or `join`/`resolve` paths from a support module's
+ *    own directory place items; other string literals do not. Constructed paths do not establish
+ *    support-import edges.
  * 4. A guide of its package (README.md, AGENTS.md or docs/*.md), or a rule of the testing guide
  *    (each docs/testing/*.md file), names its command: `bun run <name>`, a runner with the
  *    file's path, or `bun run` of a package script whose command runs the file.
@@ -331,12 +333,17 @@ function holds(step: Command, script: Command, dirs: readonly string[]): boolean
 
 /** What a TypeScript file loads, names and runs. */
 type TypeScriptReads = {
-  /** Each relative runtime import or re-export path, resolved from the file's directory as
-   *  written and with `.ts` and `.tsx` added, and each path built from the file's own place. */
+  /** The reference paths used by items and tests: relative import/re-export specifiers other
+   *  than whole `import type`/`export type` declarations, resolved from the file's directory as
+   *  written and with `.ts` and `.tsx` added, and paths built by `new URL` with `import.meta.url`
+   *  or `join`/`resolve` from the file's own directory. Inline type-only bindings stay references. */
   loaded: string[];
-  /** The paths in `loaded` that are runtime import or re-export edges, not type-only bindings
-   *  or constructed paths. */
+  /** Relative runtime import/re-export paths, resolved as in `loaded`, to follow support modules.
+   *  Type-only bindings and constructed paths do not establish import edges. */
   runtimeImports: string[];
+  /** Runtime import/re-export paths and the constructed URL/join/resolve paths in `loaded`,
+   *  used only to place items from reached support modules, never arbitrary string literals. */
+  runtimeLoaded: string[];
   literals: string[];
   /** The commands passed directly to a spawn or exec call. */
   commands: Command[];
@@ -421,6 +428,7 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
   const reads: TypeScriptReads = {
     loaded: [],
     runtimeImports: [],
+    runtimeLoaded: [],
     literals: [],
     commands: [],
     directories: [],
@@ -428,13 +436,15 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
     dynamicImport: false,
   };
   const addImport = (specifier: ts.Node | undefined, runtime = true): void => {
-    if (!runtime) return;
     if (specifier && ts.isStringLiteralLike(specifier) && /^\.\.?\//.test(specifier.text)) {
       const target = posix.join(dir, specifier.text);
       const tsPath = `${target}.ts`;
       const tsxPath = `${target}.tsx`;
       reads.loaded.push(target, tsPath, tsxPath);
-      reads.runtimeImports.push(target, tsPath, tsxPath);
+      if (runtime) {
+        reads.runtimeImports.push(target, tsPath, tsxPath);
+        reads.runtimeLoaded.push(target, tsPath, tsxPath);
+      }
     }
   };
   /** Each string among a directory read's arguments, from the file's directory, and each path
@@ -468,7 +478,10 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
       );
     }
     const built = builtPath(node, dir);
-    if (built !== null) reads.loaded.push(built);
+    if (built !== null) {
+      reads.loaded.push(built);
+      reads.runtimeLoaded.push(built);
+    }
     if (ts.isCallExpression(node)) {
       const name = nameOf(node.expression);
       const method = name.slice(name.lastIndexOf(".") + 1);
@@ -721,7 +734,8 @@ const group: CensusGroup = {
     }
 
     // Kind 3: a test imports a file item, names its path, or loads it through runtime-imported
-    // support modules. Only accepted load forms in reached support modules give items a place.
+    // support modules. Runtime imports and constructed URL/join/resolve paths place items from
+    // reached support; only runtime import edges lead to more support modules.
     const tests = tracked.filter(
       (path) => TEST_FILE.test(path) && TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
     );
@@ -755,7 +769,7 @@ const group: CensusGroup = {
           followed.add(path);
           const support = supportReads.get(path) ?? readTypeScript(path, read(path));
           supportReads.set(path, support);
-          for (const target of support.loaded) {
+          for (const target of support.runtimeLoaded) {
             if (fileItemSet.has(target)) addPlace(target, `kind 3: ${test}`);
           }
           sources.push(support);
