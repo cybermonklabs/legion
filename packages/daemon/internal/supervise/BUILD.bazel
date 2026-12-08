@@ -42,7 +42,7 @@ go_library(
         "wake_place.go",
         "writefirst.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/supervise",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/supervise",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/backoff",

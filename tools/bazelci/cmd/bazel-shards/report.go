@@ -16,9 +16,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/configurations"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // skipCounter is the one database skip counter of the envoy module, from the root of the checkout:

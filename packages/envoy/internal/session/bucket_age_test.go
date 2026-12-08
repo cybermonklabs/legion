@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // A session bucket the registry creates keeps a record one hour past the gone horizon. A record

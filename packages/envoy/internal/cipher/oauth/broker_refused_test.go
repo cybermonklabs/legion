@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
 // TestARefusalWithABodyItCannotReadStillRefusesTheTrade: Dispatch answering 401 or 403 to the

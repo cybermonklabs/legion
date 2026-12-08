@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // catalogOnlyFixtureSQL is the database the census tests of this file judge their rows against,

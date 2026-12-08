@@ -2232,7 +2232,7 @@ notices_build_run() {
   set -e
   calls=$(<"$nf/$name.calls")
 }
-legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
+legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
 notices_build_run notices-build
 check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
 check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \

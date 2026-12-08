@@ -9,7 +9,7 @@ go_library(
         "hostgo.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-tags",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/cmd/bazel-tags",
     visibility = ["//visibility:private"],
     deps = ["//tools/bazelci/configurations"],
 )

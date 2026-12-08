@@ -8,8 +8,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/providers"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/providers"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 )
 
 // run runs program on the shared mock engine and returns its error.

@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // localRun is how to run the live tests by hand, from the repository root.

@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 func newUploads(opts *options, stdout, stderr io.Writer) *cobra.Command {

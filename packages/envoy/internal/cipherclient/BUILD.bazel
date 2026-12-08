@@ -18,7 +18,7 @@ go_library(
         "source.go",
         "tokentransport.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipherclient",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",

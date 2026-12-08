@@ -47,7 +47,7 @@ Extends docs/solutions/github/a-worker-image-path-filter-covers-the-code-the-ini
 ## Evidence
 
 - `packages/envoy/listenfd` broke the envoy-smoke image build at 7e791a61 (`no required module
-  provides package github.com/sjawhar/envoy/listenfd`); 44f8baeb added the `COPY` to
+  provides package github.com/cybermonklabs/legion/packages/envoy/listenfd`); 44f8baeb added the `COPY` to
   `packages/envoy/docker/Dockerfile`.
 - Review of #2229 found the `dispatch` filter in `envoy-and-contracts.yaml` lacked
   `packages/envoy/listenfd/**` and the workflow's triggers lacked `scripts/e2e/lib/held-port.py`;
@@ -59,7 +59,7 @@ Extends docs/solutions/github/a-worker-image-path-filter-covers-the-code-the-ini
   wrapper in a Go stage for the image-trigger check.
 - `packages/envoy/roleholder` repeated the Dockerfile slip in #2434: in a scratch copy of the
   Dockerfile's build context, `GOWORK=off go build ./cmd/listener` failed with `no required module
-  provides package github.com/sjawhar/envoy/roleholder` until `roleholder/` was copied. The same
+  provides package github.com/cybermonklabs/legion/packages/envoy/roleholder` until `roleholder/` was copied. The same
   check found `pi_legion` lacked it and `LEGION_VERSION_ARGS` lacked it and `listenfd`, and that
   `go list -deps` of `./cmd/dispatch` named `internal/redact` (#2441) and
   `internal/dispatch/processes` (#2390), and its untagged tests `internal/testnats` (#2390), which

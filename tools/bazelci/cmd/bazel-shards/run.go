@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
 )
 
 // previousBuildPin is the file the two-build tests' previous build is pinned by, relative to the

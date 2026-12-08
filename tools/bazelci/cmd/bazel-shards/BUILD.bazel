@@ -14,7 +14,7 @@ go_library(
         "run.go",
         "tagged.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/cmd/bazel-shards",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/bazelci/bep",

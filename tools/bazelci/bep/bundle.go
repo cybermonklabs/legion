@@ -14,8 +14,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // BundleInput is what Bundle reads and where it writes, after one invocation.

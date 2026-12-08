@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // writeRefsSeedFile writes a seed.json with the keys the seed makes: Dispatch numbers each

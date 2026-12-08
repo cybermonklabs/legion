@@ -57,7 +57,7 @@ go_library(
         "unplaceable_delivery.go",
         "wake.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/listener",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/listener",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus",

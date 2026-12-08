@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/pins"
+	"github.com/cybermonklabs/legion/tools/bazelci/pins"
 )
 
 // root is the repository's root, from this package's directory, in a go test run and in Bazel's

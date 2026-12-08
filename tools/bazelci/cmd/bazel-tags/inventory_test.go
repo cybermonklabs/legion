@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
+	"github.com/cybermonklabs/legion/tools/bazelci/configurations"
 )
 
 const runnerlogTarget = "//packages/envoy/internal/runnerlog:runnerlog_test"

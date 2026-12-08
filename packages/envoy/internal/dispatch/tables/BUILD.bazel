@@ -10,7 +10,7 @@ go_library(
         "packages.go",
         "places.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
 )

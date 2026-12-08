@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/benchtime"
 )
 
 // measuredPlan is one plan of a reading: its name as the summary table prints it and benchtime's

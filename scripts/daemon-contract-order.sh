@@ -7,7 +7,7 @@
 #
 # usage: scripts/daemon-contract-order.sh [--stamp] [--main <ref>] <rev>
 #   --stamp       print the list as one line in the stamp form a build links in as
-#                 github.com/sjawhar/legion/daemon/internal/api.contractOrder: `v1:`, then
+#                 github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder: `v1:`, then
 #                 the ids comma-separated (`v1:` alone for a commit of no entry)
 #   --main <ref>  the ref whose first-parent line is main (default refs/remotes/origin/main)
 #   <rev>         the commit whose entries it prints, one id a line

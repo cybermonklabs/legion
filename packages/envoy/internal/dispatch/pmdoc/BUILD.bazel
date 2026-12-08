@@ -91,7 +91,7 @@ go_library(
         "schema/block-node-types.json",
         "schema/blocks.json",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

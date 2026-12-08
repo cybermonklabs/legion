@@ -42,7 +42,7 @@ go_library(
         "testdata/host-permissions.json",
         "testdata/listener-permissions.json",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testnats",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/testport",
