@@ -16,7 +16,7 @@ import (
 
 // The Live* and DeliveryLive* frames in packages/contracts/src/dispatch-api.ts describe what an
 // open page and Dispatch send each other over GET /ws/live, the page's one live socket. A page
-// subscribes to views by kind. A delivery view (LEGION-690) is answered a snapshot (the matching
+// subscribes to views by kind. A delivery view is answered a snapshot (the matching
 // GET route's body and a revision per key), then only deltas: list items by id, map entries by
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, and the agent view one session's live conversation.
