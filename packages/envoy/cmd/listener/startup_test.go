@@ -737,9 +737,7 @@ func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[strin
 	return record
 }
 
-// jsonRecordLine is the first line of output that parses as a JSON object whose msg is name, with
-// that line's index among output's lines, or nil and -1 when no line does. A test that orders two
-// records reads both from one output.
+// A test that orders two records reads both from one output snapshot.
 func jsonRecordLine(output, name string) (map[string]any, int) {
 	index := 0
 	for line := range strings.SplitSeq(output, "\n") {
@@ -776,18 +774,13 @@ func grantBeforeKnownSessions() []string {
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
-// knownBucketNotOpenLine is the WARN the known-session store logs once for a bucket its first
-// attempt did not open, naming the bucket, the error and the configured request budget
-// (session.OpenKnownSessions).
 const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
 
-// A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
-// bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart. Every caller through the port is refused 503
-// "service starting" until /v1 opens, and a listener runs this way on any hub whose grant does not
-// carry the bucket. A denied JetStream request is dropped rather than refused, so an attempt costs
-// its whole wait: the start's one attempt must wait the known-session store's own short wait
-// (session.KnownBucketOpenWait), not the JetStream wait the listener's other stores give a request
+// A listener whose NATS user may not open the known-session bucket opens /v1, keeps running, and
+// opens the bucket itself once the grant arrives, with no restart.
+// Until /v1 opens, non-list /v1 requests get 503 "service starting". List reads get refilling.
+// A denied JetStream request receives no reply, so startup waits for the short lookup budget
+// (session.KnownBucketOpenWait), not the request wait of the listener's other stores
 // (bus.RequestTimeout).
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()

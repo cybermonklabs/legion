@@ -13,16 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
-// connection the send would go on. Nothing of such a send was sent, and nothing of it is sent
-// later: the client keeps no reconnect buffer (connect.go, options).
+// ErrReconnecting marks a send or request affected by a reconnect or an unreadable connection
+// state. An explicit send refusal or an ended pre-send wait means no send started. A started
+// request can also receive this diagnosis after losing its answer, so the name alone does not
+// establish that retrying it is safe.
 //
 // Two errors wrap it. A send that waited for the connection (ensureConnWithContext for a publish
 // or a request, Bounded for a bucket call a caller bounds by its deadline) and whose ctx ended
 // first is `bus: NATS is reconnecting: context deadline exceeded`, which wraps ctx's error too. So
 // is a bucket call whose ctx ended before it started while nats.go reconnects the connection
 // (Bounded, endedUnsent). A send that did not wait, or that the connection dropped under after its
-// wait, is `bus: NATS is reconnecting` (Reconnecting).
+// wait, is `bus: NATS is reconnecting` (Reconnecting, NameRequestError).
 var ErrReconnecting = errors.New("NATS is reconnecting")
 
 // reconnectingSend is a send nats.go refused while it connects or reconnects the connection:
@@ -127,9 +128,9 @@ func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCon
 }
 
 // namedWith is err, the answer of a request j made with opts, named by the state of j's connection
-// (NameRequestError). The state is read within the request's own context (requestContext): the caller's
-// bound on the request bounds the read too. A request made with no nats.Context, which only its
-// context's MaxWait bounds, reads the state at once on the caller's goroutine.
+// (NameRequestError). The state read uses the request's context (requestContext), plus any
+// remaining ConnLockWait floor. A request made with no nats.Context, which only its context's
+// MaxWait bounds, reads the state inline.
 func namedWith[O any](j namedRequests, err error, opts []O) error {
 	if err == nil {
 		return nil
@@ -163,8 +164,8 @@ func requestContext[O any](opts []O) context.Context {
 // nats.go's bucket version check can refuse a reconnecting connection as an old server, and a
 // request lost at a drop can answer only its deadline. Both need the connection's state to say
 // why. A bounded caller must also name an abandoned request here: its inner wrapper cannot name
-// an answer the caller dropped. Bounded callers name only unanswered errors here, so a completed
-// lookup's refusal is not replaced by the caller's expired context.
+// an answer the caller dropped. The bucket-opening callers name only unanswered results.
+// Naming preserves the supplied error even when its context has ended.
 //
 // Callers pass the request's context, not a longer-lived parent, so naming cannot wait out a
 // handshake past that request's budget and the state-read floor. With no cancellable context the

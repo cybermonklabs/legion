@@ -32,8 +32,6 @@ func withKnownSessionRetry(first, longest time.Duration) KnownSessionsOption {
 	}
 }
 
-// withKnownSessionOpenClock changes only the first bucket lookup's budget clock. A nil clock
-// keeps the real clock; the record timestamp clock (WithKnownSessionClock) is unchanged.
 func withKnownSessionOpenClock(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.openClock = c }
 }

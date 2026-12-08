@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bucketLookupTraces includes the abandoned lookup and state reads, not just their outer caller.
-// Matching the creator's whole id keeps another parallel test's lookup out of this row.
 func bucketLookupTraces(caller uint64) []string {
 	header := fmt.Sprintf("goroutine %d ", caller)
 	created := fmt.Sprintf(" in goroutine %d\n", caller)
@@ -90,6 +88,7 @@ func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 		uri := testnats.URL(t)
 		hold := testnats.StartHandshakeHold(t, uri)
 		conn := testnats.Connect(t, hold.URL())
+		t.Cleanup(conn.Close)
 		release := hold.HoldWriteLockUnfrozen(t, conn)
 		start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		fake := clocktest.New(start)
@@ -118,15 +117,16 @@ func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 		release()
 		join()
 		if !conn.IsConnected() {
-			t.Fatal("the late lookup ended only after its connection was lost")
+			t.Fatal("the connection is not connected after the released late lookup ended")
 		}
 		independent := testnats.Connect(t, uri)
-		js, err := independent.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
+		t.Cleanup(independent.Close)
+		js, err := independent.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := js.KeyValue(bus.KnownSessionBucket); !errors.Is(err, nats.ErrBucketNotFound) {
-			t.Fatalf("the late missing-bucket answer created a bucket: lookup returned %v, want nats.ErrBucketNotFound", err)
+			t.Fatalf("after the late missing-bucket answer, lookup returned %v, want nats.ErrBucketNotFound", err)
 		}
 	})
 
@@ -187,7 +187,7 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 						t.Fatal(err)
 					}
 					t.Cleanup(conn.Close)
-					js, err := conn.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
+					js, err := conn.JetStream(testnats.MaxWait(t))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -270,7 +270,7 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 			t.Fatalf("the held-handshake start WARN did not name its reconnect, bucket and budget: %s", warned)
 		}
 		if hold.Attempts() != attempt {
-			t.Fatal("the start WARN waited out the held handshake attempt")
+			t.Fatal("the held-handshake attempt count changed before the start WARN was observed")
 		}
 		testnats.RequireLockHeld(t, conn)
 	})

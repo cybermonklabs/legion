@@ -103,13 +103,12 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
 // as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
-// did that. Both of its requests end when ctx does: the jetstream handle's open is made under ctx,
-// and the legacy lookup (js.KeyValue, whose STREAM.INFO nats.go gives no context: the call takes
-// none and reads js's MaxWait alone) is waited for only until ctx ends, its answer then dropped
-// (Bounded; the lookup changes nothing, so a dropped one leaves nothing behind). A reconnect hook
-// gives it the run's context, so a lookup sent on a connection that then drops ends the hook at
-// the drop. An open while the bus reconnects fails as ErrReconnecting: a wait that ends first
-// (Bounded), or a lookup nats.go refused (namedJetStream).
+// did that. The handle opens under ctx. The legacy lookup (js.KeyValue) has no context argument,
+// so Bounded stops waiting for its read-only answer when ctx ends. The raw lookup can finish
+// later. A reconnect hook supplies its run's context, so a drop ends that wait.
+// Reconnect errors come from the connection wait, the wrapped lookup's returned error, or naming
+// an abandoned lookup. That final classification can use the existing ConnLockWait state-read
+// floor after ctx ends. The diagnosis alone does not establish that the request was unsent.
 //
 // A lookup the server refuses under the connection's grant ends with that refusal as soon as the
 // server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming

@@ -20,10 +20,12 @@ func TestNameRequestErrorPreservesItsRequestError(t *testing.T) {
 	t.Cleanup(func() { readFloor.Store(floor) })
 	uri := testnats.URL(t)
 	connected := testnats.Connect(t, uri)
+	t.Cleanup(connected.Close)
 	closed := testnats.Connect(t, uri)
 	closed.Close()
 
 	draining := testnats.Connect(t, uri)
+	t.Cleanup(draining.Close)
 	entered, released := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
 	t.Cleanup(release)

@@ -49,14 +49,11 @@ const KnownSessionRefreshAge = 10 * time.Minute
 // there to give the memory back, and an hour's delay in doing that changes no answer.
 const knownSessionSweepInterval = time.Hour
 
-// KnownBucketOpenWait bounds the one JetStream request that tells an attempt to open the bucket
-// whether this listener may open it, and so the whole of an attempt it may not: a bucket this
-// listener's NATS user may not open is refused by the server dropping the request, which costs the
-// wait in full (openKnownBucket). The listener's start can wait on this attempt, so the wait is
-// what a start pays for a bucket it cannot open; 2 seconds is far past a healthy open, whose
-// leader has already answered the JetStream requests of every bucket opened before this one, and
-// far below the 10 seconds every other store of the listener waits, which no start can afford for
-// a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry.
+// KnownBucketOpenWait is the default budget for each open attempt's first read-only bucket
+// lookup, including a wait for nats.go's connection lock. Naming an unanswered lookup can then
+// take the existing bus.ConnLockWait floor.
+// The known-session store is optional at startup, so this lookup uses a shorter budget than
+// serving calls. Bucket creation and serving retain their separate waits.
 const KnownBucketOpenWait = 2 * time.Second
 
 // knownBucketServeWait is the wait every bucket call made after the open gets unless a test sets
@@ -142,12 +139,8 @@ type knownSessionsOpts struct {
 	// (withKnownSessionRetry, export_test.go).
 	retryFirst time.Duration
 	retryMax   time.Duration
-	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
-	// KnownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
-	openWait time.Duration
-	// openClock bounds the first bucket lookup; nil uses clock.Real(). It is independent of now,
-	// which stamps records and judges their age.
-	openClock envoyclock.Clock
+	openWait   time.Duration
+	openClock  envoyclock.Clock
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
 	serveWait time.Duration
@@ -181,14 +174,8 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
 }
 
-// WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
-// (openKnownBucket), KnownBucketOpenWait unless a test or a test build sets another: a test whose
-// user may not open the bucket shortens it to read the store that did not open without waiting out
-// the production wait; a test whose rows need the bucket open sets the time left to its shared
-// give-up (cmd/listener's untilGiveUp(t) in known_session_hook_test.go and send_state_test.go's
-// openKnownSessionsOn), and cmd/listener/main.go passes storeRequestWait() for test builds (0 in
-// every deployed build, which keeps 2 s). A d of zero or less keeps KnownBucketOpenWait. No
-// deployment sets it.
+// WithKnownSessionOpenWait sets each open attempt's first-lookup budget.
+// Nonpositive values are ignored. Creation and serving calls keep their own waits.
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		if d > 0 {
@@ -242,8 +229,7 @@ type KnownSessions struct {
 	clock envoyclock.Clock
 	log   *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open, openWait and openClock the budget and clock of each attempt's first
-	// bucket lookup (nil uses clock.Real()), and serveWait the wait of every bucket call through
+	// bucket that did not open. serveWait is the wait of every bucket call through
 	// the handle an attempt opens; retryFirst and retryMax are the waits between the attempts, and
 	// watchOptions what a test adds to the watcher's options. chunkBarrierWait bounds how long
 	// collectChunks waits for the copy to catch up with the bucket's stream; zero uses
@@ -383,8 +369,8 @@ func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessa
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
-// WARN below, naming the bucket, the error and its 2 s lookup budget (wait), answers no
-// record and writes nothing, and goes on attempting the bucket in the background until one
+// WARN below, naming the bucket, the error and its first-lookup budget (wait, 2 s by default).
+// It answers no record and writes nothing, and attempts the bucket in the background until one
 // succeeds (repairUntilStopped), at once after each connection event (Rewatch). The error is the
 // JetStream context's alone, which leaves no store to open anything with; the caller then runs
 // on a nil *KnownSessions, which answers as this store does and never opens. ctx bounds the first
