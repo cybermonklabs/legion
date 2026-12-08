@@ -194,6 +194,5 @@ require (
 // (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
 // Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
 // waits out the WebSocket closing handshake, up to 5 s, before the connection closes
-// (closeHandshakeTimeout); the same 5 s bound how long a room reads on from a peer after a write
-// to it failed.
+// (closeHandshakeTimeout).
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.14

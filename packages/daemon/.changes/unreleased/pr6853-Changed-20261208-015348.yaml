@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon build pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.14`, in place of `v1.55.1-legion.7`.
+  The pin matches Envoy's so standalone and workspace builds use the same fork.
+time: 2026-12-08T01:53:48Z
+custom:
+  Issue: pr6853

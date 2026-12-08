@@ -21,8 +21,7 @@ import (
 // read (closeConn in its provider/websocket/peer.go, and the read loop's discard in its server.go),
 // so the keystroke is never stored. A ygo that reads on after a failed write stores it.
 //
-// The test forces that order. No settlement runs while the read loop is held, so only the two
-// peers write to the room. The room's observer of alice's first keystroke (afterCreditUpdate)
+// The test forces that order. The room's observer of alice's first keystroke (afterCreditUpdate)
 // holds the read loop on her connection, so the room reads nothing more she sends until the test
 // lets it go. Her second keystroke, her close frame and her dropped connection (docspeer's
 // CloseLikeAPage) then wait unread behind the held loop. Then bob types until the room's relay of
