@@ -31,9 +31,11 @@ func seedIssueListOwners(t *testing.T, database *store.Store) {
 }
 
 // issueList is the member a test wants: priority "" and ancestors nil where the insert leaves
-// each out, parent nil for a root, and ancestors []string{} for a root's known empty chain.
+// each out, parent nil for a root, which the insert stores as a known null (model.KnownParent,
+// since it writes the member on every event), and ancestors []string{} for a root's known empty
+// chain.
 func issueList(status string, labels []string, assignee, parent *string, priority string, ancestors []string) *model.EventIssueList {
-	list := &model.EventIssueList{Status: status, Labels: labels, Assignee: assignee, Parent: parent, Ancestors: ancestors}
+	list := &model.EventIssueList{Status: status, Labels: labels, Assignee: assignee, Parent: model.KnownParent(parent), Ancestors: ancestors}
 	if priority != "" {
 		list.ResolvedPriority = json.RawMessage(priority)
 	}

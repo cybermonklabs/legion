@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "command": "cd packages/envoy && DISPATCH_TEST_DATABASE_URL=\"$LEGION_TEST_PG_DSN\" go test -count=1 -timeout 20m -run '^TestTheIssueListCaptureIsWhatTheHandlersAnswer$' ./internal/dispatch/api -update",
+    "command": "cd packages/envoy \u0026\u0026 DISPATCH_TEST_DATABASE_URL=\"$LEGION_TEST_PG_DSN\" go test -count=1 -timeout 20m -run '^TestTheIssueListCaptureIsWhatTheHandlersAnswer$' ./internal/dispatch/api -update",
     "driver": "Committed api/issue_list_capture_test.go drives newRegisteredTestServer and dispatchRequest through the production handlers on a disposable test database.",
     "login": "octocat@example.com",
     "requests": [
@@ -126,259 +126,339 @@
       {
         "method": "GET",
         "path": "/api/v1/issues/CAP-1/events"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/issues",
+        "body": {
+          "parent": "CAP-1",
+          "project": "CAP",
+          "title": "Child with stored ancestry"
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/issues/CAP-4",
+        "body": {
+          "assignee": null,
+          "status": "todo"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/issues/CAP-4/comments",
+        "body": {
+          "body": "The stored chain is nearest first."
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/issues/CAP-4/events"
       }
     ],
-    "resources": {
-      "GOGC": "20",
-      "GOMAXPROCS": "1",
-      "GOMEMLIMIT": ""
-    },
-    "source": "The original four recorded events with ancestry expectations updated by hand. Run the committed capture test with -update off-pod to replace these with normalized production-handler output and add its child sample."
+    "source": "Complete events from GET /api/v1/issues/{key}/events. Numeric event ids, UUIDs and timestamps are normalized; no membership field is reconstructed. Earlier samples are re-read byte-for-byte after later edits."
   },
   "events": {
-    "nullable": {
-      "id": 7,
-      "issue_key": "CAP-1",
-      "artifact_id": null,
-      "project": "CAP",
-      "seq": 6,
-      "type": "comment.created",
+    "child": {
       "actor": {
-        "kind": "user",
         "id": "octocat@example.com",
+        "kind": "user",
         "proven": true
       },
+      "artifact_id": null,
+      "created_at": "2026-01-01T00:00:01Z",
+      "id": 1,
+      "issue_key": "CAP-4",
+      "issue_list": {
+        "ancestors": [
+          "CAP-1"
+        ],
+        "assignee": null,
+        "labels": [],
+        "parent": "CAP-1",
+        "resolved_priority": null,
+        "status": "todo"
+      },
       "notify": true,
-      "created_at": "2026-12-06T16:54:34.1121Z",
       "payload": {
-        "id": "f51220eb-7265-4c9e-b9ee-fa9258548283",
-        "body": "Known null priority and assignee after the priority transaction committed.",
-        "turn": null,
         "anchor": null,
+        "answers": null,
+        "artifact_id": null,
+        "artifact_name": "",
         "ask_id": null,
         "author": {
           "id": "octocat@example.com",
           "kind": "user",
           "proven": true
         },
-        "answers": null,
-        "mentions": [],
-        "reply_to": null,
-        "resolved": false,
-        "edited_at": null,
-        "issue_key": "CAP-1",
-        "created_at": "2026-12-06T16:54:34.114379Z",
+        "body": "The stored chain is nearest first.",
+        "created_at": "2026-01-01T00:00:02Z",
         "deleted_at": null,
         "deleted_by": null,
         "deliveries": [],
-        "suggestion": null,
-        "artifact_id": null,
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "issue_key": "CAP-4",
+        "mentions": [],
         "reply_block": null,
+        "reply_to": null,
+        "resolved": false,
         "resolved_at": null,
         "resolved_by": null,
-        "artifact_name": "",
+        "suggestion": null,
+        "suppress_route": false,
         "thread_logins": [
           "octocat@example.com"
         ],
-        "suppress_route": false
+        "turn": null
       },
-      "issue_list": {
-        "status": "triage",
-        "labels": [],
-        "assignee": null,
-        "parent": null,
-        "ancestors": [],
-        "resolved_priority": null
-      }
-    },
-    "numeric": {
-      "id": 4,
-      "issue_key": "CAP-1",
-      "artifact_id": null,
       "project": "CAP",
       "seq": 3,
-      "type": "comment.created",
+      "type": "comment.created"
+    },
+    "nullable": {
       "actor": {
-        "kind": "user",
         "id": "octocat@example.com",
+        "kind": "user",
         "proven": true
       },
+      "artifact_id": null,
+      "created_at": "2026-01-01T00:00:03Z",
+      "id": 1,
+      "issue_key": "CAP-1",
+      "issue_list": {
+        "ancestors": [],
+        "assignee": null,
+        "labels": [],
+        "parent": null,
+        "resolved_priority": null,
+        "status": "triage"
+      },
       "notify": true,
-      "created_at": "2026-12-06T16:54:34.004627Z",
       "payload": {
-        "id": "b13d4ebb-57dc-4a0d-b44c-75be68198ebe",
-        "body": "Known numeric priority before later membership changes.",
-        "turn": null,
         "anchor": null,
+        "answers": null,
+        "artifact_id": null,
+        "artifact_name": "",
         "ask_id": null,
         "author": {
           "id": "octocat@example.com",
           "kind": "user",
           "proven": true
         },
-        "answers": null,
-        "mentions": [],
-        "reply_to": null,
-        "resolved": false,
-        "edited_at": null,
-        "issue_key": "CAP-1",
-        "created_at": "2026-12-06T16:54:34.006968Z",
+        "body": "Known null priority and assignee after the priority transaction committed.",
+        "created_at": "2026-01-01T00:00:04Z",
         "deleted_at": null,
         "deleted_by": null,
         "deliveries": [],
-        "suggestion": null,
-        "artifact_id": null,
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000002",
+        "issue_key": "CAP-1",
+        "mentions": [],
         "reply_block": null,
+        "reply_to": null,
+        "resolved": false,
         "resolved_at": null,
         "resolved_by": null,
-        "artifact_name": "",
+        "suggestion": null,
+        "suppress_route": false,
         "thread_logins": [
           "octocat@example.com"
         ],
-        "suppress_route": false
+        "turn": null
       },
-      "issue_list": {
-        "status": "todo",
-        "labels": [
-          "ui"
-        ],
-        "assignee": "octocat@example.com",
-        "parent": null,
-        "ancestors": [],
-        "resolved_priority": 1
-      }
-    },
-    "priority_write": {
-      "id": 5,
-      "issue_key": "CAP-1",
-      "artifact_id": null,
       "project": "CAP",
-      "seq": 4,
-      "type": "issue.updated",
+      "seq": 6,
+      "type": "comment.created"
+    },
+    "numeric": {
       "actor": {
-        "kind": "user",
         "id": "octocat@example.com",
+        "kind": "user",
         "proven": true
       },
-      "notify": true,
-      "created_at": "2026-12-06T16:54:34.046315Z",
-      "payload": {
-        "key": "CAP-1",
-        "rank": "U",
-        "repo": null,
-        "claim": null,
-        "route": null,
-        "title": "Capture numeric then unknown priority",
+      "artifact_id": null,
+      "created_at": "2026-01-01T00:00:05Z",
+      "id": 1,
+      "issue_key": "CAP-1",
+      "issue_list": {
+        "ancestors": [],
+        "assignee": "octocat@example.com",
         "labels": [
           "ui"
         ],
-        "number": 1,
         "parent": null,
-        "status": "in_progress",
+        "resolved_priority": 1,
+        "status": "todo"
+      },
+      "notify": true,
+      "payload": {
+        "anchor": null,
+        "answers": null,
+        "artifact_id": null,
+        "artifact_name": "",
+        "ask_id": null,
+        "author": {
+          "id": "octocat@example.com",
+          "kind": "user",
+          "proven": true
+        },
+        "body": "Known numeric priority before later membership changes.",
+        "created_at": "2026-01-01T00:00:06Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [],
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000003",
+        "issue_key": "CAP-1",
+        "mentions": [],
+        "reply_block": null,
+        "reply_to": null,
+        "resolved": false,
+        "resolved_at": null,
+        "resolved_by": null,
+        "suggestion": null,
+        "suppress_route": false,
+        "thread_logins": [
+          "octocat@example.com"
+        ],
+        "turn": null
+      },
+      "project": "CAP",
+      "seq": 3,
+      "type": "comment.created"
+    },
+    "priority_write": {
+      "actor": {
+        "id": "octocat@example.com",
+        "kind": "user",
+        "proven": true
+      },
+      "artifact_id": null,
+      "created_at": "2026-01-01T00:00:07Z",
+      "id": 1,
+      "issue_key": "CAP-1",
+      "issue_list": {
+        "assignee": "octocat@example.com",
+        "labels": [
+          "ui"
+        ],
+        "parent": null,
+        "status": "in_progress"
+      },
+      "notify": true,
+      "payload": {
+        "advances": [],
+        "advances_revision": 0,
+        "ancestors": [],
+        "assignee": "octocat@example.com",
+        "blocked_by": [],
         "changed": [
           "status",
           "priority",
           "resolved_priority"
         ],
-        "project": "CAP",
-        "advances": [],
-        "assignee": "octocat@example.com",
-        "due_date": null,
-        "last_seq": 4,
-        "priority": 0,
-        "ancestors": [],
+        "claim": null,
         "closed_at": null,
-        "blocked_by": [],
         "components": {
           "ids": [],
+          "inherited_from": null,
           "mode": "inherit",
           "reason": null,
-          "unknown": [],
-          "inherited_from": null
+          "unknown": []
         },
-        "created_at": "2026-12-06T16:54:33.855756Z",
+        "created_at": "2026-01-01T00:00:08Z",
         "created_by": {
           "id": "octocat@example.com",
           "kind": "user",
           "proven": true
         },
-        "updated_at": "2026-12-06T16:54:34.065083Z",
-        "priority_from": null,
-        "resolved_repo": null,
-        "thread_logins": [],
-        "external_links": [],
-        "plan_artifact_id": "",
-        "advances_revision": 0,
-        "resolved_priority": 0,
-        "primary_artifact_id": "cbed2cb6-5150-4ff8-a93a-d52c45215e58",
         "decisions_artifact_id": "",
-        "verification_artifact_id": ""
-      },
-      "issue_list": {
-        "status": "in_progress",
+        "due_date": null,
+        "external_links": [],
+        "key": "CAP-1",
         "labels": [
           "ui"
         ],
-        "assignee": "octocat@example.com",
-        "parent": null
-      }
-    },
-    "unlink_comment": {
-      "id": 15,
-      "issue_key": "CAP-3",
-      "artifact_id": null,
+        "last_seq": 4,
+        "number": 1,
+        "parent": null,
+        "plan_artifact_id": "",
+        "primary_artifact_id": "00000000-0000-4000-8000-000000000004",
+        "priority": 0,
+        "priority_from": null,
+        "project": "CAP",
+        "rank": "U",
+        "repo": null,
+        "resolved_priority": 0,
+        "resolved_repo": null,
+        "route": null,
+        "status": "in_progress",
+        "thread_logins": [],
+        "title": "Capture numeric then unknown priority",
+        "updated_at": "2026-01-01T00:00:09Z",
+        "verification_artifact_id": ""
+      },
       "project": "CAP",
       "seq": 4,
-      "type": "comment.created",
+      "type": "issue.updated"
+    },
+    "unlink_comment": {
       "actor": {
-        "kind": "system",
-        "id": "parent-status-rule"
+        "id": "parent-status-rule",
+        "kind": "system"
+      },
+      "artifact_id": null,
+      "created_at": "2026-01-01T00:00:10Z",
+      "id": 1,
+      "issue_key": "CAP-3",
+      "issue_list": {
+        "assignee": null,
+        "labels": [
+          "ui"
+        ],
+        "parent": null,
+        "status": "todo"
       },
       "notify": false,
-      "created_at": "2026-12-06T16:54:34.310457Z",
       "payload": {
-        "id": "66ef4dca-1e6f-4f5a-9aae-628f7e73cb16",
-        "body": "Dispatch removed this issue from CAP-2, because octocat@example.com's status change of CAP-2 passed `unlink_children`. Dispatch keeps a parent's status in line with its children's: a parent is done only when each child is done, and while a child is in work its parent is in work too.",
-        "turn": null,
         "anchor": null,
+        "answers": null,
+        "artifact_id": null,
+        "artifact_name": "",
         "ask_id": null,
         "author": {
           "id": "parent-status-rule",
           "kind": "system"
         },
-        "answers": null,
-        "mentions": [],
-        "reply_to": null,
-        "resolved": false,
-        "edited_at": null,
-        "issue_key": "CAP-3",
-        "created_at": "2026-12-06T16:54:34.318561Z",
+        "body": "Dispatch removed this issue from CAP-2, because octocat@example.com's status change of CAP-2 passed `unlink_children`. Dispatch keeps a parent's status in line with its children's: a parent is done only when each child is done, and while a child is in work its parent is in work too.",
+        "created_at": "2026-01-01T00:00:11Z",
         "deleted_at": null,
         "deleted_by": null,
         "deliveries": [],
-        "suggestion": null,
-        "artifact_id": null,
-        "reply_block": null,
-        "resolved_at": null,
-        "resolved_by": null,
-        "artifact_name": "",
-        "thread_logins": [],
-        "suppress_route": false,
+        "edited_at": null,
+        "id": "00000000-0000-4000-8000-000000000005",
+        "issue_key": "CAP-3",
+        "mentions": [],
         "references_changed": [
           {
             "id": "CAP-2",
             "kind": "issue"
           }
-        ]
-      },
-      "issue_list": {
-        "status": "todo",
-        "labels": [
-          "ui"
         ],
-        "assignee": null,
-        "parent": null
-      }
+        "reply_block": null,
+        "reply_to": null,
+        "resolved": false,
+        "resolved_at": null,
+        "resolved_by": null,
+        "suggestion": null,
+        "suppress_route": false,
+        "thread_logins": [],
+        "turn": null
+      },
+      "project": "CAP",
+      "seq": 4,
+      "type": "comment.created"
     }
   }
 }

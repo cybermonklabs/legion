@@ -160,9 +160,12 @@ const ownerClosedAtJSON = `coalesce((
 				'null'::jsonb)`
 
 // issueListColumn stores the owning issue's status, labels, assignee and parent as this statement
-// reads its row. A root has parent null. The same by-key read of issue_resolved supplies both the
-// resolved priority and the nearest-first ancestors; the insert walks no parent chain. A marked
-// batch ($8, ResolvedPriorityPending) or an absent stored row supplies neither stored value.
+// reads its row. The parent member is on every event it writes, null for a root, so every event
+// it writes knows its parent; an event a release before the member stored has none, which a
+// reader takes as unknown (model.EventIssueList.Parent). The same by-key read of issue_resolved
+// supplies both the resolved priority and the nearest-first ancestors; the insert walks no parent
+// chain. A marked batch ($8, ResolvedPriorityPending) or an absent stored row supplies neither
+// stored value.
 // A stored null ancestors supplies no ancestors member: unknown, not the known empty root chain.
 // The entire member is null only where no issue owns the event.
 const issueListColumn = `(select jsonb_build_object(

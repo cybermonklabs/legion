@@ -163,7 +163,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 	}
 
 	makeList := func(status string, labels []string, assignee *string, resolved string) *model.EventIssueList {
-		list := &model.EventIssueList{Status: status, Labels: labels, Assignee: assignee, Parent: &parent}
+		list := &model.EventIssueList{Status: status, Labels: labels, Assignee: assignee, Parent: model.KnownParent(&parent)}
 		if resolved != "" {
 			list.ResolvedPriority = json.RawMessage(resolved)
 			list.Ancestors = []string{parent}

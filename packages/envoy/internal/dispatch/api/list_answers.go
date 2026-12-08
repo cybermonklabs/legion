@@ -63,11 +63,13 @@ const (
 )
 
 // listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the
-// answer is made of - for the feed the issue's event sequence and the paging query, for the
+// answer is made of - for the feed the issue's event sequence, the paging query and what its
+// reader sees, which decides the parent and ancestors each event names (writeSight), for the
 // comment list the answer's own bytes - and, for both, the trees variant, the display parser
-// version and the build (listETag), so a deploy of any kind and a caller that changes its header
-// both land on keys of their own. Beside it the key names the route and its owner, which the
-// ETag of neither list carries, and the content coding the caller takes, which decides whether
+// version and the build (listETag), so a deploy of any kind, a caller that changes its header and
+// a reader who sees other projects than another each land on keys of their own: a feed one reader
+// was given is never written to another. Beside it the key names the route and its owner, which
+// the ETag of neither list carries, and the content coding the caller takes, which decides whether
 // the entry holds the compressed form or the plain one.
 //
 // The owner is the owner exactly as the request spelled it, which a signed-in caller chooses and

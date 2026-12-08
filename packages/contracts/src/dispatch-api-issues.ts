@@ -171,8 +171,11 @@ export const DispatchEventIssueListSchema = z
     status: issueFields.status,
     labels: issueFields.labels,
     assignee: issueFields.assignee,
-    /** The issue's own parent as its row stood when the event was appended; null for a root. */
-    parent: z.string().nullable(),
+    /** The issue's own parent as its row stood when the event was appended: its key, or null for
+     *  a known root. Absent means unknown, never a root: an event a Dispatch release before the
+     *  member wrote carries none, and so does one such a release writes while a newer one rolls
+     *  out. A reader of an event whose parent it may not read gets null. */
+    parent: z.string().nullable().optional(),
     /** The priority the issue resolves to, as Dispatch's stored copy of it held it when the event
      *  was written: its own priority, else that of the nearest issue above it that has one, and
      *  null where it resolves none. Absent where Dispatch could not know it then: an event of a
@@ -183,7 +186,9 @@ export const DispatchEventIssueListSchema = z
     /** The stored keys above the issue, nearest first (parent first), up to the root or 32
      *  links. [] is a known root chain. Absent means unknown: the write batch changed a priority
      *  or parent, the issue has no stored resolved row, or that row's ancestry is not filled yet.
-     *  The append reads this in the same by-key lookup as resolved_priority, with no chain walk. */
+     *  The append reads this in the same by-key lookup as resolved_priority, with no chain walk.
+     *  A reader gets the chain ending before the first issue it may not read, so that issue and
+     *  every one above it are left out. */
     ancestors: z.array(z.string()).optional(),
   })
   .readonly();

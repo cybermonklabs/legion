@@ -3251,447 +3251,447 @@
  },
  {
   "name": "outbox event",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id removed",
-  "payload": "{\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id null",
-  "payload": "{\"id\":null,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":null,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id number",
-  "payload": "{\"id\":7,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":7,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id fraction",
-  "payload": "{\"id\":1.5,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":1.5,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id string",
-  "payload": "{\"id\":\"x\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":\"x\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id true",
-  "payload": "{\"id\":true,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":true,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id object",
-  "payload": "{\"id\":{},\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":{},\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: id array",
-  "payload": "{\"id\":[],\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":[],\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_key removed",
-  "payload": "{\"id\":41,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_key null",
-  "payload": "{\"id\":41,\"issue_key\":null,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":null,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_key number",
-  "payload": "{\"id\":41,\"issue_key\":7,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":7,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_key fraction",
-  "payload": "{\"id\":41,\"issue_key\":1.5,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":1.5,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_key string",
-  "payload": "{\"id\":41,\"issue_key\":\"x\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"x\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_key true",
-  "payload": "{\"id\":41,\"issue_key\":true,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":true,\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_key object",
-  "payload": "{\"id\":41,\"issue_key\":{},\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":{},\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_key array",
-  "payload": "{\"id\":41,\"issue_key\":[],\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":[],\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: artifact_id removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: artifact_id null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: artifact_id number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":7,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":7,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: artifact_id fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":1.5,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":1.5,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: artifact_id string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":\"x\",\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":\"x\",\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: artifact_id true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":true,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":true,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: artifact_id object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":{},\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":{},\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: artifact_id array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":[],\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":[],\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: project removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: project null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":null,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":null,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: project number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":7,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":7,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: project fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":1.5,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":1.5,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: project string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"x\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"x\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: project true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":true,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":true,\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: project object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":{},\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":{},\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: project array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":[],\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":[],\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: seq removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":null,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":null,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":1.5,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":1.5,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":\"x\",\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":\"x\",\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":true,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":true,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":{},\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":{},\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: seq array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":[],\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":[],\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: type removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: type null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":null,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":null,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: type number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":7,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":7,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: type fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":1.5,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":1.5,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: type string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"x\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"x\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: type true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":true,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":true,\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: type object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":{},\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":{},\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: type array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":[],\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":[],\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":null,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":null,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":7,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":7,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":1.5,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":1.5,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":\"x\",\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":\"x\",\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":true,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":true,\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":[],\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":[],\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":null,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":null,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":7,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":7,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":1.5,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":1.5,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"x\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"x\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: actor.kind true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":true,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":true,\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":{},\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":{},\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.kind array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":[],\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":[],\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.id removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: actor.id null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":null},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":null},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.id number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":7},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":7},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.id fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":1.5},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":1.5},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.id string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"x\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"x\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: actor.id true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":true},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":true},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.id object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":{}},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":{}},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: actor.id array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":[]},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":[]},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: notify removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":7,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":7,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":1.5,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":1.5,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":\"x\",\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":\"x\",\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":{},\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":{},\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: notify array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":null,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":null,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":7,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":7,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":1.5,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":1.5,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"x\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"x\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":true,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":true,\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":{},\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":{},\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: created_at array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":[],\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":[],\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
@@ -3736,342 +3736,422 @@
  },
  {
   "name": "outbox event: issue_list.status removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.status null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":null,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":null,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.status number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":7,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":7,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.status fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":1.5,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":1.5,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.status string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"x\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"x\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_list.status true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":true,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":true,\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.status object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":{},\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":{},\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.status array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":[],\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":[],\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":null,\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":null,\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":7,\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":7,\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":1.5,\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":1.5,\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":\"x\",\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":\"x\",\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":true,\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":true,\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":{},\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":{},\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.labels array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_list.assignee removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.assignee null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":null,\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":null,\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_list.assignee number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":7,\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":7,\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.assignee fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":1.5,\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":1.5,\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.assignee string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"x\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"x\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_list.assignee true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":true,\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":true,\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.assignee object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":{},\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":{},\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.assignee array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":[],\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":[],\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.parent removed",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "event"
+ },
+ {
+  "name": "outbox event: issue_list.parent null",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":null,\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "event"
+ },
+ {
+  "name": "outbox event: issue_list.parent number",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":7,\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.parent fraction",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":1.5,\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.parent string",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"x\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "event"
+ },
+ {
+  "name": "outbox event: issue_list.parent true",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":true,\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.parent object",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":{},\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.parent array",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":[],\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.resolved_priority removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\"},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_list.resolved_priority null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":null},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":null,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: issue_list.resolved_priority number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":7},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":7,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.resolved_priority fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1.5},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1.5,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.resolved_priority string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":\"x\"},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":\"x\",\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.resolved_priority true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":true},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":true,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.resolved_priority object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":{}},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":{},\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: issue_list.resolved_priority array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":[]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":[],\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "raw"
  },
  {
+  "name": "outbox event: issue_list.ancestors removed",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "event"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors null",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":null},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors number",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":7},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors fraction",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":1.5},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors string",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":\"x\"},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors true",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":true},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors object",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":{}},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "raw"
+ },
+ {
+  "name": "outbox event: issue_list.ancestors array",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "kind": "event"
+ },
+ {
   "name": "outbox event: payload removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":null,\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":null,\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":7,\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":7,\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":1.5,\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":1.5,\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":\"x\",\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":\"x\",\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":true,\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":true,\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":[],\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":[],\"quiet\":false}",
   "kind": "raw"
  },
  {
   "name": "outbox event: payload.id removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":null,\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":null,\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":7,\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":7,\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":1.5,\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":1.5,\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"x\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"x\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":true,\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":true,\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":{},\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":{},\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.id array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":[],\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":[],\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":null},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":null},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":7},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":7},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":1.5},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":1.5},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"x\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"x\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":true},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":true},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":{}},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":{}},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: payload.body array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":[]},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":[]},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet removed",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"}}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"}}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet null",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":null}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":null}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet number",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":7}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":7}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet fraction",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":1.5}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":1.5}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet string",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":\"x\"}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":\"x\"}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet true",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":true}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":true}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet object",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":{}}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":{}}",
   "kind": "event"
  },
  {
   "name": "outbox event: quiet array",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":[]}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":[]}",
   "kind": "event"
  },
  {
   "name": "outbox event: a field added beside the top",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false,\"zz_added\":\"PUB\"}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false,\"zz_added\":\"PUB\"}",
   "kind": "event"
  },
  {
   "name": "outbox event: a field added beside actor",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\",\"zz_added\":\"PUB\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\",\"zz_added\":\"PUB\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: a field added beside issue_list",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1,\"zz_added\":\"PUB\"},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"],\"zz_added\":\"PUB\"},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\"},\"quiet\":false}",
   "kind": "event"
  },
  {
   "name": "outbox event: a field added beside payload",
-  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"resolved_priority\":1},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\",\"zz_added\":\"PUB\"},\"quiet\":false}",
+  "payload": "{\"id\":41,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"CORE\",\"seq\":7,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-09-12T00:00:00Z\",\"issue_list\":{\"status\":\"todo\",\"labels\":[\"ui\"],\"assignee\":\"alice\",\"parent\":\"CORE-2\",\"resolved_priority\":1,\"ancestors\":[\"CORE-2\",\"OTHER-1\"]},\"payload\":{\"id\":\"c-1\",\"body\":\"a note\",\"zz_added\":\"PUB\"},\"quiet\":false}",
   "kind": "event"
  },
  {

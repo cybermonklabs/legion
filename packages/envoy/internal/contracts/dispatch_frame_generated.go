@@ -46,6 +46,16 @@ const dispatchFrameSchemaJSON = `{
                 }
               ]
             },
+            "parent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "resolved_priority": {
               "anyOf": [
                 {
@@ -72,6 +82,12 @@ const dispatchFrameSchemaJSON = `{
                   "type": "null"
                 }
               ]
+            },
+            "ancestors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [

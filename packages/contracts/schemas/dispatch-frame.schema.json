@@ -38,6 +38,16 @@
                 }
               ]
             },
+            "parent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "resolved_priority": {
               "anyOf": [
                 {
@@ -64,6 +74,12 @@
                   "type": "null"
                 }
               ]
+            },
+            "ancestors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [

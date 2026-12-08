@@ -2086,7 +2086,7 @@ test("issue list membership survives inbound decoding", async () => {
       labels: ["ui"],
       assignee: null,
       parent: "CAP-2",
-      resolved_priority: 1,
+      resolved_priority: 1 as const,
       ancestors: ["CAP-2", "CAP-1"],
     },
   };

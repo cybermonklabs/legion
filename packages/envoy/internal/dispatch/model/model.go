@@ -1099,8 +1099,15 @@ type IssueSummary struct {
 	PriorityFrom     *string  `json:"priority_from"`
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
-	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
+	// Parent is the issue's parent; a row of GET /api/v2/issues or GET /api/v2/projects/{key}/issues
+	// answers it null where its reader may not read that parent, and the issue reads as a root.
+	Parent *string `json:"parent"`
+	// Ancestors is on a row of a Whole-subtree page of those two routes (ancestor=) alone: the keys
+	// of the issues above the issue, nearest first, as its stored row of issue_resolved holds them,
+	// cut before the first entry its reader may not read (CutAncestry), and absent where that row
+	// holds no chain (unknown) and on every other page's row.
+	Ancestors []string `json:"ancestors,omitzero"`
+	BlockedBy []string `json:"blocked_by"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`
@@ -5183,10 +5190,14 @@ type EventIssueList struct {
 	Status   string   `json:"status"`
 	Labels   []string `json:"labels"`
 	Assignee *string  `json:"assignee"`
-	// Parent is the key of the issue's parent as the insert read the issue's row (parent_key), nil
-	// for a root, which encodes as null: it is on every member, read from the row the event's own
-	// transaction left, so an event of a reparent carries the parent it wrote.
-	Parent *string `json:"parent"`
+	// Parent is the issue's parent as the insert read the issue's row (parent_key), held as the
+	// JSON it is so a decode and an encode keep each of three states apart: a key, the parent;
+	// null, a root; and absent (nil), the event does not know it. The insert writes the member on
+	// every event, read from the row the event's own transaction left, so an event of a reparent
+	// carries the parent it wrote; it is absent from an event a release before the member wrote,
+	// and from one such a release writes while a newer one rolls out. A reader takes an absent
+	// parent as unknown, never as a root. KnownParent writes it and ParentKey reads it.
+	Parent json.RawMessage `json:"parent,omitempty"`
 	// ResolvedPriority is the priority the issue resolves to, read by the insert from the
 	// issue's stored row of issue_resolved, in one of three states, held as the JSON it is so a
 	// decode and an encode keep each one: a priority from 0 to 3; null, the issue resolves none;
@@ -5207,6 +5218,30 @@ type EventIssueList struct {
 	// 20261208100000_issue_resolved_ancestors that store.FillIssueResolvedAncestors has not
 	// reached). A reader takes absent ancestors as unknown, never as an empty chain.
 	Ancestors []string `json:"ancestors,omitzero"`
+}
+
+// KnownParent is the Parent of list fields whose insert read the issue's parent: key as JSON, or
+// null for a root (nil key).
+func KnownParent(key *string) json.RawMessage {
+	if key == nil {
+		return json.RawMessage("null")
+	}
+	// A string has nothing json.Marshal can fail on.
+	encoded, _ := json.Marshal(*key)
+	return encoded
+}
+
+// ParentKey is the parent the list fields name: its key and known, nil and known for a root, and
+// nil and not known where the event holds no parent member. A member that is neither a string nor
+// null is an error.
+func (l EventIssueList) ParentKey() (key *string, known bool, err error) {
+	if l.Parent == nil {
+		return nil, false, nil
+	}
+	if err := json.Unmarshal(l.Parent, &key); err != nil {
+		return nil, true, fmt.Errorf("decode issue_list parent %s: %w", l.Parent, err)
+	}
+	return key, true, nil
 }
 
 // ScanIssueList sets IssueList from the events.issue_list column a read of the log scanned whole:

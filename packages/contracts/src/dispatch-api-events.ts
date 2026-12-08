@@ -115,9 +115,10 @@ interface DispatchEventBase {
   readonly notify: boolean;
   readonly created_at: string;
   /** The list fields of the issue the event belongs to, as the event's write left them
-   *  (`DispatchEventIssueList`), including its parent and known nearest-first ancestors.
-   *  Present on every event an issue owns, whatever its type. Absent from an event no issue
-   *  owns and from one written before the member existed. Missing ancestry means unknown. */
+   *  (`DispatchEventIssueList`), including its parent and known nearest-first ancestors, each
+   *  cut for the reader it is sent to. Present on every event an issue owns, whatever its type.
+   *  Absent from an event no issue owns and from one written before the member existed. A missing
+   *  parent or missing ancestry means unknown, never a root. */
   readonly issue_list?: DispatchEventIssueList;
   /** The display tree of every stored text the payload carries, keyed by that text's path in
    *  this envelope (`payload.body`, `payload.options.0.label`). It rides beside the payload, so

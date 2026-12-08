@@ -1175,7 +1175,19 @@ func mentionsDecideRoutes(created model.Event) bool {
 // the creating request's model.CommentEventPayload or, for every later sender, the map
 // loadCommentCreatedEvent decoded, as mentionsDecideRoutes reads it; either is copied, never
 // written, since the mention sender hands one event to every mention of its comment.
+//
+// The frame's recipient is a session, of which Dispatch holds no credential to resolve a viewer
+// from (access.Resolve), so its issue_list is cut as for a reader that resolved to no viewer
+// (model.EventIssueList.CutFor with none): parent null, and ancestors [] where the stored chain is
+// known and still absent where it is not. That fails closed, and is the decided rule applied to a
+// reader who may read nothing above the issue (issue_ancestry_reads.go); a comment.created
+// payload names no parent of its own, so the payload is not cut.
 func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
+	if created.IssueList != nil {
+		if list, changed := created.IssueList.CutFor(nil, nil); changed {
+			created.IssueList = &list
+		}
+	}
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:

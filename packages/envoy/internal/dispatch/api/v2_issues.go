@@ -168,7 +168,16 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"keeps issues carrying none of those labels, case-folded by the same rule as label=. "+
 	"status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
-	"issue); parent=<key> an issue's children; label=, repeatable, the issues carrying every label named; priority=, "+
+	"issue); parent=<key> the direct children of the named issue, where the reader may read it (an issue the "+
+	"reader may not read lists none, as a key no issue holds does); roots=true the issues with no parent the "+
+	"reader may read: none at all, or one in a project the reader does not see, so such an issue is a root to "+
+	"that reader; ancestor=<key> the whole subtree of the named issue, every issue below it through parent at "+
+	"any depth up to %d links, across projects, and never the named issue itself, walking only from an issue "+
+	"the reader may read and only into issues it may read, so an issue under one the reader may not see is in "+
+	"no subtree above that issue (a hidden or unknown key lists none). roots, parent and ancestor are "+
+	"alternatives: a request naming two of them is 400 INVALID_QUERY naming both, and each works with every "+
+	"other filter, view, group and order, the server filtering by it in every page and in total; "+
+	"label=, repeatable, the issues carrying every label named; priority=, "+
 	"repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a "+
 	"child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
 	"none; advances=, repeatable, a priority id, none for the work that advances no "+
@@ -191,11 +200,14 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never "+
 	"reverses the groups. Creation pages without grouping walk issues_created_order; last-update and priority "+
 	"pages sort the filtered rows. "+
-	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
+	"Each is one row: its own fields (%s), its parent null where the reader may not read the parent (the "+
+	"issue then reads as a root), on an ancestor= page its ancestors, the issues above it nearest first, ending "+
+	"before the first one the reader may not read and absent where the chain is not yet known, its route's "+
+	"reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
 	"offset; total counting every issue the filters match.",
-	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
+	parentDepthCap, issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
 // issueClaimText is what the claim routes' descriptions say of their answer.
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -219,8 +231,18 @@ type issueFiltersV2 struct {
 	Sort   querySort `query:"sort" enum:"status,rank,priority,updated,created" default:"status"`
 	Group  string    `query:"group" enum:"none,project,status,priority" default:"none"`
 	Status []string  `query:"status"`
-	Parent string    `query:"parent"`
-	Label  []string  `query:"label"`
+	// Parent keeps the direct children of the issue it names, where the reader may read that
+	// issue; an issue the reader may not read keeps none, as a key no issue holds does.
+	Parent string `query:"parent"`
+	// Roots keeps the issues with no parent the reader may read: no parent, or one in a project
+	// the reader does not see.
+	Roots bool `query:"roots"`
+	// Ancestor keeps every issue below the issue it names through the parent link, at any depth up
+	// to parentDepthCap links, across projects, and not that issue: the walk starts only from an
+	// issue the reader may read and steps only into issues it may read. Roots, Parent and Ancestor
+	// are alternatives: a request that names two is refused.
+	Ancestor string   `query:"ancestor"`
+	Label    []string `query:"label"`
 	// Assignee matches any named login, me (the calling person), or none (no assignee).
 	Assignee []string `query:"assignee"`
 	// WithoutLabel keeps issues carrying none of these labels, folded exactly as Label is.
@@ -672,6 +694,12 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 // where projects names none) that filters keep, and of keys alone where keys is not nil (ref=).
 // The caller has already been authenticated and resolved to viewer once for this request.
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, keys []string, filters issueFiltersV2) {
+	parent, ancestor := strings.TrimSpace(filters.Parent), strings.TrimSpace(filters.Ancestor)
+	if named := hierarchyFiltersNamed(filters.Roots, parent, ancestor); len(named) > 1 {
+		writeError(w, r, apicode.InvalidQuery, strings.Join(named, " and ")+" are alternatives (Roots only, Direct "+
+			"children and Whole subtree): name one of them")
+		return
+	}
 	login := ""
 	if filters.Pinned || slices.ContainsFunc(filters.Assignee, func(value string) bool { return strings.TrimSpace(value) == "me" }) {
 		actor, ok := s.actingPerson(w, r)
@@ -734,11 +762,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus
 	open := filters.Open || routeStatus != ""
-	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
+	arguments := []any{projects, parseStatusFilter(filters.Status), parent,
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
-		access.VisibilityArgument(viewer), assignees, unassigned, withoutLabels}
+		access.VisibilityArgument(viewer), assignees, unassigned, withoutLabels, filters.Roots, ancestor}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
@@ -746,7 +774,17 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	inSQL := routeStatus == ""
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	var listQuery string
-	if filters.Sort.Field == "rank" && (filters.Group == "" || filters.Group == "none") {
+	subtree := ancestor != ""
+	switch {
+	case subtree:
+		// A Whole-subtree page reads the walk below the anchor by key in every order, rank's
+		// included (subtreeListingTextsV2), and answers each row's cut ancestors.
+		order := issueListOrdering{sort: filters.Sort, group: filters.Group}
+		if order.needsPriority() {
+			order.storedPriority = s.issueResolvedFilled(r.Context())
+		}
+		listQuery = subtreeListingTextsV2(order).selectText(filters.Pinned, inSQL, source)
+	case filters.Sort.Field == "rank" && (filters.Group == "" || filters.Group == "none"):
 		scope, direction := rankScope(min(len(projects), int(rankScopeProjects))), 0
 		if filters.Sort.Descending {
 			direction = 1
@@ -758,7 +796,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			arguments[0] = projects[0]
 		}
 		listQuery = rankIssueListsV2[direction][scope].query(filters.Pinned, inSQL, source)
-	} else {
+	default:
 		order := issueListOrdering{sort: filters.Sort, group: filters.Group}
 		if order.needsPriority() {
 			order.storedPriority = s.issueResolvedFilled(r.Context())
@@ -768,7 +806,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, subtree, routeStatus)
 	if !ok {
 		return
 	}
@@ -783,6 +821,23 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		visibleProjects = []string{}
 	}
 	WriteJSON(w, http.StatusOK, issueListPageV2{page: answer, VisibleProjects: visibleProjects})
+}
+
+// hierarchyFiltersNamed is the query keys of the hierarchy filters a request names, in the order
+// R7 lists them (dispatch://INFRA-8202/spec): roots=true, parent= and ancestor=. They are
+// alternatives, so a request that names more than one is refused naming them.
+func hierarchyFiltersNamed(roots bool, parent, ancestor string) []string {
+	var named []string
+	if roots {
+		named = append(named, "roots")
+	}
+	if parent != "" {
+		named = append(named, "parent")
+	}
+	if ancestor != "" {
+		named = append(named, "ancestor")
+	}
+	return named
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -62,10 +63,10 @@ var (
 // rows for the same filters. /api/v2 answers no listing at a cut (v2AsOf), so it has no text for
 // one.
 var (
-	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingWalk, issueListOrdering{}, "")
-	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingWalk, issueListOrdering{}, "")
-	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingWalk, issueListOrdering{}, "")
-	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingWalk, issueListOrdering{}, "")
+	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
 )
 
 // listingShapes are the four texts of one source a listing of the present picks from (pick):
@@ -97,7 +98,7 @@ func listingShapesV1(source issueListingSource) listingShapes {
 
 func listingShapesV2(source issueListingSource, order issueListOrdering) listingShapes {
 	return listingShapesOf(func(pinned, paged bool) string {
-		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source, order, "")
+		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source, order, "", listingRowsV2)
 	})
 }
 
@@ -218,6 +219,32 @@ var listingOrdersV2 = func() map[issueListOrdering]listingTexts {
 	return texts
 }()
 
+// subtreeListingsV2 holds the texts of a Whole-subtree page (ancestor=) by order
+// (subtreeListingTextsV2), each order's built the first time a request of it reads one and kept
+// from then on, so no text is built per read and the process holds only the orders its readers
+// ask for.
+var subtreeListingsV2 sync.Map // issueListOrdering -> listingTexts
+
+// subtreeListingTextsV2 are the twelve texts of a Whole-subtree page in order, every order rank's
+// included: /api/v2's filters over rows whose `matched` reads the walk below the anchor by key
+// (listingRowsSubtreeV2, issueListFilteredOverSubtree), each row with its cut ancestors. A rank
+// order takes them too, rather than the ordered index rankIssueListsV2 reads, which a subtree
+// would read past every issue of its projects to fill a page.
+func subtreeListingTextsV2(order issueListOrdering) listingTexts {
+	if texts, held := subtreeListingsV2.Load(order); held {
+		return texts.(listingTexts)
+	}
+	shapes := func(source issueListingSource) listingShapes {
+		return listingShapesOf(func(pinned, paged bool) string {
+			return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source, order, "", listingRowsSubtreeV2)
+		})
+	}
+	texts, _ := subtreeListingsV2.LoadOrStore(order, listingTexts{
+		walk: shapes(listingWalk), stored: shapes(listingStored), resolved: shapes(listingResolved),
+	})
+	return texts.(listingTexts)
+}
+
 // selectText is the text a listing of the present sends from source, one of the three sources of
 // the present (listingSource): the shape pinned and paged pick, walking, stored or resolved. A
 // listing at a cut picks no text here, since it has texts of its own (listIssuesQueryAtCut).
@@ -333,7 +360,7 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 // source is where the text reads the `advances` filter's members, each row's `advances`, and each
 // row's components, repository and priority from (issueListingSource).
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrdering{}, "")
+	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrdering{}, "", listingRowsV1)
 }
 
 // issueListingSource is where a listing text reads the `advances` filter's members and each
@@ -408,8 +435,10 @@ const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 // order is the shared page/answer ordering; its zero value keeps the v1/default lifecycle order.
 // A present rank page uses pageFilters to read the ordered index before resolving any issue;
-// its count is a separate read in this statement, under the same snapshot.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order issueListOrdering, pageFilters string) string {
+// its count is a separate read in this statement, under the same snapshot. shape is the version's
+// rows (listingRows): the terms its filters read, the parent each row answers, and whether the
+// text is a Whole-subtree page's.
+func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order issueListOrdering, pageFilters string, shape listingRows) string {
 	indexedPage := pageFilters != ""
 	parameter := parameters + 1
 	pinnedJoin := ""
@@ -480,7 +509,10 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	// page's order alone for the paged one, which reads the page's issues by their keys. A page
 	// read from the ordered index (pageFilters) has no `filtered` term and resolves only its keys.
 	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
-	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values)
+	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values, shape.parent)
+	if shape.subtree {
+		columns += ",\n\t       " + issueListAncestorsCutV2
+	}
 	if paged {
 		rowColumns, rows, from = `i.key, i.status, i.rank, i.created_at`, "listed", "listed join issues i on i.key = listed.key"
 		if order.group == "project" {
@@ -528,11 +560,16 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		// Count and page inline the same predicates under this statement's one snapshot.
 		filtered = issueListFilteredForOrder
 	}
+	if shape.subtree {
+		// A Whole-subtree page reads the walk's issues by key whatever its order, so it scans the
+		// subtree and never the table or an ordered index over it.
+		filtered = issueListFilteredOverSubtree
+	}
 	filteredTerms := pageTerms
 	if !indexedPage {
 		filteredTerms = filtered(filters, rowColumns, pinnedJoin) + pageTerms
 	}
-	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
+	return `with recursive ` + shape.terms + filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + walk + terms + `
 	select ` + columns + `
@@ -563,6 +600,32 @@ func issueListFilteredForOrder(filters, columns, pinnedJoin string) string {
 		select ` + columns + `
 		from issues i` + pinnedJoin + `
 		` + filters + `
+	)`
+}
+
+// issueListFilteredOverSubtree is issueListFiltered for a Whole-subtree page (ancestor=): `matched`
+// reads each issue of the walk below the anchor (subtree, issueSubtreeTermV2) by its key, one probe
+// of issues_pkey for each in a lateral fenced by offset 0, and tests the filters on that one row,
+// so the read scans the subtree rather than the table, whatever plan the filters' other arms make
+// and whatever order the page takes. Each key is probed once, distinct, though a walk never
+// reaches one twice under a tree. The filters' own ancestor arm reads the same term, which the
+// statement holds once.
+func issueListFilteredOverSubtree(filters, columns, pinnedJoin string) string {
+	return `matched as (
+		select walked_issue.address
+		from (select distinct walked.key from subtree walked where walked.depth > 0) walked
+		cross join lateral (
+			select i.ctid as address
+			from issues i` + pinnedJoin + `
+			` + filters + `
+			  and i.key = walked.key
+			offset 0
+		) walked_issue
+	), filtered as (
+		select ` + columns + `
+		from (select array_agg(address) as addresses from matched) m
+		cross join generate_subscripts(m.addresses, 1) as place(n)
+		join issues i on i.ctid = m.addresses[place.n]
 	)`
 }
 
@@ -658,6 +721,16 @@ const issueListFilterTerms = `
 // label filter's map, as in issueListFilters. $20 is the reader's visibility, $21 the assignee
 // logins and $22 whether none was named, and $23 the excluded labels' keys. Both label lists
 // share one fold map, so their comparisons follow the same Unicode rule.
+//
+// The three hierarchy filters of R7 (dispatch://INFRA-8202/spec) read the reader's visibility at
+// $20 too, so an issue the reader may not read is in no result and no pairing of a readable issue
+// with a hidden parent shows: parent= ($3), whose exact match on parent_key issueListFilterTerms
+// keeps, also asks that the reader may read the issue it names, read once by key, so a hidden
+// parent answers as a key no issue holds does; roots=true ($24) keeps the issues with no parent the
+// reader may read, one whose parent_key is null, names a row that is gone, or names an issue of a
+// project the reader does not see, each parent read by key; and ancestor= ($25) keeps the issues
+// of the walk below the issue it names (subtree, issueSubtreeTermV2), which passes through no
+// issue the reader may not read. The handler refuses any two of them together.
 var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
 		  and ($19::text[] is null or i.key = any($19::text[]))
@@ -667,14 +740,95 @@ var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTe
 		       or ($22::boolean and i.assignee is null))
 		  and (cardinality($23::text[]) = 0 or not exists (
 		      select 1 from unnest(i.labels) as label
-		      where translate(label, $16::text, $17::text) = any($23::text[])))`
+		      where translate(label, $16::text, $17::text) = any($23::text[])))
+		  and ($3 = '' or ` + issueReadableSQL("$3", "named_parent") + `)
+		  and (not $24::boolean or i.parent_key is null or not ` + issueReadableSQL("i.parent_key", "root_parent") + `)
+		  and ($25::text = '' or i.key in (select walked.key from subtree walked where walked.depth > 0))`
 
 // issueListAccessFilterV2 applies access.ProjectClause to the filtered set, before either the
 // page or its total is computed. $20 binds access.VisibilityArgument(viewer).
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$20")
 
 // issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds.
-const issueListFiltersV2Parameters = 23
+const issueListFiltersV2Parameters = 25
+
+// issueReadableSQL is true where the reader whose visibility $20 binds may read the issue keyExpr
+// names: a row of issues holds the key, read by its primary key under alias, and its project is
+// one the reader sees (access.ProjectClause). A key no row holds, and a null one, read as an issue
+// no reader may read.
+func issueReadableSQL(keyExpr, alias string) string {
+	return `exists (select from issues ` + alias + ` where ` + alias + `.key = ` + keyExpr + ` and ` +
+		access.ProjectClause(alias+".project_key", "$20") + `)`
+}
+
+// issueSubtreeTermV2 is the term `subtree` of every /api/v2 listing text, the walk ancestor= ($25)
+// reads (R7's Whole subtree): the issue it names at depth 0, where the reader may read it
+// (issueReadableSQL's rule over the anchor's own row), and each issue below it through parent_key,
+// one link deeper, that the reader may read, up to parentDepthCap links, the bound of every issue
+// walk, so a raced reparent that committed a cycle still ends. A step stops at an issue the reader
+// may not read: nothing below it is reached through it, so a readable issue under a hidden one is
+// in no subtree above that hidden issue for that reader, and a hidden or unknown anchor walks
+// nothing. The anchor never comes back as a step (c.key <> $25), and the filter keeps depth above
+// 0, so the named issue is never in its own subtree. Each step reads the issue's children through
+// issues_parent_key in a lateral fenced by offset 0, so the walk reads the subtree and never the
+// table, whatever the planner makes of its estimate. A text whose request names no ancestor reads
+// the term nowhere: its filter's arm testing $25 for the empty key answers first, and the anchor
+// matches no key.
+var issueSubtreeTermV2 = `subtree as (
+		select anchor.key, 0 as depth
+		from issues anchor
+		where anchor.key = $25::text and ` + access.ProjectClause("anchor.project_key", "$20") + `
+		union all
+		select below.key, walked.depth + 1
+		from subtree walked
+		cross join lateral (
+			select c.key from issues c
+			where c.parent_key = walked.key and c.key <> $25::text and ` + access.ProjectClause("c.project_key", "$20") + `
+			offset 0
+		) below
+		where walked.depth < ` + parentDepthCapSQL + `
+	)`
+
+// issueListParentCutV2 is the parent a /api/v2 listing row answers: its parent_key where the reader
+// may read that issue (issueReadableSQL), and null otherwise, so the issue reads as a root to that
+// reader, as Roots only lists it.
+var issueListParentCutV2 = `case when ` + issueReadableSQL("i.parent_key", "row_parent") + ` then i.parent_key end`
+
+// issueListAncestorsCutV2 is the trailing column of a Whole-subtree page's row (ancestor=): the
+// chain above the issue, nearest first, as its stored row of issue_resolved holds it
+// (issue_resolved.ancestors), cut before its first entry the reader may not read (each entry read
+// by key, issueReadableSQL, a gone one unreadable), as model.CutAncestry cuts an event's: so that
+// entry and every one above it are left out, and a chain whose first entry is hidden reads as the
+// empty one. It is null, an unknown chain, where the row holds no chain or there is no row. It is
+// read in the page's own statement, by key, with no walk.
+var issueListAncestorsCutV2 = `(select stored_chain.ancestors[1:coalesce((
+			select (min(entry.place) - 1)::int
+			from unnest(stored_chain.ancestors) with ordinality as entry(key, place)
+			where not ` + issueReadableSQL("entry.key", "ancestor_row") + `
+		), cardinality(stored_chain.ancestors))]
+		from issue_resolved stored_chain where stored_chain.issue_key = i.key)`
+
+// listingRows is what one version's listing text answers on each row and reads its rows from,
+// beside its filters (issueListingQuery): the WITH members its filters read, written first with
+// the comma after them ("" for none); the column each row answers as its parent; and, for a
+// Whole-subtree page, that `matched` reads the walk's issues by key rather than scanning issues
+// (issueListFilteredOverSubtree) and that each row answers its cut ancestors in a trailing column
+// (issueListAncestorsCutV2, which scanIssuePage and scanIssueSummaries read when told to).
+type listingRows struct {
+	terms   string
+	parent  string
+	subtree bool
+}
+
+var (
+	// listingRowsV1 is /api/v1's: no term, and each row's stored parent.
+	listingRowsV1 = listingRows{parent: "i.parent_key"}
+	// listingRowsV2 is the rows of every /api/v2 page but a Whole-subtree one: the walk its
+	// filters read, and each row's parent cut for its reader.
+	listingRowsV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2}
+	// listingRowsSubtreeV2 is a Whole-subtree page's (ancestor=, subtreeListingTextsV2).
+	listingRowsSubtreeV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, subtree: true}
+)
 
 // issueListProjectFilter and issueListOpenFilter are the project ($1) and `open` ($6) arms of
 // issueListFilters, over `issues i`, each written once: `matched` reads them, and so does the
@@ -743,9 +897,9 @@ type issueOrderedListingTexts struct {
 }
 
 func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrdering) issueOrderedListingTexts {
-	filters, projectArm, parameters := issueListFilters, issueListProjectFilter, issueListFiltersParameters
+	filters, projectArm, parameters, rows := issueListFilters, issueListProjectFilter, issueListFiltersParameters, listingRowsV1
 	if v2 {
-		filters, projectArm, parameters = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters
+		filters, projectArm, parameters, rows = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters, listingRowsV2
 	}
 	filters = strings.Replace(filters, projectArm, project, 1)
 	priorityProject := project
@@ -773,7 +927,7 @@ func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrderin
 			pageFilters = "where " + project + " and exists (select 1 " +
 				strings.Replace(filters, "where "+project, "where true", 1) + " offset 0)"
 		}
-		text := issueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters)
+		text := issueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters, rows)
 		if withoutProject != nil {
 			text = withoutProject.Replace(text)
 		}
@@ -1186,9 +1340,11 @@ var (
 // (issueAdvancesColumnsUnread), which is why they are a parameter rather than spliced in here.
 // The two cells of the move (issueMovedColumns) stand right behind them, and the priority the
 // issue resolves to and its source behind those. values names the columns of the resolved
-// priority and repository (listingValues), over the walk or over issue_resolved.
-func issueSummaryColumns(advances string, values listingValues) string {
-	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+// priority and repository (listingValues), over the walk or over issue_resolved, and parent the
+// column the row answers as its parent (listingRows.parent: /api/v1's stored one, /api/v2's cut
+// for its reader).
+func issueSummaryColumns(advances string, values listingValues, parent string) string {
+	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, ` + parent + `,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
 	       ` + issueMovedColumns + `,
@@ -1676,7 +1832,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, false, routeStatus)
 	if !ok {
 		return
 	}
@@ -1698,18 +1854,19 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
 // row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
-// its page itself from what is left, since that filter runs here, after the read. It writes a
-// refusal itself and answers false.
+// its page itself from what is left, since that filter runs here, after the read. ancestors is
+// whether listQuery answers each row's cut ancestors in a trailing column (a Whole-subtree
+// page's, listingRows.subtree). It writes a refusal itself and answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL, ancestors bool, routeStatus string,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
 	var err error
 	if inSQL {
-		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments)
+		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments, ancestors)
 	} else {
-		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
+		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments, ancestors)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1811,8 +1968,9 @@ func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
 }
 
 // scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
-// already released, so the listener read that follows holds nothing.
-func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, error) {
+// already released, so the listener read that follows holds nothing. ancestors is whether the
+// query answers each row's cut ancestors in a trailing column (readIssueListing).
+func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any, ancestors bool) ([]model.IssueSummary, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, err
@@ -1821,7 +1979,11 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 	issues := []model.IssueSummary{}
 	for rows.Next() {
 		var row issueSummaryRow
-		if err := rows.Scan(row.targets()...); err != nil {
+		targets := row.targets()
+		if ancestors {
+			targets = append(targets, &row.issue.Ancestors)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
 		issue, err := row.resolve()
@@ -1837,8 +1999,9 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 // the filters match, which the same statement made of the same snapshot. The row the statement
 // answers for an empty page carries that count alone: it is dropped before it is resolved, so a
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
-// whose count is 0.
-func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
+// whose count is 0. ancestors is whether the query answers each row's cut ancestors in a trailing
+// column (readIssueListing).
+func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any, ancestors bool) ([]model.IssueSummary, int, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, 0, err
@@ -1849,7 +2012,11 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 	for rows.Next() {
 		var row issueSummaryRow
 		var inPage bool
-		if err := rows.Scan(row.targets(&total, &inPage)...); err != nil {
+		targets := row.targets(&total, &inPage)
+		if ancestors {
+			targets = append(targets, &row.issue.Ancestors)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
 		if !inPage {

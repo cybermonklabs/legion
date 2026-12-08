@@ -263,6 +263,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// event's insert could not know the resolved priority, null where the issue resolves none, and
 	// otherwise the priority its stored row of issue_resolved held.
 	{reflect.TypeOf(model.EventIssueList{}), "resolved_priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	// Its parent: the parent's key, null for a root, and absent where the event does not know it
+	// (one a release before the member stored), which a reader never takes as a root.
+	{reflect.TypeOf(model.EventIssueList{}), "parent"}: rawField{Fragment: openAPIIssueKey, Nullable: true},
 }
 
 // itemUnion is a request type whose JSON is a union of arms its Go type cannot state

@@ -4,7 +4,10 @@ body: |-
   event's write left them (`DispatchEventIssueList`: `status`, `labels`, `assignee`, `parent`,
   `resolved_priority` and known nearest-first `ancestors`), on every event an issue owns.
   `DispatchEventIssueListSchema` and `DispatchEventSchema` retain the member on inbound decoding.
-  A null parent means a root, while absent ancestors mean unknown and `[]` is a known empty chain.
+  A null parent means a known root and an absent parent means unknown, never a root (an event a
+  Dispatch release before the member wrote carries none); absent ancestors mean unknown and `[]` is
+  a known empty chain. Each reader gets `parent` null where it may not read the parent, and
+  `ancestors` ending before the first issue it may not read.
   The append reads ancestry and resolved priority in one by-key lookup of the stored row, with
   both absent while a priority or parent write is pending or that row is absent; ancestry is also
   absent until the stored chain is filled. A known null resolved priority means none.

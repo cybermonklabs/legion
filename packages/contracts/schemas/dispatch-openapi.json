@@ -25913,6 +25913,12 @@
       },
       "EventIssueList": {
         "properties": {
+          "ancestors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "assignee": {
             "type": [
               "null",
@@ -25926,6 +25932,17 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "description": "an issue key, such as CORE-123",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "resolved_priority": {
@@ -29107,6 +29124,12 @@
           "advances_revision": {
             "format": "int64",
             "type": "integer"
+          },
+          "ancestors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "assignee": {
             "type": [

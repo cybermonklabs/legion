@@ -405,11 +405,34 @@ test("an event frame carries the event's decimal id and the event itself", () =>
   expect(event.event.issue_list?.parent).toBeNull();
   expect(event.event.issue_list?.ancestors).toEqual([]);
   const pending = DispatchEventIssueListSchema.parse({
-    status: "todo", labels: [], assignee: null, parent: "ACME-1",
+    status: "todo",
+    labels: [],
+    assignee: null,
+    parent: "ACME-1",
   });
   expect("ancestors" in pending).toBe(false);
   const child = { ...pending, ancestors: ["ACME-1", "OTHER-1"] };
   expect(DispatchEventIssueListSchema.parse(child)).toEqual(child);
+});
+
+// An issue_list with no parent member, as a Dispatch release before the member wrote every event
+// and writes one while a newer release rolls out, reads with its parent unknown: the parse keeps
+// no parent member, so the re-encode holds none, and never reads it as null, a known root.
+// Negative control: `parent: z.string().nullable()` (required) refuses the whole issue_list, so
+// `parse` throws on the first row.
+test("an issue_list with no parent member reads with its parent unknown and re-encodes with none", () => {
+  const older = {
+    status: "todo",
+    labels: ["ui"],
+    assignee: null,
+    resolved_priority: 1,
+  };
+  const parsed = DispatchEventIssueListSchema.parse(older);
+  expect("parent" in parsed).toBe(false);
+  expect(JSON.parse(JSON.stringify(parsed))).toEqual(older);
+  const root = DispatchEventIssueListSchema.parse({ ...older, parent: null });
+  expect(root.parent).toBeNull();
+  expect(JSON.stringify(root)).toContain('"parent":null');
 });
 
 test("an ended frame names its subscription and why Dispatch ended it", () => {

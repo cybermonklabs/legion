@@ -333,14 +333,14 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 		t.Fatalf("%s answered %d after sending %d listing statements, want 500 after one: the walk of %s cannot finish", target, response.Code, len(listings), deepest)
 	}
 	mainErr := func() error {
-		_, err := mergeBase.scanIssueSummaries(ctx, mainListingText(t, listings[0].sql), listings[0].arguments)
+		_, err := mergeBase.scanIssueSummaries(ctx, mainListingText(t, listings[0].sql), listings[0].arguments, false)
 		return err
 	}()
 	for _, run := range []struct {
 		what string
 		s    *server
 	}{{"its text", mergeBase}, {"its text under the generic plan", generic}} {
-		_, err := run.s.scanIssueSummaries(ctx, listings[0].sql, listings[0].arguments)
+		_, err := run.s.scanIssueSummaries(ctx, listings[0].sql, listings[0].arguments, false)
 		if mainErr == nil || err == nil || err.Error() != mainErr.Error() {
 			t.Errorf("%s: %s refuses with %v, and main's text with %v; want both to refuse alike", target, run.what, err, mainErr)
 		}
@@ -595,9 +595,9 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 		err    error
 	)
 	if page != nil {
-		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments)
+		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments, false)
 	} else {
-		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments)
+		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments, false)
 		total = len(issues)
 	}
 	if err != nil {

@@ -146,9 +146,9 @@ func TestIssueListSnapshotSurvivesPublicationAndFallback(t *testing.T) {
 			t.Fatalf("mutate T-1 before publication: %v", err)
 		}
 
-		wantNumeric := &model.EventIssueList{Status: "todo", Labels: []string{"ready"}, Assignee: new("bob"), Parent: nil, ResolvedPriority: json.RawMessage("2"), Ancestors: []string{}}
-		wantPending := &model.EventIssueList{Status: "todo", Labels: []string{"ready"}, Assignee: new("bob"), Parent: nil}
-		wantNull := &model.EventIssueList{Status: "triage", Labels: []string{}, Assignee: nil, Parent: nil, ResolvedPriority: json.RawMessage("null"), Ancestors: []string{}}
+		wantNumeric := &model.EventIssueList{Status: "todo", Labels: []string{"ready"}, Assignee: new("bob"), Parent: model.KnownParent(nil), ResolvedPriority: json.RawMessage("2"), Ancestors: []string{}}
+		wantPending := &model.EventIssueList{Status: "todo", Labels: []string{"ready"}, Assignee: new("bob"), Parent: model.KnownParent(nil)}
+		wantNull := &model.EventIssueList{Status: "triage", Labels: []string{}, Assignee: nil, Parent: model.KnownParent(nil), ResolvedPriority: json.RawMessage("null"), Ancestors: []string{}}
 
 		publisher := &recordingPublisher{}
 		stop := run(t, database, publisher, broker)
@@ -248,7 +248,7 @@ func TestIssueListSnapshotSurvivesPublicationAndFallback(t *testing.T) {
 		if failed {
 			t.Fatalf("fallback pass claim failed")
 		}
-		want := &model.EventIssueList{Status: "todo", Labels: []string{"ready"}, Assignee: new("bob"), Parent: nil, ResolvedPriority: json.RawMessage("1"), Ancestors: []string{}}
+		want := &model.EventIssueList{Status: "todo", Labels: []string{"ready"}, Assignee: new("bob"), Parent: model.KnownParent(nil), ResolvedPriority: json.RawMessage("1"), Ancestors: []string{}}
 		foundFallback := false
 		for _, item := range publisher.all() {
 			if item.Topic != "notifications.agent.s1" {

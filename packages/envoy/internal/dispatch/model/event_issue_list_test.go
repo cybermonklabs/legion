@@ -95,3 +95,49 @@ func TestAnEventWrittenBeforeTheIssueListReadsAndEncodesWithNone(t *testing.T) {
 		}
 	}
 }
+
+// An issue_list stored with no parent member - every event a release before the member wrote, and
+// every one such a release writes while a newer one rolls out - reads with its parent unknown:
+// it decodes and encodes again with no parent member, through a scan of the column and a decode of
+// the envelope alike, never as `"parent":null`, which says the issue is a root. A known root keeps
+// its null and a child its key.
+//
+// Negative control: Parent as a *string tagged `json:"parent"` (two states) encodes the unknown
+// parent as null, and the row "no parent member" fails with
+// `encodes as {"status":"todo","labels":[],"assignee":null,"parent":null}, want {"status":"todo","labels":[],"assignee":null}`.
+func TestAnIssueListWithNoParentMemberKeepsItsParentUnknown(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ column, want string }{
+		"no parent member": {
+			column: `{"labels": [], "status": "todo", "assignee": null}`,
+			want:   `{"status":"todo","labels":[],"assignee":null}`,
+		},
+		"a known root": {
+			column: `{"labels": [], "parent": null, "status": "todo", "assignee": null}`,
+			want:   `{"status":"todo","labels":[],"assignee":null,"parent":null}`,
+		},
+		"a child": {
+			column: `{"labels": [], "parent": "ACME-2", "status": "todo", "assignee": null}`,
+			want:   `{"status":"todo","labels":[],"assignee":null,"parent":"ACME-2"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var event Event
+			if err := event.ScanIssueList([]byte(row.column)); err != nil || event.IssueList == nil {
+				t.Fatalf("scan %s: %+v, %v", row.column, event.IssueList, err)
+			}
+			encoded, err := json.Marshal(event.IssueList)
+			if err != nil || string(encoded) != row.want {
+				t.Fatalf("encodes as %s (%v), want %s", encoded, err, row.want)
+			}
+			var envelope Event
+			if err := json.Unmarshal([]byte(`{"id":1,"type":"comment.created","issue_list":`+row.column+`}`), &envelope); err != nil {
+				t.Fatalf("decode an envelope carrying %s: %v", row.column, err)
+			}
+			if again, err := json.Marshal(envelope.IssueList); err != nil || string(again) != row.want {
+				t.Errorf("an envelope's issue_list encodes again as %s (%v), want %s", again, err, row.want)
+			}
+		})
+	}
+}
