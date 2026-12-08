@@ -52,7 +52,7 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
-	if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
 	testwait.Receive(t, "the editor's connection to end once Shutdown returned", editor.Ended)
@@ -87,7 +87,7 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	waitForSettlementOwed(t, service, artifactID)
 
-	if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with a cold write's settlement owed: %v", err)
 	}
 	if number, markdown, authors := latestDocumentVersion(t, database, artifactID); number != 2 || markdown != "after\n" ||
@@ -674,7 +674,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 	mark := logs.Len()
 
-	if err := docstest.Shutdown(t, ctx, service); err != nil {
+	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a settlement that must stamp its room: %v", err)
 	}
 	state := service.room(artifactID)

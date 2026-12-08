@@ -301,11 +301,11 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			return c
 		}},
 		{name: "issue-closed-refuses-the-run-whole", arrange: func(t *testing.T) *verdictCall {
-			// The issue closed longer ago than closeMargin before the room took the keystroke, and
+			// The issue closed closeMargin plus an hour before the room took the keystroke, and
 			// nothing told the room (no room sync runs here): the gate refuses the batch whole
 			// (gateAppend, ErrIssueClosed).
 			c := newVerdictCall(t)
-			writeIssueClosedAgo(t, c.database, "DOC-1", closeMargin+30*time.Second)
+			writeIssueClosedAgo(t, c.database, "DOC-1", closeMargin+time.Hour)
 			c.calls(c.keystroke(1, paragraphUpdate(), time.Now()))
 			return c
 		}},

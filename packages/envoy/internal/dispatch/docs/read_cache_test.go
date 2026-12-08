@@ -534,6 +534,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	// does, and set canceled; the test holds that load for as long as its steps before the release
 	// take a loaded machine, so the bound runs on a held clock, which never reaches it.
 	service := newReadCacheServiceOn(t, database, persistence, clocktest.Held())
+	release := letGoOnCleanup(t, persistence.release)
 	seedServiceText(t, service, artifactID, "before\n")
 
 	leaderCtx, cancel := context.WithCancel(context.Background())
@@ -567,7 +568,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	if err := testwait.Receive(t, "the cancelled leader to leave the shared fold", leader); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled leader = %v, want context.Canceled", err)
 	}
-	close(persistence.release)
+	release()
 	testwait.Returns(t, "both followers' reads to return once the shared fold was released", followers.Wait)
 	close(results)
 	for err := range results {

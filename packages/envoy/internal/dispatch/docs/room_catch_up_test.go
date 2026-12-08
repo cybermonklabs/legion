@@ -3,10 +3,12 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -665,17 +667,23 @@ func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
 }
 
 // A notification sent while the listener has no connection reaches nobody and is never sent
-// again. The dial waits until task B has written, so the sweep after the first LISTEN, not a
-// notification, must catch up task A's room (roomSync.connected, roomCatchUps.sweep).
+// again. The first dial fails, and the retry waits until task B has written, so the sweep after
+// the reconnect, not a notification, must catch up task A's room (roomSync.connected,
+// roomCatchUps.sweep).
 func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
 	hub := newListenerHub(pair.taskA)
-	hub.Clock = clocktest.Held()
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	hubClock := clocktest.New(start)
+	hub.Clock = hubClock
+	var dials atomic.Int32
 	up := make(chan struct{})
 	dial := hub.Dial
 	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("the listener hub has no connection")
+		}
 		select {
 		case <-up:
 		case <-ctx.Done():
@@ -684,6 +692,16 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 		return dial(ctx)
 	}
 	connected, _ := startRoomSync(t, hub, newRoomSync(pair.taskA))
+	// Only the failed dial's jittered redial backoff is due before the ping bound. Move to that
+	// observed deadline alone, leaving every later hub timer and both service clocks untouched.
+	backoff := hubClock.AwaitArmedWhere(t, "task A's listener to arm its redial backoff after the failed first dial", func(armed []time.Time) bool {
+		return len(armed) > 0 && armed[0].Before(start.Add(pglisten.DefaultPingTimeout))
+	})
+	hubClock.Set(backoff[0])
+	testwait.Until(t, "task A's listener to retry its failed first dial", func() (int32, bool) {
+		attempts := dials.Load()
+		return attempts, attempts >= 2
+	})
 	room := func() *crdt.Doc {
 		if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 			t.Fatalf("load task A's room: %v", err)
@@ -692,11 +710,11 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	}()
 	waitForCatchUpsIdle(t, pair.taskA, pair.artifactID)
 
-	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes before the listener can connect.\n")
+	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
 	close(up)
-	testwait.Receive(t, "the room sync's first LISTEN to stand and its sweep to run", connected)
+	testwait.Receive(t, "the room sync to reconnect and its sweep to run", connected)
 	if roomBehind(t, pair.taskA, pair.artifactID) {
-		t.Fatal("task A's room is still behind the head after the first LISTEN's sweep")
+		t.Fatal("task A's room is still behind the head after the reconnect's sweep")
 	}
 	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
 		t.Fatal("task A's room was replaced rather than caught up")

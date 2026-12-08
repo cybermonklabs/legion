@@ -711,7 +711,7 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 		t.Fatalf("the young edits stored %d rows, want two", len(young))
 	}
 
-	if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
 	after := storedRows(t, database, artifactID)
