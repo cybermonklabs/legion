@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
 const (
@@ -645,6 +646,41 @@ func wholeFileMerges(t *testing.T) {
 				})
 			}
 		})
+	})
+
+	t.Run("a refused apply retries the repaired whole-file resolution", func(t *testing.T) {
+		m := joinedGuideMap()
+		mainWhole := edited(t, boundaryMain, "  value 1c\n", "  value 1c on main\n", "  value 2b\n", "  value 2b on main\n")
+		w := wholeMap{m: m, base: wholeGuide, main: mainWhole,
+			branch: edited(t, boundaryBranch, "Read each entry.\n", "Read each entry twice.\n")}
+		s := newWholeSplits(t, w)
+		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
+		checkWholeConflict(t, s, o, "5-10", w)
+
+		repaired := edited(t, mainWhole, "Read each entry.\n", "Read each entry twice.\n", "  value 1c on main\n", "  value 1c by the branch\n")
+		testrepo.Write(t, s.dir, map[string]string{splitShared: repaired + "\nentry alpha\n  duplicate\n"})
+		testrepo.Git(t, s.dir, "add", "--", splitShared)
+		t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		refused := runCarryCommand(t, "sh", s.dir, "-c", finishCommand(t, o))
+		if refused.code != 1 || !strings.Contains(refused.printed, "REFUSED [splitter-failed]") {
+			t.Fatalf("the recovery must stop at apply's splitter refusal:\n%s", refused)
+		}
+		_, next, ok := strings.Cut(refused.printed, "\nNext: ")
+		next, _, _ = strings.Cut(next, "\n")
+		want := "run `legion-carry -C " + vcs.ShellQuoted(s.dir) + " apply " + vcs.ShellQuoted(m.ID) + "` again"
+		if !ok || !strings.Contains(next, want) || strings.Contains(next, "run legion-carry") {
+			t.Fatalf("apply's Next must retry the same apply command, want %s:\n%s", want, next)
+		}
+		_, after, ok := strings.Cut(next, "run `")
+		retry, _, closed := strings.Cut(after, "`")
+		if !ok || !closed {
+			t.Fatalf("apply's Next gives no retry command: %s", next)
+		}
+
+		testrepo.Commit(t, s.dir, map[string]string{splitShared: repaired}, nil, "repair the duplicate entry")
+		runShell(t, s.dir, bin, retry)
+		testrepo.Git(t, s.dir, "commit", "-q", "-m", "split the repaired resolution")
+		checkSplitOf(t, s, "HEAD", m, repaired)
 	})
 
 	// In each case below the map keeps the merge of its entries one by one, as before, and the

@@ -152,7 +152,7 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 	if source.Type != "blob" || source.Mode == "120000" {
 		return "", &refuse.Refusal{Kind: "malformed-split", Subject: shared,
 			Reason: fmt.Sprintf("map %s splits %s, and this tree holds it as a %s of mode %s, not a file", m.ID, shared, source.Type, source.Mode),
-			Next:   fmt.Sprintf("make %s a regular file in your branch, commit, and run legion-carry again", shared)}
+			Next:   fmt.Sprintf("make %s a regular file in your branch, commit, and %s", shared, refuse.Retry(ctx))}
 	}
 	records, err := SplitRecords(ctx, r, m, source.OID)
 	if err != nil {
@@ -233,7 +233,7 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 			Subject: subject,
 			Reason: fmt.Sprintf("map %s splits %s into per-entry files, and the tree already holds other content where %d of them go:\n  %s",
 				m.ID, shared, len(clashes), strings.Join(clashes, "\n  ")),
-			Next: fmt.Sprintf("move or remove each path above in your branch, commit, and run legion-carry again: map %s puts an entry of %s there", m.ID, shared),
+			Next: fmt.Sprintf("move or remove each path above in your branch, commit, and %s: map %s puts an entry of %s there", refuse.Retry(ctx), m.ID, shared),
 		}
 	}
 	return r.EditTree(ctx, treeOID, edits)
@@ -285,7 +285,7 @@ func SplitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid st
 		return nil, &refuse.Refusal{Kind: "splitter-failed", Subject: shared,
 			Reason: fmt.Sprintf("the splitter of map %s (%s) failed on %s as blob %s holds it: %v; it wrote:\n  %s",
 				m.ID, strings.Join(m.Splitter, " "), shared, gitx.Short(oid), failed.err, strings.Join(failed.lines, "\n  ")),
-			Next: splitNext(m, oid, "splitter")}
+			Next: splitNext(ctx, m, oid, "splitter")}
 	}
 	records, problems, outside := parseSplit(out, m)
 	if len(problems) > 0 || len(outside) > 0 {
@@ -296,7 +296,7 @@ func SplitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid st
 		return nil, &refuse.Refusal{Kind: kind, Subject: shared,
 			Reason: fmt.Sprintf("the splitter of map %s (%s) wrote, for %s as blob %s holds it, output the carry cannot place:\n  %s",
 				m.ID, strings.Join(m.Splitter, " "), shared, gitx.Short(oid), strings.Join(all, "\n  ")),
-			Next: splitNext(m, oid, "splitter")}
+			Next: splitNext(ctx, m, oid, "splitter")}
 	}
 	return records, nil
 }
@@ -325,14 +325,15 @@ func SplitEdits(ctx context.Context, r *gitx.Repo, records []Record, mode string
 // the copy of the shared file the blob oid holds: fix the branch's copy, carry the merge base's
 // copy to the target's last commit before the move first, or, where the copy is right, leave it
 // to the move's author.
-func splitNext(m manifest.Manifest, oid, role string) string {
+func splitNext(ctx context.Context, m manifest.Manifest, oid, role string) string {
 	shared := m.Sources[0]
 	dir := manifest.RegistryDir + "/" + m.ID
-	return fmt.Sprintf("where blob %s is your branch's copy (`git rev-parse HEAD:%s` prints it), fix each line above in it, commit, and run legion-carry again; "+
+	retry := refuse.Retry(ctx)
+	return fmt.Sprintf("where blob %s is your branch's copy (`git rev-parse HEAD:%s` prints it), fix each line above in it, commit, and %s; "+
 		"where it is the merge base's, first merge the target's last commit before the move with an ordinary merge "+
-		"(`git merge \"$(git log -1 --format=%%H --diff-filter=A origin/main -- %s)^\"`), then run legion-carry; "+
+		"(`git merge \"$(git log -1 --format=%%H --diff-filter=A origin/main -- %s)^\"`), then %s; "+
 		"where the copy is right, the %s of map %s (%s) is at fault, and its move's author fixes it with a new move",
-		gitx.Short(oid), shared, dir, role, m.ID, dir)
+		gitx.Short(oid), shared, retry, dir, strings.TrimSuffix(retry, " again"), role, m.ID, dir)
 }
 
 // checkJoin runs m's joiner on the records m's splitter wrote for the blob oid, and refuses the
@@ -358,7 +359,7 @@ func checkJoin(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid strin
 	return nil, &refuse.Refusal{Kind: "malformed-split", Subject: shared,
 		Reason: fmt.Sprintf("the joiner of map %s (%s) does not join the split of %s, as blob %s holds it, back into that file: %s",
 			m.ID, strings.Join(m.Joiner, " "), shared, gitx.Short(oid), failed.Reason),
-		Next: splitNext(m, oid, "joiner")}
+		Next: splitNext(ctx, m, oid, "joiner")}
 }
 
 // firstDifference is the 1-based line at which a and b first differ.
@@ -516,7 +517,7 @@ func Rejoin(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest)
 		return "", &refuse.Refusal{Kind: "malformed-split", Subject: shared,
 			Reason: fmt.Sprintf("map %s joins %s and the files under its destinations before it splits them again, and these are no regular files:\n  %s",
 				m.ID, shared, strings.Join(irregular, "\n  ")),
-			Next: "make each path above a regular file, commit, and run legion-carry apply again"}
+			Next: "make each path above a regular file, commit, and " + refuse.Retry(ctx)}
 	}
 	contents, err := r.Blobs(ctx, oids)
 	if err != nil {
@@ -532,7 +533,7 @@ func Rejoin(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest)
 		return "", &refuse.Refusal{Kind: "malformed-split", Subject: shared,
 			Reason: fmt.Sprintf("the joiner of map %s (%s) does not join %s and the files under the map's destinations (%s) in this tree: %s",
 				m.ID, strings.Join(m.Joiner, " "), shared, strings.Join(m.Destinations, ", "), failed.Reason),
-			Next: fmt.Sprintf("make %s and the entries under %s join again, each entry where the skeleton names it, commit, and run legion-carry apply again", shared, strings.Join(m.Destinations, ", "))}
+			Next: fmt.Sprintf("make %s and the entries under %s join again, each entry where the skeleton names it, commit, and %s", shared, strings.Join(m.Destinations, ", "), refuse.Retry(ctx))}
 	}
 	if err != nil {
 		return "", err

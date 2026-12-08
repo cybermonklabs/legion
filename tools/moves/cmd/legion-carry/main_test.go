@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
 const (
@@ -67,6 +68,17 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func buildLegionCarry(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
 }
 
 // The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
@@ -322,6 +334,45 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	testrepo.Git(t, dir, "checkout", "-q", "main")
 	mainNext := testrepo.Commit(t, dir, map[string]string{oldDir + "/late.go": "package asks\n\nfunc Late() {}\n", "api/late.go": "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar L = asks.Late\n"}, nil, "main adds under the source")
 
+	t.Run("an unknown onto target keeps the apply invocation", func(t *testing.T) {
+		const target = "retry-target's-tip"
+		const onto = "origin/" + target
+		outside := t.TempDir()
+		checkout := filepath.Join(outside, "run legion-carry again's checkout")
+		testrepo.Git(t, outside, "clone", "-q", "--no-local", "--branch", "move", dir, checkout)
+		bin := buildLegionCarry(t)
+		refused := exec.Command(bin, "-C", checkout, "apply", moveID, onto)
+		refused.Dir = outside
+		output, err := refused.CombinedOutput()
+		if err == nil || refused.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("REFUSED [unknown-target]")) {
+			t.Fatalf("apply must refuse the missing onto target with exit 1: %v\n%s", err, output)
+		}
+		_, after, ok := strings.Cut(string(output), "\nNext: `")
+		fetch, after, fetched := strings.Cut(after, "`, then run `")
+		retry, _, closed := strings.Cut(after, "` again")
+		want := "legion-carry -C " + vcs.ShellQuoted(checkout) + " apply " + vcs.ShellQuoted(moveID) + " " + vcs.ShellQuoted(onto)
+		if !ok || !fetched || !closed || fetch != "git -C "+vcs.ShellQuoted(checkout)+" fetch origin" || retry != want {
+			t.Fatalf("apply must keep the fetch prerequisite and the same quoted invocation, want %s:\n%s", want, output)
+		}
+		testrepo.Git(t, dir, "update-ref", "refs/heads/"+target, mainNext)
+		recover := exec.Command("sh", "-c", fetch+" && "+retry)
+		recover.Dir = outside
+		recover.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if output, err := recover.CombinedOutput(); err != nil {
+			t.Fatalf("fetch and apply retry from outside the checkout: %v\n%s", err, output)
+		}
+		if got := testrepo.Git(t, checkout, "rev-parse", "MERGE_HEAD"); got != mainNext {
+			t.Fatalf("the retry left MERGE_HEAD %s, want onto %s", got, mainNext)
+		}
+		testrepo.Git(t, checkout, "commit", "-q", "--no-edit")
+		if report, err := check.Head(ctx, checkout, "origin/main"); err != nil || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) != 0 {
+			t.Fatalf("the retried move fails its map test: %+v, %v", report, err)
+		}
+		if late := testrepo.Show(t, checkout, "HEAD", "api/late.go"); !strings.Contains(late, "internal/modules/asks") {
+			t.Fatalf("the retry lost the target's new caller:\n%s", late)
+		}
+	})
+
 	t.Run("an unrelated edit is not discarded", func(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "move-with-extra", "move")
 		edited := testrepo.Commit(t, dir, map[string]string{"unrelated.txt": "keep me\n"}, nil, "an unrelated edit")
@@ -406,9 +457,13 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 
 	direct := legionCarry("apply", "-C", dir, moveID)
 	refresh := legionCarry("apply", "-C", dir, moveID, "main")
+	retry := "legion-carry -C " + vcs.ShellQuoted(dir) + " apply " + vcs.ShellQuoted(moveID)
+	wantDirect := "run `" + retry + "` again"
+	wantRefresh := "run `" + retry + " 'main'` again"
 	if direct.code != 1 || !strings.Contains(direct.stderr, "REFUSED [occupied-destination]") ||
-		refresh.code != direct.code || refresh.stderr != direct.stderr {
-		t.Fatalf("refresh must keep the transform's refusal and recovery instructions:\ndirect: %s\nrefresh: %s", direct, refresh)
+		!strings.Contains(direct.stderr, wantDirect) || refresh.code != direct.code ||
+		refresh.stderr != strings.ReplaceAll(direct.stderr, wantDirect, wantRefresh) {
+		t.Fatalf("refresh must keep the transform's refusal and prerequisites, with its own retry:\ndirect: %s\nrefresh: %s", direct, refresh)
 	}
 	if got := testrepo.Git(t, dir, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("refusal moved HEAD from %s to %s", head, got)
@@ -440,12 +495,7 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
 	}
 	dir := testrepo.Init(t, files)
-	bin := filepath.Join(t.TempDir(), "legion-carry")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
+	bin := buildLegionCarry(t)
 
 	tmp := t.TempDir()
 	cmd := exec.Command(bin, "specifiers", "-C", dir)

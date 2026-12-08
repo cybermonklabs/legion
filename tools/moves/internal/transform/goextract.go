@@ -41,6 +41,7 @@ func init() { Register(manifest.GoDeclExtract, extractTree) }
 // declMap is a go_decl_extract map as the transform applies it.
 type declMap struct {
 	manifest.Manifest
+	ctx                       context.Context
 	srcDir, destFile, destDir string
 	// tests maps each test file that moves whole to where it goes.
 	tests map[string]string
@@ -136,42 +137,42 @@ var findingKinds = []string{
 func (x *declMap) next(kind string) string {
 	switch kind {
 	case "unparsable":
-		return "fix the Go syntax of each file above in your branch, commit, and run legion-carry again"
+		return "fix the Go syntax of each file above in your branch, commit, and " + refuse.Retry(x.ctx)
 	case "declaration-kind":
 		return fmt.Sprintf("declare each name above as the kind map %s moves it as, or rename it, in your branch; or merge the target by hand (`git merge`) and move it yourself", x.ID)
 	case "grouped-declaration":
 		return "merge the target by hand (`git merge`) and move the listed declarations without changing the declarations that stay"
 	case "build-constrained":
-		return fmt.Sprintf("move each declaration above into a file with no build constraint in your branch, then commit and run legion-carry again: map %s moves it into %s, which has none", x.ID, x.destFile)
+		return fmt.Sprintf("move each declaration above into a file with no build constraint in your branch, then commit and %s: map %s moves it into %s, which has none", refuse.Retry(x.ctx), x.ID, x.destFile)
 	case "cgo":
-		return fmt.Sprintf("move each declaration above out of its cgo file in your branch, then commit and run legion-carry again: %s does not import \"C\"", x.destFile)
+		return fmt.Sprintf("move each declaration above out of its cgo file in your branch, then commit and %s: %s does not import \"C\"", refuse.Retry(x.ctx), x.destFile)
 	case "dot-import":
-		return "give each import above a name in your branch instead of `.`, then commit and run legion-carry again"
+		return "give each import above a name in your branch instead of `.`, then commit and " + refuse.Retry(x.ctx)
 	case "occupied-destination":
-		return fmt.Sprintf("move or rename what your branch holds at each place above, then commit and run legion-carry again: map %s puts the moved declarations in %s", x.ID, x.destFile)
+		return fmt.Sprintf("move or rename what your branch holds at each place above, then commit and %s: map %s puts the moved declarations in %s", refuse.Retry(x.ctx), x.ID, x.destFile)
 	case "import-cycle":
-		return fmt.Sprintf("remove or redirect each dependency above that reaches %s after the move, then commit and run legion-carry again", x.DestPackage)
+		return fmt.Sprintf("remove or redirect each dependency above that reaches %s after the move, then commit and %s", x.DestPackage, refuse.Retry(x.ctx))
 	case "unmoved-dependency":
 		return fmt.Sprintf("drop each use above from your branch, or merge the target by hand (`git merge`) and declare what it uses in %s beside the declaration that uses it: map %s moves only the declarations it names, and %s cannot import %s",
 			x.DestPackage, x.ID, x.DestPackage, x.SourcePackage)
 	case "destination-import":
-		return fmt.Sprintf("drop each use above of %s from the declarations map %s moves into it, in your branch, then commit and run legion-carry again", x.DestPackage, x.ID)
+		return fmt.Sprintf("drop each use above of %s from the declarations map %s moves into it, in your branch, then commit and %s", x.DestPackage, x.ID, refuse.Retry(x.ctx))
 	case "unknown-import":
-		return "give each import above an explicit name in your branch (`<name> \"<path>\"`), then commit and run legion-carry again: legion-carry reads no package outside the repository to learn its name"
+		return "give each import above an explicit name in your branch (`<name> \"<path>\"`), then commit and " + refuse.Retry(x.ctx) + ": legion-carry reads no package outside the repository to learn its name"
 	case "import-conflict":
 		return fmt.Sprintf("use one name for each import path, and one path for each name, across the files the moved declarations come from, in your branch: %s imports them together", x.destFile)
 	case "private-method":
-		return fmt.Sprintf("export each method, field or declaration above in your branch, or drop its use from %s, then commit and run legion-carry again: after the move it is unexported in %s, out of %s's reach",
-			x.SourcePackage, x.DestPackage, x.SourcePackage)
+		return fmt.Sprintf("export each method, field or declaration above in your branch, or drop its use from %s, then commit and %s: after the move it is unexported in %s, out of %s's reach",
+			x.SourcePackage, refuse.Retry(x.ctx), x.DestPackage, x.SourcePackage)
 	case "unresolved-member":
-		return "give each receiver above an explicit Go type, then commit and run legion-carry again, or merge the target by hand (`git merge`)"
+		return "give each receiver above an explicit Go type, then commit and " + refuse.Retry(x.ctx) + ", or merge the target by hand (`git merge`)"
 	case "unkeyed-literal":
-		return "name each field in the struct literals above, then commit and run legion-carry again"
+		return "name each field in the struct literals above, then commit and " + refuse.Retry(x.ctx)
 	case "moved-test-dependency":
 		return fmt.Sprintf("remove each dependency above from the tests that stay in %s, or merge the target by hand (`git merge`)", x.srcDir)
 	case "test-method":
-		return fmt.Sprintf("convert each method above to a helper function (`func <Method>(a <Type>)`) in your branch, then commit and run legion-carry again: after the move the type is an alias of %s's, and Go defines no method on it in %s",
-			x.DestPackage, x.SourcePackage)
+		return fmt.Sprintf("convert each method above to a helper function (`func <Method>(a <Type>)`) in your branch, then commit and %s: after the move the type is an alias of %s's, and Go defines no method on it in %s",
+			refuse.Retry(x.ctx), x.DestPackage, x.SourcePackage)
 	}
 	return "merge the target by hand (`git merge`)"
 }
@@ -297,6 +298,7 @@ func extractTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Mani
 	if err != nil {
 		return "", err
 	}
+	x.ctx = ctx
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
 		return "", err

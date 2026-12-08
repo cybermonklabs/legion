@@ -105,19 +105,19 @@ func (g *gitCheckout) Refuse(ctx context.Context) error {
 			Kind:    "dirty-tree",
 			Subject: g.root,
 			Reason:  "the tree holds changes, and the carry starts from a tree nobody has touched:\n" + summary,
-			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then run legion-carry again", g.quotedRoot()),
+			Next:    fmt.Sprintf("commit them, or stash them with `git -C %s stash -u`, then %s", g.quotedRoot(), refuse.Retry(ctx)),
 		}
 	}
 	return nil
 }
 
 func (g *gitCheckout) inProgress(ctx context.Context) error {
-	root := g.quotedRoot()
+	root, retry := g.quotedRoot(), refuse.Retry(ctx)
 	rebasing := &refuse.Refusal{
 		Kind:    "rebase-in-progress",
 		Subject: g.root,
 		Reason:  "a rebase is in progress, and a rebase's index stages hold the target where a merge's hold the branch, so a carry now would take the target's side for the branch's",
-		Next:    fmt.Sprintf("`git -C %s rebase --abort`, then run legion-carry again", root),
+		Next:    fmt.Sprintf("`git -C %s rebase --abort`, then %s", root, retry),
 	}
 	for _, state := range []string{"rebase-merge", "rebase-apply"} {
 		p, err := g.gitPath(ctx, state)
@@ -131,11 +131,11 @@ func (g *gitCheckout) inProgress(ctx context.Context) error {
 	for _, op := range []struct{ ref, kind, reason, next string }{
 		{"REBASE_HEAD", rebasing.Kind, rebasing.Reason, rebasing.Next},
 		{"MERGE_HEAD", "merge-in-progress", "a merge is in progress, and the carry makes the merge itself",
-			fmt.Sprintf("`git -C %s merge --abort` (a resolution already made in that merge is lost), then run legion-carry again", root)},
+			fmt.Sprintf("`git -C %s merge --abort` (a resolution already made in that merge is lost), then %s", root, retry)},
 		{"CHERRY_PICK_HEAD", "cherry-pick-in-progress", "a cherry-pick is in progress, and the carry starts from a tree nobody has touched",
-			fmt.Sprintf("finish it with `git -C %s cherry-pick --continue` or end it with `git -C %s cherry-pick --abort`, then run legion-carry again", root, root)},
+			fmt.Sprintf("finish it with `git -C %s cherry-pick --continue` or end it with `git -C %s cherry-pick --abort`, then %s", root, root, retry)},
 		{"REVERT_HEAD", "revert-in-progress", "a revert is in progress, and the carry starts from a tree nobody has touched",
-			fmt.Sprintf("finish it with `git -C %s revert --continue` or end it with `git -C %s revert --abort`, then run legion-carry again", root, root)},
+			fmt.Sprintf("finish it with `git -C %s revert --continue` or end it with `git -C %s revert --abort`, then %s", root, root, retry)},
 	} {
 		in, err := g.repo.Exists(ctx, op.ref)
 		if err != nil {
@@ -159,9 +159,9 @@ func (g *gitCheckout) Heads(ctx context.Context, target string) (string, string,
 	}
 	upstream, err := g.repo.Commit(ctx, target)
 	if err != nil {
-		next := "name a branch, tag or commit this checkout holds, and run legion-carry again"
+		next := "name a branch, tag or commit this checkout holds, and " + refuse.Retry(ctx)
 		if strings.HasPrefix(target, "origin/") {
-			next = fmt.Sprintf("`git -C %s fetch origin`, then run legion-carry again", g.quotedRoot())
+			next = fmt.Sprintf("`git -C %s fetch origin`, then %s", g.quotedRoot(), refuse.Retry(ctx))
 		}
 		return "", "", &refuse.Refusal{Kind: "unknown-target", Subject: target, Reason: "it names no commit this checkout holds", Next: next}
 	}

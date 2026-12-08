@@ -356,6 +356,7 @@ Resolve that file whole, and under git `git add` it.
 The last `Next:` line then gives one command that finishes the merge and, for each map merged whole, runs `legion-carry apply <id>` and commits what it writes, so the resolved file is split into the move's layout: `git -C <root> commit --no-edit && legion-carry -C <root> apply <id> && git -C <root> commit --allow-empty -m 'legion-carry apply <id>'`, or in jj `jj -R <root> new && legion-carry -C <root> apply <id> && jj -R <root> describe -m 'legion-carry apply <id>' && jj -R <root> new`.
 Under git that commit may be empty: a resolution that keeps no entry leaves `apply` nothing to write.
 In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
+If an `apply` in that command refuses, do what its `Next:` line says, ending in the same `apply` command, then run the rest of the command after that `apply`.
 Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
