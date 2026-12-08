@@ -21,12 +21,12 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // TestNewRigConnectsAndServesHealthz is the rig's own smoke test: NewRig migrates a real schema

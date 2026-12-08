@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).

@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // ArtifactZip reads the zip of Actions artifact id of owner/repo with GitHub's download of it

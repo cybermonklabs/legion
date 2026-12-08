@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/heavybodies"
 )
 
 // TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly checks two bodies: unclosed

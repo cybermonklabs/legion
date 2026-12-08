@@ -16,7 +16,7 @@ go_library(
         "ticker.go",
         "woken.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

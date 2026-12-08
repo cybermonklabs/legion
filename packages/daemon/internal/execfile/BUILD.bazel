@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "execfile",
     srcs = ["execfile.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/execfile",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/execfile",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/envoy/programfile"],
 )

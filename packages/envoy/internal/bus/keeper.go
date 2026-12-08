@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // defaultKeepInterval is the keeper's period (keep): how long, at most, a stream or bucket a

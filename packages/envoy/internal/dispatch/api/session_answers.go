@@ -6,11 +6,11 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
 )
 
 const (
@@ -88,9 +88,14 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			"max_chars must be one integer from 1 to %d", sessionAnswersMaxChars))
 		return
 	}
+	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
+		return
+	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})

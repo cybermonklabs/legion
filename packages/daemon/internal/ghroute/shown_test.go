@@ -3,7 +3,7 @@ package ghroute
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
 )
 
 // Every refusal path of this package that puts a value a person gave into a refusal — every call

@@ -3,7 +3,7 @@ package gcp
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/cybermonklabs/legion/packages/envoy/testparallel"
 )
 
 // TestEveryTestCallsParallelOrSaysWhyNot holds the tests to the rule in docs/testing.md,
