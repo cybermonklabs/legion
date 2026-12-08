@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { subsetScriptValue } from "../fonts/subset-script";
-import { linkedStylesheets } from "./built-css-tokens";
+import { builtStylesheets, localAsset } from "./built-css-tokens";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import type { DesignApp, Finding } from "./design-app";
 import { stylesheetSources } from "./stylesheet-sources";
@@ -35,20 +35,11 @@ function fontAssets(css: string): string[] {
   return assets;
 }
 
-function localAsset(root: string, from: string, asset: string): string {
-  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(asset))
-    throw new Error(`Font asset is no local file: ${asset}`);
-  const path = decodeURIComponent(asset.split(/[?#]/)[0]);
-  return path.startsWith("/") ? resolve(root, `.${path}`) : resolve(dirname(from), path);
-}
-
 export function resolveBuiltFont(builtDir: string): string {
   const index = join(builtDir, "index.html");
-  const sheets = linkedStylesheets(readFileSync(index, "utf8"));
-  for (const href of sheets) {
-    const stylesheet = localAsset(builtDir, index, href);
-    const assets = fontAssets(readFileSync(stylesheet, "utf8"));
-    if (assets.length > 0) return localAsset(builtDir, stylesheet, assets[0]);
+  for (const { path, text } of builtStylesheets(builtDir)) {
+    const assets = fontAssets(text);
+    if (assets.length > 0) return localAsset(builtDir, path, assets[0]);
   }
   throw new Error(`${index} links no stylesheet with a Dispatch Inter font face`);
 }

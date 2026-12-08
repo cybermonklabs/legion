@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import {
+  classSelectorNames,
   declarationsWithTrailingComment,
   quotedEnd,
   ruleDeclarations,
@@ -248,6 +249,53 @@ describe("css-source", () => {
     expect(found).toEqual(["${f({ a })}", "${a ? `x-${b}` : c}", "${b}", "${path}"]);
     // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literals these are.
   });
+});
+
+test("class selector names preserve escaped variants, arbitrary values, hex escapes and nested rules", () => {
+  const css = String.raw`
+    @layer utilities {
+      .bg-surface-recessed, .hover\:bg-surface:hover { background: black }
+      @media (width >= 80rem) {
+        .\32 xl\:min-h-7 { min-height: 1.75rem }
+      }
+      .\[mask-image\:linear-gradient\(to_right\,black_calc\(100\%-32px\)\,transparent\)\] {
+        mask-image: linear-gradient(to right, black, transparent);
+      }
+      .group:has(.descendant) {
+        color: red;
+        &.nested { color: blue }
+      }
+      .text-\[\#fff\]\/50 { color: white }
+      .font-caf\e9 { font-family: serif }
+    }
+  `;
+  expect([...classSelectorNames(css)].sort()).toEqual([
+    "2xl:min-h-7",
+    "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]",
+    "bg-surface-recessed",
+    "descendant",
+    "font-café",
+    "group",
+    "hover:bg-surface",
+    "nested",
+    "text-[#fff]/50",
+  ]);
+});
+
+test("only class selectors, not attributes, escaped dots, comments or values, contribute names", () => {
+  const css = String.raw`
+    /* .comment {} */
+    @supports selector(.condition-only) {
+      [class=".attribute-string"][data-match=\.attribute-bare] {
+        --probe: ".string";
+        --block: { .value-block {} };
+        background: url(https://example.invalid/.url);
+      }
+      #escaped\.id { content: ".content" }
+    }
+    .real { color: blue }
+  `;
+  expect([...classSelectorNames(css)]).toEqual(["real"]);
 });
 
 test("the bar stylesheet separates drawn height from the coarse hit target", () => {

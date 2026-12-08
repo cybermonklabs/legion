@@ -4,6 +4,7 @@
 Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
 `packages/design/bunfig.toml` sets it for the design package, and `packages/design/consumer/bunfig.toml` for its consumer, whose `test` script also passes `--randomize`.
+The design package's configuration also sets `root = "./tests"`, so it discovers only package rows, not the consumer's.
 So the package's `bun run test`, which CI's "Test design" step runs, and the consumer's `bun run test`, which the step "Check the design consumer" runs, are in random order too and print their seeds.
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 

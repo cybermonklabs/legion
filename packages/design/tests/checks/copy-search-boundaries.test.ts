@@ -22,6 +22,10 @@ function fixture() {
   };
 }
 
+test("an empty app source and asset scan fails even when its stylesheet exists", async () => {
+  await expect(findCopies(fixture())).rejects.toThrow("Unknown copy scan: no file was read");
+});
+
 test("a named-colour copy is found, while transparent paints no shared swatch", async () => {
   const app = fixture();
   const file = join(app.sourceRoots[0], "named.ts");
@@ -90,6 +94,7 @@ test("unit-test file names exempt only swatch assertions", async () => {
 
 test("a local CSS selector never exempts an override of a shared token", async () => {
   const app = fixture();
+  writeFileSync(join(app.sourceRoots[0], "main.ts"), "export {};");
   writeFileSync(app.stylesheet, "@theme { --color-surface: #ffffff; }");
   const result = await findCopies({
     ...app,

@@ -284,6 +284,54 @@ export function topLevelBlocks(css: string): CssBlock[] {
   return blocks;
 }
 
+/** The complete, unescaped class names in qualified rule selectors, including nested rules. */
+export function classSelectorNames(css: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  const readSelector = (selector: string): void => {
+    let brackets = 0;
+    let index = 0;
+    while (index < selector.length) {
+      const char = selector[index];
+      if (char === '"' || char === "'") {
+        index = quotedEnd(selector, index);
+      } else if (char === "\\") {
+        const end = escapeEnd(selector, index);
+        index = end === -1 ? index + 1 : end;
+      } else if (char === "[") {
+        brackets++;
+        index++;
+      } else if (char === "]") {
+        brackets--;
+        index++;
+      } else if (char === "." && brackets === 0) {
+        const start = index + 1;
+        const end = nameEnd(selector, start);
+        const name = selector.slice(start, end);
+        if (IDENTIFIER_OPENING.test(name)) names.add(unescaped(name));
+        index = end;
+      } else {
+        index++;
+      }
+    }
+  };
+  const visit = (sheet: string, inRule: boolean): void => {
+    for (const { prelude, body } of topLevelBlocks(sheet)) {
+      // A custom property's block value is not a nested style rule.
+      if (
+        inRule &&
+        prelude.startsWith("--") &&
+        prelude[spaceEnd(prelude, nameEnd(prelude, 0))] === ":"
+      )
+        continue;
+      const atRule = prelude.startsWith("@");
+      if (!atRule) readSelector(prelude);
+      visit(body, inRule || !atRule);
+    }
+  };
+  visit(css, false);
+  return names;
+}
+
 /** One declaration of a style sheet: its property, the line it starts on, its value with the
  *  comments taken out, and the text of the comment that ends it, `undefined` where none does. */
 export interface CssDeclaration {

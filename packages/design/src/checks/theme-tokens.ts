@@ -17,18 +17,15 @@ import {
 import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
 import { stripComments } from "./strip-comments";
 import { stylesheetSources } from "./stylesheet-sources";
-export function createTokenCheck(
-  options: { themeFiles?: readonly string[]; literalFiles?: readonly string[] } = {}
-) {
-  /** The two modules of classes, whose offences are named by the declaration holding them. */
-  const THEME_FILES: ReadonlySet<string> = new Set(
-    options.themeFiles ?? ["theme/classes.ts", "theme/shell-classes.ts"]
-  );
+export function createTokenCheck(options: {
+  readonly themeFiles: readonly string[];
+  readonly literalFiles: readonly string[];
+}) {
+  /** The modules of classes, whose offences are named by the declaration holding them. */
+  const THEME_FILES: ReadonlySet<string> = new Set(options.themeFiles);
 
-  /** The swatches and the stylesheet colour parser, which write colours by definition. */
-  const LITERAL_EXEMPT_FILES: ReadonlySet<string> = new Set(
-    options.literalFiles ?? ["theme/palette.ts", "theme/css-colors.ts"]
-  );
+  /** The files that write colours by definition, such as the swatches. */
+  const LITERAL_EXEMPT_FILES: ReadonlySet<string> = new Set(options.literalFiles);
 
   /** A `dark:` variant: not part of a longer word (`not-dark:` is a variant too) or of a CSS custom
    *  property (`--code-dark:`), and not a TypeScript key or parameter (`dark: Swatch`), which a

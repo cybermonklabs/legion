@@ -216,7 +216,8 @@ An app runs each in its own tests and commands.
 | `checks/copy-search` | `findCopies` (async) | A copy of a shared swatch, a token table or a token override, the font's bytes, a definition of a shared export, a re-export of a package entry, and a structural copy of package source (jscpd, 50 tokens and 5 lines). |
 
 `checkThemeTokens` reads the app's current `@theme` declarations on each call and gives them to Tailwind's own class reader, which tells which utilities take a colour.
-The copy search prints the number of files it read, and it fails on a run that read no file.
+The built-class check reads complete class selectors, including CSS escapes, rather than matching names inside other selectors, values or comments.
+The copy search prints the number of files it read, and it fails when the app's source and asset roots contain no file, even if its entry stylesheet exists.
 
 ## Commands
 
@@ -225,7 +226,7 @@ A command runs from the directory the table names.
 
 | Directory | Command | CI step | Needs |
 | --- | --- | --- | --- |
-| `packages/design` | `bun run test` | `dispatch-ui / dispatch-ui`, "Test design" | No build: the tests run under happy-dom, in random order. |
+| `packages/design` | `bun run test` | `dispatch-ui / dispatch-ui`, "Test design" | No build: the tests run under happy-dom, in random order, with test root `./tests`. |
 | `packages/design` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness`, "Typecheck design" | No build. |
 | `packages/design/consumer` | `bun run build` | `dispatch-ui / dispatch-ui`, "Build the design consumer" | Writes `consumer/dist`. |
 | `packages/design/consumer` | `bun run test` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | No build: it runs `families.test.tsx`, one row for each control family, and `design-checks.test.ts`, each check of the consumer's source and stylesheet. |

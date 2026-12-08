@@ -441,8 +441,8 @@ export async function findCopies(
 ): Promise<{ scannedFiles: number; copies: readonly CopyFinding[] }> {
   const files = new Set(app.sourceRoots.flatMap((root) => filesUnder(root)));
   for (const root of app.assetRoots) for (const file of filesUnder(root, true)) files.add(file);
-  files.add(resolve(app.stylesheet));
   if (files.size === 0) throw new Error("Unknown copy scan: no file was read");
+  files.add(resolve(app.stylesheet));
   const index = sharedIndex();
   const copies: CopyFinding[] = [];
   for (const file of files) {

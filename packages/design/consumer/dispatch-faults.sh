@@ -40,7 +40,16 @@ for fault in changed-baseline copied-swatch copied-token-table copied-font copie
       ;;
     copied-swatch|copied-token-table|copied-font|copied-control|re-export)
       planted=$(<"$copy/dispatch-fault-path.txt")
-      refused "$fault" "$planted" 'copies|re-exports' bun packages/design/src/checks/copy-search.ts --app packages/dispatch/web/scripts/design-app.ts
+      case "$fault" in
+        copied-swatch) diagnostic='copies a shared swatch' ;;
+        copied-token-table) diagnostic='copies a table with three or more shared colour roles' ;;
+        copied-font) diagnostic='copies the shared font bytes' ;;
+        copied-control) diagnostic='defines a shared design export' ;;
+        re-export) diagnostic='re-exports a design package entry' ;;
+      esac
+      # Match the planted path and its finding on one line, never the summary.
+      diagnostic="${planted//./\\.}:"$'[^\n]*'"$diagnostic"
+      refused "$fault" "$planted" "$diagnostic" bun packages/design/src/checks/copy-search.ts --app packages/dispatch/web/scripts/design-app.ts
       ;;
     raw-colour)
       cd "$copy/packages/design/consumer"

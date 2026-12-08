@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 
 /**
@@ -49,6 +51,23 @@ export function linkedStylesheets(html: string): string[] {
     if (rel.includes("stylesheet") && href !== undefined && href !== "") hrefs.push(href);
   }
   return hrefs;
+}
+
+/** Resolves a local asset URL from its referring file, or from the root for a leading slash. */
+export function localAsset(root: string, from: string, asset: string): string {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(asset))
+    throw new Error(`${from} names a non-local asset: ${asset}`);
+  const path = decodeURIComponent(asset.split(/[?#]/)[0]);
+  return path.startsWith("/") ? resolve(root, `.${path}`) : resolve(dirname(from), path);
+}
+
+/** Reads the build's linked stylesheets in link order, resolving each local URL. */
+export function* builtStylesheets(builtDir: string): Generator<{ path: string; text: string }> {
+  const index = join(builtDir, "index.html");
+  for (const href of linkedStylesheets(readFileSync(index, "utf8"))) {
+    const path = localAsset(builtDir, index, href);
+    yield { path, text: readFileSync(path, "utf8") };
+  }
 }
 
 /** A dark-scheme block's prelude, its white space collapsed to one space or none, since the

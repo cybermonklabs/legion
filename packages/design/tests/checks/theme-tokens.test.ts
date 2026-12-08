@@ -11,7 +11,10 @@ import { packageApp } from "./package-app";
 
 const scratch = temporaryDirectories("design-undeclared-role");
 
-const { scanSource, report, cssColourHits, cssReport, kindCounts } = createTokenCheck();
+const { scanSource, report, cssColourHits, cssReport, kindCounts } = createTokenCheck({
+  themeFiles: ["theme/classes.ts", "theme/shell-classes.ts"],
+  literalFiles: ["theme/palette.ts", "checks/css-colors.ts"],
+});
 function found(
   kind: "dark" | "literal" | "palette",
   source: string,
@@ -132,7 +135,7 @@ describe("the literal colour matcher", () => {
   test("palette.ts and css-colors.ts may write colours", () => {
     const source = 'export const WHITE = "#ffffff";';
     expect(found("literal", source, "theme/palette.ts")).toEqual([]);
-    expect(found("literal", source, "theme/css-colors.ts")).toEqual([]);
+    expect(found("literal", source, "checks/css-colors.ts")).toEqual([]);
     expect(found("literal", source, "theme/contrast.ts")).toEqual(["#ffffff"]);
   });
 });

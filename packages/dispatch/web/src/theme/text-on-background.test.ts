@@ -12,7 +12,6 @@ import * as shellClassesFeature from "./shell-classes";
 const classesAll = { ...classes, ...classesFeature };
 const shellClassesAll = { ...shellClasses, ...shellClassesFeature };
 const SHELL_CLASS_FUNCTION_BRANCHES = branchesOf(designApp);
-const WEB_SRC_ROOT = designApp.sourceRoots[0];
 const {
   bgComposites,
   textComposites,
@@ -27,7 +26,6 @@ const {
 } = await createTextCheck(designApp);
 
 const componentFiles = appSourceFiles(designApp).filter((file) => file.endsWith(".tsx"));
-const componentSources = (_root: string) => componentFiles;
 const offenders = componentFiles.flatMap((file) =>
   findOffenders(file, scanFile(file, readFileSync(file, "utf8")))
 );
@@ -120,11 +118,11 @@ test("a template-literal export of the theme's modules of classes is classified 
 });
 
 test("no element composes two distinct colour utilities of one property under one variant chain", () => {
-  const files = componentSources(WEB_SRC_ROOT);
+  const files = componentFiles;
   let classNames = 0;
   const elements: Parameters<typeof describeElement>[0][] = [];
   for (const path of files) {
-    const scan = oneColourScan(path.slice(WEB_SRC_ROOT.length + 1), readFileSync(path, "utf8"));
+    const scan = oneColourScan(path, readFileSync(path, "utf8"));
     classNames += scan.classNames;
     elements.push(...scan.elements);
   }

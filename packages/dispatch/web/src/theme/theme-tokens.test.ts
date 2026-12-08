@@ -38,12 +38,8 @@ describe("the web app's source holds no dark: variant and no literal colour", ()
     expect(report("dark", ALL_HITS.dark)).toEqual([]);
   });
 
-  test("no literal colour value in any non-test web/src file outside palette.ts and css-colors.ts", () => {
-    printCount(
-      "literal",
-      "in non-test web/src files outside theme/palette.ts and theme/css-colors.ts",
-      ALL_HITS.literal
-    );
+  test("no literal colour value in any non-test web/src file outside palette.ts", () => {
+    printCount("literal", "in non-test web/src files outside theme/palette.ts", ALL_HITS.literal);
     expect(report("literal", ALL_HITS.literal)).toEqual([]);
   });
 

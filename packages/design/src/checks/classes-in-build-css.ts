@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linkedStylesheets, rootTokenNames, themeTokenDeclarations } from "./built-css-tokens";
+import { builtStylesheets, rootTokenNames, themeTokenDeclarations } from "./built-css-tokens";
 import { classStringsOf } from "./class-strings";
+import { classSelectorNames } from "./css-source";
 import {
   branchesOf,
   classModules,
@@ -22,15 +22,10 @@ export async function collectClassTokens(app: DesignApp): Promise<Set<string>> {
 
 export async function checkClassesInBuildCss(app: DesignApp): Promise<Finding[]> {
   const index = join(app.builtDir, "index.html");
-  const hrefs = linkedStylesheets(readFileSync(index, "utf8"));
-  if (hrefs.length === 0) throw new Error(`${index} links no stylesheet.`);
-  const css = hrefs
-    .map((href) => {
-      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href))
-        throw new Error(`${index} links the stylesheet ${href}, which is no file of this build.`);
-      return readFileSync(join(app.builtDir, href), "utf8");
-    })
-    .join("\n");
+  const sheets = [...builtStylesheets(app.builtDir)];
+  if (sheets.length === 0) throw new Error(`${index} links no stylesheet.`);
+  const css = sheets.map(({ text }) => text).join("\n");
+  const emitted = classSelectorNames(css);
   const tokens = await collectClassTokens(app);
   const findings: Finding[] = [];
   if (app.minimums.classes !== undefined && tokens.size <= app.minimums.classes)
@@ -39,7 +34,7 @@ export async function checkClassesInBuildCss(app: DesignApp): Promise<Finding[]>
       message: `Expected more than ${app.minimums.classes} class tokens; read ${tokens.size}.`,
     });
   for (const token of [...tokens].sort())
-    if (!css.includes(token.replace(/[^A-Za-z0-9_-]/g, "\\$&")))
+    if (!emitted.has(token))
       findings.push({ file: index, message: `"${token}" has no rule in the built stylesheet.` });
   const light = new Set<string>();
   const dark = new Set<string>();
@@ -60,7 +55,7 @@ export async function checkClassesInBuildCss(app: DesignApp): Promise<Finding[]>
         message: `${token}, of the dark scheme's :root, is not in the built dark scheme`,
       });
   console.log(
-    `Checked ${tokens.size} class tokens, ${light.size} light and ${dark.size} dark colour tokens across ${hrefs.length} linked stylesheet(s).`
+    `Checked ${tokens.size} class tokens, ${light.size} light and ${dark.size} dark colour tokens across ${sheets.length} linked stylesheet(s).`
   );
   return findings;
 }

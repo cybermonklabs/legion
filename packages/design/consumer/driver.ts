@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
-import { linkedStylesheets } from "@legion/design/checks/built-css-tokens";
+import { builtStylesheets } from "@legion/design/checks/built-css-tokens";
 import { checkClassesInBuildCss } from "@legion/design/checks/classes-in-build-css";
 import { checkContrast } from "@legion/design/checks/contrast";
 import { findCopies } from "@legion/design/checks/copy-search";
@@ -382,9 +382,7 @@ async function browserCheck(mode = "browser") {
 
 /** A browser reads the used custom property in each scheme, not an output-file hash. */
 async function tokenValues(built: string): Promise<Record<string, string>> {
-  const css = linkedStylesheets(readFileSync(join(built, "index.html"), "utf8"))
-    .map((href) => readFileSync(join(built, href), "utf8"))
-    .join("\n");
+  const css = [...builtStylesheets(built)].map(({ text }) => text).join("\n");
   const browser = await chromium.launch({ headless: true });
   const values: Record<string, string> = {};
   try {

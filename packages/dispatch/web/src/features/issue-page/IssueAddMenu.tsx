@@ -22,6 +22,7 @@ import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { closeOnPressOutside } from "./press-outside";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**
@@ -92,11 +93,7 @@ export function IssueAddMenu({
     if (!open) return;
     // The menu opens with the focus on its first entry, so a reader on the keyboard is in it.
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const closeOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setOpen(false);
-      }
-    };
+    const closeOutside = closeOnPressOutside(wrapper, () => setOpen(false));
     // Escape belongs to whatever the reader is in, as an anchored panel takes it
     // (`@legion/design/components/AnchoredPanel`): the menu takes a press from inside it or from Add,
     // closes and gives the focus back to Add. It reads the press in the capture phase and marks

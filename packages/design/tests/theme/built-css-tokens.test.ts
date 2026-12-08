@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { linkedStylesheets, rootTokenNames } from "@legion/design/checks/built-css-tokens";
+import {
+  builtStylesheets,
+  linkedStylesheets,
+  rootTokenNames,
+} from "@legion/design/checks/built-css-tokens";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+
+const scratch = temporaryDirectories("design-linked-stylesheets");
 
 /** The excerpts of one `bun run build:web` that `check:classes` reads the whole of: each file's
  *  header comment says what it holds. */
@@ -81,4 +88,29 @@ test("a token declared only in the dark block is no light token", () => {
   expect(planted.light).not.toContain("--color-canvas");
   expect(planted.light.size).toBe(whole.light.size - 1);
   expect(planted.dark).toContain("--color-canvas");
+});
+
+test("linked build stylesheets preserve link order and refuse remote or missing files by path", () => {
+  const root = scratch();
+  const index = join(root, "index.html");
+  expect(() => [...builtStylesheets(root)]).toThrow(index);
+  mkdirSync(join(root, "assets"));
+  const first = join(root, "assets/first.css");
+  const second = join(root, "assets/second.css");
+  writeFileSync(first, ".first{}");
+  writeFileSync(second, ".second{}");
+  writeFileSync(
+    index,
+    '<link rel="stylesheet" href="./assets/first.css"><link rel="stylesheet" href="/assets/second.css">'
+  );
+  expect([...builtStylesheets(root)]).toEqual([
+    { path: first, text: ".first{}" },
+    { path: second, text: ".second{}" },
+  ]);
+  for (const href of ["https://example.invalid/theme.css", "//example.invalid/theme.css"]) {
+    writeFileSync(index, `<link rel="stylesheet" href="${href}">`);
+    expect(() => [...builtStylesheets(root)]).toThrow(href);
+  }
+  writeFileSync(index, '<link rel="stylesheet" href="/assets/missing.css">');
+  expect(() => [...builtStylesheets(root)]).toThrow(join(root, "assets/missing.css"));
 });

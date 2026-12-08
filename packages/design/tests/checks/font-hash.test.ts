@@ -51,3 +51,23 @@ test("a built app whose CSS names missing or wrong woff2 bytes fails", () => {
     /InterVariable-subset-B97wJtk1\.woff2.*SHA-256|SHA-256.*InterVariable-subset-B97wJtk1\.woff2/s
   );
 });
+
+test("built stylesheet and font URLs keep local path resolution with encoded names, queries and fragments", () => {
+  const root = scratch();
+  mkdirSync(join(root, "assets"));
+  const stylesheet = join(root, "assets/face theme.css");
+  const asset = join(root, "assets/font subset.woff2");
+  copyFileSync(font, asset);
+  writeFileSync(
+    join(root, "index.html"),
+    '<link rel="stylesheet" href="/assets/face%20theme.css?v=1#theme">'
+  );
+  for (const url of ["./font%20subset.woff2?v=1#face", "/assets/font%20subset.woff2?v=1#face"]) {
+    writeFileSync(stylesheet, `@font-face{font-family:Dispatch Inter;src:url("${url}")}`);
+    expect(resolveBuiltFont(root)).toBe(asset);
+    expect(checkFontHash({ built: root })).toEqual({
+      file: asset,
+      sha256: subsetScriptValue("SUBSET_SHA256"),
+    });
+  }
+});

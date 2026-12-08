@@ -66,6 +66,10 @@ const ON_PAGE = {
   panel: `${pageHairBorder} ${pagePaperBg}`,
   search: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
+  rowBorder: pageLineBorder,
+  rowText: pageInkText,
+  rowHover: pageRowHoverBg,
+  rowActive: pageMarkBg,
 };
 
 /** Every string the shared controls draw on the issue page, from its own recipes. */
@@ -103,13 +107,7 @@ export const PAGE_SURFACE_LOOKS: SurfaceLooks = {
     copied: pageStatusDoneText,
     failed: pageFailedText,
   },
-  multiSelect: {
-    ...ON_PAGE,
-    rowBorder: pageLineBorder,
-    rowText: pageInkText,
-    rowHover: pageRowHoverBg,
-    rowActive: pageMarkBg,
-  },
+  multiSelect: ON_PAGE,
   pill: {
     /** Each tone in the new issue page's colours, for a pill drawn inside `NoTooltips`, where
      *  every colour a shared control draws is one of that page's: a label and a status as the

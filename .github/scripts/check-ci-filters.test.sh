@@ -1735,7 +1735,7 @@ PY
   check "$tree lost input is a conflict naming the actual file" \
     "$(contains "$out" "^CONFLICT filter app: .*pkg/$tree/one.ts")"
   check "$tree tuple is not a converter crash" \
-    "$(is "$(contains "$out" 'Traceback|AttributeError|TypeError')" false)"
+    "$(is "$(contains "$out" 'Traceback\|AttributeError\|TypeError')" false)"
   check "$tree conflict writes no broad or listed-tree read" \
     "$(is "$(grep -cE "Read\('pkg/(\*\*|lib|design)" "$root/.github/ci-gates/app.py")" 0)"
   check "the outside-tree input is still carried" \
