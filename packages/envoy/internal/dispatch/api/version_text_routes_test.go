@@ -240,6 +240,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/credential-grants", class: noVersion, handler: "(*server).listCredentialGrantsV2"},
 	{route: "GET /api/v2/credential-requests", class: noVersion, handler: "(*server).listCredentialRequestsV2"},
 	{route: "GET /api/v2/dashboard-builds", class: noVersion, handler: "(*server).listDashboardBuildsV2"},
+	{route: "GET /api/v2/definitions/{id}", class: noVersion, handler: "(*server).getDefinition"},
 	{route: "GET /api/v2/delivery/measures", class: noVersion, handler: "(*server).getDeliveryMeasures"},
 	{route: "GET /api/v2/delivery/pipeline", class: noVersion, handler: "(*server).getDeliveryPipeline"},
 	{route: "GET /api/v2/delivery/timeline", class: noVersion, handler: "(*server).getDeliveryTimeline"},
@@ -281,6 +282,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
 	{route: "GET /api/v2/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokensV2"},
 	{route: "GET /api/v2/me/answers", class: noVersion, handler: "(*server).listMyAnswersV2"},
+	{route: "GET /api/v2/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
 	{route: "GET /api/v2/me/marks", class: noVersion, handler: "(*server).listMarksV2"},
 	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
 	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
@@ -318,6 +320,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/settings/text-model", class: noVersion, handler: "(*server).getGoingCapability"},
 	{route: "GET /api/v2/source-maps/{file}", class: noVersion, handler: "(*server).getSourceMap"},
 	{route: "GET /api/v2/users", class: noVersion, handler: "(*server).listUsersV2"},
+	{route: "GET /api/v2/words", class: noVersion, handler: "(*server).getReaderWords"},
 }
 
 // handlerFuncName returns the package-local Go function name for handler (e.g. "(*server).getArtifact").
