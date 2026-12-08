@@ -404,7 +404,7 @@ type loadRest struct {
 func (r *loadRig) rest(t *testing.T) loadRest {
 	t.Helper()
 	waitForResidentRooms(t, r.profiler, 0)
-	owing := &memoryHarness{t: t, database: r.server.database}
+	owing := &memoryHarness{database: r.server.database}
 	first := owing.readOwed(t)
 	deadline := time.Now().Add(5 * time.Minute)
 	for owed := first; owed != (owedBeforeStart{}); owed = owing.readOwed(t) {
