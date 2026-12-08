@@ -1480,6 +1480,110 @@ module merge_window_test {
     }
   }
 
+  // Cap entry follows R1's total order, effective rank then own rank, and conflict holds the effective rank alone (the
+  // architect's decision, dispatch://INFRA-6540/comment/99dd1842-977b-4292-b7b1-beec5fa77840). 3 (EXAMPLE-1, board a)
+  // is an unfinished blocked_by prerequisite of 4 (ACME-3, board B), so the two have one effective rank. With one free
+  // place, 4's higher own rank goes before 3's lower number.
+  pure val capInheritedTieFacts: Facts = { ...capFacts(1, false), prs: capFacts(1, false).prs
+    .setBy(3, p => { ...p, rank: { ...p.rank, boardRank: "a", blocks: Set("ACME-3") } }) }
+  run capInheritedTieByOwnRankTest = {
+    val f = capInheritedTieFacts
+    val cx = ctxOf(f)
+    all {
+      assert(not(f.prs.get(3).rank.finished) and f.prs.get(3).rank.blocks == Set("ACME-3")),
+      assert(cx.er.get(3) == cx.er.get(4)),
+      assert(compareRank(f.prs.get(4).rank, f.prs.get(3).rank) == -1),
+      assert(evaluateHead(f, 4).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(evaluateHead(f, 3).members.get(3) == capWaits(3, 0, 1, 0)),
+    }
+  }
+  // At one board place too, the own rank's creation time decides: ACME-3 was created before EXAMPLE-1.
+  run capInheritedTieByOwnCreationTest = {
+    val f = { ...capInheritedTieFacts, prs: capInheritedTieFacts.prs.setBy(3, p => {
+      ...p, rank: { ...p.rank, boardRank: "B" },
+    }) }
+    all {
+      assert(ctxOf(f).er.get(3) == ctxOf(f).er.get(4)),
+      assert(f.prs.get(3).rank.boardRank == f.prs.get(4).rank.boardRank),
+      assert(compareRank(f.prs.get(4).rank, f.prs.get(3).rank) == -1),
+      assert(evaluateHead(f, 4).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(evaluateHead(f, 3).members.get(3) == capWaits(3, 0, 1, 0)),
+    }
+  }
+  // One effective rank holds nothing either way, whatever the own ranks: holds compare effective ranks alone.
+  run capInheritedTieHoldsNothingTest = {
+    val f = { ...capInheritedTieFacts, conflicts: Set((3, 4), (4, 3)), queueCap: 0 }
+    all {
+      assert(ctxOf(f).er.get(3) == ctxOf(f).er.get(4)),
+      assert(judge(f, 3) == verdict(3, "free", Set(), Set())),
+      assert(judge(f, 4) == verdict(4, "free", Set(), Set())),
+    }
+  }
+  // A lower layer's head takes places at its ready upper layer's whole rank (#7693's window.lend), so own ranks come
+  // from its sources. 1 (board a) is the lower layer of 2 (board U), an unfinished prerequisite of 4: heads 1, 2 and 4
+  // have one effective rank, and the sources of heads 1 and 2 have own ranks a and U, below 4's B. 4 takes the one
+  // place, though 1 and 2 have lower numbers.
+  run capInheritedTieBeforeStackTest = {
+    val f = stackOf({ ...capInheritedTieFacts, prs: capInheritedTieFacts.prs
+      .setBy(1, p => { ...p, status: "open", approvals: Set(1), rank: rank(1, "A", "a") })
+      .setBy(2, p => { ...p, status: "open", approvals: Set(2),
+        rank: { ...rank(1, "A", "U"), blocks: Set("ACME-3") } })
+      .setBy(3, p => { ...p, status: "closed" }) }, 1, 2, 1)
+    all {
+      assert(ctxOf(f).er.get(1) == ctxOf(f).er.get(4)),
+      assert(ctxOf(f).er.get(2) == ctxOf(f).er.get(4)),
+      assert(evaluateHead(f, 4).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(evaluateHead(f, 1).members.get(1) == capWaits(1, 0, 1, 0)),
+      assert(evaluateHead(f, 2).members.get(2) == capWaits(2, 0, 1, 1)),
+    }
+  }
+  // A shared head takes its entry rank from ready members only, not an unready member's higher own rank.
+  run capInheritedTieAtSharedHeadTest = {
+    val f = { ...capInheritedTieFacts, prs: capInheritedTieFacts.prs.setBy(2, p => {
+      ...p, status: "open", head: 3, factsHead: 3, checksHead: 3, approvals: Set(5), rank: rank(0, "A", "B"),
+    }) }
+    all {
+      assert(subjectsAt(f, 3) == Set(2, 3) and not(ready(f.prs.get(2))) and ready(f.prs.get(3))),
+      assert(compareRank(f.prs.get(2).rank, f.prs.get(4).rank) == -1),
+      assert(capRanksAt(f, ctxOf(f), 3) == capRanksAt(f, ctxOf(f), 4)),
+      assert(evaluateHead(f, 4).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(evaluateHead(f, 3).members.get(2) == capWaits(2, 0, 1, 0)),
+      assert(evaluateHead(f, 3).members.get(3) == capWaits(3, 0, 1, 0)),
+    }
+  }
+  // capByRank states the same order apart from the cap's walk (capEntryOf, entryAbove): the pass frees 4 and holds 3
+  // for the cap, and a post that frees 3 in 4's place, the lower number at one effective rank, breaks it.
+  action capInheritedTieInit = all { state' = startState(capInheritedTieFacts, List()) }
+  run capInheritedTieByRankPropertyTest = capInheritedTieInit
+    .then(inspect(and {
+      current(state, 3), current(state, 4), state.posted.get(4).verdict.passes, not(state.posted.get(3).verdict.passes),
+      capRespected, capByRank,
+    }))
+    .then(all { state' = { ...state, posted: state.posted
+      .set(3, postAt(state.facts, 3, { members: Map(3 -> verdict(3, "free", Set(), Set())), passes: true }))
+      .set(4, postAt(state.facts, 4, { members: Map(4 -> capWaits(4, 0, 1, 0)), passes: false })) } })
+    .then(inspect(and { current(state, 3), current(state, 4), capRespected, not(capByRank) }))
+  // The window's code before #7693 reads no blocked_by fact and falls back to the number at one rank (queuecap.go,
+  // capOrder and readyBefore). 3 (EXAMPLE-1) and 4 (ACME-3) are both P0 in project A at board place B, and 3 is still
+  // 4's prerequisite. Under the code's rule and the two rules after it (code, oneOrder, ownBoard) they are one rank, so
+  // 3, the lower number, takes the place; the rule that orders one board place by creation (ownRank) gives it to 4, as
+  // the model does. So a replay counts that difference as a known failure of the tie at one board place (rankCause),
+  // which the allowance closes on a base with INFRA-6648's one rank (README, "The allowance closes itself").
+  run capInheritedTieRankControlTest = {
+    val f = { ...capInheritedTieFacts, prs: capInheritedTieFacts.prs.setBy(3, p => {
+      ...p, rank: { ...p.rank, priority: 0, project: "A", boardRank: "B" },
+    }) }
+    val c = rankControlAt(f)
+    all {
+      assert(verdictsOf(f).get(4).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(verdictsOf(f).get(3).members.get(3) == capWaits(3, 0, 1, 0)),
+      assert(c.ownRank.get(3) == verdictsOf(f).get(3) and c.ownRank.get(4) == verdictsOf(f).get(4)),
+      assert(Set(c.code, c.oneOrder, c.ownBoard).forall(v => and {
+        v.get(3).members.get(3) == verdict(3, "free", Set(), Set()), v.get(4).members.get(4) == capWaits(4, 0, 1, 0),
+      })),
+    }
+  }
+
   // Two places, two requests freed: they may enter in either order, and the cap still holds.
   action capTwoPlacesInit = all { state' = startState(capFacts(2, false), List()) }
   run capTwoPlacesEitherOrderTest = capTwoPlacesInit

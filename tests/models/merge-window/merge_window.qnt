@@ -529,12 +529,39 @@ module merge_window {
   }
   // A head whose places go first: a ready request is at it.
   pure def capReadyAt(f: Facts, h: int): bool = subjectsAt(f, h).exists(n => ready(f.prs.get(n)))
-  // The effective ranks head h takes places at: the run ranks of its ready requests (R6 judges a shared head at its
-  // top ready request, R7 a run at its highest ready layer), or, with none ready, each request's effective ranks.
-  pure def capRanksAt(f: Facts, cx: Ctx, h: int): Set[DeliveryRank] = {
-    val rs = if (capReadyAt(f, h)) subjectsAt(f, h).filter(n => ready(f.prs.get(n))).map(n => runRanksIn(f, cx, n)).flatten()
-      else subjectsAt(f, h).map(n => cx.er.get(n)).flatten()
-    maximalRanks(cx.rule, rs)
+  // The layers whose effective ranks head h takes places at: the ready layers of the runs of its ready requests (R6
+  // judges a shared head at its top ready request, R7 a run at its highest ready layer), or, with none ready, each
+  // request at it.
+  pure def capLayersAt(f: Facts, cx: Ctx, h: int): Set[int] =
+    if (capReadyAt(f, h)) PRS.filter(x => ready(f.prs.get(x)) and subjectsAt(f, h).exists(n =>
+      ready(f.prs.get(n)) and layersOf(cx.cs.get(n).layers).contains(x)))
+    else subjectsAt(f, h)
+  // The effective ranks head h takes places at: those of its layers (capLayersAt), the run ranks of its ready requests
+  // or, with none ready, each request's effective ranks.
+  pure def capRanksAt(f: Facts, cx: Ctx, h: int): Set[DeliveryRank] =
+    maximalRanks(cx.rule, capLayersAt(f, cx, h).map(x => cx.er.get(x)).flatten())
+  // Request s's effective rank as a source of a place, an issue's effective rank in R1's total order (INFRA-6648, R1;
+  // #7693's deliveryrank.Ranked.Effective): its own rank with the effective ranks of the requests whose issues its
+  // issue blocks (blockedByLendersOf, under a rule with blockedBy), and not what a ready upper layer lends it, since
+  // that layer is a source of its own (lendersOf; #7693's window.lend lends the upper layer's whole rank).
+  pure def capSourceRanks(f: Facts, cx: Ctx, s: int): Set[DeliveryRank] = {
+    val taken = if (cx.rule.blockedBy) blockedByLendersOf(f, s) else Set()
+    maximalRanks(cx.rule, PRS.filter(v => taken.contains(v)).map(v => cx.er.get(v)).flatten().union(Set(f.prs.get(s).rank)))
+  }
+  // The own ranks head h takes places at after its effective ranks (R1's total order: effective rank, then own rank,
+  // each by board rank, then creation time, then key; #7693's capOrder compares capCandidate.sources by
+  // deliveryrank.CompareRanked): the own ranks of the sources that give h its effective rank. A source is a layer of
+  // capLayersAt or a ready upper layer that lends one of them its rank (lendersOf; none where lends is false, the
+  // faults with no native inheritance), and it gives h its effective rank where its own effective rank as a source
+  // (capSourceRanks) is among h's (capRanksAt). So an unfinished prerequisite and the issue it blocks, at one effective
+  // rank, take places by their own ranks.
+  pure def capOwnAt(f: Facts, cx: Ctx, lends: bool, h: int): Set[DeliveryRank] = {
+    val layers = capLayersAt(f, cx, h)
+    val top = capRanksAt(f, cx, h)
+    PRS.filter(s => and {
+      layers.contains(s) or (lends and layers.exists(x => lendersOf(f, cx.cs, x).contains(s))),
+      capSourceRanks(f, cx, s).exists(r => top.contains(r)),
+    }).map(s => f.prs.get(s).rank)
   }
   // The rank facts the cap could not read at head h: the rank or the issue link of a source of its effective ranks,
   // as the code sets aside a candidate with a source whose Rank is not Known (queuecap.go, admit).
@@ -546,22 +573,32 @@ module merge_window {
     PRS.filter(x => and { subjects.exists(n => layersOf(cx.cs.get(n).layers).contains(x)),
       f.prs.get(x).head != h, not(f.prs.get(x).queued) })
   }
-  // The lowest-numbered subject at h, which orders heads of one rank, as the code orders them when no time of
-  // readiness is recorded (queuecap.go, readyBefore).
+  // The lowest-numbered subject at h, which orders heads of one effective and own rank, as the code orders them when
+  // no time of readiness is recorded (queuecap.go, readyBefore).
   pure def headNumber(f: Facts, h: int): int = { val subjects = subjectsAt(f, h) PRS.fold(100, (m, n) => if (subjects.contains(n) and n < m) n else m) }
-  // Head a takes its places before head b at the ranks given: a's ranks are above b's. capLowestFirst, a planted
-  // fault, gives places to the lowest ranks first.
-  pure def capBefore(rule: RankRule, ranks: int -> Set[DeliveryRank], faults: Faults, a: int, b: int): bool =
-    if (faults.capLowestFirst) ranksAbove(rule, ranks.get(b), ranks.get(a)) else ranksAbove(rule, ranks.get(a), ranks.get(b))
+  // Head a takes its places before head b at the effective ranks and own ranks given (R1's total order): a's
+  // effective ranks are above b's, or neither's are above the other's and a's own ranks are above b's. Conflict holds
+  // read the effective ranks alone (ranksAbove in judgeRun and topsIn). capLowestFirst, a planted fault, gives places
+  // to the lowest ranks first.
+  pure def capBefore(rule: RankRule, ranks: int -> Set[DeliveryRank], owns: int -> Set[DeliveryRank], faults: Faults,
+      a: int, b: int): bool = {
+    val hi = if (faults.capLowestFirst) b else a
+    val lo = if (faults.capLowestFirst) a else b
+    ranksAbove(rule, ranks.get(hi), ranks.get(lo)) or and {
+      not(ranksAbove(rule, ranks.get(lo), ranks.get(hi))), ranksAbove(rule, owns.get(hi), owns.get(lo)),
+    }
+  }
   // The places the heads hs take: one for each subject at them.
   pure def capPlaces(f: Facts, hs: Set[int]): int = PRS.filter(n => subject(f.prs.get(n)) and hs.contains(f.prs.get(n).head)).size()
-  // The order the cap gives the heads hs places: ready heads first; among them, each head before every head whose
-  // ranks its own are above; among the heads none is above, the lowest number first.
-  pure def capOrder(f: Facts, rule: RankRule, hs: Set[int], ranks: int -> Set[DeliveryRank], faults: Faults): List[int] =
+  // The order the cap gives the heads hs places: ready heads first; among them, each head before every head it takes
+  // its places before (capBefore: effective rank, then own rank); among the heads none is before, the lowest number
+  // first.
+  pure def capOrder(f: Facts, rule: RankRule, hs: Set[int], ranks: int -> Set[DeliveryRank], owns: int -> Set[DeliveryRank],
+      faults: Faults): List[int] =
     hs.fold({ left: hs, order: List() }, (acc, _) => {
       val readyLeft = acc.left.filter(h => capReadyAt(f, h))
       val pool = if (readyLeft != Set()) readyLeft else acc.left
-      val firsts = pool.filter(h => not(pool.exists(o => capBefore(rule, ranks, faults, o, h))))
+      val firsts = pool.filter(h => not(pool.exists(o => capBefore(rule, ranks, owns, faults, o, h))))
       val pick = HEADS.fold(0, (best, h) => if (firsts.contains(h) and (best == 0 or headNumber(f, h) < headNumber(f, best))) h else best)
       { left: acc.left.exclude(Set(pick)), order: acc.order.append(pick) }
     }).order
@@ -601,8 +638,9 @@ module merge_window {
     val ranked = cands.exclude(unreadHeads)
     val blocked = if (roomy) blockedAll else capBlocked(f, ranked, below)
     val ranks = ranked.mapBy(h => capRanksAt(f, cx, h))
+    val owns = ranked.mapBy(h => capOwnAt(f, cx, not(faults.perLayerRank or faults.noInheritance), h))
     val walk = if (roomy) { free: free0, stopped: false, settled: ranked.exclude(blocked), above: 0, waits: Map() }
-      else capOrder(f, cx.rule, ranked.exclude(blocked), ranks, faults).foldl(
+      else capOrder(f, cx.rule, ranked.exclude(blocked), ranks, owns, faults).foldl(
         { free: free0, stopped: false, settled: Set(), above: 0, waits: Map() }, (acc, h) =>
           if (acc.settled.contains(h)) acc
           else {
@@ -1307,39 +1345,58 @@ module merge_window {
   pure def capRunFrom(f: Facts, cx: Ctx, cands: Set[int], g: int): Set[int] =
     HEADS.fold(Set(g), (acc, _) =>
       acc.union(acc.map(y => capBelow(f, cx, y).map(x => f.prs.get(x).head)).flatten().intersect(cands)))
+  // The rank pairs head h's entry is ordered by, as #7693's capOrder orders capCandidate.sources by
+  // deliveryrank.CompareRanked (INFRA-6648, R1): for each source of h's places, a layer h takes places at (capLayersAt)
+  // or a ready upper layer that lends one of them its rank (lendersOf), one pair of its effective rank as a source
+  // (capSourceRanks) and its own rank. The property orders these pairs itself (entryAbove); it reads no cap order.
+  pure def capEntryOf(f: Facts, cx: Ctx, h: int): Set[(DeliveryRank, DeliveryRank)] = {
+    val layers = capLayersAt(f, cx, h)
+    PRS.filter(s => layers.contains(s) or layers.exists(x => lendersOf(f, cx.cs, x).contains(s)))
+      .map(s => capSourceRanks(f, cx, s).map(e => (e, f.prs.get(s).rank))).flatten()
+  }
+  // Entry e is above entry d in R1's total order: every pair of d was read, and one pair of e that was read is above
+  // each of them by its effective rank, or at one effective rank by its own rank. A rank not read is above none and
+  // below none.
+  pure def entryAbove(e: Set[(DeliveryRank, DeliveryRank)], d: Set[(DeliveryRank, DeliveryRank)]): bool =
+    d.forall(q => q._1.known and q._2.known) and e.exists(p => and {
+      p._1.known, p._2.known,
+      d.forall(q => compareRank(p._1, q._1) == -1 or (compareRank(p._1, q._1) == 0 and compareRank(p._2, q._2) == -1)),
+    })
   // Head x goes ahead of head g in the order the cap gives places, the code's (queuecap.go, capOrder and admit), at
-  // the ranks given: a head with a ready request before one with none; then by effective rank; between two heads
-  // neither ranks above, the one that became ready first, then the lower number. The model records no time of
-  // readiness, so the number orders them, and only where every head of cands that ranks above x ranks above g too: a
-  // head above x alone goes before x and may let g go before both.
-  pure def capAhead(f: Facts, ranks: int -> Set[DeliveryRank], cands: Set[int], x: int, g: int): bool =
+  // the entries given: a head with a ready request before one with none; then by R1's total order of their entries,
+  // effective rank, then own rank (entryAbove; the architect's decision,
+  // dispatch://INFRA-6540/comment/99dd1842-977b-4292-b7b1-beec5fa77840); between two heads neither is above, the one
+  // that became ready first, then the lower number. The model records no time of readiness, so the number orders
+  // them, and only where every head of cands above x is above g too: a head above x alone goes before x and may let g
+  // go before both.
+  pure def capAhead(f: Facts, entries: int -> Set[(DeliveryRank, DeliveryRank)], cands: Set[int], x: int, g: int): bool =
     if (capReadyAt(f, x) != capReadyAt(f, g)) capReadyAt(f, x)
-    else ranksAbove(RANK_RULE, ranks.get(x), ranks.get(g)) or and {
-      not(ranksAbove(RANK_RULE, ranks.get(g), ranks.get(x))), headNumber(f, x) < headNumber(f, g),
-      cands.forall(y => and { capReadyAt(f, y) == capReadyAt(f, x), ranksAbove(RANK_RULE, ranks.get(y), ranks.get(x)) }
-        implies ranksAbove(RANK_RULE, ranks.get(y), ranks.get(g))),
+    else entryAbove(entries.get(x), entries.get(g)) or and {
+      not(entryAbove(entries.get(g), entries.get(x))), headNumber(f, x) < headNumber(f, g),
+      cands.forall(y => and { capReadyAt(f, y) == capReadyAt(f, x), entryAbove(entries.get(y), entries.get(x)) }
+        implies entryAbove(entries.get(y), entries.get(g))),
     }
-  // R26, outside a give-way: free places go by effective rank, then the earliest ready, then the number, and the
-  // first head that does not fit stops every head after it (the architect's decision, (b)). So no request is freed by
-  // the cap while a request ahead of it in that order (capAhead), which every other rule frees, waits for the cap. A
-  // request is freed by the cap at a head the cap judges (capCandidate: every other rule frees each request at it, by
-  // the definitions' verdict for the current facts, evaluateHeadIn, which applies no cap), with its run: a lower
-  // layer is freed with the run of a layer above it, so it is checked at the place of a head whose run frees it
-  // (capRunFrom), that head freed too. A request that waits for the cap counts only where its run can land (capLands,
-  // (a)). A head's rank is the one it takes places at (capRanksAt: R6's top ready request, R7's run). Two requests
-  // freed for two places enter in either order, since no one waits. The property reads the posted verdicts and the
-  // definitions of every other rule; it does not run the cap's walk (capIn).
+  // R26, outside a give-way: free places go by effective rank, then own rank, then the earliest ready, then the
+  // number, and the first head that does not fit stops every head after it (the architect's decision, (b)). So no
+  // request is freed by the cap while a request ahead of it in that order (capAhead), which every other rule frees,
+  // waits for the cap. A request is freed by the cap at a head the cap judges (capCandidate: every other rule frees
+  // each request at it, by the definitions' verdict for the current facts, evaluateHeadIn, which applies no cap), with
+  // its run: a lower layer is freed with the run of a layer above it, so it is checked at the place of a head whose
+  // run frees it (capRunFrom), that head freed too. A request that waits for the cap counts only where its run can
+  // land (capLands, (a)). A head's entry is the one it takes places at (capEntryOf: R6's top ready request, R7's run).
+  // Two requests freed for two places enter in either order, since no one waits. The property reads the posted
+  // verdicts and the definitions of every other rule; it does not run the cap's walk (capIn).
   val capByRank = state.facts.queueCap == 0 or givesWay(state.facts) or {
     val cx = ctxOf(state.facts)
     val judged = judgedIn(state.facts, cx, SOUND)
     val others = HEADS.mapBy(x => evaluateHeadFrom(state.facts, cx, x, SOUND, judged))
     val cands = HEADS.filter(x => capCandidate(state.facts, others, x))
-    val ranks = cands.mapBy(x => capRanksAt(state.facts, cx, x))
+    val entries = cands.mapBy(x => capEntryOf(state.facts, cx, x))
     val waiting = capLands(state.facts, cx, cands)
       .filter(x => holdChecked(state, x) and postsKind(state, x, "waits-for-cap"))
     cands.forall(h => and { holdChecked(state, h), postsKind(state, h, "free") } implies cands.exists(g => and {
       holdChecked(state, g), postsKind(state, g, "free"), capRunFrom(state.facts, cx, cands, g).contains(h),
-      waiting.forall(x => not(capAhead(state.facts, ranks, cands, x, g))),
+      waiting.forall(x => not(capAhead(state.facts, entries, cands, x, g))),
     }))
   }
   // R8: on a current post, a request gives way exactly while the repository is past the read gap and the request is
