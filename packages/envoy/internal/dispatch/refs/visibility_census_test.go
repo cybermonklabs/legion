@@ -181,8 +181,6 @@ var readsWithoutAViewer = map[string]string{
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
 	"BlockIndexing.KeepRespelled": serverWork + " - a version write's read phase reads the texts recorded for the blocks its index plan names as candidates, " +
 		"to decide which keep their changed version across another renderer version's spelling",
-	"BlockIsRespelled": serverWork + " - an owed check lookup reads the text recorded for the prior row, " +
-		"to decide whether it keeps its changed version across another renderer version's spelling",
 	"BlockRefKinds": serverWork + " - a version write's block index reads the names of the block[] attributes the " +
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
 	"BlockTextAt": nodeDetail,

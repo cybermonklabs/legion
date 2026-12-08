@@ -200,8 +200,9 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 // it has queued and not written yet are read from what those statements write (Pending), since
 // no read of the tables answers for them. A `#id` naming a block of the very version being
 // written, or one whose ask the same transaction opens - settlement makes the ask of every new
-// question block of an edit in one transaction - resolves to the ask it will name once the write
-// phase has run, and so does a copy whose opening line in that version names its source: the
+// question block of an edit in one transaction, and an issue create opens the asks of its new
+// spec before it queues the spec's first version - resolves to the ask it will name once the
+// write phase has run, and so does a copy whose opening line in that version names its source: the
 // line comes before its node's copied_from tuple, which the same write phase claims after.
 //
 // It costs one statement: whether who may see the document, its latest version and the asks of
@@ -261,9 +262,11 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string, c
 //  3. The rules each of those parts answered by, in their order, in Go: a document with no stored
 //     row drops its entries from cache; a reader is answered nothing for a document no row holds or
 //     one it may not see; a stored text is needed where none is queued (cache's snapshot on a hit,
-//     or a parse offered to cache on a miss, QuestionBlocksCache.versionBlocks); a queued block ask
-//     wins over the stored ask of its block; a block ask counts only for a block the latest version
-//     declares, and only where the artifacts row exists.
+//     or a parse offered to cache on a miss, QuestionBlocksCache.versionBlocks), except for a
+//     document no row holds whose block asks this transaction queued, which it creates and has
+//     queued no text of yet; a queued block ask wins over the stored ask of its block; a stored
+//     block ask counts only for a block the latest version declares, and a queued one for such a
+//     block too, or for any block of a document the transaction creates before its text is queued.
 //  4. Every declared block with no ask of its own that copies one is kept as a pending copy of
 //     the ask it names (copiedQuestions reads them). A stored version prefers the node's standing
 //     copied_from tuple, since an older build can write a stale opening line. A queued version
@@ -287,6 +290,25 @@ func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc str
 		cache.recordParse()
 		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
 			return QuestionMapMeta{}, nil
+		}
+	}
+	// A create has opened every ask of its new spec before any index reader
+	// asks for its question map. Its stored half is empty, and its question
+	// addresses come from those queued asks, not a query of its own missing row.
+	// Person-facing maps still run the visibility/revision query below.
+	if who == nil && referenceReadsOf(ctx) != nil {
+		if _, fresh := pendingArtifactAddress(ctx, doc); fresh {
+			declared := make(map[string]bool, len(blocks))
+			for _, block := range blocks {
+				declared[block.ID] = true
+			}
+			questions := make(map[string]text.Ref)
+			for _, ask := range pending.PendingBlockAsks(doc) {
+				if !queued || declared[ask.BlockID] {
+					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, nil, "")
+				}
+			}
+			return QuestionMapMeta{document: doc, Questions: questions}, nil
 		}
 	}
 	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
@@ -400,7 +422,17 @@ func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc str
 	if who != nil && (!stored || !visible) {
 		return meta, nil
 	}
-	if !queued {
+	var pendingAsks []PendingBlockAsk
+	if pending != nil {
+		pendingAsks = pending.PendingBlockAsks(doc)
+	}
+	// A document no row holds that has block asks this transaction queued is one the transaction
+	// creates and opens the asks of before it queues its first version (docs'
+	// CreatedSpecNodes.OpenAsks): each of those asks is the ask of a block of the text the
+	// transaction goes on to store, so each is a question of the document before that text is
+	// queued.
+	opening := !stored && !queued && len(pendingAsks) > 0
+	if !queued && !opening {
 		if versionNumber == nil {
 			return meta, nil
 		}
@@ -413,25 +445,24 @@ func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc str
 		}
 	}
 	questions := map[string]text.Ref{}
+	declared := make(map[string]struct{}, len(blocks))
+	for _, block := range blocks {
+		declared[block.ID] = struct{}{}
+	}
 	if stored {
-		declared := make(map[string]struct{}, len(blocks))
-		for _, block := range blocks {
-			declared[block.ID] = struct{}{}
-		}
 		for index, blockID := range blockIDs {
 			if _, isDeclared := declared[blockID]; isDeclared {
 				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug)
 			}
 		}
-		// A block the transaction has queued a write of is read from that write alone, which is
-		// the row as it will stand: its ask is set after the stored ones, over the stored ask of
-		// its block.
-		if pending != nil {
-			for _, ask := range pending.PendingBlockAsks(doc) {
-				if _, isDeclared := declared[ask.BlockID]; isDeclared {
-					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug)
-				}
-			}
+	}
+	// A block the transaction has queued a write of is read from that write alone, which is the
+	// row as it will stand: its ask is set after the stored ones, over the stored ask of its block.
+	// A document no row holds has no stored ask, and its questions are those the transaction that
+	// creates it queued.
+	for _, ask := range pendingAsks {
+		if _, isDeclared := declared[ask.BlockID]; isDeclared || opening {
+			questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug)
 		}
 	}
 	meta.Questions = questions

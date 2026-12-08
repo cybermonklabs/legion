@@ -472,6 +472,12 @@ func (q queuedDocument) PendingIssue(string) bool { return false }
 
 func (q queuedDocument) PendingArtifact(string) (string, string, bool) { return "", "", false }
 
+func (q queuedDocument) PendingArtifactAddress(string) (DocumentAddress, bool) {
+	return DocumentAddress{}, false
+}
+
+func (q queuedDocument) ReferenceReads() *ReferenceReads { return nil }
+
 func (q queuedDocument) PendingMarkdown(artifactID string) (string, bool) {
 	if artifactID != q.id {
 		return "", false

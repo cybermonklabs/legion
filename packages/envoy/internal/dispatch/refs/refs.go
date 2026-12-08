@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -509,9 +510,12 @@ func countedLookup(target Target) (Target, Target) {
 	return target, target
 }
 
+// countedTargetKinds is the lookup order shared by stored reads and live resolution.
+var countedTargetKinds = [...]string{"issue", "ask", "artifact", "comment", "message"}
+
 func resolveCountedTargets(ctx context.Context, q Queryer, lookups map[string][]string) (map[string]map[string]resolvedTarget, error) {
 	resolved := make(map[string]map[string]resolvedTarget, len(lookups))
-	for _, kind := range [...]string{"issue", "ask", "artifact", "comment", "message"} {
+	for _, kind := range countedTargetKinds {
 		keys := lookups[kind]
 		if len(keys) == 0 {
 			continue
@@ -526,6 +530,33 @@ func resolveCountedTargets(ctx context.Context, q Queryer, lookups map[string][]
 }
 
 func readCountedTargets(ctx context.Context, q Queryer, kind string, keys []string) (map[string]resolvedTarget, error) {
+	// The issue reader already consults ReferenceReads and merges Pending once.
+	if reads := referenceReadsOf(ctx); reads != nil && kind != "issue" {
+		found, unknown, err := reads.storedTargets(ctx, kind, keys)
+		if err != nil {
+			return nil, err
+		}
+		if len(unknown) > 0 {
+			live, err := readLiveCountedTargets(ctx, q, kind, unknown)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(found, live)
+		}
+		switch kind {
+		case "ask":
+			mergePending(ctx, found, keys, pendingAskTarget)
+		case "artifact":
+			mergePending(ctx, found, keys, pendingArtifactTarget)
+		}
+		return found, nil
+	}
+	return readLiveCountedTargets(ctx, q, kind, keys)
+}
+
+// readLiveCountedTargets is the ordinary stored-row reading, with Pending merged by
+// the same per-kind readers used outside a create's split resolution.
+func readLiveCountedTargets(ctx context.Context, q Queryer, kind string, keys []string) (map[string]resolvedTarget, error) {
 	switch kind {
 	case "issue":
 		keys, err := resolveIssueTargets(ctx, q, keys)
@@ -634,45 +665,33 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 
 const issueTargetsStatement = `select key from issues where key = any($1)`
 
-// QueueCountedIssueChanges resolves changed issue targets in a batch. keys is their known
-// set; orderedKeys gives the same set in the order to publish, which an earlier queued
-// statement can read. Like CountedChanges, it does not name a target that does not resolve.
-func QueueCountedIssueChanges(b *store.WriteBatch, keys []string, orderedKeys *[]string, changes *model.ReferenceChanges) {
-	if len(keys) == 0 {
-		return
-	}
-	b.Queue("resolve changed issue references", issueTargetsStatement, keys).Query(func(rows pgx.Rows) error {
-		found, err := scanIssueTargets(rows, len(keys))
-		if err != nil {
-			return err
-		}
-		references := make([]model.ChangedReference, 0, len(found))
-		for _, key := range *orderedKeys {
-			if _, ok := found[key]; ok {
-				references = append(references, model.ChangedReference{Kind: "issue", ID: key})
-				delete(found, key)
-			}
-		}
-		*changes = limitCountedChanges(references)
-		return nil
-	})
-}
-
 // resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
 // row the reading transaction has queued and not written yet (Pending), which a new issue's
 // spec writing its own key bare names where the create indexes that spec in its own transaction.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
-	if len(keys) == 0 {
-		return map[string]struct{}{}, nil
+	found := make(map[string]struct{}, len(keys))
+	unknown := keys
+	if reads := referenceReadsOf(ctx); reads != nil {
+		stored, remaining, err := reads.storedTargets(ctx, "issue", keys)
+		if err != nil {
+			return nil, err
+		}
+		for key := range stored {
+			found[key] = struct{}{}
+		}
+		unknown = remaining
 	}
-	rows, err := q.Query(ctx, issueTargetsStatement, keys)
-	if err != nil {
-		return nil, fmt.Errorf("resolve changed issue references: %w", err)
-	}
-	defer rows.Close()
-	found, err := scanIssueTargets(rows, len(keys))
-	if err != nil {
-		return nil, err
+	if len(unknown) > 0 {
+		rows, err := q.Query(ctx, issueTargetsStatement, unknown)
+		if err != nil {
+			return nil, fmt.Errorf("resolve changed issue references: %w", err)
+		}
+		stored, err := scanIssueTargets(rows, len(unknown))
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(found, stored)
 	}
 	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
 		return struct{}{}, pending.PendingIssue(key)
@@ -726,13 +745,7 @@ func resolveAskTargets(ctx context.Context, q Queryer, ids []string) (map[string
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	mergePending(ctx, found, ids, func(pending Pending, id string) (resolvedTarget, bool) {
-		ask, queued := pending.PendingAsk(id)
-		if !queued {
-			return resolvedTarget{}, false
-		}
-		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
-	})
+	mergePending(ctx, found, ids, pendingAskTarget)
 	return found, nil
 }
 
@@ -744,6 +757,14 @@ func askTarget(reference model.ChangedReference) resolvedTarget {
 		target.issue = *reference.IssueKey
 	}
 	return target
+}
+
+func pendingAskTarget(pending Pending, id string) (resolvedTarget, bool) {
+	ask, queued := pending.PendingAsk(id)
+	if !queued {
+		return resolvedTarget{}, false
+	}
+	return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
 }
 
 // uuidsOf is each of ids that parses as a uuid, the rest skipped: a citation the grammar accepts
@@ -806,14 +827,16 @@ func scanArtifactTargets(ctx context.Context, rows pgx.Rows, refKeys []string) (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	mergePending(ctx, found, refKeys, func(pending Pending, refKey string) (resolvedTarget, bool) {
-		id, ref, queued := pending.PendingArtifact(refKey)
-		if !queued {
-			return resolvedTarget{}, false
-		}
-		return resolvedTarget{reference: &model.ChangedReference{Kind: "artifact", ID: id, Ref: ref}}, true
-	})
+	mergePending(ctx, found, refKeys, pendingArtifactTarget)
 	return found, nil
+}
+
+func pendingArtifactTarget(pending Pending, refKey string) (resolvedTarget, bool) {
+	id, ref, queued := pending.PendingArtifact(refKey)
+	if !queued {
+		return resolvedTarget{}, false
+	}
+	return resolvedTarget{reference: &model.ChangedReference{Kind: "artifact", ID: id, Ref: ref}}, true
 }
 
 // resolveItemIssues resolves each of ids that names a comment or a message of kind into the issue

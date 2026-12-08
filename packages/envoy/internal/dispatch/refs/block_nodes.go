@@ -745,6 +745,10 @@ type citedRef struct {
 // documentRefs reads the document's own refs rows, by target, as the insert of a first
 // indexing's pairs joins them.
 func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target]citedRef, error) {
+	if _, pending := pendingArtifactAddress(ctx, artifactID); pending {
+		// Its first refs writes are still in the ledger's batch, not in this table.
+		return nil, nil
+	}
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text

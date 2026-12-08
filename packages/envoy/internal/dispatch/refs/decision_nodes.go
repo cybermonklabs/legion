@@ -436,6 +436,10 @@ func namedAskRows(ctx context.Context, q Queryer, artifactID string, blocks map[
 	if len(blocks) == 0 {
 		return nil, nil
 	}
+	if _, pending := pendingArtifactAddress(ctx, artifactID); pending {
+		// Only the ledger's queued opening can name an ask of this new document.
+		return nil, nil
+	}
 	ids := make([]string, 0, len(blocks))
 	for id := range blocks {
 		ids = append(ids, id)

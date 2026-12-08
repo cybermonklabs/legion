@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -248,5 +250,18 @@ func TestANewItemPlanBoundToAnItemIsThePlanOfThatItem(t *testing.T) {
 		if got := plan.For(item.id, item.at); !reflect.DeepEqual(got, want) {
 			t.Fatalf("PlanNewItemIndex's plan bound to comment %s at %v = %+v; want PlanItemIndex's plan of it, %+v", item.id, item.at, got, want)
 		}
+	}
+}
+
+func TestANewItemIndexMatchesAMissingAsksStoredState(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	index, err := ReadItemIndex(t.Context(), database.Pool, ItemAsk, uuid.NewString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := NewItemIndex()
+	if fresh.state.nextBlock != 1 || !reflect.DeepEqual(fresh, index) {
+		t.Fatalf("new item index = %+v, want the missing ask's state %+v and first block 1", fresh, index)
 	}
 }
