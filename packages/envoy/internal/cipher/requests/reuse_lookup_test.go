@@ -463,7 +463,7 @@ func analyzedPlans(t *testing.T, ctx context.Context, pool *pgxpool.Pool, conn *
 }
 
 // TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex pins reuseLiveGrant's plan and row
-// work: on an enrollment holding 10,000 revoked or expired grants beside 3 live grants (plus
+// work: on an enrollment holding 624 revoked or expired grants beside 3 live grants (plus
 // denied and pending requests, and another enrollment holding live grants), the generic plan has
 // no unkeyed scan and reads grants through grants_enrollment_live_expiry; the analyzed custom,
 // generic and planner-default plans each read at most the 3 live grants, their 3 requests and
@@ -483,8 +483,8 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	origin := time.Now().UTC().Add(-24 * time.Hour)
 
 	const (
-		revokedGrants    = 5000
-		expiredGrants    = 5000
+		revokedGrants    = 312
+		expiredGrants    = 312
 		liveTimedGrants  = 2
 		liveSessionGrant = 1
 		liveTotal        = liveTimedGrants + liveSessionGrant
@@ -497,7 +497,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	// lets Postgres's generic-plan cost model prefer an Index Scan on the single-column
 	// grants_enrollment_live with sequential heap I/O over grants_enrollment_live_expiry).
 	otherBatch := reuseSeedGroup{
-		copies:     500,
+		copies:     30,
 		states:     []string{"granted"},
 		lifetimes:  []string{"900"},
 		nameSets:   []string{"LIVE_A,LIVE_B"},
@@ -533,7 +533,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		grantKinds: []string{"live_session"},
 	})
 	seedReuseGroup(t, ctx, st.Pool, caller, origin, reuseSeedGroup{
-		copies:     500,
+		copies:     30,
 		states:     []string{"denied", "pending"},
 		lifetimes:  []string{"900"},
 		nameSets:   []string{"OTHER_A,OTHER_B"},

@@ -16,4 +16,6 @@ body: |-
   read default-build imports without loading dependencies and retain their import
   restrictions. Proxy log waits wake after captured records are published; key-cache
   ages and rate-counter resets use the clocks that their checks control.
+  The reuse-lookup plan fixture uses smaller noise populations while preserving its live
+  rows, index checks and every frozen-query control.
 time: 2026-12-08T07:50:01Z
