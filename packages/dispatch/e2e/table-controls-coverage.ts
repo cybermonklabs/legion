@@ -161,7 +161,7 @@ export interface CoverageSpot {
 }
 
 /** An observation a check follows, at the same row, project, surface and size. */
-export interface Observation {
+interface Observation {
   readonly state: string;
   readonly check: Check;
 }
@@ -176,21 +176,20 @@ interface Place {
 }
 
 /** A check the base code ran at `place`, or only after the observation `when`. */
-export interface InventoryCheck extends Place {
+interface InventoryCheck extends Place {
   readonly check: Check;
   readonly when?: Observation;
 }
 
 /** A read where the base code took one of `ways`, each an observation, or only after `when`. */
-export interface InventoryFork extends Place {
+interface InventoryFork extends Place {
   readonly ways: readonly Check[];
   readonly when?: Observation;
 }
 
-/** The base inventory: its provenance lines, each row's title by row and project, its checks and
- *  its forks. */
+/** The base inventory: each row's title by row and project, its checks and its forks.
+ *  The parser skips `#` lines as comments. */
 export interface BaseInventory {
-  readonly provenance: readonly string[];
   readonly titles: ReadonlyMap<string, string>;
   readonly checks: readonly InventoryCheck[];
   readonly forks: readonly InventoryFork[];
@@ -229,7 +228,7 @@ function aRow(value: string, line: number): CoverageRow {
 /**
  * The inventory `text` holds, one entry a line and its fields split by tabs:
  *
- *   # a line of provenance
+ *   # a comment the parser skips
  *   row    <row> <project> <title>
  *   check  <row> <project> <surface> <size> <state> <check> [<observed state> <observation>]
  *   fork   <row> <project> <surface> <size> <state> <way>|<way> [<observed state> <observation>]
@@ -239,7 +238,6 @@ function aRow(value: string, line: number): CoverageRow {
  * declares, and a row or project with no title.
  */
 export function parseInventory(text: string): BaseInventory {
-  const provenance: string[] = [];
   const titles = new Map<string, string>();
   const checks: InventoryCheck[] = [];
   const forks: InventoryFork[] = [];
@@ -249,7 +247,6 @@ export function parseInventory(text: string): BaseInventory {
   for (const [index, entry] of lines.entries()) {
     const line = index + 1;
     if (entry.startsWith("#")) {
-      provenance.push(entry.replace(/^# ?/, ""));
       continue;
     }
     if (seen.has(entry)) throw new Error(`inventory line ${line}: a second "${entry}"`);
@@ -303,7 +300,7 @@ export function parseInventory(text: string): BaseInventory {
       throw new Error(`${placeOf(entry, when.check)}: no fork of the inventory observes it`);
     }
   }
-  return { checks, forks, provenance, titles };
+  return { checks, forks, titles };
 }
 
 /** The committed base inventory's file. */
@@ -409,13 +406,13 @@ interface ReportSuite {
 }
 
 /** A Playwright JSON report, as far as the reader reads it. */
-export interface Report {
+interface Report {
   readonly suites?: readonly ReportSuite[];
 }
 
 /** The records a report holds, and its problems: a row whose last attempt did not pass, and a
  *  record that could not be read. */
-export interface ReportCoverage {
+interface ReportCoverage {
   readonly records: CoverageRecord[];
   readonly problems: string[];
 }

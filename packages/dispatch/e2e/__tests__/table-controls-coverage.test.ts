@@ -114,10 +114,9 @@ function unconditional(row: string, project: string, which: (tuple: CoverageTupl
  *  `CHECKS`. */
 const ADDED_SINCE_BASE: readonly Check[] = [];
 
-test("the base inventory is the committed one, read from the base commit, for both projects of each row", () => {
+test("the fixture has the expected digest, each row has a title in both projects, checks and forks have the expected counts, and every CHECKS name is listed or added since", () => {
   const digest = createHash("sha256").update(readFileSync(BASE_INVENTORY_FILE)).digest("hex");
   expect(digest).toBe("ae3ebae614a352d93fa1406da78975dbc70583a826284cf50bb0fafa3bbab897");
-  expect(base.provenance.join("\n")).toContain("5f38fc74b966fd82f7a4f125c4661574a24e112e");
   expect([...base.titles.keys()].sort()).toEqual(
     ["k-bar", "k-no-growth", "k-one-row"].flatMap((row) =>
       ["stub", "stub-phone"].map((project) => rowOf(row, project))

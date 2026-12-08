@@ -8,10 +8,9 @@
  *  check of the ways they took, beside the inventory's own numbers of checks and forks, and exits
  *  0. A report of one run holds both projects only where the run ran both:
  *
- *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/report.json bunx playwright test \
- *      --config e2e/playwright.config.ts --project=stub --project=stub-phone \
+ *    PLAYWRIGHT_JSON_OUTPUT_NAME="${TMPDIR:-/tmp}/report.json" bun run e2e:stub -- \
  *      --reporter=list,json e2e/table-controls.stub.e2e.ts -g "(k-one-row|k-bar): each page|k-no-growth:"
- *    bun e2e/tools/check-table-controls-coverage.ts /tmp/report.json
+ *    bun e2e/tools/check-table-controls-coverage.ts "${TMPDIR:-/tmp}/report.json"
  */
 import { readFileSync } from "node:fs";
 
