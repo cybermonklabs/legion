@@ -1430,3 +1430,170 @@ describe("another person's change right after a focus of the built editor", () =
     });
   });
 });
+
+/** Runs `act` with a held clock (`createHeldClock`) standing in for the bare global `setTimeout`
+ *  and `clearTimeout`, which ProseMirror's focus timer is set with (`handlers.focus`). `act` is
+ *  handed `everyHeldTimer`, which runs every timer that clock holds, each as it falls due. */
+function withTheHeldClock(
+  act: (everyHeldTimer: () => Promise<void>) => Promise<void>
+): Promise<void> {
+  const clock = createHeldClock();
+  const everyHeldTimer = async (): Promise<void> => {
+    while (await clock.runNext()) {
+      // Step every timer until none remain.
+    }
+  };
+  return withStandIn(globalThis, "setTimeout", clock.setTimeout, () =>
+    withStandIn(globalThis, "clearTimeout", clock.clearTimeout, () => act(everyHeldTimer))
+  );
+}
+
+/** Where the page's caret is, as a position of `view`'s document: the focus of the page's
+ *  selection, or -1 where the page holds none. */
+function thePagesCaret(view: EditorView): number {
+  const page = view.dom.ownerDocument.getSelection();
+  const { focusNode, focusOffset } = page ?? { focusNode: null, focusOffset: 0 };
+  return focusNode === null ? -1 : view.posAtDOM(focusNode, focusOffset);
+}
+
+/** The editor of a focus row: built over `update` (`startTheHeldBuild`) after the reader clicked
+ *  into its first block, `CLICKED_AT` characters in (`theReaderClicksIn`), and left by the reader
+ *  since, so that the editable has no focus and the editor's caret is where they clicked. Answers
+ *  the editor's handle and view, and the first block's text on the page. */
+async function anEditorTheReaderLeft(
+  window: HappyWindow,
+  update: Uint8Array
+): Promise<{ handle: ProofEditorHandle; text: Text; view: EditorView }> {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, update);
+  const { building, letGo, view } = await startTheHeldBuild(window, ydoc, {
+    onBatch: undefined,
+    resumesOn: (released) => released,
+  });
+  await theReaderClicksIn(view);
+  letGo();
+  const handle = await building;
+  view.dom.blur();
+  expect(view.state.selection.head, "the editor's caret is not where the reader clicked").toBe(
+    1 + CLICKED_AT
+  );
+  return { handle, text: firstBlocksText(view), view };
+}
+
+// A click on an editable that does not have the focus puts the browser's caret where the reader
+// pressed and focuses the editable, and the browser reports that caret with a `selectionchange`,
+// which is when ProseMirror reads it. As the editable takes the focus, ProseMirror sets a 20 ms
+// timer where the page's selection is not the one it last read (`handlers.focus`, with the focus
+// hunk of `patches/prosemirror-view@1.42.3.patch`), and the timer writes the editor's selection
+// over the page's while the page's caret still stands where it stood at the focus. A report that
+// comes after the timer finds the click's caret put back where the editor's stood before the
+// click, and the reader's first key goes in there. `src/caret-on-focus.ts` has ProseMirror read
+// the page in a microtask after the focus, so that the timer writes the caret the page already
+// shows: the first row fails without it. The other two rows hold what that read leaves as
+// ProseMirror has it: `EditorView.focus()`, which writes the selection its caller asked for over
+// the page's, and a focus with no click, for which the browser put the caret at the document's
+// start and over which ProseMirror writes the editor's own selection.
+describe("a focus of the built editor over a caret the browser has not reported", () => {
+  test("keeps the caret a click put in as the editable took the focus, through ProseMirror's focus timer", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update);
+      const clicked = (text.textContent ?? "").length;
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The reader presses at the end of the first block's words. ProseMirror records the
+          // press (`handlers.mousedown`) and leaves the caret to the browser, which puts it there
+          // and then focuses the editable.
+          text.parentNode?.dispatchEvent(
+            new window.MouseEvent("mousedown", {
+              bubbles: true,
+              cancelable: true,
+              clientX: 40,
+              clientY: 30,
+            }) as unknown as Event
+          );
+          text.ownerDocument.getSelection()?.collapse(text, clicked);
+          view.dom.focus();
+          // The focus's task ends, and ProseMirror's focus timer runs before the browser's report.
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          thePagesCaret(view),
+          "ProseMirror's focus timer put the page's caret back where the editor's was"
+        ).toBe(1 + clicked);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where the reader clicked"
+        ).toBe(1 + clicked);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps the selection view.focus() writes over a caret ProseMirror has not read", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update);
+      const words = text.textContent ?? "";
+      const written = 1 + words.length;
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The page holds a caret ProseMirror has not read, after the block's number. A caller
+          // writes the editor's selection at the end of the block's words while the editable has
+          // no focus, which leaves the page's caret where it is, and then calls `view.focus()`,
+          // which focuses the editable and writes that selection over the page's.
+          text.ownerDocument.getSelection()?.collapse(text, words.indexOf(" of"));
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, written)));
+          view.focus();
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          view.state.selection.head,
+          "the editor took the page's caret in place of the selection view.focus() wrote"
+        ).toBe(written);
+        expect(
+          thePagesCaret(view),
+          "the page's caret is not the selection view.focus() wrote"
+        ).toBe(written);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("writes the editor's caret over the page's where a focus with no click found it at the document's start", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, text, view } = await anEditorTheReaderLeft(window, update);
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          reports.holdBack();
+          // The reader comes back to the editable with the keyboard, with no press, and the
+          // browser puts the caret at the document's start as the editable takes the focus.
+          text.ownerDocument.getSelection()?.collapse(text, 0);
+          view.dom.focus();
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(
+          view.state.selection.head,
+          "the editor took the caret the browser put at the document's start for the focus"
+        ).toBe(1 + CLICKED_AT);
+        expect(thePagesCaret(view), "the page's caret is not the editor's").toBe(1 + CLICKED_AT);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+});
