@@ -3958,11 +3958,14 @@ Runs on any Linux host with `go`, `awk` and `python3` (for [`lib/loopback-dsn.py
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
-Each of the three runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](#child-adoptionsh).
-The script builds one `-tags e2e` test binary and hands it to all three runs through `live_daemon_proof`'s `DRIVER` argument.
+Each of the six runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](#child-adoptionsh).
+The script builds one `-tags e2e` test binary and hands it to all six runs through `live_daemon_proof`'s `DRIVER` argument.
 `TestParentWaitsLive` runs the four-step released-child case.
 `TestParentWaitsCloseEchoLive` boots a separate daemon for the committed-close interval and its controls.
 `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` boots a third daemon for a close that commits before C's record applies the echo of the daemon's own `testing` write.
+`TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` boots a fourth for the same close, and applies that late `testing` echo and then the close echo.
+`TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` boots a fifth for a person's reopen that reaches the mirror before the close echo reaches C's record.
+`TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` boots a sixth for a closed C that ran as a tree of its own.
 Before any run, the script's `prerequisites` check validates the DSN and tools and finds or installs the broker, and its `driver` check builds that shared binary.
 The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, made separately for each run.
 
@@ -3971,13 +3974,13 @@ The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'
 | `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
 | `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
 | `driver` | the shared test binary already built by the script; this check builds nothing |
-| `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, or `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the third prints its notes under no named step |
+| `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`, `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` in `late-testing-echo`, `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` in `reopen-before-close-echo`, or `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` in `closed-root-child`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the other four print their notes under no named step |
 
 Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker, and seeds one root R implementing on an open pull request at `pw1` with base `main`, holding its tree's slot, its design gate approved, its implementer's claim mid-launch, serving run 1, and its architect's claim mid-launch, both of which the boot relaunches.
 R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
 In the released-child case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not released;
 the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until its release.
-The close-echo and testing-echo cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
+The close-echo, testing-echo, late-echo and reopen cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
 Each drives GitHub's merge from that phase to `verifying`, rather than assuming a merge moves a still-planning child there.
 Facts enter only as production's do:
 C's moves as `notifications.dispatch.issue.…` envelopes on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of C's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;
@@ -4003,27 +4006,45 @@ The test then releases C's close read, and the checks close commits with C's don
 Three real admission passes keep R's phase, slot and confirmed worker task, and the durable outbox history holds none of the parent effects step 5 forbids.
 The run passes when the driver prints `--- PASS: TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive`.
 
+The `late-testing-echo` run makes the same close, then publishes the daemon's `testing` event of C at the mirror's sequence.
+Once C's record applies it, C stays `done` with `DispatchStatus` `testing`, and three real admission passes keep R's work as above.
+The test then releases the done write, publishes its echo, and three more passes keep R's work, with C's record `done` at phase `done`.
+It passes when the driver prints `--- PASS: TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive`.
+
+The `reopen-before-close-echo` run takes C's merge to `verifying` and its checks close as far as Dispatch's acceptance of the done write.
+A person's move of C to `todo` then reaches the mirror through a real controller tick, at a sequence past the done, while C's record still says `done` with `DispatchStatus` `testing`.
+Once C's record applies the close echo, an admission pass holds R on C, and once the reopen applies too and C is back in the workflow, three more passes hold it.
+It passes when the driver prints `--- PASS: TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive`.
+
+The `closed-root-child` run seeds C done under R as the root of a tree of its own, done in Dispatch at the first sequence.
+A person's move of C to `in_progress`, with no legion label, reaches the mirror through a real controller tick before its event.
+R keeps its work before the event, with no parent effect in the durable history, and three passes after the event keep it too.
+It passes when the driver prints `--- PASS: TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive`.
+
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`, Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), Envoy's listener is the package's `noticeListener`, GitHub is the harness's REST stand-in for R's pull request (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`) grown by the default branch's ref and the create of the issue branch C's first phase asks for, the two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
 R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
-C is recorded by the daemon from its release and envelope in the first test, and seeded at merging with its open pull request, merger's row and slot in the second and third.
+C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, and seeded done as a tree of its own in the sixth.
 No checks result or close is seeded: GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
-In the second and third runs, the `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler.
+In the second to fifth runs, the `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler.
 The `supervising` hook applies controller ticks through the daemon's real mirror, workflow and admission handlers.
 The mirror-before-record case uses a controller observation followed by the issue event at the same sequence, not a pause between handlers of one uncommitted transaction.
 `recordOutboxWrites` retains every committed outbox insert in the test's own database, including the state changes that record phase and slot transitions and effects a lane has already run and deleted.
 Those records cover the whole close interval, while the persisted phase row, slot and confirmed delivery are compared after each admission pass.
 The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the admission pass and the outbox lanes — the role-message lane among them — are the real ones.
-`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log` and three subdirectories, `released-child/`, `close-before-echo/` and `testing-echo-before-close/`.
+`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log` and six subdirectories, `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/` and `closed-root-child/`.
 Each subdirectory holds that run's transcript, `nats.log`, `daemon.log` and `proof.log`.
-The script prints `parent waits e2e: PASS` only after all three fresh-broker runs pass, and removes the shared driver on any exit.
+The script prints `parent waits e2e: PASS` only after all six fresh-broker runs pass, and removes the shared driver on any exit.
 
-Four negative controls each change `record.ChildOpen` (`internal/record/children_first.go`) and run the whole script.
-Making `ChildOpen` answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
+Six negative controls each change the daemon and run the whole script.
+Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
+That control's wait lasts until 30 s before the test binary's 20-minute deadline.
 Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails step 5: C's committed done is read as open while the mirror still shows testing, so the parent loses its work or queues a wait or retirement effect.
 Replacing that branch's return expression with `false` fails step 6 before the issue event reaches C's record.
 Dropping that expression's `recorded.DispatchStatus == DoneStatus` term fails the `testing-echo-before-close` run: C's mirrored `testing`, newer than its record's `retro`, reads as a reopen before the record applies Dispatch's close, so the parent loses its work.
+Making the workflow's `echoUnderClose` (`internal/workflow/engine.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
+Moving that `ChildOpen` branch above the rule for a child that is a tree of its own fails the `closed-root-child` run before the move's event.
 The record unit test `TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent` holds the rule that a newer backlog or triage parks a recorded child, and no run of this script does.
 Each failed control must exit nonzero at its named assertion, not at setup.
 

@@ -19,7 +19,12 @@
 # checks close then commits after the daemon wrote testing but before the child's record applied
 # that testing echo, while the mirror already shows testing. Three real admission passes must
 # keep the parent's phase, slot and confirmed worker task, and queue no parent effect in the
-# durable history.
+# durable history. A fourth run takes the same close further: the late testing echo reaches the
+# child's record, then the close echo does, and the parent keeps its work after each while the
+# record keeps the child closed. A fifth run puts a person's reopen in the mirror before the
+# close echo reaches the record; once the close echo and then the reopen apply, the reopen holds
+# the parent. A sixth run closes a child that ran as a tree of its own and moves it to
+# in_progress with no legion label: the parent keeps its work before the move's event and after.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -40,24 +45,28 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the three tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the six tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
-# test's broker, daemon and driver logs under released-child/, close-before-echo/ and
-# testing-echo-before-close/. It needs no kube context, no tmux, no agent and no GitHub, so it
-# runs in a Legion pod, in CI and on a devbox alike. Four negative controls each change
-# record.ChildOpen (packages/daemon/internal/record/children_first.go) and run the whole script.
-# With ChildOpen made to answer false for every child, the run fails at the driver's second step,
-# since no message reaches the implementer's role topic after the release. With the ChildOpen
-# branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run
-# fails at step 5, because the child's committed close reads as open while the mirror still shows
-# testing. With that branch's return expression replaced by false, the run fails at step 6,
-# before the newer mirrored reopen reaches the child's record. With the
-# `recorded.DispatchStatus == DoneStatus` term of that return expression dropped, the
-# testing-echo run fails, because the mirrored testing, newer than the record's retro, reads as a
-# reopen before the record applies Dispatch's close. The record unit test
-# TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent, not this script,
-# holds the rule that a newer backlog or triage parks a recorded child. The run around the driver
-# is lib/live-daemon-proof.sh's.
+# test's broker, daemon and driver logs under released-child/, close-before-echo/,
+# testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/ and
+# closed-root-child/. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
+# Legion pod, in CI and on a devbox alike. Six negative controls each change the daemon and run
+# the whole script. With record.ChildOpen (packages/daemon/internal/record/children_first.go)
+# made to answer false for every child, the run fails at the driver's second step, since no
+# message reaches the implementer's role topic after the release. With the ChildOpen branch whose
+# condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at
+# step 5, because the child's committed close reads as open while the mirror still shows testing.
+# With that branch's return expression replaced by false, the run fails at step 6, before the
+# newer mirrored reopen reaches the child's record. With the `recorded.DispatchStatus ==
+# DoneStatus` term of that return expression dropped, the testing-echo run fails, because the
+# mirrored testing, newer than the record's retro, reads as a reopen before the record applies
+# Dispatch's close. With workflow's echoUnderClose (packages/daemon/internal/workflow/engine.go)
+# made to answer false, the late-testing-echo run fails, because the applied testing echo
+# replaces the committed done. With that ChildOpen branch moved above the rule for a child that
+# is a tree of its own, the closed-root-child run fails before the move's event. The record unit
+# test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent, not this
+# script, holds the rule that a newer backlog or triage parks a recorded child. The run around
+# the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -113,6 +122,30 @@ begin testing-echo-before-close
   live_daemon_proof 'parent waits testing echo before close' parent-waits-testing-echo \
     TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive \
     "$parent_waits_evidence/testing-echo-before-close" '' "$parent_waits_driver"
+)
+pass
+
+begin late-testing-echo
+(
+  live_daemon_proof 'parent waits late testing echo' parent-waits-late-echo \
+    TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive \
+    "$parent_waits_evidence/late-testing-echo" '' "$parent_waits_driver"
+)
+pass
+
+begin reopen-before-close-echo
+(
+  live_daemon_proof 'parent waits reopen before close echo' parent-waits-reopen \
+    TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive \
+    "$parent_waits_evidence/reopen-before-close-echo" '' "$parent_waits_driver"
+)
+pass
+
+begin closed-root-child
+(
+  live_daemon_proof 'parent waits closed root child' parent-waits-root-child \
+    TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive \
+    "$parent_waits_evidence/closed-root-child" '' "$parent_waits_driver"
 )
 pass
 run_end

@@ -648,6 +648,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if closeRootWriteAhead(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
+	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
+	// after that close (echoUnderClose), is no move of the issue's own: the observation is recorded
+	// with the committed done kept, so the record reads the close until Dispatch echoes it.
+	if echoUnderClose(issue, fact) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
 		return intake.Result{}, err
 	}
@@ -985,6 +991,25 @@ func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.WriteIssue(ctx, tx, observed)
+}
+
+// echoUnderClose says whether fact is the echo of a phase status the daemon wrote before a close
+// that the record holds committed: the daemon wrote it (intake.DispatchIssue.DaemonActor), no
+// route confirmed it as a move of its own (intake.DispatchIssue.StatusMove), its status is one a
+// phase writes (PhaseStatus), and the record stands at done with the done status. Every write the
+// daemon queues once an issue is done is that done, and an issue the daemon reopens leaves done
+// in the transaction that queues its status. So such a status was queued before the close, and
+// Dispatch shows the close's done after it.
+func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	if !fact.DaemonActor || fact.StatusMove || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
+		return false
+	}
+	for _, status := range phaseStatus {
+		if status != "" && status == fact.Status {
+			return true
+		}
+	}
+	return false
 }
 
 // rejectStaleHandover consumes a daemon-authored todo that was written for a closed tree but

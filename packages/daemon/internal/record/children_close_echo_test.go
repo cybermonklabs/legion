@@ -44,34 +44,34 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 	}
 }
 
-// After the record applies Dispatch's close, a newer status in the workflow is a reopen. It holds
-// the parent before its event reaches the record.
+// After the record applies Dispatch's close, a newer status in the workflow is a reopen of a
+// member of the parent's tree. It holds the parent before its event reaches the record. A child
+// that is a tree of its own is read by its own record instead
+// (TestAClosedChildReadsTheSameBeforeAndAfterAMoveReachesItsRecord).
 func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
 	const parent, child = "LEGION-750", "LEGION-751"
-	for _, tree := range []string{parent, child} {
-		for _, tc := range []struct {
-			name   string
-			status string
-			seq    int64
-			open   bool
-		}{
-			{name: "newer todo", status: "todo", seq: 42, open: true},
-			{name: "newer in_progress", status: "in_progress", seq: 42, open: true},
-			{name: "newer testing", status: "testing", seq: 42, open: true},
-			{name: "newer needs_review", status: "needs_review", seq: 42, open: true},
-			{name: "newer retro", status: "retro", seq: 42, open: true},
-			{name: "newer unknown status", status: "future_status", seq: 42, open: true},
-			{name: "todo at the close echo's sequence", status: "todo", seq: 41},
-		} {
-			t.Run(tree+"/"+tc.name, func(t *testing.T) {
-				recorded := Issue{Key: child, Tree: tree, Parent: ParentOf(parent), Phase: phase.Done,
-					Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 41}
-				row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: tc.seq}
-				if got := ChildOpen(row, &recorded); got != tc.open {
-					t.Errorf("ChildOpen(%+v, %+v) = %t, want %t after the close echo", row, recorded, got, tc.open)
-				}
-			})
-		}
+	for _, tc := range []struct {
+		name   string
+		status string
+		seq    int64
+		open   bool
+	}{
+		{name: "newer todo", status: "todo", seq: 42, open: true},
+		{name: "newer in_progress", status: "in_progress", seq: 42, open: true},
+		{name: "newer testing", status: "testing", seq: 42, open: true},
+		{name: "newer needs_review", status: "needs_review", seq: 42, open: true},
+		{name: "newer retro", status: "retro", seq: 42, open: true},
+		{name: "newer unknown status", status: "future_status", seq: 42, open: true},
+		{name: "todo at the close echo's sequence", status: "todo", seq: 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorded := Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done,
+				Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 41}
+			row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: tc.seq}
+			if got := ChildOpen(row, &recorded); got != tc.open {
+				t.Errorf("ChildOpen(%+v, %+v) = %t, want %t after the close echo", row, recorded, got, tc.open)
+			}
+		})
 	}
 }
 
