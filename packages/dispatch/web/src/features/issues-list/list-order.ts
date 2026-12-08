@@ -12,7 +12,11 @@ import {
 export type ListIssue = NonNullable<ListIssuesV2Page["items"]>[number];
 export type ListMembership = Readonly<
   Pick<ListIssue, "key" | "status" | "assignee" | "resolved_priority">
-> & { readonly labels: readonly string[] | null };
+> & {
+  readonly labels: readonly string[] | null;
+  readonly parent?: string | null;
+  readonly ancestors?: readonly string[];
+};
 export type ListPosition = Pick<
   ListIssue,
   "key" | "status" | "rank" | "resolved_priority" | "created_at" | "updated_at"
@@ -138,6 +142,23 @@ export interface ListReader {
   readonly pinnedKeys: ReadonlySet<string>;
 }
 
+/** Reader-cut membership has three states. Missing fields are unknown, never a root or an
+ *  empty chain. The refresh rule considers that possibility without inventing ancestry. */
+export function listHierarchyMembership(
+  address: ListAddress,
+  issue: Pick<ListMembership, "key" | "parent" | "ancestors">
+): boolean | undefined {
+  if (address.roots) return issue.parent === undefined ? undefined : issue.parent === null;
+  if (address.parent) {
+    return issue.parent === undefined ? undefined : issue.parent === address.parent;
+  }
+  if (address.ancestor) {
+    if (issue.key === address.ancestor) return false;
+    return issue.ancestors?.includes(address.ancestor);
+  }
+  return true;
+}
+
 /** The same AND of filters the declaration sends. Visibility comes only from the page's
  *  visible_projects, never from a project registry. Pins belong to this reader's cached state. */
 export function listIssuePredicate(
@@ -158,6 +179,7 @@ export function listIssuePredicate(
     const project = issueProject(issue.key);
     if (reader.visibleProjects !== null && !reader.visibleProjects.includes(project)) return false;
     if (!inProjects(project)) return false;
+    if (listHierarchyMembership(address, issue) === false) return false;
     if (statuses.length !== 0 && !statuses.includes(issue.status)) return false;
     const priority = issue.resolved_priority === null ? "none" : String(issue.resolved_priority);
     if (priorities.length !== 0 && !priorities.includes(priority)) return false;

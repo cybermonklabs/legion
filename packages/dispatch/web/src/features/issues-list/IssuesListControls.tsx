@@ -6,6 +6,8 @@ import { ControlRow } from "../../components/ControlRow";
 import { DisplayMenu } from "../../components/DisplayMenu";
 import type { FilterChip } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
+import { SearchBox } from "../../components/SearchBox";
+import { secondaryButtonBorder, secondaryButtonText } from "../../theme/shell-classes";
 import {
   controlSet,
   defaultListAddress,
@@ -32,12 +34,13 @@ export interface IssuesListControlsProps {
 
 /** The controls' groups, in order: Views (four pressed-state chips), Filters (the shared
  *  control row's filter panel, removable narrowings and Clear filters), Grouping, and Sort.
+ *  The filter panel ends with Roots only, then Parent (an issue key and its scope).
  *  Whole groups move to the next line when they do not fit; the four view chips can wrap
  *  inside their group, and the control row keeps overflowing narrowing chips in its own panel.
  *  Each filter in the panel is one row. Option labels carry no counts.
  *
- *  All values and labels come from controlSet. This component only presents the supplied
- *  address and sends partial changes to its setter: it reads no address, issue page or registry.
+ *  All values and labels come from controlSet. The Parent key uses the shared search field,
+ *  like the issue page's key-taking parent form, without reading an unbounded issue picker.
  *  Preset views expose their fixed controls without making them editable or removable. */
 export function IssuesListControls({
   address,
@@ -46,7 +49,18 @@ export function IssuesListControls({
   visibleProjects,
 }: IssuesListControlsProps): ReactNode {
   const [panel, setPanel] = useState<Panel>();
-  const [openFilter, setOpenFilter] = useState<ListFilter["key"]>();
+  const [openFilter, setOpenFilter] = useState<ListFilter["key"] | "parent-scope">();
+  const parentKey = address.parent ?? address.ancestor ?? "";
+  const [parentDraft, setParentDraft] = useState(parentKey);
+  const [drawnParent, setDrawnParent] = useState(parentKey);
+  if (drawnParent !== parentKey) {
+    setDrawnParent(parentKey);
+    setParentDraft(parentKey);
+  }
+  const [parentScope, setParentScope] = useState<"parent" | "ancestor">("parent");
+  const scope = address.ancestor ? "ancestor" : address.parent ? "parent" : parentScope;
+  const hierarchy = controlSet.hierarchy;
+  const clearHierarchy = { roots: undefined, parent: undefined, ancestor: undefined };
   const labels = useMemo(
     () =>
       [
@@ -105,6 +119,20 @@ export function IssuesListControls({
       label: `${filter.label}: ${text}`,
       remove: () => onChange({ [filter.key]: defaultListAddress[filter.key] }),
     }));
+  if (address.roots) {
+    chips.push({
+      key: hierarchy.roots.key,
+      label: hierarchy.roots.label,
+      remove: () => onChange({ roots: undefined }),
+    });
+  }
+  if (parentKey !== "") {
+    chips.push({
+      key: hierarchy.label,
+      label: `${hierarchy.label}: ${parentKey} · ${hierarchy[scope].label}`,
+      remove: () => onChange(clearHierarchy),
+    });
+  }
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -133,13 +161,14 @@ export function IssuesListControls({
           chips.length === 0
             ? undefined
             : () =>
-                onChange(
-                  Object.fromEntries(
+                onChange({
+                  ...Object.fromEntries(
                     fields
                       .filter(({ locked }) => !locked)
                       .map(({ filter }) => [filter.key, defaultListAddress[filter.key]])
-                  )
-                )
+                  ),
+                  ...clearHierarchy,
+                })
         }
         size="toolbar"
         trigger={{
@@ -185,6 +214,62 @@ export function IssuesListControls({
                   </MultiSelect>
                 );
               })}
+              <div className="flex min-w-0 flex-wrap items-center gap-2" data-layout-group="roots">
+                <Chip
+                  onClick={() =>
+                    onChange({ ...clearHierarchy, roots: address.roots ? undefined : true })
+                  }
+                  selected={address.roots === true}
+                  size="toolbar"
+                >
+                  {hierarchy.roots.label}
+                </Chip>
+              </div>
+              <form
+                aria-label={hierarchy.label}
+                className="flex min-w-0 flex-wrap items-center gap-2"
+                data-layout-group="parent"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  onChange({ ...clearHierarchy, [scope]: parentDraft.trim() || undefined });
+                }}
+              >
+                <SearchBox
+                  className="w-40 max-w-full flex-1"
+                  label={hierarchy.label}
+                  onChange={setParentDraft}
+                  size="toolbar"
+                  value={parentDraft}
+                />
+                <DisplayMenu
+                  closeOnChoice
+                  label={hierarchy.scopeLabel}
+                  onOpenChange={(open) => setOpenFilter(open ? "parent-scope" : undefined)}
+                  open={openFilter === "parent-scope"}
+                  sections={[
+                    {
+                      id: "parent-scope",
+                      onChange: (value) => {
+                        if (value !== "parent" && value !== "ancestor") return;
+                        setParentScope(value);
+                        if (parentKey !== "") onChange({ ...clearHierarchy, [value]: parentKey });
+                      },
+                      options: [hierarchy.parent, hierarchy.ancestor].map(({ key, label }) => ({
+                        value: key,
+                        label,
+                      })),
+                      value: scope,
+                    },
+                  ]}
+                  size="toolbar"
+                />
+                <button
+                  className={`min-h-11 rounded-lg border px-3 py-1 text-sm md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText}`}
+                  type="submit"
+                >
+                  Set parent
+                </button>
+              </form>
             </div>
           ),
           label: "Filters",

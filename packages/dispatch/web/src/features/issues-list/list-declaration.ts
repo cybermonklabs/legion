@@ -54,6 +54,13 @@ export const controlSet = {
       ],
     },
   ],
+  hierarchy: {
+    roots: { key: "roots", label: "Roots only" },
+    parent: { key: "parent", label: "Direct children" },
+    ancestor: { key: "ancestor", label: "Whole subtree" },
+    label: "Parent",
+    scopeLabel: "Parent scope",
+  },
   group: {
     key: "group",
     serverKey: "group",
@@ -95,6 +102,9 @@ export interface ListAddress {
   readonly label: readonly string[];
   readonly nolabel: readonly string[];
   readonly assignee: string;
+  readonly roots?: boolean;
+  readonly parent?: string;
+  readonly ancestor?: string;
   readonly group: ListGrouping;
   readonly sort: ListSort;
 }
@@ -134,6 +144,17 @@ export function fixedListFilters(view: ListView): Partial<ListAddress> {
   return fixed;
 }
 
+/** Exactly one hierarchy parameter, in address and request order. Older addresses and saved
+ *  page captures carry none. A conflicting direct link has one deterministic interpretation. */
+export function listHierarchy(
+  address: Pick<ListAddress, "roots" | "parent" | "ancestor">
+): ListParameter | undefined {
+  if (address.roots === true) return [controlSet.hierarchy.roots.key, "true"];
+  if (address.parent) return [controlSet.hierarchy.parent.key, address.parent];
+  if (address.ancestor) return [controlSet.hierarchy.ancestor.key, address.ancestor];
+  return undefined;
+}
+
 /** The identity of one list, in canonical server-parameter order. View presets occupy their
  *  filter's slot, not an extra OR value. The page bound is part of that identity; offset is not. */
 export function listParameters(address: ListAddress): ListParameter[] {
@@ -150,6 +171,8 @@ export function listParameters(address: ListAddress): ListParameter[] {
       parameters.push(parameter);
     }
   }
+  const hierarchy = listHierarchy(address);
+  if (hierarchy !== undefined) parameters.push(hierarchy);
   parameters.push(
     ...(controlSet.group.options.find((option) => option.value === address.group)?.parameters ??
       []),

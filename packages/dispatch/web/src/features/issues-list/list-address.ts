@@ -16,6 +16,7 @@ import {
   fixedListFilters,
   type ListAddress,
   listFilterValues,
+  listHierarchy,
 } from "./list-declaration";
 
 const VIEW = choiceParam(
@@ -32,6 +33,7 @@ const SORT = choiceParam(
 );
 const REPEATED = repeatedParam();
 const TEXT = textParam();
+const ROOTS = choiceParam(["true"], "");
 
 /** The list's own words, read and written only through page-address's parameter kinds. Unlike
  *  a client-paged DataTable, this view has repeatable server filters and no page in its address.
@@ -51,7 +53,18 @@ export const listAddressGrammar = {
         address[filter.key] = TEXT.read(params, filter.key);
       }
     }
-    return { ...address, ...fixedListFilters(address.view) };
+    const hierarchy = listHierarchy({
+      roots: ROOTS.read(params, controlSet.hierarchy.roots.key) === "true",
+      parent: TEXT.read(params, controlSet.hierarchy.parent.key),
+      ancestor: TEXT.read(params, controlSet.hierarchy.ancestor.key),
+    });
+    return {
+      ...address,
+      ...fixedListFilters(address.view),
+      ...(hierarchy === undefined
+        ? {}
+        : { [hierarchy[0]]: hierarchy[0] === "roots" ? true : hierarchy[1] }),
+    };
   },
   write(params: URLSearchParams, address: ListAddress): URLSearchParams {
     const next = copyAddress(params);
@@ -68,6 +81,14 @@ export const listAddressGrammar = {
         TEXT.write(next, filter.key, filter.key in fixed ? "" : address[filter.key]);
       }
     }
+    const hierarchy = listHierarchy(address);
+    ROOTS.write(next, controlSet.hierarchy.roots.key, hierarchy?.[0] === "roots" ? "true" : "");
+    TEXT.write(
+      next, controlSet.hierarchy.parent.key, hierarchy?.[0] === "parent" ? hierarchy[1] : ""
+    );
+    TEXT.write(
+      next, controlSet.hierarchy.ancestor.key, hierarchy?.[0] === "ancestor" ? hierarchy[1] : ""
+    );
     GROUP.write(next, controlSet.group.key, address.group);
     SORT.write(next, controlSet.sort.key, address.sort);
     return next;
@@ -91,6 +112,12 @@ export function useListAddress(): readonly [ListAddress, (next: Partial<ListAddr
         const fixed = fixedListFilters(address.view);
         if (fixed.assignee !== undefined) current.assignee = defaultListAddress.assignee;
         if (fixed.status !== undefined) current.status = defaultListAddress.status;
+      }
+      // The control set last wins; clearing a control does not set either alternative.
+      if (next.roots === true || next.parent || next.ancestor) {
+        current.roots = undefined;
+        current.parent = undefined;
+        current.ancestor = undefined;
       }
       const written = listAddressGrammar.write(copyAddress(), { ...current, ...next });
       navigate(addressPath(pathname, written, hash), { replace: false });

@@ -17,6 +17,7 @@ import {
   type ListIssue,
   type ListPosition,
   listIssuePredicate,
+  listHierarchyMembership,
   listLogin,
   listProjectFilter,
 } from "./list-order";
@@ -45,6 +46,9 @@ function pageKey(key: QueryKey): PageKey | undefined {
     if (filter.key === "assignee") address.assignee = value[0] ?? "";
     else address[filter.key] = value;
   }
+  address.roots = values.roots?.[0] === "true" || undefined;
+  address.parent = values.parent?.[0];
+  address.ancestor = values.ancestor?.[0];
   address.view = values.pinned?.[0] === "true" ? "pinned" : "all";
   address.sort =
     controlSet.sort.options.find(({ value }) => value === values.sort?.[0])?.value ??
@@ -229,6 +233,9 @@ function affectedOffsets(
     event.type === "issue.closed";
   const payload = write ? event.payload : undefined;
   const next = { ...old, ...payload, ...event.issue_list, key: event.issue_key };
+  // No cached hierarchy can resolve an unknown event: the stored chain may be pre-commit.
+  next.parent = event.issue_list?.parent;
+  next.ancestors = event.issue_list?.ancestors;
   // A missing envelope priority is not null. A full issue write payload still carries the
   // transaction-resolved value, so it supplies exact membership and placement (E36–E38).
   // Only an event without that value remains uncertain; never reuse an older cached priority.
@@ -239,6 +246,22 @@ function affectedOffsets(
   const unknownPriority = priority === undefined;
   const changed = write ? event.payload.changed : undefined;
   const moves = (field: string) => changed === undefined || changed.includes(field);
+  const hierarchy = listHierarchyMembership(address, next);
+  const hierarchyMoved = write && (moves("parent") || moves("parent_key") || moves("ancestors"));
+  if (address.ancestor && hierarchyMoved) {
+    // A branch's own position says nothing about its descendants' positions. On entry they
+    // can precede every loaded row; on exit the first held descendant bounds the shifted tail.
+    if (hierarchy !== false) tail(0);
+    for (const page of pages) {
+      if (page.answer.items?.some((row) =>
+        row.ancestors === undefined || row.ancestors.includes(event.issue_key!)
+      )) {
+        tail(page.offset);
+        break;
+      }
+    }
+  }
+  if (hierarchy === undefined && oldOffset !== undefined) tail(oldOffset);
   const priorityMoved =
     unknownPriority || (write && (moves("resolved_priority") || moves("priority")));
   const ordered =
@@ -250,6 +273,9 @@ function affectedOffsets(
         (address.sort === "-created" && moves("created_at")) ||
         (address.group === "status" && moves("status"))));
   const membershipMoved =
+    hierarchy === undefined ||
+    (old !== undefined && hierarchy === false) ||
+    ((address.roots || address.parent || address.ancestor) && hierarchyMoved) ||
     (address.priority.length !== 0 && priorityMoved) ||
     (write &&
       ((address.status.length !== 0 && moves("status")) ||

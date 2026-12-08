@@ -1,7 +1,7 @@
 /** The seed, the page hooks and the reference order the browser rows of the Issues list
  *  (`/issues`) share: c-list (`issues-list.e2e.ts`), c-controls (`issues-list-controls.e2e.ts`),
- *  c-quiet (`issues-list-events.e2e.ts`), c-move (`issues-list-move.e2e.ts`) and c-server
- *  (`issues-list-server.e2e.ts`) of the Issues list's Verification document. This module
+ *  c-quiet (`issues-list-events.e2e.ts`), c-move (`issues-list-move.e2e.ts`), c-hierarchy
+ *  (`issues-list-hierarchy.e2e.ts`) and c-server (`issues-list-server.e2e.ts`). This module
  *  holds no row.
  *
  *  **The seed** is the Verification document's: projects A and B, public, and C, made private
@@ -301,6 +301,51 @@ export async function seedIssuesList(options: IssuesListSeedOptions = {}): Promi
   return { a1: a1.key, b1: b1.key, b2: b2.key, issues: [...named, ...rest] };
 }
 
+/** The cross-project tree used by the hierarchy browser rows. M is the writer, who owns C. */
+export interface IssuesListHierarchySeed {
+  readonly base: IssuesListSeed;
+  readonly p: string;
+  readonly c1: string;
+  readonly c2: string;
+  readonly c3: string;
+  readonly g1: string;
+  readonly g2: string;
+  readonly k: string;
+  readonly q: string;
+  readonly children: readonly string[];
+}
+
+/** Writes the hierarchy through the API, then interleaves its own board positions with the
+ *  seed's roots. No issue takes its parent's rank, and the root has no epic label. */
+export async function seedIssuesListHierarchy(): Promise<IssuesListHierarchySeed> {
+  const base = await seedIssuesList();
+  const make = async (project: string, title: string, parent?: string, labels: string[] = [], priority?: number) =>
+    (await createIssue({ project, title, parent, labels, priority })).key;
+  const p = await make(LIST_PROJECTS.a, "Hierarchy root");
+  const c1 = await make(LIST_PROJECTS.a, "First child", p);
+  const c2 = await make(LIST_PROJECTS.b, "Cross-project child", p);
+  const c3 = await make(LIST_PROJECTS.c, "Private child", p);
+  const g1 = await make(LIST_PROJECTS.b, "Labelled grandchild", c1, [LIST_LABEL]);
+  const g2 = await make(LIST_PROJECTS.a, "Child below a private parent", c3);
+  const k = await make(LIST_PROJECTS.a, "Deep child with its own priority", g1, [], 2);
+  const q = await make(LIST_PROJECTS.a, "Other root");
+  const children = await eachLimited(
+    Array.from({ length: 300 }, (_, index) => index),
+    WRITES_IN_FLIGHT,
+    (index) => make(index % 2 === 0 ? LIST_PROJECTS.a : LIST_PROJECTS.b, `Branch child ${index}`, c2)
+  );
+  const separators = base.issues.filter((issue) => issue.project !== LIST_PROJECTS.c);
+  const ordered = [k, c2, ...children, g1, p, c1];
+  let after: string | undefined;
+  for (const [index, key] of ordered.entries()) {
+    await patchIssue(key, { rank: after === undefined ? { before: base.a1 } : { after } });
+    const separator = separators[index]!;
+    await patchIssue(separator.key, { rank: { after: key } });
+    after = separator.key;
+  }
+  return { base, p, c1, c2, c3, g1, g2, k, q, children };
+}
+
 /** The project an issue key belongs to: the key up to its last `-`. */
 export function projectOf(key: string): string {
   return key.slice(0, key.lastIndexOf("-"));
@@ -339,6 +384,9 @@ export interface ListShape {
   readonly nolabel?: readonly string[];
   /** `me`, a login, or `none`. */
   readonly assignee?: string;
+  readonly roots?: boolean;
+  readonly parent?: string;
+  readonly ancestor?: string;
   readonly group?: ListGrouping;
   readonly sort?: ListSort;
 }
@@ -358,6 +406,9 @@ export function listQuery(shape: ListShape): IssueListV2Query {
     ...(shape.nolabel?.length ? { without_label: [...shape.nolabel] } : {}),
     ...(assignee.length ? { assignee } : {}),
     ...(shape.view === "pinned" ? { pinned: true } : {}),
+    ...(shape.roots ? { roots: true } : {}),
+    ...(shape.parent ? { parent: shape.parent } : {}),
+    ...(shape.ancestor ? { ancestor: shape.ancestor } : {}),
     ...(shape.group && shape.group !== "none" ? { group: shape.group } : {}),
     limit: LIST_PAGE,
     sort: shape.sort ?? "rank",
@@ -484,9 +535,27 @@ export function expectedIssues(
   const pinned = new Set(seed.issues.filter((issue) => issue.pinned).map((issue) => issue.key));
   const assignee = shape.view === "mine" ? "me" : shape.assignee;
   const status = shape.view === "triage" ? ["triage"] : shape.status;
+  const byKey = new Map(reference.map((issue) => [issue.key, issue]));
+  const visibleParent = (issue: ReferenceIssue) =>
+    issue.parent !== null && seen.includes(projectOf(issue.parent)) ? issue.parent : null;
+  const hierarchyMatches = (issue: ReferenceIssue) => {
+    if (shape.roots) return visibleParent(issue) === null;
+    if (shape.parent) return visibleParent(issue) === shape.parent;
+    if (!shape.ancestor || issue.key === shape.ancestor) return !shape.ancestor;
+    const visited = new Set<string>([issue.key]);
+    let parent = visibleParent(issue);
+    while (parent !== null && !visited.has(parent)) {
+      if (parent === shape.ancestor) return true;
+      visited.add(parent);
+      const next = byKey.get(parent);
+      parent = next === undefined ? null : visibleParent(next);
+    }
+    return false;
+  };
   return reference.filter(
     (issue) =>
       seen.includes(projectOf(issue.key)) &&
+      hierarchyMatches(issue) &&
       (shape.project === undefined ||
         shape.project.length === 0 ||
         shape.project.includes(projectOf(issue.key))) &&
