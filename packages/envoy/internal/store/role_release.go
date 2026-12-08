@@ -95,8 +95,8 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 //
 // A release that is its caller's hand-back (RoleReleaseAuthority.handsBack) marks a claim it may
 // not free rather than leaving it as it stands (releaseReadRoleClaim). Nothing here infers that:
-// whether a list of topics is the caller's own hand-back is something only Registry.Remove knows,
-// and only it may say so.
+// whether a list of topics is the caller's own hand-back is something only Registry.RemoveChecked
+// knows, and only it may say so.
 func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
 	var kept []string
 	for _, topic := range topics {

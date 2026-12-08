@@ -326,6 +326,10 @@ func TestEdgeSessionBoundDeregistrationLandedAfterAnotherCredentialTookTheSessio
 	if topics := rig.interestTopics(t, sessionID); !slices.Contains(topics, houseTopic) {
 		t.Errorf("after token %s's refused deregistration %s's interest row holds %v, want the in-house registration's %s", token.id, sessionID, topics, houseTopic)
 	}
+	// B's restart waits on its held answer, so the filter here is the one A's refusal left.
+	if filter := rig.hub.consumerOf(t, sessionID).Config.FilterSubjects; !slices.Contains(filter, houseTopic) {
+		t.Errorf("after token %s's refused deregistration %s's consumer filters on %v, want the in-house registration's %s", token.id, sessionID, filter, houseTopic)
+	}
 	restartAnswer.Release()
 	awaitHeld(t, fenceRead, "B's fence after its delayed restart of "+sessionID+"'s consumer")
 	duringRestart := rig.storeComment(t, boundUnseen, boundUnseen+"-83")
