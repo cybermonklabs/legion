@@ -39,7 +39,7 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
     name: envoy-go-race-api (leg ${{ matrix.leg }})
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04-arm-8core
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false

@@ -576,6 +576,8 @@ packages/envoy:
       - internal/dispatch/api: 2                # 939 tests, 364 s modelled (one at its issue pod time, the groups file says)
     3:
       - internal/dispatch/api: 3                # 1,028 tests, 357 s modelled
+    4:
+      - internal/dispatch/api: 4
   # envoy-go-race-docs (job envoy-go-race-docs-legs): one package, internal/dispatch/docs, in
   # three legs, a group of its tests each; 1,430 s alone, and its longest test 491.6 s.
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
