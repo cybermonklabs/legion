@@ -6618,6 +6618,7 @@ One index a kind keeps each kind's own best matches when another kind holds many
 Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no scan can choose them.
 The body list holds the candidates of the text scans by their text's score.
 The title list holds every candidate whose name holds every word of the question, by its name's score and then its text's, so a match in a title weighs more than one in a body, and among names that score alike (every spec document is named spec) the best text leads.
+It reads the question's words apart at a dash, an underscore and a dot, as `store.SearchNameWords` writes a name's (`searchBM25NameQuery`), so `SRCH-1042 controller` finds the name `srch 1042 controller`.
 That scoring reads each candidate's text again: on 74,500 items of 1,500 words each it took 140 ms of the read, beside 7 ms for the scans.
 The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
@@ -6625,14 +6626,15 @@ The read runs with the question as a literal and with sequential scans, bitmap s
 each list holds only items whose vector holds a word of the question.
 The read takes its candidates after every narrowing below and the reader's visibility, so a narrowed search reads the best matches it keeps.
 Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
-A question writes no operator where its `websearch_to_tsquery` is the AND of each of its words read alone by `phraseto_tsquery`, so a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
+A question writes an operator where it writes a double quote, `websearch_to_tsquery`'s phrase mark, or where its `websearch_to_tsquery` is not the AND of each of its words read alone by `phraseto_tsquery`, as an exclusion or an `OR` makes it.
+So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `INFRA-8556`) is a plain word, and the same word in double quotes is the phrase.
 One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
 Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
 The answer's `total` counts the items holding any word of the question and meeting its conditions, through the GIN index on `search_items.search` (`20261208053704_search_items_search`), up to `contracts.SearchTotalCap` (1,000), and the hits the page holds besides that hold no word of it:
 an issue named by key alone, and a hit the meaning list alone found.
-Past the cap `total_capped` is true, and `dispatch search` shows the count as `1000+`.
+Past the cap `total_capped` is true, and the total is the cap and those hits, which `dispatch search` shows with a `+` (`1034+`).
 A search at a past time (`as_of`) runs statements of its own over the keyword table at its cut:
 they AND the question's words and rank each kind by `ts_rank_cd`.
 

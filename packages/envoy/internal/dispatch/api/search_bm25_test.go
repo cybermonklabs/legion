@@ -267,7 +267,11 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		operators             []string
 	}{
 		{`spec legion`, `spec legion`, ``, []string{}},
-		{`"The Spec" for Legion`, `"The Spec" for Legion`, ``, []string{}},
+		// A double quote is websearch_to_tsquery's phrase mark, so a quoted query reads as Postgres
+		// reads it, which requires each of its words.
+		{`"The Spec" for Legion`, `Spec Legion`, `'spec' & 'legion'`, []string{}},
+		{`"search_items"`, `search items`, `'search' <-> 'item'`, []string{"phrase"}},
+		{`"well-known"`, `well-known well known`, `'well-known' <-> 'well' <-> 'known'`, []string{"phrase"}},
 		{`spec -the`, `spec -the`, ``, []string{}},
 		{`legion -spec`, `legion`, `'legion' & !'spec'`, []string{"exclude"}},
 		{`signal -"segmentation fault"`, `signal`, `'signal' & !( 'segment' <-> 'fault' )`, []string{"phrase", "exclude"}},
@@ -277,6 +281,9 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`university -spec`, `university`, `'univers' & !'spec'`, []string{"exclude"}},
 		{`Legion legion -spec`, `Legion`, `'legion' & 'legion' & !'spec'`, []string{"exclude"}},
 		{`"state of the art"`, `state art`, `'state' <3> 'art'`, []string{"phrase"}},
+		// The 3 of the phrase's distance `<3>` is no lexeme of the tsquery, so an excluded 3 ranks
+		// nothing.
+		{`"state of the art" - 3`, `state art`, `'state' <3> 'art' & !'3'`, []string{"phrase", "exclude"}},
 		{`release -beta`, `release`, `'releas' & !'beta'`, []string{"exclude"}},
 		{`search_items fill`, `search_items fill`, ``, []string{}},
 		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
@@ -307,7 +314,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
 	comments := map[string]string{}
-	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first"} {
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first", "search_items fill finished", "the search ran", "a well-known fact", "well enough"} {
 		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
 	}
 	cases := []struct {
@@ -326,6 +333,10 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`node.js or deno`, []string{"the node.js runtime"}, nil},
 		{`1.5.1 or ferry`, []string{"pin 1.5.1 everywhere"}, nil},
 		{`search.go or bm25`, []string{"edit search.go first"}, nil},
+		// Quoted, a compound word is the phrase Postgres reads it as, not a plain word whose parts
+		// any item may hold.
+		{`"search_items"`, []string{"search_items fill finished"}, []string{"the search ran"}},
+		{`"well-known"`, []string{"a well-known fact"}, []string{"well enough"}},
 	}
 	for _, c := range cases {
 		for _, body := range c.want {
@@ -351,6 +362,57 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			if slices.Contains(ids, comments[body]) {
 				t.Errorf("q=%q answered the comment %q, which holds the phrase the query negates", c.q, body)
 			}
+		}
+	}
+}
+
+// The title list reads the query's words apart at a dash, an underscore and a dot, as a name's
+// words are written (searchBM25NameQuery, store.SearchNameWords), so a query that writes a key, a
+// hyphenated or a dotted word finds the name that holds it. Read as written, `well-known
+// controller` asked the name `rname 1 well known controller` for the lexeme well-known, and the
+// issue reached the body list alone.
+func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	wellKnown := createInteractionIssue(t, handler, "RNAME", "Well-known controller", "")
+	nodeJS := createInteractionIssue(t, handler, "RNAMEB", "Node.js runtime notes", "")
+	stateOfTheArt := createInteractionIssue(t, handler, "RNAMEC", "State of the Art", "")
+	ctx := t.Context()
+	// readBM25 reads search_items as it stands; a search drains the queue of its writes first
+	// (drainSearchItemsBeforeSearch), and this test does the same.
+	for {
+		taken, err := database.DrainSearchItemsQueue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if taken < store.SearchItemsQueueBatch {
+			break
+		}
+	}
+	for _, c := range []struct{ q, key string }{
+		{"well-known controller", wellKnown.Key},
+		{wellKnown.Key + " controller", wellKnown.Key},
+		{"node.js runtime", nodeJS.Key},
+		// A distance digit that read as a ranked word asked the name for a 3 it does not hold.
+		{`"state of the art" - 3`, stateOfTheArt.Key},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := readBM25(ctx, tx, searchParameters{text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}}, time.Minute)
+		_ = tx.Rollback(ctx)
+		if err != nil {
+			t.Fatalf("read %q: %v", c.q, err)
+		}
+		titled := false
+		for i := range read.ids {
+			if read.lists[i] == searchListTitle && read.kinds[i] == "issue" && read.ids[i] == c.key {
+				titled = true
+			}
+		}
+		if !titled {
+			t.Errorf("q=%q: the title list holds %v; want the issue %s, whose name holds every word", c.q, read.ids, c.key)
 		}
 	}
 }

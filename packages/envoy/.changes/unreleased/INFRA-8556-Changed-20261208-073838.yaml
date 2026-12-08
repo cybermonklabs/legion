@@ -7,21 +7,24 @@ body: |-
   list's, so a kind few of a common word's matches belong to keeps its own best matches. Each list
   orders its candidates across kinds by their scores on the index over every item's text or name
   (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), so scores compare
-  across kinds. A query of plain words matches an item holding any of them. A query that writes a
-  quoted phrase, a `-word` or an `OR` matches what its own `websearch_to_tsquery` matches, so its
-  other words are then required too, and ranks by its own words that tsquery's positive part
-  holds; search reads operators as Postgres does and has no rule of its own for them. A word Postgres
-  reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word. A query of conditions alone lists
-  the newest items of each kind that meet them, and one Postgres's parser cannot hold (more than
-  about 30 dashes before a word) is refused `400 INVALID_QUERY`. The keyword lists and the meaning list are
-  fused by reciprocal rank (k = 60); an issue the query names by key leads, in project order.
-  Search no longer runs a second, broadened statement over a query's rarest words, so
-  `query.broadened` is false in every answer. `total` counts matches through `search_items_search`
-  up to 1,000, and `total_capped` says where it stopped. A search of the present answers
+  across kinds; the title list reads the query's words apart at a dash, an underscore and a dot, as
+  names are written. A query of plain words matches an item holding any of them, and a word Postgres
+  reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
+  A query that writes a double quote, an exclusion or an `OR` matches what its own
+  `websearch_to_tsquery` matches, so its other words are then required too, and ranks by its own
+  words that tsquery's positive part holds: search reads operators as Postgres does and has no rule
+  of its own for them. A query of conditions alone lists the newest items of each kind that meet
+  them, and one Postgres's parser cannot hold (more than about 30 dashes before a word) is refused
+  `400 INVALID_QUERY`. The keyword lists and the meaning list are fused by reciprocal rank
+  (k = 60); an issue the query names by key leads, in project order. Search no longer runs a
+  second, broadened statement over a query's rarest words, so `query.broadened` is false in every
+  answer. `total` counts the items holding a word of the query through `search_items_search` up to
+  1,000 and adds the hits the page holds that no word matched (an issue named by key, a meaning
+  hit); `total_capped` says the word count stopped at its cap. A search of the present answers
   `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of `search_items` has finished, and while
-  that fill's record is missing. A search
-  at a past time keeps its statements. On 74,500 items of 1,500 words each, `Spec Legion` in one
-  project took 1.8 s to 2.0 s with a cold cache before and about 0.8 s after, and about 0.2 s warm.
+  that fill's record is missing. A search at a past time keeps its statements. On 74,500 items of
+  1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold cache before and
+  about 0.8 s after, and about 0.2 s warm.
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556

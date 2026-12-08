@@ -1153,8 +1153,9 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
 export const SEARCH_KIND_DEPTH = 100;
 
 /**
- * How many matches `GET /api/v1/search` counts at most: past this many the answer's `total` is
- * this cap and `total_capped` is true, which `dispatch search` shows as `1000+`. A count reads each
+ * How many items holding a word of the query `GET /api/v1/search` counts at most: past this many
+ * `total_capped` is true, and `total` is this cap and the hits the page holds that no word matched
+ * (an issue named by key, a meaning hit), which `dispatch search` shows with a `+`, as `1034+`. A count reads each
  * match's row, and a reader past this many needs a narrower query, not a larger number. Generated
  * into Go as `contracts.SearchTotalCap`, where the server stops its count.
  */
@@ -3195,7 +3196,7 @@ export const dispatchToolSpecs = [
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
-      `The answer names how many items match, up to ${SEARCH_TOTAL_CAP} (then it says ${SEARCH_TOTAL_CAP}+); offset pages through the best ` +
+      `The answer names how many items match: those holding a word of the query counted up to ${SEARCH_TOTAL_CAP}, with the hits that no word matched added, and a + after it where the word count stopped at its cap; offset pages through the best ` +
       `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +

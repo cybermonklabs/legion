@@ -582,8 +582,8 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 
 // FillSearchItems writes the row of every item stored before 20261201082432's triggers went
 // live, and answers how many rows it inserted or changed. The server runs it in the background
-// under a lease, so one process of a roll fills and the server serves while it runs; nothing in
-// this release reads the table, and the release that builds its indexes reads done first.
+// under a lease, so one process of a roll fills and the server serves while it runs; a search of
+// the present reads the table and refuses until the fill has recorded done (api's searchItemsReady).
 //
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction

@@ -142,6 +142,13 @@ func searchBM25KindFilter(kinds searchKinds) string {
 	return "\n     and s.kind in (" + strings.Join(asked, ", ") + ")"
 }
 
+// searchBM25NameQuery is the query as a name reads it: store.SearchNameWords writes a name's words
+// apart at a dash, an underscore and a dot (`SRCH-1042` is `srch 1042`, `node.js` is `node js`),
+// so the title list reads the query's words apart at the same three, or `SRCH-1042 controller`
+// asks a name for a lexeme srch-1042 no name holds. The body side reads the query as written.
+// translate of a literal is a constant to the planner, so the title scan keeps its ranked path.
+const searchBM25NameQuery = `translate($1, '-_.', '   ')`
+
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
 // in BM25 order across every kind. Its scans read one partial index a kind (searchBM25KindIndex,
@@ -205,9 +212,9 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.text, s.name, false
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
-    and to_tsvector('english', s.name) @@ plainto_tsquery('english', $1)%[3]s
-  order by s.name <@> to_bm25query($1, %[4]s)
-  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth))
+    and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[6]s)%[3]s
+  order by s.name <@> to_bm25query(%[6]s, %[4]s)
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth, searchBM25NameQuery))
 		}
 	}
 	return fmt.Sprintf(`select list, kind, id, written_at
@@ -219,8 +226,8 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
          cross join lateral (select %[4]s as list, b.score as first, null::float8 as second
                               where c.body
                              union all
-                             select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query($1, %[3]s)), b.score
-                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', $1)) v
+                             select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query(%[8]s, %[3]s)), b.score
+                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[8]s)) v
         union all
         (select list, kind, id, written_at, null::float8, null::float8
            from (select %[4]s as list, s.kind, s.id, s.written_at,
@@ -230,7 +237,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
           where at <= %[7]d)) lists
  order by list, first, second, written_at desc, kind, id`,
 		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
-		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), filters, contracts.SearchKindDepth)
+		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), filters, contracts.SearchKindDepth, searchBM25NameQuery)
 }
 
 // searchBM25Top is the keyword_top CTE of a statement of the present: the bm25 read's answer
@@ -465,24 +472,27 @@ legs as (
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
-// its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether it differs
-// from the AND of each of the query's words read alone as phraseto_tsquery reads it, which it does
-// where the query writes a quoted phrase of two words or more, an exclusion or an OR. A word is a
-// run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or an
-// em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
-// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
-// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words. Its
-// columns are searchEngine's: the text BM25 ranks by, the conditions, and the operator forms the
-// tsquery holds.
+// its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether the query
+// writes an operator. It does where it writes a double quote, websearch_to_tsquery's phrase mark,
+// and where its tsquery differs from the AND of each of its words read alone as phraseto_tsquery
+// reads it, as an exclusion and an OR make it differ. A word is a run between ASCII white space,
+// the only space websearch_to_tsquery splits at (a full-width or an em space is inside a word to
+// it). A word alone that Postgres reads as a phrase of its parts - a hyphenated word, an issue key,
+// a date, a snake_case or dotted name - is the same in both, so `search_items fill` and
+// `INFRA-8556 bm25` are plain words, which match any of their words, and only the quote tells
+// `"search_items"`, the phrase search items, from `search_items`. Its columns are searchEngine's:
+// the text BM25 ranks by, the conditions, and the operator forms the tsquery holds.
+//
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
-// parser splits them (ts_debug), whose lexemes meet its positive part's, each once, in the query's
-// order: the positive part's lexemes are read with the 'simple' configuration, which keeps a lexeme
-// as it is, from the text of querytree, the tsquery without its negated parts, and querytree
-// answers T where nothing but negated parts is left (`the -ferry`). The tokens go rather than the
-// lexemes because the English stemmer is not idempotent (agreed is agre, and agre is agr;
-// university is univers, and univers is univ), and both to_bm25query and plainto_tsquery stem what
-// they are given; and they are the parser's tokens, not a split of the text, so a token it keeps
-// whole (node.js, 1.5.1, search.go, an address) keeps the lexeme the query's tsquery holds.
+// parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
+// querytree, the tsquery without its negated parts, contains the token's own plainto_tsquery
+// (tsquery's @>, which compares lexemes and nothing of the tsquery's text, so the 3 of a phrase
+// distance `<3>` is no lexeme of it), and querytree answers T where nothing but negated parts is
+// left (`the -ferry`). The tokens go rather than the lexemes because the English stemmer is not
+// idempotent (agreed is agre, and agre is agr; university is univers, and univers is univ), and
+// both to_bm25query and plainto_tsquery stem what they are given; and they are the parser's tokens,
+// not a split of the text, so a token it keeps whole (node.js, 1.5.1, search.go, an address) keeps
+// the lexeme the query's tsquery holds.
 const searchEngineReadingSQL = `select case when not q.operators then $1
             when querytree(q.full)::text = 'T' then ''
             else coalesce((select string_agg(w.token, ' ' order by w.at)
@@ -490,7 +500,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
                                      from ts_debug('english', $1) with ordinality
                                           as d(alias, description, token, dictionaries, dictionary, lexemes, at)
                                     where cardinality(d.lexemes) > 0
-                                      and d.lexemes && tsvector_to_array(to_tsvector('simple', querytree(q.full)::text))
+                                      and querytree(q.full)::tsquery @> plainto_tsquery('english', d.token)
                                     order by lower(d.token), d.at) w), '') end,
        case when q.operators then q.full::text else '' end,
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
@@ -500,7 +510,8 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
                     from regexp_split_to_table($1, '[ \t\n\r\f\v]+') with ordinality as t(word, at)
                     cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
-                   where numnode(p.alone) > 0)::tsquery, ''::tsquery) as operators
+                   where numnode(p.alone) > 0)::tsquery, ''::tsquery)
+                 or position('"' in $1) > 0 as operators
           from (select websearch_to_tsquery('english', $1) as full) w) q`
 
 // searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
