@@ -45,6 +45,19 @@ const (
 	projectionCalls
 	projectionCall
 	projectionFacts
+	// projectionCommand is a grant.used command under the public event codec, which writes a
+	// command of strings and nulls as Redactor.Command records it (startCommand).
+	projectionCommand
+)
+
+// projectionRecipe is the recipe a Projection's constructor chose. Its continuation records it,
+// and every Window and every replay dispatches on it, never on a bare version number: archive
+// version 1 and public event version 1 are both 1.
+type projectionRecipe uint8
+
+const (
+	recipeArchive1 projectionRecipe = iota + 1
+	recipePublicEvent1
 )
 
 // This is the field-source table for frozen facts, using the grant-log event
@@ -94,11 +107,12 @@ type projectionScalar struct {
 
 // projectionContinuation is private, process-owned state. There is intentionally
 // no marshal/unmarshal API, cursor-bit decoder, or setter accepting this state.
-// It binds version and fixed source identity to this Projection/source object.
+// It binds version, recipe and fixed source identity to this Projection/source object.
 // It contains structural ordinal/sequence, scalar offset/length, lexical state,
 // match/EOF caches and scan count, output offset and partial-atom offset, but no caller bytes.
 type projectionContinuation struct {
 	version           uint32
+	recipe            projectionRecipe
 	identity          ProjectionIdentity
 	segment           ProjectionSegment
 	ordinal, sequence int64
@@ -111,9 +125,12 @@ type projectionContinuation struct {
 	scalar            projectionScalar
 	knownKind         Kind // only an existing detailShapes map key, never source text
 	outputOffset      int64
+	public            *publicState // the public event codec's positions, nil for the archive
 }
 
 // Projection emits one row, identically for inline and fragmented storage.
+// NewProjection's object writes the frozen archive recipe below, and NewPublicEvent's
+// the public event recipe NewPublicEvent describes, over the same machinery.
 //
 // Frozen v1 recipe:
 //   - fields: source_generation, audit_id, at, xact_id, kind, enrollment_id,
@@ -172,7 +189,7 @@ func NewProjection(version uint32, identity ProjectionIdentity, source Projectio
 	buf = append(buf, `,"at":"`...)
 	buf = identity.At.UTC().AppendFormat(buf, time.RFC3339Nano)
 	buf = append(buf, '"')
-	p.state = projectionContinuation{version: version, identity: identity, literal: string(buf), prefix: true}
+	p.state = projectionContinuation{version: version, recipe: recipeArchive1, identity: identity, literal: string(buf), prefix: true}
 	return p, nil
 }
 
@@ -233,6 +250,13 @@ func (p *Projection) Window(ctx context.Context, dst []byte) (n int, done bool, 
 		return 0, false, p.fail("source")
 	}
 	s := &p.state
+	switch s.recipe {
+	case recipePublicEvent1:
+		return p.publicWindow(ctx, dst)
+	case recipeArchive1:
+	default:
+		return 0, false, p.fail("version")
+	}
 	for n < len(dst) {
 		if s.literal != "" {
 			wrote := copy(dst[n:], s.literal[s.literalOffset:])
@@ -308,18 +332,10 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 	s := &p.state
 	switch span.Kind {
 	case SpanEndSegment:
-		if !s.rootDone || len(s.stack) != 0 {
-			return p.fail("structure")
-		}
-		var extra [1]ProjectionSpan
-		n, err := p.source.ReadSpans(ctx, SpanPosition{s.segment, s.ordinal}, extra[:])
-		if n != 0 || err != io.EOF {
-			return p.fail("segment_end")
+		if err := p.endSegment(ctx); err != nil {
+			return err
 		}
 		s.segment++
-		s.ordinal = 0
-		s.sequence = 0
-		s.rootDone = false
 		s.prefix = true
 		return nil
 	case SpanObjectClose, SpanArrayClose:
@@ -368,6 +384,15 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 	}
 	switch span.Kind {
 	case SpanObjectOpen, SpanArrayOpen:
+		if policy == projectionCommand {
+			if span.Kind == SpanArrayOpen {
+				taken, err := p.startCommand(ctx, span, ordinal, comma)
+				if err != nil || taken {
+					return err
+				}
+			}
+			policy = projectionText
+		}
 		if policy == projectionDetail && span.Kind != SpanObjectOpen || policy == projectionCall && span.Kind != SpanObjectOpen || policy == projectionFacts && span.Kind != SpanObjectOpen {
 			policy = projectionText
 		}
@@ -427,6 +452,24 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 	default:
 		return p.fail("structure")
 	}
+	return nil
+}
+
+// endSegment checks that the segment's value is whole and that its end is its last span, and
+// moves to the start of a segment's spans.
+func (p *Projection) endSegment(ctx context.Context) error {
+	s := &p.state
+	if !s.rootDone || len(s.stack) != 0 {
+		return p.fail("structure")
+	}
+	var extra [1]ProjectionSpan
+	n, err := p.source.ReadSpans(ctx, SpanPosition{s.segment, s.ordinal}, extra[:])
+	if n != 0 || err != io.EOF {
+		return p.fail("segment_end")
+	}
+	s.ordinal = 0
+	s.sequence = 0
+	s.rootDone = false
 	return nil
 }
 
@@ -522,6 +565,11 @@ func (p *Projection) keyPolicy(ctx context.Context, descriptor scalarDescriptor,
 		return projectionKeep, nil
 	case ruleCalls:
 		return projectionCalls, nil
+	case ruleCommand:
+		if p.state.recipe == recipePublicEvent1 {
+			return projectionCommand, nil
+		}
+		return projectionText, nil
 	default:
 		return projectionText, nil
 	}

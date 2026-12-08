@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -560,4 +561,346 @@ func TestAPeriodReadTwiceGivesTheSameBytes(t *testing.T) {
 	if string(before) != string(after) {
 		t.Fatal("the same period marshaled to different bytes after live source changes")
 	}
+}
+
+// publicEventRow is one audit row TestPublicEventCodecKeepsLegacyValues writes directly: its kind,
+// detail and facts as JSON text (facts nil for SQL NULL), the facts a backfill row freezes for
+// it (nil for none), whether it names the seeded enrollment, request and grant, and the codec's
+// error code where the grant log refuses the row.
+type publicEventRow struct {
+	name, kind, detail string
+	facts, backfill    *string
+	ids                bool
+	fails              string
+}
+
+// publicBackfillFrozenAt is when the backfill row a publicEventRow names was frozen.
+var publicBackfillFrozenAt = time.Date(2026, 1, 2, 5, 6, 7, int(120*time.Millisecond), time.FixedZone("UTC+2", 2*3600))
+
+// publicEventRows are the facts cases and command branches of the public codec's recipe, each a
+// row of its own, and the facts the grant log refuses.
+func publicEventRows() []publicEventRow {
+	token := "xo" + "xb-fixture!"
+	list := func(args ...any) string {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			panic(err)
+		}
+		return string(raw)
+	}
+	args := []any{"git", nil, strings.Repeat("a", 300), strings.Repeat("b", 255) + "雪tail", strings.Repeat("c", 249) + "AK" + "IA"}
+	for i := len(args); i < 40; i++ {
+		args = append(args, fmt.Sprintf("arg-%d", i))
+	}
+	afterTheLast := make([]any, 0, 34)
+	for range 33 {
+		afterTheLast = append(afterTheLast, strings.Repeat("d", 300)+token)
+	}
+	afterTheLast = append(afterTheLast, 5)
+	const empty = `{"person":"p"}`
+	rows := []publicEventRow{
+		{name: "every member", kind: "request.created", ids: true,
+			detail: `{"state":"granted","secrets":["ZEBRA_KEY"],"person":"ada@example.com","service":"example-service","note":"` + token + `"}`,
+			facts: new(`{"session":{"kind":"pod","session_id":"sess-1","runtime_id":"pod-uid-1"},"person":"ada@example.com",` +
+				`"service":"example-service","claimed_service":"claimed-service",` +
+				`"secrets":[{"name":"ZEBRA_KEY","decision":"approval"},{"name":"ALPHA_KEY","decision":"automatic"}],` +
+				`"state":"granted","approver":"ada@example.com","decided_by":"ada@example.com","lifetime_seconds":3600,` +
+				`"reason":"ship <it> & ` + token + `","detail":"approved ` + token + `"}`)},
+		{name: "unknown keys", facts: new(`{"x":{"y":[1,{"z":null}]},"session":{"kind":"session","extra":[1],"runtime_id":"box"},` +
+			`"secrets":[{"name":"A","decision":"automatic","why":{"a":1}}],"zz":true}`)},
+		{name: "an empty session", facts: new(`{"session":{}}`)},
+		{name: "an unknown-only session", facts: new(`{"session":{"unknown":"x"}}`)},
+		{name: "a null session", facts: new(`{"session":null}`)},
+		{name: "a session of empty and null members", facts: new(`{"session":{"kind":"","runtime_id":null}}`)},
+		{name: "null secrets and secret members", facts: new(`{"secrets":[null,{"name":"A"},{"decision":null,"name":null}]}`)},
+		{name: "missing secrets", facts: new(empty)},
+		{name: "null secrets", facts: new(`{"secrets":null}`)},
+		{name: "empty secrets", facts: new(`{"secrets":[]}`)},
+		{name: "a zero integer", facts: new(`{"lifetime_seconds":0}`)},
+		{name: "a negative zero integer", facts: new(`{"lifetime_seconds":-0}`)},
+		{name: "a null integer", facts: new(`{"lifetime_seconds":null}`)},
+		{name: "the largest int", facts: new(`{"lifetime_seconds":9223372036854775807}`)},
+		{name: "a negative integer", facts: new(`{"lifetime_seconds":-5}`)},
+		{name: "an integer in an exponent", facts: new(`{"lifetime_seconds":1e2}`)},
+		{name: "empty and null strings", facts: new(`{"person":"","state":null,"reason":"","detail":null}`)},
+		{name: "JSON null facts", facts: new(`null`)},
+		{name: "empty facts", facts: new(`{}`)},
+		{name: "aliases", facts: new(`{"PERSON":"p","Lifetime_Seconds":7,"ſervice":"s","SESSION":{"\u212aind":"k","Session_ID":"i"},` +
+			`"lifetime-seconds":9,"Secrets":[{"NAME":"n","Decision":"d"}],"person ":"q","claimedservice":"c"}`)},
+		{name: "duplicate aliases", facts: new(`{"Person":"a","person":null,"Session":{"kind":"pod"},"session":{"runtime_id":"r"},` +
+			`"SECRETS":[{"name":"a","decision":"b"},{"name":"c","decision":"d"}],"Secrets":[{"name":"e"}],"secrets":[{"name":"f"},null]}`)},
+		{name: "a later empty alias", facts: new(`{"Service":"s","service":"","DECIDED_BY":"x","decided_by":"y"}`)},
+		{name: "an empty secrets array between aliases", facts: new(`{"SECRETS":[{"name":"a","decision":"b"}],"Secrets":[],"secrets":[{"name":"c"}]}`)},
+		{name: "a shorter secrets array between aliases", facts: new(`{"SECRETS":[{"name":"a","decision":"b"},{"name":"c","decision":"d"},` +
+			`{"name":"x","decision":"y"}],"Secrets":[{"name":"e"}],"secrets":[{"name":"f"},{"name":"g"},{},{}]}`)},
+		{name: "a later null integer alias", facts: new(`{"Lifetime_Seconds":5,"lifetime_seconds":null}`)},
+		{name: "backfilled facts", backfill: new(`{"PERSON":"backfilled","secrets":[null],"session":{"kind":"pod"},"lifetime_seconds":60}`)},
+		{name: "a recorded command", kind: "grant.used", facts: new(empty),
+			detail: `{"command":` + list(args...) + `,"names":["A"],"reason":"` + token + `","airlock":true}`},
+		{name: "a command with a number after argument 32", kind: "grant.used", facts: new(empty),
+			detail: `{"command":` + list(afterTheLast...) + `}`},
+		{name: "a nested command", kind: "grant.used", facts: new(empty), detail: `{"command":[["a"],"` + token + `"]}`},
+		{name: "a null command", kind: "grant.used", facts: new(empty), detail: `{"command":null}`},
+		{name: "a string command", kind: "grant.used", facts: new(empty), detail: `{"command":"x ` + token + `"}`},
+		{name: "an empty command", kind: "grant.used", facts: new(empty), detail: `{"command":[]}`},
+		{name: "judged calls", kind: "request.judged", facts: new(empty),
+			detail: `{"calls":[{"key":"k","reason":"` + token + `"},null],"model":"m","reason":"` + token + `"}`},
+		{name: "numbers and an unknown kind", kind: "legacy.kind", facts: new(empty),
+			detail: `{"n":[1.0,-0,1e2,123456789012345678901234567890.5],"deep":{"s":"` + token + `"}}`},
+		{name: "a JSON null detail", kind: "legacy.kind", facts: new(empty), detail: `null`},
+		{name: "a string detail", kind: "legacy.kind", facts: new(empty), detail: `"note ` + token + `"`},
+		{name: "missing facts", fails: "facts_missing"},
+	}
+	for _, facts := range []string{
+		`{"person":5}`, `{"Person":5,"person":"a"}`, `{"lifetime_seconds":1.5}`, `{"lifetime_seconds":1.0}`,
+		`{"lifetime_seconds":9223372036854775808}`, `{"lifetime_seconds":"5"}`, `{"session":"x"}`, `{"session":{"kind":5}}`,
+		`{"secrets":{}}`, `{"secrets":[5]}`, `{"secrets":[{"name":true}]}`, `[]`, `"x"`, `5`, `true`,
+	} {
+		rows = append(rows, publicEventRow{name: "refused " + facts, facts: new(facts), fails: "facts"})
+	}
+	for i := range rows {
+		if rows[i].kind == "" {
+			rows[i].kind = "request.granted"
+		}
+		if rows[i].detail == "" {
+			rows[i].detail = `{"reason":"r"}`
+		}
+	}
+	return rows
+}
+
+// TestPublicEventCodecKeepsLegacyValues reads each row, the seeded ones whose facts the real
+// backfill producer froze among them, through ReadGrantLog, the value reference, and through the
+// public event codec from the row's own columns as PostgreSQL renders them, and holds every member
+// of the codec's event to the grant log's value. Each row lies in a closed period of its own, so a
+// row the grant log refuses fails no other.
+func TestPublicEventCodecKeepsLegacyValues(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	seed := seedGrantLog(t, st)
+	at := grantLogAfter.Add(time.Hour)
+	written := map[int64]publicEventRow{}
+	for i, row := range publicEventRows() {
+		var enrollment, request, grant *string
+		if row.ids {
+			enrollment, request, grant = &seed.enrollment, &seed.request, &seed.grant
+		}
+		var id int64
+		if err := st.Pool.QueryRow(ctx, `insert into audit (at, kind, actor, enrollment_id, request_id, grant_id, detail, facts)
+			values ($1, $2, 'session:fixture', $3::text::uuid, $4::text::uuid, $5::text::uuid, $6::text::jsonb, $7::text::jsonb) returning id`,
+			at.Add(time.Duration(i)*time.Second), row.kind, enrollment, request, grant, row.detail, row.facts).Scan(&id); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if row.backfill != nil {
+			// The side table is append-only, so its row is inserted as the test's owner.
+			grantLogExec(t, st, `insert into audit_facts_backfill (source_generation, audit_id, at, facts, frozen_at)
+				select source_generation, id, at, $2::text::jsonb, $3 from audit where id = $1`, id, *row.backfill, publicBackfillFrozenAt)
+		}
+		written[id] = row
+	}
+	rows, err := st.Pool.Query(ctx, `select id from audit order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if rows.Close(); rows.Err() != nil {
+		t.Fatal(rows.Err())
+	}
+	if len(ids) != len(written)+7 {
+		t.Fatalf("the table holds %d rows, want the 7 seeded and the %d written", len(ids), len(written))
+	}
+	for _, id := range ids {
+		row, ok := written[id]
+		if !ok {
+			row.name = fmt.Sprintf("seeded row %d", id)
+		}
+		t.Run(row.name, func(t *testing.T) {
+			publicEventMatchesTheGrantLog(t, st, id, row.fails)
+		})
+	}
+}
+
+// publicEventMatchesTheGrantLog holds the codec's event of the audit row id to ReadGrantLog's,
+// or, where fails names the codec's error code, holds both to refusing the row.
+func publicEventMatchesTheGrantLog(t *testing.T, st *store.Store, id int64, fails string) {
+	t.Helper()
+	ctx := context.Background()
+	var identity audit.ProjectionIdentity
+	var kind, actor, detail string
+	var enrollment, request, grant, facts *string
+	var frozenAt *time.Time
+	if err := st.Pool.QueryRow(ctx, `select a.source_generation, a.id, a.at, a.kind, a.actor,
+			a.enrollment_id::text, a.request_id::text, a.grant_id::text, a.detail::text, coalesce(a.facts, b.facts)::text, b.frozen_at
+		from audit a left join audit_facts_backfill b on a.facts is null
+			and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
+		where a.id = $1`, id).Scan(&identity.SourceGeneration, &identity.AuditID, &identity.At, &kind, &actor,
+		&enrollment, &request, &grant, &detail, &facts, &frozenAt); err != nil {
+		t.Fatal(err)
+	}
+	columns := map[audit.ProjectionSegment]json.RawMessage{audit.SegmentDetail: json.RawMessage(detail)}
+	if facts != nil {
+		columns[audit.SegmentFacts] = json.RawMessage(*facts)
+	}
+	for segment, text := range map[audit.ProjectionSegment]*string{
+		audit.SegmentKind: &kind, audit.SegmentActor: &actor,
+		audit.SegmentEnrollmentID: enrollment, audit.SegmentRequestID: request, audit.SegmentGrantID: grant,
+	} {
+		if text != nil {
+			encoded, err := json.Marshal(*text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			columns[segment] = encoded
+		}
+	}
+	var frozen time.Time
+	if frozenAt != nil {
+		frozen = *frozenAt
+	}
+	events, err := store.ReadGrantLog(ctx, st, store.GrantLogQuery{Since: identity.At, Until: identity.At.Add(time.Microsecond), Limit: 2})
+	if fails != "" {
+		if err == nil || fails == "facts_missing" && !errors.Is(err, store.ErrAuditFactsMissing) {
+			t.Fatalf("the grant log answers %d events and %v; want its refusal", len(events), err)
+		}
+		if code := publicEventFailure(t, store.NewMemorySpanSource(t, columns, 3, 2), identity, frozen); code != fails {
+			t.Fatalf("the codec fails with %q, want %q", code, fails)
+		}
+		return
+	}
+	if err != nil || len(events) != 1 || events[0].ID != id {
+		t.Fatalf("the grant log answers %d events and %v; want row %d", len(events), err, id)
+	}
+	var got []byte
+	for i, size := range []struct{ piece, batch, window int }{{audit.MaxProjectionPayloadBytes, 16, 1 << 20}, {3, 2, 7}, {1, 1, 1}} {
+		read := publicEventBytes(t, store.NewMemorySpanSource(t, columns, size.piece, size.batch), identity, frozen, size.window)
+		if i == 0 {
+			got = read
+		} else if !bytes.Equal(read, got) {
+			t.Fatalf("pieces of %d bytes, batches of %d and windows of %d read\n%s\nnot\n%s", size.piece, size.batch, size.window, read, got)
+		}
+	}
+	want, err := json.Marshal(events[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, order := publicEventMembers(t, got)
+	reference, _ := publicEventMembers(t, want)
+	for _, name := range []string{"at", "facts_frozen_at"} {
+		codec, ok := members[name].(string)
+		value, present := reference[name].(string)
+		if ok != present {
+			t.Fatalf("the codec writes %s %q, the grant log %q:\n%s\n%s", name, codec, value, got, want)
+		}
+		if !ok {
+			continue
+		}
+		codecAt, codecErr := time.Parse(time.RFC3339Nano, codec)
+		referenceAt, referenceErr := time.Parse(time.RFC3339Nano, value)
+		if codecErr != nil || referenceErr != nil || !codecAt.Equal(referenceAt) || !strings.HasSuffix(codec, "Z") {
+			t.Fatalf("the codec writes %s %q, the grant log %q", name, codec, value)
+		}
+		delete(members, name)
+		delete(reference, name)
+	}
+	if !reflect.DeepEqual(members, reference) {
+		t.Fatalf("the codec's event\n%s\ndiffers from the grant log's\n%s", got, want)
+	}
+	// Present identity and column members first, in their fixed order, then the facts members,
+	// then facts_frozen_at, then raw.
+	rank := map[string]int{"id": 0, "at": 1, "kind": 2, "actor": 3, "enrollment_id": 4, "request_id": 5, "grant_id": 6,
+		"source_generation": 7, "facts_frozen_at": 9, "raw": 10}
+	last := -1
+	for _, name := range order {
+		r, fixed := rank[name]
+		if !fixed {
+			r = 8
+		}
+		if r < last || r == last && fixed {
+			t.Fatalf("member %q is out of the codec's order: %q", name, order)
+		}
+		last = r
+	}
+}
+
+// publicEventBytes reads the codec's event of identity from source in windows of window bytes.
+func publicEventBytes(t *testing.T, source audit.ProjectionSpanSource, identity audit.ProjectionIdentity, frozen time.Time, window int) []byte {
+	t.Helper()
+	p, err := audit.NewPublicEvent(audit.PublicEventVersion1, identity, frozen, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, window)
+	var out bytes.Buffer
+	for {
+		n, done, err := p.Window(context.Background(), buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 && !done {
+			t.Fatal("a window made no progress")
+		}
+		out.Write(buf[:n])
+		if done {
+			return out.Bytes()
+		}
+	}
+}
+
+// publicEventFailure reads the codec's event of identity from source until it fails, and answers
+// the failure's code.
+func publicEventFailure(t *testing.T, source audit.ProjectionSpanSource, identity audit.ProjectionIdentity, frozen time.Time) string {
+	t.Helper()
+	p, err := audit.NewPublicEvent(audit.PublicEventVersion1, identity, frozen, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	for {
+		_, done, err := p.Window(context.Background(), buf)
+		var failure *audit.ProjectionError
+		switch {
+		case errors.As(err, &failure):
+			return failure.Code
+		case err != nil:
+			t.Fatalf("the codec fails with %v, which is no ProjectionError", err)
+		case done:
+			t.Fatal("the codec answers an event the grant log refuses")
+		}
+	}
+}
+
+// publicEventMembers decodes an event's members, numbers as their lexemes, and their order.
+func publicEventMembers(t *testing.T, raw []byte) (map[string]any, []string) {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		t.Fatalf("the event is no object: %s", raw)
+	}
+	members := map[string]any{}
+	var order []string
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := token.(string)
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		if _, twice := members[name]; twice {
+			t.Fatalf("member %q is written twice: %s", name, raw)
+		}
+		members[name] = value
+		order = append(order, name)
+	}
+	return members, order
 }
