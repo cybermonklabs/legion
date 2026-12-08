@@ -24,6 +24,15 @@ type roleSettings struct {
 // provider appends 26 to make the 64 a role name holds, from the characters a role name takes.
 var iamRoleNamePrefix = regexp.MustCompile(`^[\w+=,.@-]{1,38}$`)
 
+// iamRoleNameMax is the 64 characters IAM holds a role name to, and autonameSuffix what Pulumi
+// adds to a logical name to make a physical one it was given none for: a hyphen and 7 characters.
+// pulumi-aws refuses a longer name as it checks a role's inputs, so a component whose name is too
+// long for the roles it makes fails in the middle of an apply unless the resolver refuses it first.
+const (
+	iamRoleNameMax = 64
+	autonameSuffix = 8
+)
+
 // checkRoleSettings refuses permissionsBoundaryArn, iamPath and namePrefix given while the
 // component makes no role, which would drop them silently, and an iamPath or namePrefix IAM
 // refuses. makesRole is whether the component makes at least one role.
@@ -46,6 +55,34 @@ func checkRoleSettings(makesRole bool, boundary pulumi.StringInput, path, namePr
 		return core.InputErrorf("namePrefix", "namePrefix %q is not a role name prefix IAM takes: at most 38 letters, digits and the characters +=,.@_-", namePrefix)
 	}
 	return nil
+}
+
+// checkRoleNames refuses a component name that makes a role name IAM refuses. made is the logical
+// suffix of each role the component makes, and namePrefix, where the consumer gives one, names
+// every role instead, under the 38 characters checkRoleSettings holds it to.
+func checkRoleNames(name string, made []string, namePrefix string) error {
+	if namePrefix != "" {
+		return nil
+	}
+	for _, suffix := range made {
+		if len(name)+len(suffix)+autonameSuffix > iamRoleNameMax {
+			return core.InputErrorf("namePrefix", "the role %q with the hyphen and 7 characters Pulumi names it by is longer than the %d characters a role name takes: shorten the component's name to %d characters, or set namePrefix", name+suffix, iamRoleNameMax, iamRoleNameMax-autonameSuffix-len(suffix))
+		}
+	}
+	return nil
+}
+
+// madeRoles is the logical suffix of each role a component makes, for checkRoleNames: the
+// execution role, the task role, or both, in the order newTaskRole registers them.
+func madeRoles(execution, task bool) []string {
+	made := []string{}
+	if execution {
+		made = append(made, "-execution-role")
+	}
+	if task {
+		made = append(made, "-task-role")
+	}
+	return made
 }
 
 // ecsTasksTrustPolicy lets ECS tasks assume a role.

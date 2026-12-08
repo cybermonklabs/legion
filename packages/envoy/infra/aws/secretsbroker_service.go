@@ -94,6 +94,7 @@ type brokerBuild struct {
 	region, account, cluster, taskGroup, alarmTopic, vpcId pulumi.StringOutput
 	ids                                                    pulumi.AnyOutput
 	network                                                taskNetwork
+	groupRules                                             []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	subnetIds                                              pulumi.StringArrayOutput
 	key, backupKey                                         *kms.Key
 	backupBucket                                           *s3.Bucket
@@ -120,8 +121,12 @@ func (b *brokerBuild) tags(suffix string) pulumi.StringMap {
 	return pulumi.ToStringMap(t)
 }
 
+// place is where a run-once task of this component runs, with the way out it waits for.
 func (b *brokerBuild) place() onceTaskPlace {
-	return onceTaskPlace{cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnetIds, region: b.region}
+	return onceTaskPlace{
+		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnetIds, region: b.region,
+		waits: append(slices.Clip(b.network.egress()), b.groupRules...),
+	}
 }
 
 func (b *brokerBuild) logGroup(part, group string, days int, service string) (*cloudwatch.LogGroup, error) {
@@ -232,11 +237,17 @@ func (b *brokerBuild) newNetwork() error {
 			return err
 		}
 	}
-	_, err = ec2.NewSecurityGroupRule(b.ctx, s.logical("task-egress-https"), &ec2.SecurityGroupRuleArgs{
+	// The provider takes the group's own allow-all egress away as it creates the group, so a task
+	// that starts before this rule exists reaches no registry, no secret and no AWS API.
+	egress, err := ec2.NewSecurityGroupRule(b.ctx, s.logical("task-egress-https"), &ec2.SecurityGroupRuleArgs{
 		Type: pulumi.String("egress"), SecurityGroupId: b.taskGroup, FromPort: pulumi.Int(443), ToPort: pulumi.Int(443),
 		Protocol: pulumi.String("tcp"), CidrBlocks: pulumi.StringArray{pulumi.String("0.0.0.0/0")},
 	}, b.child...)
-	return err
+	if err != nil {
+		return err
+	}
+	b.groupRules = append(b.groupRules, egress)
+	return nil
 }
 
 func (b *brokerBuild) newLoadBalancer() error {
@@ -358,6 +369,7 @@ func (b *brokerBuild) newService() error {
 	}
 
 	serviceWaits := append([]pulumi.Resource{}, b.network.egress()...)
+	serviceWaits = append(serviceWaits, b.groupRules...)
 	var loadBalancers ecs.ServiceLoadBalancerArray
 	if l := b.lb; l != nil {
 		if l.targetGroup, err = lb.NewTargetGroup(b.ctx, s.logical("broker-target-group"), &lb.TargetGroupArgs{

@@ -3,6 +3,8 @@ package aws
 import (
 	_ "embed"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -75,13 +77,17 @@ var dispatchBootstrapSource string
 var dispatchBootstrapTemplate = template.Must(template.New("dispatch_bootstrap.sh.tmpl").Parse(dispatchBootstrapSource))
 
 // bootstrapScript is the bootstrap task's shell: psql as the master, creating Dispatch's login role
-// and database, refusing the database to PUBLIC, granting CONNECT to each of connectRoles (each its
-// own psql variable of its own name), and enabling pgvector in it.
+// and database, refusing the database to PUBLIC, granting CONNECT to each of connectRoles, and
+// enabling pgvector in it. Each role is a psql variable named by its index, never by the role's own
+// name: a role named dispatch_password, dispatch_username or dispatch_database would otherwise take
+// the variable the template sets after it, and the GRANT would name the login's password as a role,
+// which PostgreSQL prints back in the error the bootstrap's log keeps.
 func bootstrapScript(connectRoles []string) string {
 	sets, vars, places := "", make([]string, len(connectRoles)), make([]string, len(connectRoles))
 	for i, r := range connectRoles {
-		sets += "  --set=" + r + "=" + r + " \\\n"
-		vars[i], places[i] = ":'"+r+"'", "%I"
+		name := "connect_role_" + strconv.Itoa(i)
+		sets += "  --set=" + name + "=" + r + " \\\n"
+		vars[i], places[i] = ":'"+name+"'", "%I"
 	}
 	grant := ""
 	if len(connectRoles) > 0 {
@@ -186,29 +192,38 @@ func (b *dispatchBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
+	// The task definition names the credentials' secret, never its value, so a changed login name
+	// or password leaves every input of this task as it was: the secret's version is what tells the
+	// bootstrap to run again and create or alter the role the service will sign in as.
 	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m",
-		pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn},
+		pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId},
 		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())
 	return err
 }
 
 // runOnce registers <name>-<part>, the Command that runs task once (runOnceScript, t's cluster,
-// task, network, log group and region filled in) whenever triggers change, within timeout.
+// task, network, log group and region filled in) whenever triggers change, within timeout. The
+// task it runs pulls a public image and reads a secret, so it waits for the same way out as the
+// service does: the egress of a network the component made, and the rules of a group it made.
 func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *cloudwatch.LogGroup, t onceTask,
 	timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
 ) (*local.Command, error) {
 	return newRunOnce(b.ctx, b.s.logical(part), onceTaskPlace{
 		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnets(), region: b.region,
 		passingFamily: b.s.physical(""),
+		waits:         append(slices.Clip(b.network.egress()), b.groupRules...),
 	}, task, logs, t, timeout, triggers, withOpts(b.child, opts...)...)
 }
 
 // onceTaskPlace is where a run-once task runs: its cluster, security group, subnets and region,
-// and, for a passing exit, the family no task of which may run.
+// the family no task of which may run for a passing exit, and what the task waits for before it
+// starts: the egress of a network the component made and the rules of a group it made, which the
+// provider leaves the group without until they exist.
 type onceTaskPlace struct {
 	cluster, securityGroup, region pulumi.StringOutput
 	subnets                        pulumi.StringArrayOutput
 	passingFamily                  string
+	waits                          []pulumi.Resource
 }
 
 // newRunOnce registers logical, the Command that runs task once at place (runOnceScript) whenever
@@ -224,6 +239,9 @@ func newRunOnce(ctx *pulumi.Context, logical string, place onceTaskPlace, task *
 		}
 		return runOnceScript(t)
 	}).(pulumi.StringOutput)
+	if len(place.waits) > 0 {
+		opts = append(opts, pulumi.DependsOn(place.waits))
+	}
 	if timeout != "" {
 		opts = append(opts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
 	}
