@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -56,7 +57,19 @@ type bootConfig struct {
 	// most entries its merge queue holds before the window's evaluator frees no more pull requests
 	// (mergeWindowQueueCaps); a repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	IdentityHeader       string
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
+	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
+	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.
+	MergeGroupCancels []mergecancel.Entry
+	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
+	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
+	CancelApp      *auth.AppConfig
+	IdentityHeader string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
