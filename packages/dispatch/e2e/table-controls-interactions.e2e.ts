@@ -5,8 +5,8 @@
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
+import { CONTROL, NARROW_BELOW } from "@legion/design/components/control-names";
 import type { JSHandle, Locator, Request, Route } from "@playwright/test";
-import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
 import {

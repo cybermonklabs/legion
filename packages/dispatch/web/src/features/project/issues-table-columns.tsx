@@ -1,3 +1,7 @@
+import { AttentionBadge } from "@legion/design/components/Badge";
+import { StatusPill } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import type { LayoutColumns } from "@legion/design/components/table-layout";
 import { checkboxAccent, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   linkHoverText,
@@ -5,14 +9,10 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
-import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
+import type { ColumnDef, FilterFn } from "@tanstack/react-table";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
-import { StatusPill } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
-import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { ClaimChip } from "../issue/ClaimChip";
@@ -41,26 +41,6 @@ import {
 import { LabelsGroup } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
-declare module "@tanstack/react-table" {
-  interface ColumnMeta<TData extends RowData, TValue> {
-    /** A facet value as the reader sees it. */
-    show?: (value: string) => string;
-    /** The facet values in the order the filter lists them; by count when absent. */
-    order?: readonly string[];
-    /** The values the filter offers whatever the loaded rows hold. */
-    always?: readonly string[];
-    /** Filter by typed text instead of picking values: for a column of free text. */
-    text?: boolean;
-    /** A column of counts: its header's words stand at its right edge, over its numbers, and
-     *  wrap rather than be cut (`DataTable`'s header). */
-    numeric?: boolean;
-    /** A header whose words wrap onto a second line rather than be cut, in a column narrower
-     *  than its words on one line. */
-    wrap?: boolean;
-    /** The types for the declaration's own parameters, which it does not otherwise use. */
-    value?: [TData, TValue];
-  }
-}
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 

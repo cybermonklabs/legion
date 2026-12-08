@@ -1,7 +1,7 @@
+import { heldPress } from "@legion/design/components/held-press";
 import { dangerText, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
   /** The failure itself. An agent list that is refilling (`isAgentListRefilling`) is not a

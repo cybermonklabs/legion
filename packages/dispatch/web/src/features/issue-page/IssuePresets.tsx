@@ -1,7 +1,8 @@
+import { DisplayMenu } from "@legion/design/components/DisplayMenu";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { borderTransparent, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { DisplayMenu } from "../../components/DisplayMenu";
 import {
   pageDecisionText,
   pageFailedText,
@@ -13,7 +14,6 @@ import {
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { authorText, pageChrome } from "./page-structure";

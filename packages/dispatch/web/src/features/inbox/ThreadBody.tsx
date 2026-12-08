@@ -17,6 +17,7 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { placeInView } from "@legion/design/shell/readers-place";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -59,7 +60,6 @@ import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";

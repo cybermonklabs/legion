@@ -1,14 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";

@@ -2,22 +2,32 @@
 // when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
 import "./zod-jitless";
 
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { configureDesign } from "@legion/design/config";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
-
+import { REQUEST_DEADLINE_MS } from "./api/client";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { refPreviewCardContains, refPreviewOpenedIn } from "./features/refs/ref-preview-card";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
 import "./styles.css";
+
+configureDesign({
+  actionBounds: { sendMs: SEND_DEADLINE_MS, requestMs: REQUEST_DEADLINE_MS },
+  searchMaxLength: SEARCH_QUERY_MAX,
+  hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
+});
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,

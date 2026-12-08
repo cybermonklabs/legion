@@ -1,37 +1,51 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { HAND_OFF_CONTAINER_ATTRIBUTE } from "@legion/design/components/DataTable";
+import {
+  causedByReader,
+  holdHandOff,
+  pressArmed,
+  pressMadeIn,
+} from "@legion/design/components/focus-place";
+import { SELECTION_BAR_TOP_PROPERTY } from "@legion/design/components/SelectionBar";
+import { useTableLayout } from "@legion/design/components/table-layout";
+import { readLayout } from "@legion/design/components/table-storage";
+import {
+  DOCUMENT_SCROLL_ATTRIBUTE,
+  footPassNow,
+  MARK_ATTRIBUTE,
+} from "@legion/design/hooks/useFootInset";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { controlBar, withCss } from "@legion/design/testing/chips-line";
+import { drawnSize } from "@legion/design/testing/control-size";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { FootFloat } from "@legion/design/testing/foot-float";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import {
+  drawOver,
+  type FocusMove,
+  layRowsOut,
+  watchMoves,
+} from "@legion/design/testing/laid-out-rows";
+import { optionNames, pick, pickNamed } from "@legion/design/testing/list-picks";
+import { endWindowScroll, installResizeObserver } from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { controlBar, withCss } from "../../__tests__/chips-line";
-import { drawnSize } from "../../__tests__/control-size";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { FootFloat } from "../../__tests__/foot-float";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
-import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
-import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
-import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/DataTable";
-import { causedByReader, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
-import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
-import { useTableLayout } from "../../components/table-layout";
-import { readLayout } from "../../components/table-storage";
-import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
 import { newSendKey } from "../../lib/send-key";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";

@@ -1,4 +1,5 @@
 import { useDroppable } from "@dnd-kit/core";
+import { Pill } from "@legion/design/components/Pill";
 import { selectedCardBorder, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -6,7 +7,6 @@ import {
   surfaceMutedBg,
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import { Pill } from "../../components/Pill";
 import {
   type BoardColumn,
   laneColumnId,

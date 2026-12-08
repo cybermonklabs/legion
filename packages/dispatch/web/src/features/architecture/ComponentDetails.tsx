@@ -1,3 +1,7 @@
+import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { StatusPill } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { badgeLow, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -18,10 +22,6 @@ import type {
   ArchitectureTree,
   ArchitectureTreeIssue,
 } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { StatusPill } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
-import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";

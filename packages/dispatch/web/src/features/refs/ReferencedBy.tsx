@@ -1,3 +1,4 @@
+import { heldPress } from "@legion/design/components/held-press";
 import {
   borderDefault,
   linkHoverText,
@@ -10,7 +11,6 @@ import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,

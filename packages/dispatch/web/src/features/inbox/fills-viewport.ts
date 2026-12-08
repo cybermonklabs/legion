@@ -1,5 +1,6 @@
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { READING_PANE_QUERY } from "../shell/viewport-queries";
 import { inboxEntryState } from "./entry-state";
 import { parseInboxSearch } from "./inbox-route";
 

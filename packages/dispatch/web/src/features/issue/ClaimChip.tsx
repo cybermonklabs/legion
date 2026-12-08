@@ -1,12 +1,12 @@
 import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
+import { pillClassName, usePillWrapped } from "@legion/design/components/Pill";
+import { useSurface, useTooltips } from "@legion/design/components/surface";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { ReactNode } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
-import { pillClassName, usePillWrapped } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { pageInkText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
@@ -165,6 +165,7 @@ export function ClaimChip({
   const registry = useAgentRegistry(claim?.actor.kind === "session");
   const tooltips = useTooltips();
   const page = usePageWords();
+  const surface = useSurface();
   const text = useAgentText();
   const inDetails = page !== null && inRow;
   // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its
@@ -247,7 +248,7 @@ export function ClaimChip({
             `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
           : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
             // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
-            `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+            `${pillClassName(takeable ? "label" : "selected-label", surface?.pill ?? null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-testid="issue-claim"
       ref={pill.ref}

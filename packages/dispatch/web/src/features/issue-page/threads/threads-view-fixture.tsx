@@ -8,19 +8,18 @@
  * address and its Back, and a window whose width a case sets.
  */
 import { spyOn } from "bun:test";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
-import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";

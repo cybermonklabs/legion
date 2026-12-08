@@ -1,18 +1,17 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { precedes } from "@legion/design/testing/document-order";
+import { settle } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
-import { precedes } from "../../__tests__/document-order";
-import { settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,

@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "@legion/design/checks/strip-comments";
+import { CONTROL } from "@legion/design/components/control-names";
+import { flexRender } from "@legion/design/components/DataTable";
 import { flexRender as libraryFlexRender } from "@tanstack/react-table";
-import { CONTROL } from "./control-names";
-import { flexRender } from "./DataTable";
 
 /**
  * One definition per control, and one owner for the page address (INFRA-3135).
@@ -1021,10 +1021,18 @@ describe("no page builds a control or an address of its own", () => {
   });
 
   test("the one `declare module` of the table library is the project List's, which adds `ColumnMeta`", () => {
-    const declaring = FEATURE_FILES.filter(([relativePath, file]) =>
-      /\bdeclare\s+module\s+["'`]@tanstack\//.test(codeOf(relativePath, file))
-    ).map(([relativePath]) => relativePath);
-    expect(declaring).toEqual(["features/project/issues-table-columns.tsx"]);
+    const declaring = [
+      ...FEATURE_FILES,
+      [
+        "packages/design/src/components/table-meta.ts",
+        Bun.resolveSync("@legion/design/components/table-meta", import.meta.dir),
+      ] as const,
+    ]
+      .filter(([relativePath, file]) =>
+        /\bdeclare\s+module\s+["'`]@tanstack\//.test(codeOf(relativePath, file))
+      )
+      .map(([relativePath]) => relativePath);
+    expect(declaring).toEqual(["packages/design/src/components/table-meta.ts"]);
   });
 });
 
@@ -1043,7 +1051,7 @@ describe("the shared controls are defined once, under components/", () => {
     "%s is exported from components/ and sets its own `data-control`, and no page defines one",
     (name, key) => {
       const source = stripComments(
-        readFileSync(join(import.meta.dir, `${name}.tsx`), "utf8"),
+        readFileSync(Bun.resolveSync(`@legion/design/components/${name}`, import.meta.dir), "utf8"),
         `components/${name}.tsx`
       );
       expect(source).toMatch(new RegExp(`\\bexport\\s+function\\s+${name}\\b`));

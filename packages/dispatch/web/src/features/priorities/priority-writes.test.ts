@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS, JSON_REQUEST_MAX_BYTES, utf8Bytes } from "@legion/contracts";
+import { jump, onFakeClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { answerPriorityPatches, PRIORITY_TITLE_CHANGED } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";

@@ -81,16 +81,16 @@ export function withoutEllipsis(words: string): string {
 }
 
 /**
- * Whether the surface a control is drawn on offers pointer tooltips, and the words it draws
- * where it offers none.
+ * The words a control draws on a surface that offers no pointer tooltips.
  *
  * Every shared control carries its `title` as it always has, because a tooltip is a real
  * affordance on a surface a reader points at. One surface does not: the issue page, where a
  * fact a pointer alone can reach is a fact a reader on a phone or on the keyboard does not
  * have, so the page draws what it means and carries no `title` at all. The page wraps what it
- * draws in `NoTooltips` (`features/issue-page/NoTooltips.tsx`), and every control inside
- * answers by leaving its `title` off, drawing the fact the `title` held, and saying the page's
- * words with their marks.
+ * draws in `NoTooltips` (`features/issue-page/NoTooltips.tsx`), which supplies the shared
+ * controls' surface looks (`@legion/design/components/surface`) beside these words, and every
+ * control inside answers by leaving its `title` off, drawing the fact the `title` held, and
+ * saying the page's words with their marks.
  *
  * It is a context rather than a prop because Details is drawn in the margin, which the shell
  * mounts beside the router, so no prop of the page reaches it. Outside the issue page it holds
@@ -103,10 +103,10 @@ export function withoutEllipsis(words: string): string {
  * `shared-controls.options.test.tsx` hold each rule. No control imports the page's word list, so
  * that list loads with the page alone.
  */
-const SurfaceContext = createContext<PageWords | null>(null);
+const PageWordsContext = createContext<PageWords | null>(null);
 
-/** Everything inside draws no `title`, and draws `words` where a control has a word of the page
- *  to say. `NoTooltips` is the one caller: it passes the issue page's list. */
+/** Everything inside draws `words` where a control has a word of the page to say.
+ *  `NoTooltips` is the one caller: it passes the issue page's list. */
 export function PageWordsProvider({
   children,
   words,
@@ -114,16 +114,11 @@ export function PageWordsProvider({
   children: ReactNode;
   words: PageWords;
 }): ReactNode {
-  return <SurfaceContext.Provider value={words}>{children}</SurfaceContext.Provider>;
-}
-
-/** Whether this control may carry a `title`. True everywhere but inside `NoTooltips`. */
-export function useTooltips(): boolean {
-  return useContext(SurfaceContext) === null;
+  return <PageWordsContext.Provider value={words}>{children}</PageWordsContext.Provider>;
 }
 
 /** The issue page's words and marks inside `NoTooltips`, and `null` everywhere else, where a
  *  control says what it says on `main` and carries no mark. */
 export function usePageWords(): PageWords | null {
-  return useContext(SurfaceContext);
+  return useContext(PageWordsContext);
 }

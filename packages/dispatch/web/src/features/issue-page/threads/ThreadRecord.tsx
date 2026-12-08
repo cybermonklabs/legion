@@ -1,20 +1,19 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { takesText } from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
-import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { takesText } from "../../shell/keymap";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";

@@ -1,6 +1,14 @@
 import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { SearchBox } from "@legion/design/components/SearchBox";
+import type { ViewPanelProps } from "@legion/design/components/ViewPanel";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
 import {
   badgeLow,
   selectedCardBg,
@@ -36,15 +44,9 @@ import {
 import { useNavigate } from "react-router-dom";
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
-import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import type { ViewPanelProps } from "../../components/ViewPanel";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { searchHitBg, searchHitText } from "../../theme/classes";
-import { placeInView } from "../doc/readers-place";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -55,9 +57,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";

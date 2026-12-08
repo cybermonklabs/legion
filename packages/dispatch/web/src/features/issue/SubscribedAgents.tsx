@@ -1,7 +1,8 @@
+import { useTooltips } from "@legion/design/components/surface";
 import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useState } from "react";
 import type { Subscriber } from "../../api/types";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";

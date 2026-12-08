@@ -1,17 +1,16 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { controlBar } from "@legion/design/testing/chips-line";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { expectSameElements } from "@legion/design/testing/same-elements";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { expectSameElements } from "../../__tests__/same-elements";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {

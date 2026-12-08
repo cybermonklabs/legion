@@ -1,8 +1,8 @@
+import { DataTableCells, type LineProps } from "@legion/design/components/DataTable";
 import { selectedCardBg } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { DataTableCells, type LineProps } from "../../components/DataTable";
 
 /**
  * One row of the priorities table: the shared cells, and, while the table's order is the

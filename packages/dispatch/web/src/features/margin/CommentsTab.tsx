@@ -1,8 +1,8 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
 import { highlightRing, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo } from "react";
 import type { Ask } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";

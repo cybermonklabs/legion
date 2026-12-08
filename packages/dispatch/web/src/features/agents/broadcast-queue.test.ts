@@ -1,12 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import type {

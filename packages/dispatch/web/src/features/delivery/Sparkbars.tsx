@@ -1,7 +1,5 @@
 // The prototype's web/src/components/Sparkbars.tsx, ported as it is; its fills are the `chartBar`
 // tokens, since no component writes a colour utility of its own.
-// The prototype's web/src/components/Sparkbars.tsx, ported as it is; its fills are the `chartBar`
-// tokens, since no component writes a colour utility of its own.
 import { chartBar } from "../../theme/classes";
 import { barScale } from "./lib/barScale";
 

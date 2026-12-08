@@ -1,4 +1,4 @@
-import { focusOnDocument } from "../shell/roving";
+import { focusOnDocument } from "@legion/design/shell/roving";
 
 /**
  * What the page's trees share about where the focus is, kept apart from the stage and the

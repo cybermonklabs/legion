@@ -1,6 +1,5 @@
+import { CONTROL } from "@legion/design/components/control-names";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import { CONTROL } from "../web/src/components/control-names";
 import { control, openFilterPanel, rowControls } from "./filters";
 import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";

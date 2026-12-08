@@ -3,6 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
 import { isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
+import { Chip } from "@legion/design/components/Chip";
+import { CopyButton } from "@legion/design/components/CopyButton";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { LabelPill, Pill, StatusPill } from "@legion/design/components/Pill";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { SearchBox } from "@legion/design/components/SearchBox";
 import { subsetRanges } from "@legion/design/fonts/subset-script";
 import * as classes from "@legion/design/theme/classes";
 import * as shellClasses from "@legion/design/theme/shell-classes";
@@ -33,13 +39,7 @@ import type {
   Priorities,
   Subscriber,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
-import { CopyButton } from "../../components/CopyButton";
-import { MultiSelect } from "../../components/MultiSelect";
-import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
-import { RefusableButton } from "../../components/RefusableButton";
-import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
 import * as classesFeature from "../../theme/classes";
 import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
@@ -2240,7 +2240,7 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
  * beside it could say other than the markup draws.
  */
 const ON_PAGE_FILES = [
-  "components/MultiSelect.tsx",
+  "@legion/design/components/MultiSelect",
   "features/ask-body/AskBody.tsx",
   "features/ask-body/AskHeader.tsx",
   "features/conversation/MentionField.tsx",
@@ -2268,7 +2268,12 @@ interface ParsedSource {
 function parsedSource(path: string): ParsedSource {
   const source = ts.createSourceFile(
     path,
-    readFileSync(join(import.meta.dir, "..", "..", path), "utf8"),
+    readFileSync(
+      path.startsWith("@legion/design/")
+        ? Bun.resolveSync(path, import.meta.dir)
+        : join(import.meta.dir, "..", "..", path),
+      "utf8"
+    ),
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TSX
@@ -2284,6 +2289,17 @@ function parsedSource(path: string): ParsedSource {
     ts.forEachChild(node, visit);
   };
   visit(source);
+  if (path === "@legion/design/components/MultiSelect") {
+    // The host now owns the same table; the shared control still owns every markup read.
+    visit(
+      ts.createSourceFile(
+        "page-looks.ts",
+        readFileSync(join(import.meta.dir, "page-looks.ts"), "utf8"),
+        ts.ScriptTarget.Latest,
+        true
+      )
+    );
+  }
   return { declarations, path, source };
 }
 

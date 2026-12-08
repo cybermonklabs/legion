@@ -1,7 +1,7 @@
+import { closestMatching } from "@legion/design/shell/roving";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect, useRef } from "react";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
-import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";

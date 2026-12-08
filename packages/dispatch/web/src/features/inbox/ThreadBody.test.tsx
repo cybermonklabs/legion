@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,7 +18,6 @@ import type {
   MyReplyThreadRow,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";

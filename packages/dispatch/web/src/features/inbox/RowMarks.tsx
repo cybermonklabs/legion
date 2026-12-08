@@ -7,7 +7,7 @@ import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "@legion/design/the
 import { badgeBlocking } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";

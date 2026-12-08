@@ -1,3 +1,4 @@
+import { useTooltips } from "@legion/design/components/surface";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -6,7 +7,6 @@ import {
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { IssueDetails } from "../../api/types";
-import { useTooltips } from "../../components/tooltips";
 import { pageStateText, pageWaitingChip } from "../../theme/classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";

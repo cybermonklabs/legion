@@ -1,8 +1,22 @@
 // register-dom.ts runs first so every imported module sees the same DOM.
 import { afterEach, expect, jest } from "bun:test";
+import { join } from "node:path";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import { cleanup, configure, getConfig } from "@testing-library/react";
+import { configureDesign } from "../../src/config";
+import { resetWhereThePageLeftIt } from "../../src/shell/readers-place";
+import { installActRule } from "../../src/testing/act-rule";
+
+configureDesign({
+  actionBounds: { sendMs: 30_000, requestMs: 30_000 },
+  searchMaxLength: 1000,
+  hoverCard: {
+    contains: (target) =>
+      target instanceof Element && target.closest("#sample-hover-card") !== null,
+    openedIn: (row) => row.querySelector('[aria-describedby~="sample-hover-card"]') !== null,
+  },
+});
 
 expect.extend(matchers);
 
@@ -32,7 +46,10 @@ configure({
 
 afterEach(() => {
   cleanup();
+  resetWhereThePageLeftIt();
   jest.useRealTimers();
 });
 
 // The shared act rule belongs after cleanup, so its failure skips no reset or restore.
+
+installActRule({ roots: [join(import.meta.dir, ".."), join(import.meta.dir, "../../src")] });

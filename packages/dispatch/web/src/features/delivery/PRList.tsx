@@ -1,3 +1,12 @@
+import {
+  DataTable,
+  type DataTableNames,
+  flexRender,
+  type RowNoun,
+  useDataTable,
+} from "@legion/design/components/DataTable";
+import { type LayoutColumns, useTableLayout } from "@legion/design/components/table-layout";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { inlineWarningText, successText, surfaceMutedHoverBg } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -20,15 +29,6 @@ import type {
 } from "@tanstack/react-table";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DeliveryPR, DeliverySessionGroup } from "../../api/types";
-import {
-  DataTable,
-  type DataTableNames,
-  flexRender,
-  type RowNoun,
-  useDataTable,
-} from "../../components/DataTable";
-import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
-import { useKeymapScope } from "../shell/keymap";
 import {
   type ColorFacet,
   colorKeyFor,

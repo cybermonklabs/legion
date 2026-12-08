@@ -1,3 +1,5 @@
+import { useTooltips } from "@legion/design/components/surface";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { askBlockPill, badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import {
   badgeBlocking,
@@ -8,8 +10,6 @@ import {
 import { type ReactNode, useContext, useState } from "react";
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useTooltips } from "../../components/tooltips";
 import { pageFailedText, pageLabelChip, pagePaperBg, pageStateText } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";

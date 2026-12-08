@@ -1,4 +1,8 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
 import { textPrimaryOnSurfaceMuted } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -19,11 +23,7 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";

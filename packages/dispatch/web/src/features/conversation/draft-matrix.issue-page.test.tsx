@@ -47,13 +47,13 @@
  * a test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
   alice,
@@ -85,7 +85,6 @@ import {
 } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import type { SentRequest } from "./send-request";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

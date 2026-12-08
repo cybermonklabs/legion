@@ -1,7 +1,7 @@
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { dangerText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useState } from "react";
 import type { Project } from "../../api/types";
-import { MultiSelect } from "../../components/MultiSelect";
 import { settingsFieldLabel, settingsListText, settingsListTrigger } from "./classes";
 
 /** The "Choose a project" field of the Settings page's architecture sources form and its Legion

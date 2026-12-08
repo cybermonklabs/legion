@@ -1,3 +1,4 @@
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import {
   inlineWarningText,
   selectedCardBg,
@@ -17,7 +18,6 @@ import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { inboxQuery, userAgentStateQuery, whoAmIQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { tallyBySession } from "../agents/ask-tally";

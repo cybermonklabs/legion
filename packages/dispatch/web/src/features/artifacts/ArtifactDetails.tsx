@@ -1,3 +1,4 @@
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import {
   borderDefault,
   dangerText,
@@ -13,7 +14,6 @@ import { type ReactNode, useState } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
-import { MultiSelect } from "../../components/MultiSelect";
 import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";

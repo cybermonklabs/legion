@@ -1,11 +1,11 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { hearPresses } from "@legion/design/shell/hear-presses";
 import { bgTransparent, borderStrongHover, focusBorder } from "@legion/design/theme/classes";
 import { borderTransparent, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 

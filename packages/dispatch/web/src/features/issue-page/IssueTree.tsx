@@ -1,3 +1,5 @@
+import { focusOnDocument } from "@legion/design/shell/roving";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -17,8 +19,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusOnDocument } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";

@@ -1,3 +1,5 @@
+import { placeInView } from "@legion/design/shell/readers-place";
+import { roveFocus } from "@legion/design/shell/roving";
 import {
   type ReactNode,
   type RefObject,
@@ -7,17 +9,14 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { IssueDetails } from "../../api/types";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
-import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { addPriorityControlName } from "../priorities/IssuePriorityLine";
-import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";

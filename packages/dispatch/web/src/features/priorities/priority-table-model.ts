@@ -1,5 +1,5 @@
+import type { LayoutColumns } from "@legion/design/components/table-layout";
 import type { ColumnDef, ColumnFiltersState, VisibilityState } from "@tanstack/react-table";
-import type { LayoutColumns } from "../../components/table-layout";
 
 /**
  * One column of a table on the priorities pages, as its page declares it: how wide it is, what

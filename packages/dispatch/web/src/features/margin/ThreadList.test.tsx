@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ThreadList } from "./ThreadList";

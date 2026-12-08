@@ -5,6 +5,8 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { pillClassName, pillShapeClassName } from "@legion/design/components/Pill";
 import { successText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   card,
@@ -24,8 +26,6 @@ import type {
   CheckResult,
   ResultCommitStands,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
-import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";

@@ -1,6 +1,6 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { secondaryButtonDisabledText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   pageHairBorder,
   pageHeaderControl,

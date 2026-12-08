@@ -28,6 +28,10 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "@legion/design/shell/useDialog";
+import { jump, onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -44,8 +48,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
-
-import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   errorFrame,
@@ -55,7 +57,6 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import {
   AGENT_LIST_REFILLING,
   ApiError,
@@ -73,10 +74,8 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,

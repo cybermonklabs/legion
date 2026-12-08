@@ -9,6 +9,19 @@ import {
   test,
 } from "bun:test";
 import { subsetRanges } from "@legion/design/fonts/subset-script";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { nextFrame } from "@legion/design/testing/frames";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
+import { pickNamed } from "@legion/design/testing/list-picks";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -16,25 +29,14 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
@@ -54,8 +56,6 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";

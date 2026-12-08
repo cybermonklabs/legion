@@ -8,6 +8,10 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import * as readersPlace from "@legion/design/shell/readers-place";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { linkText } from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
@@ -16,15 +20,12 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { installResizeObserver } from "../../__tests__/scroll-box";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -47,7 +48,6 @@ import type {
 } from "../../api/types";
 import { pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
-import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

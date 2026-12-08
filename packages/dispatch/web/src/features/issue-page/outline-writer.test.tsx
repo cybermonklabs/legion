@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import { nextFrame } from "@legion/design/testing/frames";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
-
-import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

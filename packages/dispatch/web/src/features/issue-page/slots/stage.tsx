@@ -1,8 +1,7 @@
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
-import { focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";

@@ -1,3 +1,6 @@
+import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
+import { moveTheScroll } from "@legion/design/shell/readers-place";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/shell/useDialog";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type CSSProperties,
@@ -10,9 +13,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact } from "../../api/types";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,
   pageFocusedRow,
@@ -32,7 +33,6 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -42,7 +42,6 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";

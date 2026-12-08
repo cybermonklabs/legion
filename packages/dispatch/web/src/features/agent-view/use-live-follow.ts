@@ -18,9 +18,9 @@
  * every place it holds (`onPlace`), and coming back to a session puts the reader where they were
  * rather than at the live end.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
+import { moveTheBox, putTheBoxAt, thePageLeftIt } from "@legion/design/shell/readers-place";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LivePlace } from "./live-views";
 
 const END_TOLERANCE_PX = 1;

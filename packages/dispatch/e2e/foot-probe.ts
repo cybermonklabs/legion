@@ -40,14 +40,14 @@
  *  `expectNoEndRoom`, the reading after the floats go; `navigationProblems`, the problems of a
  *  reading of the Navigation alone; and `footCellLine`, which writes the `FOOT-CELL` line a run's
  *  output carries for each reading. */
-import { expect, type Page } from "@playwright/test";
 
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
   FOOT_LAYERS,
   MARK_ATTRIBUTE,
-} from "../web/src/hooks/useFootInset";
+} from "@legion/design/hooks/useFootInset";
+import { expect, type Page } from "@playwright/test";
 
 /** The names by which the hook marks the page (`web/src/hooks/useFootInset.ts`): the attribute of
  *  a scroller that holds end room, the custom property that holds that room, the attribute of

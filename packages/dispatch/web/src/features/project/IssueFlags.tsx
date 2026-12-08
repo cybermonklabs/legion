@@ -1,8 +1,8 @@
+import { Chip } from "@legion/design/components/Chip";
+import type { ControlSize } from "@legion/design/components/control-names";
 import { textSecondaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import { Chip } from "../../components/Chip";
-import type { ControlSize } from "../../components/control-names";
 import { useIssueFilters } from "./issue-filters";
 
 /** The flag chips both issue views share: Needs you and Unread, each toggling the URL-backed

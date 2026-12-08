@@ -1,10 +1,10 @@
+import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, card } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
-import { LabelPill } from "../../components/Pill";
 import { AgentName } from "../refs/AgentName";
 
 import { unreadRepliesLabel } from "./unread";

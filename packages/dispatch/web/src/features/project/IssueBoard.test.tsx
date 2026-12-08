@@ -1,5 +1,13 @@
 import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { controlBar } from "@legion/design/testing/chips-line";
+import { realClock, settle, tick } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { pick, pickNamed } from "@legion/design/testing/list-picks";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -14,16 +22,10 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { controlBar } from "../../__tests__/chips-line";
 import { installCountingStorage } from "../../__tests__/counting-storage";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
@@ -41,9 +43,6 @@ import {
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { issueStatuses } from "./board-model";

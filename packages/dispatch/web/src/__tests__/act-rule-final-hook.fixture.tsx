@@ -6,13 +6,12 @@
 // hook of this file fails only when a row starts with something an earlier row left, in any row
 // order, with an error that says which row and what it found.
 import { afterAll, describe, jest, test } from "bun:test";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
+import { type HeldCount, heldCount, useHeldCount } from "@legion/design/testing/held-count";
 import { act, render } from "@testing-library/react";
 import type { ComponentType } from "react";
-
 import { relativeTimeLabel } from "../features/refs/relative-time";
 import { resetTimestampTick, TICK_INTERVAL_MS, Timestamp } from "../features/refs/Timestamp";
-import { quietConsoleError } from "./act-warnings";
-import { type HeldCount, heldCount, useHeldCount } from "./held-count";
 
 /** What each row found at its start that an earlier row left, by the row's name. */
 const startedWith = new Map<string, string[]>();

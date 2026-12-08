@@ -1,3 +1,19 @@
+import { useOpenedGroups } from "@legion/design/components/CappedGroup";
+import { ConfirmDialog } from "@legion/design/components/ConfirmDialog";
+import {
+  DataTable,
+  type DataTableNames,
+  HAND_OFF_CONTAINER,
+  HAND_OFF_CONTAINER_ATTRIBUTE,
+  type RowNoun,
+  useDataTable,
+} from "@legion/design/components/DataTable";
+import type { FilterChip } from "@legion/design/components/filter-chips";
+import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "@legion/design/components/focus-place";
+import type { PagerOptions } from "@legion/design/components/Pager";
+import { useLastMarkedPlace } from "@legion/design/components/SelectionBar";
+import { TABLE_FRAME_MARK } from "@legion/design/components/table-keys";
+import { useTableLayout } from "@legion/design/components/table-layout";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -9,22 +25,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { userStateQuery } from "../../api/queries";
-import { useOpenedGroups } from "../../components/CappedGroup";
-import {
-  DataTable,
-  type DataTableNames,
-  HAND_OFF_CONTAINER,
-  HAND_OFF_CONTAINER_ATTRIBUTE,
-  type RowNoun,
-  useDataTable,
-} from "../../components/DataTable";
-import type { FilterChip } from "../../components/filter-chips";
-import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import type { PagerOptions } from "../../components/Pager";
-import { useLastMarkedPlace } from "../../components/SelectionBar";
-import { TABLE_FRAME_MARK } from "../../components/table-keys";
-import { useTableLayout } from "../../components/table-layout";
 import {
   addressPath,
   copyAddress,
@@ -34,7 +35,6 @@ import {
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";

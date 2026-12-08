@@ -4,10 +4,11 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
+import { useTooltips } from "@legion/design/components/surface";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { MouseEventHandler, ReactNode } from "react";
 import type { Actor } from "../../api/types";
-import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   liveDotBg,
   offlineDotBorder,

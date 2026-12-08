@@ -1,9 +1,10 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { firstGrapheme } from "@legion/contracts/text-cut";
+import { useTooltips } from "@legion/design/components/surface";
 import { inlineWarningText } from "@legion/design/theme/classes";
 import { Fragment, type ReactNode, useMemo } from "react";
 import type { Actor, AskResolution } from "../../api/types";
-import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { type PageWords, usePageWords } from "../../components/tooltips";
 import { pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";

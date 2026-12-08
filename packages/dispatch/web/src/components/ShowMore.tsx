@@ -1,6 +1,6 @@
+import { heldPress } from "@legion/design/components/held-press";
 import { borderDefault, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import { heldPress } from "./held-press";
 
 /** The button at the foot of an offset-paged list: it reads the next page and says so while that
  *  read is in flight. A list with no next page renders none, so a caller hands it the infinite

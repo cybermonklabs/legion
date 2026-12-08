@@ -1,8 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import type { MutationKey } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

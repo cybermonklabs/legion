@@ -1,11 +1,11 @@
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import { EmptyState } from "@legion/design/components/EmptyState";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { card, dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { withBlock } from "../refs/block-reference";

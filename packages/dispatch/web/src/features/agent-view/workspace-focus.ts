@@ -1,7 +1,6 @@
+import { focusLost } from "@legion/design/components/focus-place";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-
-import { focusLost } from "../../components/focus-place";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import type { AgentPane } from "./agent-workspace";
 
 export const PANE_ATTRIBUTE = "data-pane";

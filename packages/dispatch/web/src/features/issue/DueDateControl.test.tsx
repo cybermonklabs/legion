@@ -1,15 +1,18 @@
 import { expect, jest, mock, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import { realClock } from "../../__tests__/fake-clock";
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";

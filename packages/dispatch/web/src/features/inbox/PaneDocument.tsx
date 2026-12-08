@@ -8,6 +8,7 @@
  * placement problem, and the same pane.
  */
 
+import { moveTheBox, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { quoteAccentBorder } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { queryOptions, useQuery } from "@tanstack/react-query";
@@ -24,7 +25,6 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 

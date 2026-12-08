@@ -11,6 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import { focusVisibleRing, secondaryButtonCompact } from "@legion/design/theme/shell-classes";
 import {
   type ComponentProps,
@@ -25,7 +26,6 @@ import {
 import { workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { type AgentPane, type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";

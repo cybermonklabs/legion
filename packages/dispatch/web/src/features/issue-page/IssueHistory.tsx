@@ -1,3 +1,5 @@
+import { nearestScroll } from "@legion/design/shell/readers-place";
+import { overlaps, ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import {
   replaceEqualDeep,
   useInfiniteQuery,
@@ -5,7 +7,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
@@ -13,12 +14,10 @@ import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";

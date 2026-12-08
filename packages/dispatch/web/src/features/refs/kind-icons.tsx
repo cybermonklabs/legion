@@ -1,6 +1,5 @@
+import { useTooltips } from "@legion/design/components/surface";
 import type { ReactNode } from "react";
-
-import { useTooltips } from "../../components/tooltips";
 import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
 
 /**

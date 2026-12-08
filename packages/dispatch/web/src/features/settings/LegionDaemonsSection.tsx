@@ -14,6 +14,16 @@
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
 // and the server refuses the rest; its refusal is shown under the form as it wrote it.
 
+import { heldField, heldPress } from "@legion/design/components/held-press";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "@legion/design/components/TableShell";
 import { dangerHoverText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -28,17 +38,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
-import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

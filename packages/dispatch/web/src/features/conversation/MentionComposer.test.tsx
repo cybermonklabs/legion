@@ -1,6 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { DispatchWritingBox } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { jump, realClock, settle, tick } from "@legion/design/testing/fake-clock";
+import {
+  COMPOSING,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import {
   type MutationKey,
   onlineManager,
@@ -13,23 +20,15 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
-import {
-  COMPOSING,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   architectureTree,
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type {

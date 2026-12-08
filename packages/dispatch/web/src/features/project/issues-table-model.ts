@@ -1,7 +1,7 @@
+import type { LayoutColumns } from "@legion/design/components/table-layout";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState } from "@tanstack/react-table";
 import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
-import type { LayoutColumns } from "../../components/table-layout";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";

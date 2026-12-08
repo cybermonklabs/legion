@@ -1,3 +1,4 @@
+import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
@@ -11,7 +12,6 @@ import {
 import { type ReactNode, useId, useRef } from "react";
 import type { StatusChangeEntry } from "../../../api/types";
 import { IN_WORK_STATUSES, statusText } from "../../project/board-model";
-import { useCloseOnNavigation, useDialog } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
   ParentStatusOption,

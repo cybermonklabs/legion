@@ -1,4 +1,14 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { heldField, heldPress } from "@legion/design/components/held-press";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "@legion/design/components/TableShell";
 import { dangerHoverText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -13,17 +23,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
-import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { Timestamp } from "../refs/Timestamp";
 import {

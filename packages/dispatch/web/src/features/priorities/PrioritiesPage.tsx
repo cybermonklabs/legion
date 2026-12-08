@@ -1,12 +1,13 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { focusLost, landWhole } from "@legion/design/components/focus-place";
+import { Tabs, tabButtonId } from "@legion/design/components/Tabs";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
-import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
-import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
   addressWithParam,
@@ -18,7 +19,6 @@ import {
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
-import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";
 import { BACKLOG_STATUSES } from "./priorities-model";

@@ -1,3 +1,4 @@
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
@@ -22,7 +23,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { focusOnDocument } from "../../shell/roving";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";

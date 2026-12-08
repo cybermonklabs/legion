@@ -1,21 +1,26 @@
 // The DOM this file's imports read is registered by `register-dom.ts`, the preload before this
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
-import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { afterEach, beforeEach, expect, jest } from "bun:test";
 import { join } from "node:path";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
+import { configureDesign } from "@legion/design/config";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
+import { refPreviewCardContains, refPreviewOpenedIn } from "../features/refs/ref-preview-card";
+import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
 // `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { resetWhereThePageLeftIt } from "@legion/design/shell/readers-place";
+import { installActRule } from "@legion/design/testing/act-rule";
 import { notifyManager } from "@tanstack/react-query";
-import { resetPageGoing } from "../api/client";
+import { REQUEST_DEADLINE_MS, resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
-import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
@@ -25,14 +30,15 @@ import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
-import {
-  failOnActMessages,
-  installActMessageRecorder,
-  restoreQuietConsoleError,
-} from "./act-warnings";
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
+
+configureDesign({
+  actionBounds: { sendMs: SEND_DEADLINE_MS, requestMs: REQUEST_DEADLINE_MS },
+  searchMaxLength: SEARCH_QUERY_MAX,
+  hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
+});
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
 // says what it asks for and prints the element it read when it fails, in place of a hand-written
@@ -317,71 +323,21 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-// A spy of `quietConsoleError` a row did not restore itself is put back here, as a fake clock is
-// just above: one left in place would keep `console.error` quiet for the hooks that run before
-// the next row. It runs before the network report and the act check below, either of whose throws
-// would otherwise skip it.
-afterEach(restoreQuietConsoleError);
-
-// A row in which React printed an act message fails with what React printed (`act-warnings.ts`).
-// The hook order this rests on, measured on Bun 1.4.4: after a row, its file's `afterEach` hooks
-// run and then this preload's, in the order they were registered, and an `afterEach` that throws
-// skips every later `afterEach` of that row. A file's `afterAll` runs before this preload's, and a
-// preload `afterAll` that throws is reported as `(fail) (unnamed)` under the file and skips every
-// preload `afterAll` after it.
-//
-// So the `afterEach` below, the preload's last, runs the network report and then the act check,
-// and throws what failed, as one error when both did: as two `afterEach` hooks, the first to throw
-// would skip the other. Placed earlier, a check that throws would leave the next row what every
-// reset above clears, the fake clock and the quiet spy. That hook charges an act message to the
-// row that printed it, that row's earlier `afterEach` hooks included. A message printed between
-// two rows, or in a row whose check was skipped because one of the file's own `afterEach` hooks
-// threw first, is charged to the next row, hence "in or before this row"; the failure's test
-// frames still point at the code that printed it. A message printed after the last row's check,
-// or in a last row whose check was skipped, fails the file through the `afterAll` below, hence
-// "in or after this file's last row".
-//
-// That `afterAll` runs the same checks, once per file under `--parallel`, which `test:web` passes;
-// a plain `bun test` over several files runs it once, at the end of the run. Keep this block the
-// last of the file, so its checks run after every other hook of this file and its throws skip
-// none of them: a hook added later goes above it. One `afterEach` still runs after the one below:
-// the row-deadline preload's mark of the row's end, since that preload is the last of
-// `test:web`'s list (the wait budget above says why). A throw here skips that mark, as a
-// preload's `afterEach` that throws skips the next preload's (measured on Bun 1.4.4; the mark
-// that preload's `beforeEach` registers for the end of the row's body still ran, before the
-// file's hooks). After a row these checks failed, a hook that runs before the next row's start
-// mark - a `describe`'s `beforeAll` - then counts its waits from an earlier mark (the end of that
-// row's body, or its start where the row held the fake clock), so they end earlier than its own
-// clock would allow, never later.
-//
-// The `beforeEach` puts back a spy of `quietConsoleError` that the row before left in place
-// because one of that row's own `afterEach` hooks threw before the one beside the clock restore
-// ran.
-installActMessageRecorder();
-beforeEach(restoreQuietConsoleError);
-
 // A request answered by nothing fails its test (`network.ts`), even one a page swallowed in a
-// `catch`, through the `afterEach` below; one made after the file's last test - a write loop's
-// retry, which no test is left to fail - fails the file, through the `afterAll` beside it.
+// `catch`, through the act rule's last `afterEach` below; one made after the file's last test - a
+// write loop's retry, which no test is left to fail - fails the file, through its `afterAll`.
 const reportReachedNetwork = () => {
   const reached = requestsThatReachedNetwork();
   if (reached.length === 0) return;
   throw new Error(`requests reached the network, answered by nothing: ${reached.join(", ")}`);
 };
 
-/** Runs the network report and then the act check, which charges what it found to `where`, and
- *  throws what failed: one error when both did. */
-function runChecks(where: string): void {
-  const failures: Error[] = [];
-  for (const check of [reportReachedNetwork, () => failOnActMessages(where)]) {
-    try {
-      check();
-    } catch (failure) {
-      failures.push(failure as Error);
-    }
-  }
-  if (failures.length > 1) throw new Error(failures.map((failure) => failure.message).join("\n"));
-  if (failures.length === 1) throw failures[0];
-}
-afterEach(() => runChecks("in or before this row"));
-afterAll(() => runChecks("in or after this file's last row"));
+// The act rule and the network report run last (`installActRule` says why). Keep this call the
+// last of the file, so its checks run after every other hook of this file and its throws skip
+// none of them: a hook added later goes above it. One `afterEach` still runs after its checks:
+// the row-deadline preload's mark of the row's end, since that preload is the last of
+// `test:web`'s list (the wait budget above says why). A throw here skips that mark, as a
+// preload's `afterEach` that throws skips the next preload's (measured on Bun 1.4.4; the mark
+// that preload's `beforeEach` registers for the end of the row's body still ran, before the
+// file's hooks).
+installActRule({ roots: [join(import.meta.dir, "..")], checks: [reportReachedNetwork] });

@@ -1,3 +1,5 @@
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
@@ -14,17 +16,11 @@ import {
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import {
   CommentsTab,
   type MarginComposer,

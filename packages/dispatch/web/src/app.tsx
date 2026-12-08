@@ -1,3 +1,11 @@
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import {
+  appKeymap,
+  type KeyBindingDescription,
+  MOD_KEY_LABEL,
+  useKeymap,
+} from "@legion/design/shell/keymap";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -21,7 +29,6 @@ import {
   useNavigationType,
   useRoutes,
 } from "react-router-dom";
-
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -78,13 +85,6 @@ import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import { KeymapProvider } from "./features/shell/KeymapProvider";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -93,17 +93,16 @@ import {
   SignInChannel,
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
+import { useKeyboardFit } from "./features/shell/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "./features/shell/useDialog";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
+} from "./features/shell/viewport-queries";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import "./features/writes/kinds";
+import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   backdrop50,
   badgeBlocking,
@@ -143,7 +142,6 @@ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-writ
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
-import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";

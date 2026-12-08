@@ -1,4 +1,8 @@
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { nextFrame } from "@legion/design/testing/frames";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { EditorState, EditorView, Schema } from "@legion/proof-editor/testing";
 import {
   onlineManager,
@@ -11,12 +15,9 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-dom";
-
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
-import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { installResizeObserver } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -45,8 +46,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";

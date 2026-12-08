@@ -15,7 +15,6 @@ import {
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
-import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -35,6 +34,7 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
+import { PAGE_LOOKS } from "../issue-page/page-looks";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";

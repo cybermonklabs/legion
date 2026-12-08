@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { calloutSuccessBg } from "@legion/design/theme/classes";
 import { borderDefault, inputClasses } from "@legion/design/theme/shell-classes";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
-import { jump, realClock } from "../../../__tests__/fake-clock";
-import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
   type IntersectionControl,

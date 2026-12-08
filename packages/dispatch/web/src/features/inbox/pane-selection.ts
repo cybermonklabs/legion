@@ -1,10 +1,9 @@
+import { scrollToNearest } from "@legion/design/components/focus-place";
+import type { LandingTarget } from "@legion/design/components/SelectionBar";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { scrollToNearest } from "../../components/focus-place";
-import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
-import { placeInView } from "../doc/readers-place";
-import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";

@@ -1,4 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import {
   card,
   linkHoverText,
@@ -9,8 +12,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
@@ -18,7 +19,6 @@ import { addressPath, copyAddress } from "../../lib/page-address";
 import { IssuesTable } from "../project/IssuesTable";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
-import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";

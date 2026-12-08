@@ -1,3 +1,4 @@
+import { useDialog } from "@legion/design/shell/useDialog";
 import {
   backdrop40,
   dangerHoverBorder,
@@ -11,7 +12,6 @@ import {
   textMutedHoverToSecondary,
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import { useDialog } from "../shell/useDialog";
 
 export interface UnsubscribeDialogProps {
   /** The dialog's accessible name; the action it confirms. */

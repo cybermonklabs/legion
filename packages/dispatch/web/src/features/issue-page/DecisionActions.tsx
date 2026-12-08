@@ -1,4 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { heldPress } from "@legion/design/components/held-press";
+import { useTooltips } from "@legion/design/components/surface";
 import { focusBorder, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -17,8 +19,6 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { useTooltips } from "../../components/tooltips";
 import { pageFailedText, pageHairBorder, pagePaperBg, pageWordsText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";

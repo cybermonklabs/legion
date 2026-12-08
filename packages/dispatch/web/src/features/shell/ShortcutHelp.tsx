@@ -1,3 +1,11 @@
+import { SearchBox } from "@legion/design/components/SearchBox";
+import {
+  ALT_KEY_LABEL,
+  type KeyBindingDescription,
+  type KeymapScope,
+  MOD_KEY_LABEL,
+} from "@legion/design/shell/keymap";
+import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
@@ -7,14 +15,6 @@ import {
   textMutedOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
-import { SearchBox } from "../../components/SearchBox";
-import {
-  ALT_KEY_LABEL,
-  type KeyBindingDescription,
-  type KeymapScope,
-  MOD_KEY_LABEL,
-} from "./keymap";
-import { useCloseOnNavigation, useDialog } from "./useDialog";
 
 const KEY_GLYPHS: Record<string, string> = {
   Alt: ALT_KEY_LABEL,

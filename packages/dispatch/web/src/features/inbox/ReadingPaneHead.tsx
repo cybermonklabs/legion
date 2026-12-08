@@ -13,7 +13,7 @@ import type {
   InboxRow,
   MyReplyRow,
 } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { issueProject } from "../../lib/issue-key";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";

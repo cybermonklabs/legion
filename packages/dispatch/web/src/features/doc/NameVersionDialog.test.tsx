@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
 

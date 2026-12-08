@@ -1,3 +1,4 @@
+import { heldPress } from "@legion/design/components/held-press";
 import {
   primaryButtonDisabled,
   successText,
@@ -13,8 +14,7 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import type { ReactNode } from "react";
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   approvalDocuments,

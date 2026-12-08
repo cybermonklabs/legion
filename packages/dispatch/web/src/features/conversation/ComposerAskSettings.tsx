@@ -1,3 +1,4 @@
+import { Chip } from "@legion/design/components/Chip";
 import { checkboxAccent, focusRing } from "@legion/design/theme/classes";
 import {
   borderStrong,
@@ -7,7 +8,6 @@ import {
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { AskUrgency } from "../../api/types";
-import { Chip } from "../../components/Chip";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
 
 /** The settings wait with the read-only question while an offered draft could replace them. */

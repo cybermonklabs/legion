@@ -3,6 +3,43 @@ import {
   INBOX_DISMISSED_PAGE,
   INBOX_THREAD_KINDS,
 } from "@legion/contracts/dispatch-api-constants";
+import type { BarActionProps } from "@legion/design/components/BarAction";
+import { textGlyph } from "@legion/design/components/bar-look";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { type ControlSize, controlPadding } from "@legion/design/components/control-names";
+import type { DisplayMenuProps, DisplayMenuSection } from "@legion/design/components/DisplayMenu";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import type { FilterChip } from "@legion/design/components/filter-chips";
+import { firstFocusableIn, focusLost } from "@legion/design/components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
+import { pillClassName } from "@legion/design/components/Pill";
+import { SearchBox } from "@legion/design/components/SearchBox";
+import type { SegmentedControlProps } from "@legion/design/components/SegmentedControl";
+import {
+  focusListStop,
+  landMarkedControl,
+  SelectionBar,
+  type SelectionOverflow,
+  useLastMarkedPlace,
+} from "@legion/design/components/SelectionBar";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import {
+  type KeyBinding,
+  type KeymapScope,
+  type ShortcutEffect,
+  takesText,
+  useKeymap,
+  useKeymapScope,
+} from "@legion/design/shell/keymap";
+import {
+  closestMatching,
+  focusedMatching,
+  roveFocus,
+  roveIndex,
+} from "@legion/design/shell/roving";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -36,29 +73,8 @@ import { Link } from "react-router-dom";
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
-import type { BarActionProps } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
-import { ControlRow } from "../../components/ControlRow";
-import { type ControlSize, controlPadding } from "../../components/control-names";
-import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
-import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
-import { firstFocusableIn, focusLost } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
-import type { SegmentedControlProps } from "../../components/SegmentedControl";
-import {
-  focusListStop,
-  landMarkedControl,
-  SelectionBar,
-  type SelectionOverflow,
-  useLastMarkedPlace,
-} from "../../components/SelectionBar";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import {
   capSearchQuery,
@@ -92,17 +108,7 @@ import {
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import {
-  type KeyBinding,
-  type KeymapScope,
-  type ShortcutEffect,
-  takesText,
-  useKeymap,
-  useKeymapScope,
-} from "../shell/keymap";
-import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY } from "../shell/viewport-queries";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";

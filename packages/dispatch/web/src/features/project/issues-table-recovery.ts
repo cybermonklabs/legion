@@ -1,6 +1,6 @@
+import { actionWriteBegins, type WritePress } from "@legion/design/components/focus-place";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
-import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
 import { defineWriteKind, useWrites } from "../writes/write-store";

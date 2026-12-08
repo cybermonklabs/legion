@@ -1,4 +1,6 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
+import { useTooltips } from "@legion/design/components/surface";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { focusBorder, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import { inputClasses, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
@@ -18,8 +20,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useTooltips } from "../../components/tooltips";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";

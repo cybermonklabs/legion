@@ -18,7 +18,6 @@ import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
 import * as classes from "@legion/design/theme/classes";
 import * as ts from "typescript";
 import * as classesFeature from "./classes";
-
 import * as shellClassesFeature from "./shell-classes";
 
 /**

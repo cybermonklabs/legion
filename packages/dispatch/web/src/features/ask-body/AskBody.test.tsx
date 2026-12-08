@@ -1,11 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { SurfaceProvider } from "@legion/design/components/surface";
+import { precedes } from "@legion/design/testing/document-order";
+import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient } from "@tanstack/react-query";
 import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import { precedes } from "../../__tests__/document-order";
-import { pickNamed } from "../../__tests__/list-picks";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -13,6 +13,7 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import { PAGE_SURFACE_LOOKS } from "../issue-page/page-looks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
 import { type AskTextRenderer, markdownText } from "./ask-text";
@@ -479,9 +480,11 @@ test("inside NoTooltips no time carries a title", async () => {
     outside.unmount();
   }
   const inside = draw(
-    <PageWordsProvider words={NO_TOOLTIPS}>
-      <Body ask={approvalAsk()} />
-    </PageWordsProvider>
+    <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <PageWordsProvider words={NO_TOOLTIPS}>
+        <Body ask={approvalAsk()} />
+      </PageWordsProvider>
+    </SurfaceProvider>
   );
   try {
     const body = bodyOf(inside.container);

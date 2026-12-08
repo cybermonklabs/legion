@@ -2,6 +2,10 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { useTooltips } from "@legion/design/components/surface";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import {
   badgeLow,
   badgePrimary,
@@ -17,16 +21,13 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { projectsQuery } from "../../api/queries";
-import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
-import { usePageWords, useTooltips } from "../../components/tooltips";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { usePageWords } from "../../components/tooltips";
 import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
-import { focusOnDocument } from "../shell/roving";
 import {
   badgeReachHandlers,
   badgeSelectPageTrigger,

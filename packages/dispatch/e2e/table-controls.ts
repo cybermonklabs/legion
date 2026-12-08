@@ -3,9 +3,11 @@
  * The shared bar assertions let both suites expect the same layout. The openers wait for
  * each surface to draw before a test reads it.
  */
-import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
+import { CONTROL, type ControlName, NARROW_BELOW } from "@legion/design/components/control-names";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+// Include the application's scope declarations in the browser-test program without runtime code.
+import type {} from "../web/src/features/shell/keymap-scopes";
 import { shownAgentRows } from "./agents";
 import {
   createAsk,

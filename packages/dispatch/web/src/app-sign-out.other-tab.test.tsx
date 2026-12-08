@@ -1,7 +1,6 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import { onRealTurns, realClock, tick } from "@legion/design/testing/fake-clock";
 import { act, screen, waitFor } from "@testing-library/react";
-
-import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";

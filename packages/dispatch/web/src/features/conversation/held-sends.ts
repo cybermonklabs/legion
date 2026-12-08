@@ -2,6 +2,7 @@ import type { MessageWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
 import {
   hashKey,
   type MutationKey,
@@ -11,12 +12,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
-
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";

@@ -1,4 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { StatusPill } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { badgeHigh, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -18,8 +20,6 @@ import type {
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
 } from "../../api/types";
-import { StatusPill } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";

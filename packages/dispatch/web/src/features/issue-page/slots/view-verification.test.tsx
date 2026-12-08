@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { nextFrame } from "@legion/design/testing/frames";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { NavigateFunction } from "react-router-dom";
-
-import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";

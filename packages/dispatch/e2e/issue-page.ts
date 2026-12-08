@@ -1,3 +1,4 @@
+import { CONTROL } from "@legion/design/components/control-names";
 import {
   type Browser,
   expect,
@@ -6,8 +7,6 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
-
-import { CONTROL } from "../web/src/components/control-names";
 import {
   CONTROL_LABELS,
   PRESET_NAMES,

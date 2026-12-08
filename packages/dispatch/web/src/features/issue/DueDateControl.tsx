@@ -1,3 +1,5 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { focusBorder, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
@@ -7,10 +9,8 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueDueDate } from "./useIssueDueDate";

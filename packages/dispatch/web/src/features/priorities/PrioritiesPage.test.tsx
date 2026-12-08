@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { controlBar, layOutBar } from "@legion/design/testing/chips-line";
+import { precedes } from "@legion/design/testing/document-order";
+import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -23,10 +28,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
-import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { precedes } from "../../__tests__/document-order";
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -40,8 +42,6 @@ import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PrioritiesPage } from "./PrioritiesPage";

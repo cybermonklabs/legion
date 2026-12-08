@@ -1,4 +1,12 @@
 import {
+  ARM_ON_PRESS,
+  causedByReader,
+  inSightNow,
+  outOfSight,
+} from "@legion/design/components/focus-place";
+import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
+import { focusOnDocument } from "@legion/design/shell/roving";
+import {
   borderDefault,
   calloutWarningBorder,
   dangerText,
@@ -16,9 +24,6 @@ import {
   useRef,
 } from "react";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
-import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { StopTrying } from "./StopTrying";

@@ -1,4 +1,9 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import type { BarActionProps, BarActionRefusal } from "@legion/design/components/BarAction";
+import { textGlyph } from "@legion/design/components/bar-look";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { barActionOrMoreIn } from "@legion/design/components/control-names";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { badgePrimary } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -13,12 +18,7 @@ import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
-import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
-import { ControlRow } from "../../components/ControlRow";
-import { barActionOrMoreIn } from "../../components/control-names";
 import { QueryError } from "../../components/QueryError";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { ApprovalChip } from "../doc/ApprovalChip";

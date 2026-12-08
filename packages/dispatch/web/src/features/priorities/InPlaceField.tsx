@@ -1,3 +1,4 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import {
   bgTransparent,
   borderStrongHover,
@@ -26,7 +27,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   answered,
   arrival,

@@ -1,4 +1,7 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { ARM_ON_PRESS, causedByReader, focusLost } from "@legion/design/components/focus-place";
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { useDialog } from "@legion/design/shell/useDialog";
 import { primaryButton, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
@@ -30,8 +33,6 @@ import type {
   Message,
   MessageDelivery,
 } from "../../api/types";
-import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
@@ -76,7 +77,6 @@ import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from ".
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
-import { useDialog } from "../shell/useDialog";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";

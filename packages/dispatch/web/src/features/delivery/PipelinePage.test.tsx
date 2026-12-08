@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { TABLE_SHELL } from "@legion/design/testing/table-shell";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -11,7 +11,6 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
-import { TABLE_SHELL } from "../../__tests__/table-shell";
 import type {
   DeliveryLeadTimeTiming,
   DeliveryPipelineResponse,

@@ -1,8 +1,7 @@
 import { jest, spyOn } from "bun:test";
-
+import { realClock } from "@legion/design/testing/fake-clock";
 import type { ElementPaint } from "../lib/browser-timing-draws";
 import * as rum from "../lib/rum";
-import { realClock } from "./fake-clock";
 
 /** What the code under test reads of an Element Timing entry. */
 type Paint = Pick<ElementPaint, "element" | "identifier" | "renderTime">;

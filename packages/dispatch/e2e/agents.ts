@@ -1,4 +1,5 @@
 import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
+import { CONTROL } from "@legion/design/components/control-names";
 import {
   type BrowserContext,
   expect,
@@ -6,14 +7,12 @@ import {
   type Page,
   type Response as PlaywrightResponse,
 } from "@playwright/test";
-
 import type {
   BroadcastCreated,
   CreateBroadcastInput,
   IssueCollaborators,
   TmuxPlace,
 } from "../web/src/api/types";
-import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import { issueProject } from "../web/src/lib/issue-key";
 import {

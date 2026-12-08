@@ -1,3 +1,4 @@
+import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
@@ -9,7 +10,6 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PlainText } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
 import type { WriteAnswer } from "./field-arrival";

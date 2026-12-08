@@ -1,25 +1,24 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { installResizeObserver, type ResizeControl } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";

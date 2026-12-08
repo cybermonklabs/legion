@@ -1,3 +1,13 @@
+import { heldPress } from "@legion/design/components/held-press";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "@legion/design/components/TableShell";
 import { hoverToDangerText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
@@ -12,17 +22,7 @@ import {
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { WriteBounds } from "../../api/client";
-import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";

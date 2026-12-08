@@ -1,6 +1,5 @@
+import { CONTROL, type ControlName } from "@legion/design/components/control-names";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { expandedState, settledState } from "./settled";
 
 /**

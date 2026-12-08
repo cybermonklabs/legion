@@ -1,3 +1,6 @@
+import { CopyButton } from "@legion/design/components/CopyButton";
+import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { useTooltips } from "@legion/design/components/surface";
 import { askUrgencyAccent } from "@legion/design/theme/classes";
 import {
   card,
@@ -15,10 +18,7 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { isInMarginView, scrollMarginTo } from "./useCardHold";
 
 /** The margin's scrollport: a box `MARGIN_HEIGHT` tall standing `MARGIN_TOP` down the page.

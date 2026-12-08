@@ -1,4 +1,6 @@
 import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { surfaceMutedStrongBg } from "@legion/design/theme/classes";
 import {
   secondaryButtonBorder,
@@ -11,8 +13,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageLabelChip, pagePaperBg } from "../../theme/classes";
 import { pageLineBorder, pageMutedText } from "../../theme/shell-classes";

@@ -63,11 +63,11 @@
  * test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { panelOf, pickNamed } from "@legion/design/testing/list-picks";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import {
   BODY,
   endAsAReload,
@@ -83,7 +83,6 @@ import {
   REFUSAL,
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
-import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";

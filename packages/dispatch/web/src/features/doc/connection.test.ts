@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
 import {
   artifactId,
   authenticatedFrame,
@@ -23,8 +24,6 @@ import type { DocumentConnection, PendingState } from "@legion/proof-editor/tran
 import * as transport from "@legion/proof-editor/transport";
 import { waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   type ConnectionState,

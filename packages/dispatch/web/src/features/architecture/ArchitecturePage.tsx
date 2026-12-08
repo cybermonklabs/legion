@@ -1,3 +1,7 @@
+import { Chip } from "@legion/design/components/Chip";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { closestMatching, roveFocus } from "@legion/design/shell/roving";
 import {
   badgeHigh,
   badgeLow,
@@ -30,10 +34,8 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
-import { TruncatedText } from "../../components/TruncatedText";
 import {
   addressPath,
   choiceParam,
@@ -54,8 +56,6 @@ import {
 import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, roveFocus } from "../shell/roving";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
 import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";

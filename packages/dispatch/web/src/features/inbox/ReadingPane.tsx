@@ -1,3 +1,4 @@
+import { putTheBoxAt } from "@legion/design/shell/readers-place";
 import { borderDefault } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -19,7 +20,6 @@ import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
-import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";

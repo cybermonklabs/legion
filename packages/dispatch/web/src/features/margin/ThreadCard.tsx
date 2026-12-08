@@ -1,3 +1,5 @@
+import { Pill } from "@legion/design/components/Pill";
+import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import {
   calloutSuccessBorder,
   dangerHoverText,
@@ -24,9 +26,7 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Suggestion } from "../../api/types";
-import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   suggestionAddedBg,
   suggestionAddedText,

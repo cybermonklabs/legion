@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { waitFor } from "@testing-library/react";
-
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { cancelBlockScroll, scrollBlockToTop } from "./scroll-block";
 
 const CONTAINER_TOP = 100;

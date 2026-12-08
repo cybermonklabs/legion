@@ -1,4 +1,5 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import {
   borderDefault,
   card,
@@ -14,7 +15,6 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
-import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";

@@ -1,6 +1,5 @@
+import { placeInView } from "@legion/design/shell/readers-place";
 import { useCallback } from "react";
-
-import { placeInView } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { freeze } from "./page-structure";
 import { firstUsable, firstUsableIn } from "./usable-control";

@@ -1,6 +1,5 @@
+import { useFootInset } from "@legion/design/hooks/useFootInset";
 import { type ReactNode, useRef } from "react";
-
-import { useFootInset } from "../../../hooks/useFootInset";
 
 /**
  * The page's sends and its broadcast composer, under the list and stuck to the foot of the

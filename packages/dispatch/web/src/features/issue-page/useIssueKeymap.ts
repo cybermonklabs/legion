@@ -1,8 +1,8 @@
-import { useLocation, useNavigate } from "react-router-dom";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 
-import { placeInView } from "../doc/readers-place";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { useLocation, useNavigate } from "react-router-dom";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";

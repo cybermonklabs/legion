@@ -1,15 +1,15 @@
-import { textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
-import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
   DataTableGroupRow,
   type DataTableNames,
   type RowNoun,
   useDataTable,
-} from "../../components/DataTable";
-import type { PagerOptions } from "../../components/Pager";
-import { useTableLayout } from "../../components/table-layout";
+} from "@legion/design/components/DataTable";
+import type { PagerOptions } from "@legion/design/components/Pager";
+import { useTableLayout } from "@legion/design/components/table-layout";
+import { textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import type { PriorityRow } from "../../api/types";
 import { useTableAddress } from "../../lib/page-address";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";

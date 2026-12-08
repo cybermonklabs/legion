@@ -1,20 +1,21 @@
 import { afterEach, beforeEach, test as bunTest, expect, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { controlBar } from "../../__tests__/chips-line";
-import { drawnSize } from "../../__tests__/control-size";
-import { pickIn } from "../../__tests__/issue-picks";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { controlBar } from "@legion/design/testing/chips-line";
+import { drawnSize } from "@legion/design/testing/control-size";
 import {
   optionNames as listOptionNames,
   panelOf,
   pickNamed,
   rows,
   textBoxes,
-} from "../../__tests__/list-picks";
+} from "@legion/design/testing/list-picks";
+import { type WatchedScroll, watchScrolls } from "@legion/design/testing/scroll-box";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { pickIn } from "../../__tests__/issue-picks";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -22,7 +23,6 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type {
   DeliveryLiveView,
@@ -35,7 +35,6 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "../../api/types";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { DeliveryPage } from "./DeliveryPage";
 
 // The list view, so the page renders without the timeline chart, whose library needs a canvas.

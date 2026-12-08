@@ -1,3 +1,9 @@
+import {
+  actionWriteBegins,
+  holdHandOff,
+  pressOfWrite,
+  type WritePress,
+} from "@legion/design/components/focus-place";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -14,12 +20,6 @@ import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from ".
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
-import {
-  actionWriteBegins,
-  holdHandOff,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
 import { issueProject } from "../../lib/issue-key";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";

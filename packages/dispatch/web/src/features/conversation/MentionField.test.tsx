@@ -1,12 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import {
   architectureTree,
   issueCollaborators,

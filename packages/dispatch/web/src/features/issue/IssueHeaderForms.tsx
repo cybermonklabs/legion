@@ -1,3 +1,5 @@
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
 import {
   borderTransparent,
@@ -15,8 +17,6 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, type Ref, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { TruncatedText } from "../../components/TruncatedText";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";

@@ -1,4 +1,5 @@
 import { expect, type Mock, spyOn } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,14 +12,12 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";

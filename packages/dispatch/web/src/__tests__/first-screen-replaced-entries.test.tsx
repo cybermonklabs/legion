@@ -1,9 +1,9 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { BrowserRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import type { Agent, Comment, IssueDetails, MessageRead, MyReplyThreadRow } from "../api/types";
@@ -20,7 +20,6 @@ import {
 import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
 import { fakeDocumentRuntime } from "./document-runtime";
-import { realClock } from "./fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerIssuePageReads } from "./issue-page-reads";

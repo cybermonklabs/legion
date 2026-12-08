@@ -1,4 +1,5 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { heldPress } from "@legion/design/components/held-press";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { useQueryClient } from "@tanstack/react-query";
@@ -6,7 +7,6 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { storeAgentState } from "../agents/unread";
 import { Timestamp } from "../refs/Timestamp";

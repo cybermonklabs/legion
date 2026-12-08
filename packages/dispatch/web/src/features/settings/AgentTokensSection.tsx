@@ -1,4 +1,15 @@
 import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import { heldPress } from "@legion/design/components/held-press";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "@legion/design/components/TableShell";
+import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import {
   checkboxAccent,
   dangerHoverText,
@@ -29,18 +40,7 @@ import type {
   DispatchScope,
   DispatchTokenScope,
 } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { Timestamp } from "../refs/Timestamp";

@@ -1,3 +1,4 @@
+import { useTooltips } from "@legion/design/components/surface";
 import {
   connectionDotConnected,
   connectionDotConnecting,
@@ -7,7 +8,7 @@ import {
 import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { PendingState } from "@legion/proof-editor/transport";
 import type { ReactNode } from "react";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { pageWaitingBg } from "../../theme/classes";
 import { pageQuietText, pageSegmentDoneBg } from "../../theme/shell-classes";
 import { type ConnectionState, connectionLabel, pendingNotice } from "./connection";

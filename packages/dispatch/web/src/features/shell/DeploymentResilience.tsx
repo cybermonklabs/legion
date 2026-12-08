@@ -2,6 +2,7 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   borderStrong,
   dismissButtonText,
@@ -15,7 +16,6 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
-import { useFootInset } from "../../hooks/useFootInset";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
 

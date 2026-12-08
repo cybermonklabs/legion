@@ -1,4 +1,6 @@
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
+import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import {
   dangerText,
   focusVisibleRing,
@@ -11,8 +13,6 @@ import { Link } from "react-router-dom";
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,

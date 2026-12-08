@@ -1,3 +1,12 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import {
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "@legion/design/components/TableShell";
 import {
   badgeMed,
   successText,
@@ -14,16 +23,7 @@ import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
 import { shortCommit } from "../../lib/commits";
 import {
   type PlannedStep,

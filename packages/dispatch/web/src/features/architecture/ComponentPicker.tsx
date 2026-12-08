@@ -1,7 +1,7 @@
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { secondaryButtonCompact } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo, useState } from "react";
 import type { ArchitectureTreeComponent } from "../../api/types";
-import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
 import { pagePaperBg } from "../../theme/classes";
 import { pageLineBorder, pageMutedText } from "../../theme/shell-classes";

@@ -1,4 +1,10 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "@legion/design/components/focus-place";
+import { heldPress } from "@legion/design/components/held-press";
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { useKeymap } from "@legion/design/shell/keymap";
 import {
   badgePrimary,
   bgTransparent,
@@ -47,13 +53,8 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
@@ -63,7 +64,6 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
-import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";

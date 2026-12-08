@@ -1,7 +1,7 @@
+import { putTheBoxAt } from "@legion/design/shell/readers-place";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { type RefObject, useEffect, useRef } from "react";
-
-import { putTheBoxAt } from "../doc/readers-place";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import type { MarginTab } from "./useMarginItems";
 
 /** The margin's card for `id`, once the margin has rendered it. */

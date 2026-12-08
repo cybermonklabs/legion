@@ -1,4 +1,9 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { heldPress } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
+import { focusOnDocument } from "@legion/design/shell/roving";
+import { useDialog } from "@legion/design/shell/useDialog";
 import {
   backdrop40,
   focusBorder,
@@ -28,10 +33,8 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { approvalPillClassName } from "../../components/Pill";
-import { RefusableButton } from "../../components/RefusableButton";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { approvalPillClassName } from "../../components/approval-pill";
+import { usePageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -53,8 +56,6 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { focusOnDocument } from "../shell/roving";
-import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {

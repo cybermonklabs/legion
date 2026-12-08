@@ -1,5 +1,7 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "@legion/design/shell/keymap";
+import { useDialog } from "@legion/design/shell/useDialog";
 import {
   backdrop50,
   focusVisibleRing,
@@ -34,8 +36,6 @@ import { userAgentStateQuery } from "../../api/queries";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";

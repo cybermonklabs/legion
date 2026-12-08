@@ -1,3 +1,6 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { moveTheScroll } from "@legion/design/shell/readers-place";
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
   Fragment,
@@ -12,7 +15,6 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import {
   artifactBlocksQuery,
@@ -21,7 +23,6 @@ import {
   issueResultsQuery,
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -38,7 +39,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -49,7 +49,6 @@ import {
   type PagedReferenceRoute,
   parseNodeReference,
 } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";

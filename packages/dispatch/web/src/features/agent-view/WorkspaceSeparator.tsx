@@ -1,6 +1,6 @@
+import { useKeymap } from "@legion/design/shell/keymap";
 import { borderDefault, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef } from "react";
-import { useKeymap } from "../shell/keymap";
 import { WORKSPACE_WIDTH_STEP } from "./workspace-width";
 
 export function WorkspaceSeparator({

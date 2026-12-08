@@ -1,3 +1,5 @@
+import { Chip } from "@legion/design/components/Chip";
+import { useKeymap } from "@legion/design/shell/keymap";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQueries } from "@tanstack/react-query";
 import {
@@ -15,7 +17,6 @@ import {
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { artifactBlocksQuery } from "../../../api/queries";
-import { Chip } from "../../../components/Chip";
 import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
 import {
   pageInkText,
@@ -31,7 +32,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
-import { useKeymap } from "../../shell/keymap";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";

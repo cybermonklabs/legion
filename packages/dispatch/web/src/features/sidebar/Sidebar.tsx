@@ -1,3 +1,4 @@
+import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
 import {
   railAccentText,
   railActiveBg,
@@ -24,7 +25,6 @@ import {
 } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";

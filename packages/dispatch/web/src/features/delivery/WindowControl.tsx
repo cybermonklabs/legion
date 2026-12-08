@@ -1,3 +1,5 @@
+import type { ControlSize } from "@legion/design/components/control-names";
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderStrong,
@@ -7,8 +9,6 @@ import {
   textPrimaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useId, useState } from "react";
-import type { ControlSize } from "../../components/control-names";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import {
   customRange,
   isPreset,

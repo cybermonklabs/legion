@@ -1,3 +1,4 @@
+import { useDialog } from "@legion/design/shell/useDialog";
 import { inlineWarningText, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderStrong,
@@ -21,7 +22,6 @@ import type {
 } from "../../api/types";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
 import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";

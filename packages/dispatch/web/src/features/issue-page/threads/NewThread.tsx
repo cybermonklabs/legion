@@ -1,9 +1,9 @@
+import { SearchBox } from "@legion/design/components/SearchBox";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Message, MessageDeliveryMode } from "../../../api/types";
-import { SearchBox } from "../../../components/SearchBox";
 import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";

@@ -6,16 +6,17 @@
  * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { disarm } from "@legion/design/testing/armed-press";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { type FocusMove, watchMoves } from "@legion/design/testing/laid-out-rows";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
@@ -25,7 +26,6 @@ import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {

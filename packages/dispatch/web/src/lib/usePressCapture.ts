@@ -1,6 +1,5 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { type FormEvent, type KeyboardEvent, type MouseEvent, useRef } from "react";
-
-import { inputMethodKey } from "../hooks/inputMethodKey";
 import { rumTracking } from "./rum";
 
 const SUBMIT_BUTTON = "button[data-timing-submit]";

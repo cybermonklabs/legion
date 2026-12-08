@@ -1,7 +1,7 @@
+import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import type { InboxGroup } from "./grouping";
 import type { InboxListRow } from "./list-row";
 

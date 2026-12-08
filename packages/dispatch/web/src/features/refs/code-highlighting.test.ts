@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
 import type { CodeToken } from "@legion/proof-editor";
-import { quietConsoleError } from "../../__tests__/act-warnings";
 import {
   drawCodeHighlights,
   requestCodeHighlighting,

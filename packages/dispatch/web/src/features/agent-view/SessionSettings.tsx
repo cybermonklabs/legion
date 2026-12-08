@@ -1,4 +1,6 @@
 import type { AgentStreamSettingsReported } from "@legion/contracts";
+import { pillClassName } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { inputClasses } from "@legion/design/theme/shell-classes";
 import {
@@ -9,8 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { pillClassName } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
 import type { SessionSettingsView } from "./conversation";

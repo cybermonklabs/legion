@@ -1,6 +1,6 @@
+import { useTooltips } from "@legion/design/components/surface";
 import { type ReactNode, useEffect, useState } from "react";
-
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;

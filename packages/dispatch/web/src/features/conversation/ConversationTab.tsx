@@ -1,4 +1,9 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { heldPress } from "@legion/design/components/held-press";
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import {
   surfaceMutedHoverBg,
   textMutedOnCanvas,
@@ -34,14 +39,11 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { deliveryAttempts } from "../agents/attempts";
-import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
@@ -65,9 +67,8 @@ import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { type DwellRef, useDwell } from "../shell/useDwell";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";

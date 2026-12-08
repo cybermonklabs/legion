@@ -1,8 +1,8 @@
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { badgeLow, badgePrimary } from "@legion/design/theme/classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { usersQuery } from "../../api/queries";
-import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";

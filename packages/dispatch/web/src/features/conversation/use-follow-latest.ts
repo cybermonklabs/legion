@@ -1,6 +1,10 @@
+import {
+  putTheBoxAt,
+  scrollportTop,
+  whatScrolls,
+  whereTheReaderIs,
+} from "@legion/design/shell/readers-place";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { putTheBoxAt, scrollportTop, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 
 const FOLLOW_POSITION_TOLERANCE_PX = 1;

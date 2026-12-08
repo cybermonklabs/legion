@@ -1,25 +1,24 @@
 import { afterEach, expect, test } from "bun:test";
-import type { ColumnDef } from "@tanstack/react-table";
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import {
-  type TableAddressGrammar,
-  tableAddressGrammar,
-  useTableAddress,
-} from "../lib/page-address";
-import { ColumnsMenu } from "./ColumnsMenu";
+import { ColumnsMenu } from "@legion/design/components/ColumnsMenu";
 import {
   DataTable,
   DataTableCells,
   type DataTableNames,
   type RowNoun,
   useDataTable,
-} from "./DataTable";
-import type { PagerOptions } from "./Pager";
-import { type LayoutColumns, useTableLayout } from "./table-layout";
+} from "@legion/design/components/DataTable";
+import type { PagerOptions } from "@legion/design/components/Pager";
+import { type LayoutColumns, useTableLayout } from "@legion/design/components/table-layout";
+import type { ColumnDef } from "@tanstack/react-table";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import {
+  type TableAddressGrammar,
+  tableAddressGrammar,
+  useTableAddress,
+} from "../lib/page-address";
 
 interface Line {
   id: string;

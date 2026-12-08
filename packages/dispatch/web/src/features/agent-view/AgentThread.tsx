@@ -14,6 +14,13 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { ROW_MARKER } from "@legion/design/components/row-marker";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -56,11 +63,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { RefusableButton } from "../../components/RefusableButton";
-import { ROW_MARKER } from "../../components/row-marker";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useFootInset } from "../../hooks/useFootInset";
 import { rumTracking } from "../../lib/rum";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -73,13 +75,12 @@ import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";

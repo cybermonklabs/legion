@@ -1,3 +1,4 @@
+import { useTooltips } from "@legion/design/components/surface";
 import { badgePrimary, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderStrong,
@@ -6,7 +7,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { orderLabel, priorityName } from "./priorities-model";
 import { priorityPath } from "./priority-routes";
 

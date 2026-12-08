@@ -12,9 +12,9 @@
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project.
  */
-import { expect } from "@playwright/test";
 
-import { CONTROL } from "../web/src/components/control-names";
+import { CONTROL } from "@legion/design/components/control-names";
+import { expect } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";

@@ -1,4 +1,26 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { CappedGroup, useOpenedGroups } from "@legion/design/components/CappedGroup";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { CopyButton } from "@legion/design/components/CopyButton";
+import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import type { FilterChip } from "@legion/design/components/filter-chips";
+import {
+  ARM_ON_PRESS,
+  controlsLikeRow,
+  focusNoScroll,
+  inSightWhole,
+  pressOfWrite,
+  useFocusPlace,
+  type WritePress,
+} from "@legion/design/components/focus-place";
+import { heldPress } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { LabelPill } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { closestMatching, focusOnDocument } from "@legion/design/shell/roving";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { checkboxAccent, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -38,28 +60,9 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
-import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ControlRow } from "../../components/ControlRow";
-import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
-import {
-  ARM_ON_PRESS,
-  controlsLikeRow,
-  focusNoScroll,
-  inSightWhole,
-  pressOfWrite,
-  useFocusPlace,
-  type WritePress,
-} from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { MultiSelect } from "../../components/MultiSelect";
-import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
@@ -72,7 +75,6 @@ import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
 import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
-import { placeInView } from "../doc/readers-place";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -83,9 +85,8 @@ import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { closestMatching, focusOnDocument } from "../shell/roving";
-import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { MD_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import {

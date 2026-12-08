@@ -1,6 +1,5 @@
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import type { ComponentProps, ReactNode } from "react";
-
-import { RefusableButton } from "../../components/RefusableButton";
 import { DraftPills } from "./draft-pills";
 
 export function ComposerFoot({

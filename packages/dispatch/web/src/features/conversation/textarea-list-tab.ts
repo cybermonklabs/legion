@@ -1,10 +1,9 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { moveTheBox } from "@legion/design/shell/readers-place";
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
 import { armListTabExit, armsListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { moveTheBox } from "../doc/readers-place";
 
 boundBlockNesting();
 

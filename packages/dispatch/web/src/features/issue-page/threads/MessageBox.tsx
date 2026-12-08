@@ -1,11 +1,11 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { bgTransparent } from "@legion/design/theme/classes";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
 import { pageComposer, pageFailedText, pageSend } from "../../../theme/classes";

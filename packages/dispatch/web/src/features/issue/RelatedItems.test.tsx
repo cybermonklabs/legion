@@ -1,10 +1,9 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

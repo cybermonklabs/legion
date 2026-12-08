@@ -1,3 +1,7 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { tabButtonId } from "@legion/design/components/Tabs";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "@legion/design/shell/readers-place";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
@@ -21,15 +25,12 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
 import type { Artifact, IssuePriority } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
-import { tabButtonId } from "../../components/Tabs";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { PlanTab } from "../plan/PlanTab";
 import {
@@ -39,7 +40,6 @@ import {
   unknownToShell,
 } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";

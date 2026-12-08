@@ -1,5 +1,8 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
+import { ARM_ON_PRESS, useFocusPlace } from "@legion/design/components/focus-place";
+import { heldPress } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { calloutInfoBg, calloutInfoBorder } from "@legion/design/theme/classes";
 import {
   dangerText,
@@ -33,10 +36,7 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
-import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";

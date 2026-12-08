@@ -1,3 +1,5 @@
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { useTooltips } from "@legion/design/components/surface";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
@@ -9,7 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import {
   ApiError,
   apiErrorMessage,
@@ -31,8 +32,6 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
-import { useHeldThroughAnswer } from "../../components/held-press";
-import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";

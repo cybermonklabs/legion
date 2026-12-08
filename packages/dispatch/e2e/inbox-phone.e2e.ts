@@ -4,7 +4,7 @@
  * an item's one strip reach every control by touch and by key. Each row runs at a phone's whole
  * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`).
  */
-import { CONTROL } from "../web/src/components/control-names";
+import { CONTROL } from "@legion/design/components/control-names";
 import {
   createAsk,
   createIssue,

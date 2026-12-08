@@ -1,3 +1,4 @@
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
 import {
   secondaryButtonBorder,
   secondaryButtonDisabledText,
@@ -14,7 +15,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";

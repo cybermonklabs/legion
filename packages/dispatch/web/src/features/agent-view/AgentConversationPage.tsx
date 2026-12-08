@@ -4,6 +4,9 @@ import {
   SHELL_INPUT_CAPABILITY,
 } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/shell/useDialog";
 import {
   connectionDotConnecting,
   connectionDotFailed,
@@ -26,8 +29,6 @@ import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useFootInset } from "../../hooks/useFootInset";
 import { liveDotBg } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
@@ -36,7 +37,6 @@ import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";

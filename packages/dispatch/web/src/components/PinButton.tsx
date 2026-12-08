@@ -1,3 +1,4 @@
+import { useTooltips } from "@legion/design/components/surface";
 import {
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
@@ -8,7 +9,6 @@ import {
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { pageInkFill, pageLineBorder, pageMutedText, pageQuietText } from "../theme/shell-classes";
-import { useTooltips } from "./tooltips";
 
 /** The one pin glyph: an outline that fills with `currentColor` once pinned. */
 function PinIcon({ pinned }: { pinned: boolean }): ReactNode {

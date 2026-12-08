@@ -83,10 +83,10 @@
  * for to a test above or to one of them.
  */
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { nextFrame } from "@legion/design/testing/frames";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import {
   BODY,
   endAsAReload,
@@ -97,7 +97,6 @@ import {
   REFUSAL,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
-import { nextFrame } from "../../__tests__/frames";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import {

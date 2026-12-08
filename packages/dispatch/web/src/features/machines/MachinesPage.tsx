@@ -1,3 +1,4 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -8,7 +9,6 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useAgents } from "../conversation/useAgents";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

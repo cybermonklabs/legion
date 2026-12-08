@@ -1,11 +1,11 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { settle } from "@legion/design/testing/fake-clock";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -19,7 +19,6 @@ import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";

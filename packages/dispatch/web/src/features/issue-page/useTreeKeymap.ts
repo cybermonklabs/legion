@@ -1,7 +1,6 @@
+import { type KeyBinding, useKeymap } from "@legion/design/shell/keymap";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { type RefObject, useEffect, useRef } from "react";
-
-import { type KeyBinding, useKeymap } from "../shell/keymap";
-import { focusOnDocument } from "../shell/roving";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
 import type { TreeNode } from "./issue-tree";

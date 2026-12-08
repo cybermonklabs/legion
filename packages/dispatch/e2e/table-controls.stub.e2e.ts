@@ -9,14 +9,14 @@
  *  row to measure to ten minutes after a re-recording. Rows that need seeded counts, a write or
  *  a reload are in that file and `table-controls-interactions.e2e.ts`.
  */
-import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 import {
   CONTROL,
   type ControlName,
   type ControlSize,
   NARROW_BELOW,
-} from "../web/src/components/control-names";
+} from "@legion/design/components/control-names";
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { control, controlRow, openFilterPanel, rowControls, shutDisplayMenu } from "./filters";
 import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";

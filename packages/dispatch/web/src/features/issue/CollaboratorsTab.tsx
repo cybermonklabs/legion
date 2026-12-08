@@ -1,5 +1,6 @@
 import type { LegionStepRole } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
+import { EmptyState } from "@legion/design/components/EmptyState";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -16,7 +17,6 @@ import type {
   IssueCollaboratorPerson,
   IssueCollaborators,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { AgentName } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";

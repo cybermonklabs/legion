@@ -1,6 +1,5 @@
+import { nextFrame } from "@legion/design/testing/frames";
 import { act } from "@testing-library/react";
-
-import { nextFrame } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import type { Issue, IssueClaim, IssueDetails, UpdateIssueInput } from "../../api/types";
 

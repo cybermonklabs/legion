@@ -1,4 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { ARM_ON_PRESS, firstFocusableIn } from "@legion/design/components/focus-place";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   growingField,
   inlineWarningText,
@@ -16,11 +19,8 @@ import {
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
-import { useTooltips } from "../../components/tooltips";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import { pageKindBullet, pageKindTag, pageStateText } from "../../theme/classes";

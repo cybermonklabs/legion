@@ -1,3 +1,6 @@
+import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
 import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -11,9 +14,6 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";

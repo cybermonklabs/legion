@@ -1,7 +1,7 @@
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
 import { badgeLow, priorityBadge } from "@legion/design/theme/classes";
 import { type ReactNode, useId, useState } from "react";
 import type { IssuePriority } from "../../api/types";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { pageLabelChip, pagePaneBg } from "../../theme/classes";

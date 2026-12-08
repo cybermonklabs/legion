@@ -1,5 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
+import {
+  listOf,
+  openList,
+  pick,
+  pickNamed,
+  rows,
+  textBoxes,
+} from "@legion/design/testing/list-picks";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,9 +20,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";

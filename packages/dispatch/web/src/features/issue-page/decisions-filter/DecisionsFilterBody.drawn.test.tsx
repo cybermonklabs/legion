@@ -1,12 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
-import { nextFrame } from "../../../__tests__/frames";
 import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
@@ -23,7 +23,6 @@ import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
-import { useKeymapScope } from "../../shell/keymap";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";

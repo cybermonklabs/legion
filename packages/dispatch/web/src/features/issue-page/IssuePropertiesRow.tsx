@@ -3,7 +3,7 @@ import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {

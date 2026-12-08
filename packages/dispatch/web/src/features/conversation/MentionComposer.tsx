@@ -3,6 +3,10 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   dangerHoverBorder,
   hoverToDangerText,
@@ -45,16 +49,12 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { useFootInset } from "../../hooks/useFootInset";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import { pageComposer, pageComposerControl, pageFailedText } from "../../theme/classes";
+import { pageComposer, pageComposerControl, pageFailedText, pageSend } from "../../theme/classes";
 import {
   type DraftUpload,
   DraftUploadStatus,
@@ -1799,7 +1799,7 @@ function OutlineControls({
           />
           <RefusableButton
             busy={controls.sendBusy}
-            look="page-send"
+            lookClassName={pageSend}
             onRefusedPress={refusedPress}
             refusal={submitReason ?? null}
             refusalShownBy={

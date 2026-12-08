@@ -1,3 +1,5 @@
+import { heldPress } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import {
   highlightRing,
   textMutedOnCanvas,
@@ -20,8 +22,6 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Version } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";

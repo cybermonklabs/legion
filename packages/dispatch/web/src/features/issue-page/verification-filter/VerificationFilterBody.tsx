@@ -1,3 +1,5 @@
+import { Chip } from "@legion/design/components/Chip";
+import { appKeymap } from "@legion/design/shell/keymap";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type KeyboardEvent,
@@ -10,7 +12,6 @@ import {
   useState,
 } from "react";
 import type { Actor, CheckBlock } from "../../../api/types";
-import { Chip } from "../../../components/Chip";
 import { shortCommit } from "../../../lib/commits";
 import {
   pageFailedText,
@@ -38,7 +39,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";

@@ -1,14 +1,13 @@
 import { expect, setSystemTime } from "bun:test";
+import { tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import type { DispatchEvent } from "../api/types";
-import { tick } from "./fake-clock";
 import { type FakeLiveSocket, installFakeLiveSockets } from "./live-socket-harness";
 
 /** When the corrections below were made, and who deleted a post: alice, as a delete's event

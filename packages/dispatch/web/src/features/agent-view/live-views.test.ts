@@ -1,8 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+import { realClock } from "@legion/design/testing/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
-
-import { realClock } from "../../__tests__/fake-clock";
 import { LiveViews, liveViewsOf, liveViewsSignedIn } from "./live-views";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
 

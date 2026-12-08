@@ -1,3 +1,4 @@
+import { keepTheReadersPlace } from "@legion/design/shell/readers-place";
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ReactNode,
@@ -8,9 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
 import type { DisplayTree } from "../../api/types";
-import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
   applyAskBlockShell,

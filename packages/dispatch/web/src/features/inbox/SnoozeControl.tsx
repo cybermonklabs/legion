@@ -1,8 +1,8 @@
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
 import { badgeLow, textMutedOnCanvas } from "@legion/design/theme/classes";
 import { secondaryButtonCompact } from "@legion/design/theme/shell-classes";
 import { createContext, type ReactNode, useContext, useState } from "react";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";

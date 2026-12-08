@@ -1,7 +1,6 @@
 import { expect, jest, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
 import { act, renderHook } from "@testing-library/react";
-
-import { realClock } from "../__tests__/fake-clock";
 import { useSettled } from "./useSettled";
 
 // A value is the settled one only once it has held still for the whole wait: each new value

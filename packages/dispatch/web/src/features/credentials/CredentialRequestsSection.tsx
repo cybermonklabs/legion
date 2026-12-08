@@ -1,4 +1,7 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
+import { heldPress } from "@legion/design/components/held-press";
+import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
@@ -14,9 +17,6 @@ import { api, apiErrorMessage } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
-import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { useAgents } from "../conversation/useAgents";
 import { Timestamp } from "../refs/Timestamp";

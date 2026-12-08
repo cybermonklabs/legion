@@ -1,7 +1,7 @@
+import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
 import type { ArtifactOwner } from "../../api/client";
-import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";

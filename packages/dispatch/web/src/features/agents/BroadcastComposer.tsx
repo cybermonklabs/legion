@@ -1,5 +1,12 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { CappedGroup, LAYOUT_GROUP_MAX } from "@legion/design/components/CappedGroup";
+import { Chip } from "@legion/design/components/Chip";
+import { heldPress } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   borderDefault,
   card,
@@ -10,17 +17,11 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useId, useRef, useState } from "react";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
-import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
-import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
-import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { useFootInset } from "../../hooks/useFootInset";
 import { capabilityLabel, deliveryMode } from "../conversation/delivery";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
-import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { NARROW_OR_SHORT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import {
   type BroadcastPlan,
   type BroadcastSendState,

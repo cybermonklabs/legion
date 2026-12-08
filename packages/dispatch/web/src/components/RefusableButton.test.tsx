@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type MouseEvent, type ReactNode, useState } from "react";
-
 import { pressHeld } from "../__tests__/held-press";
-import { RefusableButton } from "./RefusableButton";
 
 /** A form whose submit starts a write that stays out, and whose Save reads `Saving…` while it
  *  is: the form's own submit refuses nothing, so a second press that submits is a second write. */

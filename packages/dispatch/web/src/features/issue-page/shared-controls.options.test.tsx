@@ -1,5 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
+import { CopyButton } from "@legion/design/components/CopyButton";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { LabelPill, Pill, StatusPill } from "@legion/design/components/Pill";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { COMPOSING, pressInputMethodKey } from "@legion/design/testing/input-method-keys";
+import { panelOf, pickNamed, valuedRows } from "@legion/design/testing/list-picks";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -22,9 +30,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
-import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -45,11 +51,8 @@ import type {
   IssueDetails,
   UserIssueState,
 } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
-import { MultiSelect } from "../../components/MultiSelect";
-import { approvalPillClassName, LabelPill, Pill, StatusPill } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { PinButton } from "../../components/PinButton";
-import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,
@@ -91,8 +94,6 @@ import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentNam
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
 import { Timestamp } from "../refs/Timestamp";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";

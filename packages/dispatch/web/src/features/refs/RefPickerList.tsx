@@ -1,3 +1,6 @@
+import { useTooltips } from "@legion/design/components/surface";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { placeInView } from "@legion/design/shell/readers-place";
 import {
   selectedCardBg,
   surfaceMutedHoverBg,
@@ -7,9 +10,6 @@ import {
 } from "@legion/design/theme/classes";
 import { dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useId } from "react";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useTooltips } from "../../components/tooltips";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
 import { PlainText } from "./plain-text";

@@ -1,10 +1,9 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { jump } from "@legion/design/testing/fake-clock";
+import { expectSameElements } from "@legion/design/testing/same-elements";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
-
-import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { useDwell } from "./useDwell";
 
 afterEach(() => {

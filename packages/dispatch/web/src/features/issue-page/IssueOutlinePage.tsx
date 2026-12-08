@@ -1,3 +1,4 @@
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "@legion/design/hooks/useFootInset";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   linkHoverText,
@@ -11,7 +12,6 @@ import { Link, useLocation } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
-import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

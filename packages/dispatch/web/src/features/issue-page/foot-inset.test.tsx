@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
-import { type CSSProperties, type ReactNode, useRef } from "react";
-
-import { nextFrame } from "../../__tests__/frames";
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
   FOOT_LAYERS,
   MARK_ATTRIBUTE,
   useFootInset,
-} from "../../hooks/useFootInset";
+} from "@legion/design/hooks/useFootInset";
+import { nextFrame } from "@legion/design/testing/frames";
+import { render, screen } from "@testing-library/react";
+import { type CSSProperties, type ReactNode, useRef } from "react";
 
 /** The property the page layer publishes for the floats above it, which the update banner reads
  *  (`FOOT_LAYERS`). */

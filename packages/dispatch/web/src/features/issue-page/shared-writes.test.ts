@@ -1,4 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, settle } from "@legion/design/testing/fake-clock";
+import { pickNamed } from "@legion/design/testing/list-picks";
 import {
   hashKey,
   QueryClient,
@@ -10,9 +12,6 @@ import { act, type RenderResult, renderHook, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { realClock, settle } from "../../__tests__/fake-clock";
-import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";

@@ -4,11 +4,11 @@
  * markup is the only contract between them; `j` and `k` walk the page's own list of sessions
  * instead (`AgentListNavigation`), because the list is windowed.
  */
-import type { RefObject } from "react";
 
-import type { ListMarks } from "../../components/MultiSelect";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, focusedMatching } from "../shell/roving";
+import type { ListMarks } from "@legion/design/components/MultiSelect";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { closestMatching, focusedMatching } from "@legion/design/shell/roving";
+import type { RefObject } from "react";
 
 /** The page renders these handles and this module acts on them; one spelling of each, so a
  *  reader who moves one knows where it is read. */

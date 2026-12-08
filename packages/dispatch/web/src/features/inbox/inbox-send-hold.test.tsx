@@ -8,11 +8,12 @@
  * draws it.
  */
 import { beforeAll, expect, jest, test } from "bun:test";
+import { jump, onFakeClock, realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { onlineManager, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   type Commits,
@@ -20,9 +21,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
-import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
   dismissedThreadsQuery,

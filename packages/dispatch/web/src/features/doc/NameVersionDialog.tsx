@@ -1,3 +1,5 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { useDialog } from "@legion/design/shell/useDialog";
 import { backdrop40, primaryButtonDisabled } from "@legion/design/theme/classes";
 import {
   card,
@@ -11,8 +13,6 @@ import {
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 export interface NameVersionDialogProps {

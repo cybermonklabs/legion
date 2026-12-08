@@ -1,5 +1,27 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { focusableIn, focusLost, pressMadeIn } from "@legion/design/components/focus-place";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap, DIALOG_SCOPE, takesText } from "@legion/design/shell/keymap";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
+import { disarm } from "@legion/design/testing/armed-press";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { type FocusMove, layRowsOut, watchMoves } from "@legion/design/testing/laid-out-rows";
+import {
+  rows as listRows,
+  optionNames,
+  panelOf,
+  pickNamed,
+  textBoxes,
+} from "@legion/design/testing/list-picks";
+import { expectSameElements } from "@legion/design/testing/same-elements";
+import {
+  endWindowScroll,
+  type WatchedScroll,
+  watchScrolls,
+} from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
@@ -8,7 +30,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   drawnPick,
@@ -17,22 +38,10 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
-import {
-  rows as listRows,
-  optionNames,
-  panelOf,
-  pickNamed,
-  textBoxes,
-} from "../../__tests__/list-picks";
 import { permutations } from "../../__tests__/permutations";
-import { expectSameElements } from "../../__tests__/same-elements";
-import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
@@ -40,7 +49,6 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -61,7 +69,6 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
-import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -69,10 +76,7 @@ import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { SnoozeWrites } from "./ask-snooze-fixture";

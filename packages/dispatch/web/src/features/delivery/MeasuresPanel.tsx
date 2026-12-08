@@ -8,6 +8,16 @@
 // width, since Dispatch's sidebar leaves it narrower than the prototype's page and a phone
 // narrower still, where the prototype is desktop-only.
 
+import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import {
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+  type TableTone,
+} from "@legion/design/components/TableShell";
 import {
   successText,
   textMutedOnCanvas,
@@ -26,16 +36,6 @@ import {
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import type { DeliveryMeasuresResponse } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-  type TableTone,
-} from "../../components/TableShell";
 import { buildIssuePath } from "../refs/page-routes";
 import { formatMinutes, pct } from "./lib/format";
 import { Sparkbars } from "./Sparkbars";

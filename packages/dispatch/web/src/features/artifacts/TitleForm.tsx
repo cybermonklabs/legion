@@ -1,3 +1,5 @@
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import {
   dangerText,
   inputClasses,
@@ -5,8 +7,6 @@ import {
   linkText,
 } from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
-import { RefusableButton } from "../../components/RefusableButton";
-import { focusOnDocument } from "../shell/roving";
 
 interface TitleFieldsProps {
   /** The label the submit carries while a press is in flight. */

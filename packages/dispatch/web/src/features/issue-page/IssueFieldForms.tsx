@@ -1,8 +1,8 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { focusBorder } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 import type { IssueDetails } from "../../api/types";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   pageInkText,

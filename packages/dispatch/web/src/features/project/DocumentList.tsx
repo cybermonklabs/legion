@@ -1,3 +1,5 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -16,9 +18,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { TruncatedText } from "../../components/TruncatedText";
 import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,

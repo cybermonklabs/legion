@@ -1,8 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
-
-import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useFollowLatest } from "./use-follow-latest";
 

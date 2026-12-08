@@ -75,7 +75,382 @@
     "./css/tokens.css": "./css/tokens.css",
     "./css/base.css": "./css/base.css",
     "./css/controls.css": "./css/controls.css",
-    "./css/theme.css": "./css/theme.css"
+    "./css/theme.css": "./css/theme.css",
+    "./components/Pager": {
+      "types": "./src/components/Pager.tsx",
+      "bun": "./src/components/Pager.tsx",
+      "default": "./src/components/Pager.tsx"
+    },
+    "./components/ViewPanel": {
+      "types": "./src/components/ViewPanel.tsx",
+      "bun": "./src/components/ViewPanel.tsx",
+      "default": "./src/components/ViewPanel.tsx"
+    },
+    "./components/table-layout": {
+      "types": "./src/components/table-layout.ts",
+      "bun": "./src/components/table-layout.ts",
+      "default": "./src/components/table-layout.ts"
+    },
+    "./components/panel-nesting": {
+      "types": "./src/components/panel-nesting.ts",
+      "bun": "./src/components/panel-nesting.ts",
+      "default": "./src/components/panel-nesting.ts"
+    },
+    "./components/EmptyState": {
+      "types": "./src/components/EmptyState.tsx",
+      "bun": "./src/components/EmptyState.tsx",
+      "default": "./src/components/EmptyState.tsx"
+    },
+    "./components/SegmentedControl": {
+      "types": "./src/components/SegmentedControl.tsx",
+      "bun": "./src/components/SegmentedControl.tsx",
+      "default": "./src/components/SegmentedControl.tsx"
+    },
+    "./components/CopyButton": {
+      "types": "./src/components/CopyButton.tsx",
+      "bun": "./src/components/CopyButton.tsx",
+      "default": "./src/components/CopyButton.tsx"
+    },
+    "./components/Chip": {
+      "types": "./src/components/Chip.tsx",
+      "bun": "./src/components/Chip.tsx",
+      "default": "./src/components/Chip.tsx"
+    },
+    "./components/row-marker": {
+      "types": "./src/components/row-marker.ts",
+      "bun": "./src/components/row-marker.ts",
+      "default": "./src/components/row-marker.ts"
+    },
+    "./components/CappedGroup": {
+      "types": "./src/components/CappedGroup.tsx",
+      "bun": "./src/components/CappedGroup.tsx",
+      "default": "./src/components/CappedGroup.tsx"
+    },
+    "./components/filter-chips": {
+      "types": "./src/components/filter-chips.tsx",
+      "bun": "./src/components/filter-chips.tsx",
+      "default": "./src/components/filter-chips.tsx"
+    },
+    "./components/SelectionBar": {
+      "types": "./src/components/SelectionBar.tsx",
+      "bun": "./src/components/SelectionBar.tsx",
+      "default": "./src/components/SelectionBar.tsx"
+    },
+    "./components/table-storage": {
+      "types": "./src/components/table-storage.ts",
+      "bun": "./src/components/table-storage.ts",
+      "default": "./src/components/table-storage.ts"
+    },
+    "./components/ConfirmDialog": {
+      "types": "./src/components/ConfirmDialog.tsx",
+      "bun": "./src/components/ConfirmDialog.tsx",
+      "default": "./src/components/ConfirmDialog.tsx"
+    },
+    "./components/focus-place": {
+      "types": "./src/components/focus-place.ts",
+      "bun": "./src/components/focus-place.ts",
+      "default": "./src/components/focus-place.ts"
+    },
+    "./components/MultiSelect": {
+      "types": "./src/components/MultiSelect.tsx",
+      "bun": "./src/components/MultiSelect.tsx",
+      "default": "./src/components/MultiSelect.tsx"
+    },
+    "./components/DataTable": {
+      "types": "./src/components/DataTable.tsx",
+      "bun": "./src/components/DataTable.tsx",
+      "default": "./src/components/DataTable.tsx"
+    },
+    "./components/surface": {
+      "types": "./src/components/surface.tsx",
+      "bun": "./src/components/surface.tsx",
+      "default": "./src/components/surface.tsx"
+    },
+    "./components/Badge": {
+      "types": "./src/components/Badge.tsx",
+      "bun": "./src/components/Badge.tsx",
+      "default": "./src/components/Badge.tsx"
+    },
+    "./components/table-keys": {
+      "types": "./src/components/table-keys.ts",
+      "bun": "./src/components/table-keys.ts",
+      "default": "./src/components/table-keys.ts"
+    },
+    "./components/RefusableButton": {
+      "types": "./src/components/RefusableButton.tsx",
+      "bun": "./src/components/RefusableButton.tsx",
+      "default": "./src/components/RefusableButton.tsx"
+    },
+    "./components/copy-button-classes": {
+      "types": "./src/components/copy-button-classes.ts",
+      "bun": "./src/components/copy-button-classes.ts",
+      "default": "./src/components/copy-button-classes.ts"
+    },
+    "./components/DisplayMenu": {
+      "types": "./src/components/DisplayMenu.tsx",
+      "bun": "./src/components/DisplayMenu.tsx",
+      "default": "./src/components/DisplayMenu.tsx"
+    },
+    "./components/table-meta": {
+      "types": "./src/components/table-meta.ts",
+      "bun": "./src/components/table-meta.ts",
+      "default": "./src/components/table-meta.ts"
+    },
+    "./components/MoreMenu": {
+      "types": "./src/components/MoreMenu.tsx",
+      "bun": "./src/components/MoreMenu.tsx",
+      "default": "./src/components/MoreMenu.tsx"
+    },
+    "./components/Pill": {
+      "types": "./src/components/Pill.tsx",
+      "bun": "./src/components/Pill.tsx",
+      "default": "./src/components/Pill.tsx"
+    },
+    "./components/AnchoredPanel": {
+      "types": "./src/components/AnchoredPanel.tsx",
+      "bun": "./src/components/AnchoredPanel.tsx",
+      "default": "./src/components/AnchoredPanel.tsx"
+    },
+    "./components/ControlRow": {
+      "types": "./src/components/ControlRow.tsx",
+      "bun": "./src/components/ControlRow.tsx",
+      "default": "./src/components/ControlRow.tsx"
+    },
+    "./components/StepButton": {
+      "types": "./src/components/StepButton.tsx",
+      "bun": "./src/components/StepButton.tsx",
+      "default": "./src/components/StepButton.tsx"
+    },
+    "./components/control-names": {
+      "types": "./src/components/control-names.ts",
+      "bun": "./src/components/control-names.ts",
+      "default": "./src/components/control-names.ts"
+    },
+    "./components/useScrollEnds": {
+      "types": "./src/components/useScrollEnds.ts",
+      "bun": "./src/components/useScrollEnds.ts",
+      "default": "./src/components/useScrollEnds.ts"
+    },
+    "./components/ColumnFilter": {
+      "types": "./src/components/ColumnFilter.tsx",
+      "bun": "./src/components/ColumnFilter.tsx",
+      "default": "./src/components/ColumnFilter.tsx"
+    },
+    "./components/held-press": {
+      "types": "./src/components/held-press.ts",
+      "bun": "./src/components/held-press.ts",
+      "default": "./src/components/held-press.ts"
+    },
+    "./components/SearchBox": {
+      "types": "./src/components/SearchBox.tsx",
+      "bun": "./src/components/SearchBox.tsx",
+      "default": "./src/components/SearchBox.tsx"
+    },
+    "./components/PanelTrigger": {
+      "types": "./src/components/PanelTrigger.tsx",
+      "bun": "./src/components/PanelTrigger.tsx",
+      "default": "./src/components/PanelTrigger.tsx"
+    },
+    "./components/TruncatedText": {
+      "types": "./src/components/TruncatedText.tsx",
+      "bun": "./src/components/TruncatedText.tsx",
+      "default": "./src/components/TruncatedText.tsx"
+    },
+    "./components/BarAction": {
+      "types": "./src/components/BarAction.tsx",
+      "bun": "./src/components/BarAction.tsx",
+      "default": "./src/components/BarAction.tsx"
+    },
+    "./components/DisclosureToggle": {
+      "types": "./src/components/DisclosureToggle.tsx",
+      "bun": "./src/components/DisclosureToggle.tsx",
+      "default": "./src/components/DisclosureToggle.tsx"
+    },
+    "./components/Tabs": {
+      "types": "./src/components/Tabs.tsx",
+      "bun": "./src/components/Tabs.tsx",
+      "default": "./src/components/Tabs.tsx"
+    },
+    "./components/ColumnsMenu": {
+      "types": "./src/components/ColumnsMenu.tsx",
+      "bun": "./src/components/ColumnsMenu.tsx",
+      "default": "./src/components/ColumnsMenu.tsx"
+    },
+    "./components/TableShell": {
+      "types": "./src/components/TableShell.tsx",
+      "bun": "./src/components/TableShell.tsx",
+      "default": "./src/components/TableShell.tsx"
+    },
+    "./components/bar-look": {
+      "types": "./src/components/bar-look.tsx",
+      "bun": "./src/components/bar-look.tsx",
+      "default": "./src/components/bar-look.tsx"
+    },
+    "./shell/KeymapProvider": {
+      "types": "./src/shell/KeymapProvider.tsx",
+      "bun": "./src/shell/KeymapProvider.tsx",
+      "default": "./src/shell/KeymapProvider.tsx"
+    },
+    "./shell/roving": {
+      "types": "./src/shell/roving.ts",
+      "bun": "./src/shell/roving.ts",
+      "default": "./src/shell/roving.ts"
+    },
+    "./shell/hear-presses": {
+      "types": "./src/shell/hear-presses.ts",
+      "bun": "./src/shell/hear-presses.ts",
+      "default": "./src/shell/hear-presses.ts"
+    },
+    "./shell/readers-place": {
+      "types": "./src/shell/readers-place.ts",
+      "bun": "./src/shell/readers-place.ts",
+      "default": "./src/shell/readers-place.ts"
+    },
+    "./shell/useDialog": {
+      "types": "./src/shell/useDialog.ts",
+      "bun": "./src/shell/useDialog.ts",
+      "default": "./src/shell/useDialog.ts"
+    },
+    "./shell/ChordIndicator": {
+      "types": "./src/shell/ChordIndicator.tsx",
+      "bun": "./src/shell/ChordIndicator.tsx",
+      "default": "./src/shell/ChordIndicator.tsx"
+    },
+    "./shell/readers-scroll": {
+      "types": "./src/shell/readers-scroll.ts",
+      "bun": "./src/shell/readers-scroll.ts",
+      "default": "./src/shell/readers-scroll.ts"
+    },
+    "./shell/keymap": {
+      "types": "./src/shell/keymap.ts",
+      "bun": "./src/shell/keymap.ts",
+      "default": "./src/shell/keymap.ts"
+    },
+    "./shell/ViewportAnchor": {
+      "types": "./src/shell/ViewportAnchor.tsx",
+      "bun": "./src/shell/ViewportAnchor.tsx",
+      "default": "./src/shell/ViewportAnchor.tsx"
+    },
+    "./hooks/observe-strip": {
+      "types": "./src/hooks/observe-strip.ts",
+      "bun": "./src/hooks/observe-strip.ts",
+      "default": "./src/hooks/observe-strip.ts"
+    },
+    "./hooks/useCopyFeedback": {
+      "types": "./src/hooks/useCopyFeedback.ts",
+      "bun": "./src/hooks/useCopyFeedback.ts",
+      "default": "./src/hooks/useCopyFeedback.ts"
+    },
+    "./hooks/useFootInset": {
+      "types": "./src/hooks/useFootInset.ts",
+      "bun": "./src/hooks/useFootInset.ts",
+      "default": "./src/hooks/useFootInset.ts"
+    },
+    "./hooks/inputMethodKey": {
+      "types": "./src/hooks/inputMethodKey.ts",
+      "bun": "./src/hooks/inputMethodKey.ts",
+      "default": "./src/hooks/inputMethodKey.ts"
+    },
+    "./lib/clipboard": {
+      "types": "./src/lib/clipboard.ts",
+      "bun": "./src/lib/clipboard.ts",
+      "default": "./src/lib/clipboard.ts"
+    },
+    "./testing/laid-out-rows": {
+      "types": "./src/testing/laid-out-rows.ts",
+      "bun": "./src/testing/laid-out-rows.ts",
+      "default": "./src/testing/laid-out-rows.ts"
+    },
+    "./testing/readers-place-harness": {
+      "types": "./src/testing/readers-place-harness.ts",
+      "bun": "./src/testing/readers-place-harness.ts",
+      "default": "./src/testing/readers-place-harness.ts"
+    },
+    "./testing/same-elements": {
+      "types": "./src/testing/same-elements.ts",
+      "bun": "./src/testing/same-elements.ts",
+      "default": "./src/testing/same-elements.ts"
+    },
+    "./testing/fake-clock": {
+      "types": "./src/testing/fake-clock.ts",
+      "bun": "./src/testing/fake-clock.ts",
+      "default": "./src/testing/fake-clock.ts"
+    },
+    "./testing/scroll-box": {
+      "types": "./src/testing/scroll-box.ts",
+      "bun": "./src/testing/scroll-box.ts",
+      "default": "./src/testing/scroll-box.ts"
+    },
+    "./testing/control-size": {
+      "types": "./src/testing/control-size.ts",
+      "bun": "./src/testing/control-size.ts",
+      "default": "./src/testing/control-size.ts"
+    },
+    "./testing/list-picks": {
+      "types": "./src/testing/list-picks.ts",
+      "bun": "./src/testing/list-picks.ts",
+      "default": "./src/testing/list-picks.ts"
+    },
+    "./testing/table-shell": {
+      "types": "./src/testing/table-shell.ts",
+      "bun": "./src/testing/table-shell.ts",
+      "default": "./src/testing/table-shell.ts"
+    },
+    "./testing/deploy-table": {
+      "types": "./src/testing/deploy-table.ts",
+      "bun": "./src/testing/deploy-table.ts",
+      "default": "./src/testing/deploy-table.ts"
+    },
+    "./testing/armed-press": {
+      "types": "./src/testing/armed-press.ts",
+      "bun": "./src/testing/armed-press.ts",
+      "default": "./src/testing/armed-press.ts"
+    },
+    "./testing/frames": {
+      "types": "./src/testing/frames.ts",
+      "bun": "./src/testing/frames.ts",
+      "default": "./src/testing/frames.ts"
+    },
+    "./testing/document-order": {
+      "types": "./src/testing/document-order.ts",
+      "bun": "./src/testing/document-order.ts",
+      "default": "./src/testing/document-order.ts"
+    },
+    "./testing/chips-line": {
+      "types": "./src/testing/chips-line.ts",
+      "bun": "./src/testing/chips-line.ts",
+      "default": "./src/testing/chips-line.ts"
+    },
+    "./testing/user": {
+      "types": "./src/testing/user.ts",
+      "bun": "./src/testing/user.ts",
+      "default": "./src/testing/user.ts"
+    },
+    "./testing/act-rule": {
+      "types": "./src/testing/act-rule.ts",
+      "bun": "./src/testing/act-rule.ts",
+      "default": "./src/testing/act-rule.ts"
+    },
+    "./testing/held-count": {
+      "types": "./src/testing/held-count.ts",
+      "bun": "./src/testing/held-count.ts",
+      "default": "./src/testing/held-count.ts"
+    },
+    "./testing/foot-float": {
+      "types": "./src/testing/foot-float.tsx",
+      "bun": "./src/testing/foot-float.tsx",
+      "default": "./src/testing/foot-float.tsx"
+    },
+    "./testing/input-method-keys": {
+      "types": "./src/testing/input-method-keys.ts",
+      "bun": "./src/testing/input-method-keys.ts",
+      "default": "./src/testing/input-method-keys.ts"
+    },
+    "./config": {
+      "types": "./src/config.ts",
+      "bun": "./src/config.ts",
+      "default": "./src/config.ts"
+    }
   },
   "scripts": {
     "test": "bun test --parallel=8 --timeout 60000 --preload ./tests/preload/register-dom.ts --preload ./tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline",

@@ -1,3 +1,5 @@
+import { DIALOG_SCOPE, useKeymap } from "@legion/design/shell/keymap";
+import { dialogOpen, useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   borderDefault,
   focusVisibleRing,
@@ -11,8 +13,7 @@ import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/clas
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";

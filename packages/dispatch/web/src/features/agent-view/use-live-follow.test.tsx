@@ -1,10 +1,9 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useCallback, useState } from "react";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { installResizeObserver } from "../../__tests__/scroll-box";
-import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,

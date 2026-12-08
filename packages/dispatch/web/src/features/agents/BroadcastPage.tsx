@@ -1,3 +1,6 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { heldPress } from "@legion/design/components/held-press";
+import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -21,10 +24,7 @@ import type {
   BroadcastRecipient,
   MessageDeliveryMode,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
-import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill } from "../../components/Pill";
 import { useNavigationState } from "../../lib/page-address";
 import {
   capabilityLabel,
