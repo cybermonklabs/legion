@@ -968,6 +968,8 @@
   - TestUploadsRefuseAnAskWrittenWithOptionsAndNoQuestion  # 1.5 s
   - TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther  # 0.2 s
   - TestUserAgentPinIsNamedByTheRefusalOfAnEmptyBody  # 0.2 s
+  - TestTheHistoricalApprovalReadKeepsItsAnswer
+  - TestTheHistoricalApprovalReadReadsOnlyMatchingAsks
   - TestWhoamiAnswersTheScopesEachCredentialHolds  # 0.4 s
   - TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken  # 0.3 s
   - TestWriteAdviceAnswersWhoOwnsTheIssuesStatus  # 1.8 s

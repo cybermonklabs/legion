@@ -7602,6 +7602,16 @@ A read at a cut reads a table outside the shadows only where that table is a bas
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
+Document approval reads first select requests whose historical events name the requested documents, then reconstruct those requests at the cut.
+The final state, document membership, versions and turn still come from the historical shadows.
+A request can be closed now, or no longer name a secondary document, and still match at an earlier cut.
+Legacy approvals without a documents array still match their first document and report the missing array as absent.
+
+Migration `20261208205451_events_approval_documents` adds the event index for both membership shapes.
+It builds concurrently without blocking ordinary event reads or writes, and an earlier release remains compatible.
+An interrupted build's invalid index is removed and rebuilt by the existing migration runner.
+The index uses `fastupdate = off` so a lookup does not scan a pending list of unrelated event writes.
+
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 Where that newest version stores no markdown, no bytes and no hash, its row names no type, so it is no text, an empty one least of all.
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
@@ -11250,6 +11260,8 @@ go vet ./...
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+`TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
+`TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.

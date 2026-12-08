@@ -1533,6 +1533,13 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000)
 }
 
+// The historical approval index is admitted over an otherwise migrated database
+// even when events exceeds the census table limit.
+func TestCensusAdmitsTheHistoricalApprovalIndex(t *testing.T) {
+	t.Parallel()
+	requireCensusAdmitsLateIndexes(t, 20261208205451)
+}
+
 // requireCensusAdmitsLateIndexes holds the census to admitting each of versions, the ascending
 // versions of migrations that each build one concurrent, non-unique index, over a database that
 // holds every other migration of the shipped set. That is production once a release without them

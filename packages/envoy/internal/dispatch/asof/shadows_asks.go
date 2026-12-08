@@ -47,6 +47,23 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
+// ApprovalAsksNamingDocuments selects the IDs of asks whose state events at the
+// cut name any document in the text[] expression ids. The events shadow enforces
+// the cut. Both the documents array and the legacy first-document field count.
+// A later writer can remove a document from the current row, so that row cannot
+// supply the candidates. Earlier matching events are a superset: the caller must
+// still test the newest state and approval from the asks shadow.
+//
+// events_approval_documents indexes this expression over the ask state types.
+// Each matching event names its ask once, so callers deduplicate the IDs before
+// reading each candidate through the asks shadow.
+func ApprovalAsksNamingDocuments(ids string) string {
+	return `select e.payload->>'id' as candidate_id from events e
+		where e.type in ` + askStateList + `
+		  and (jsonb_path_query_array(e.payload, '$.approval.documents[*].artifact_id') ||
+		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
+}
+
 // AsksWordingUnknownStatement reads which asks hold a wording at a cut that no record gives. Of
 // the asks whose ids $1 holds (text[]), it answers the id of each ask whose wording at the cut $2
 // (timestamptz) is unknown: a write with no event changed that wording, and that write can be

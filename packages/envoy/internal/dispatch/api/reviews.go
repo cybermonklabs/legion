@@ -124,11 +124,12 @@ const latestReviewsOrder = `)
 // (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
 const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReviewsOrder
 
-// openApprovalAsksHead is the select list, the from and the head of the lateral join that both
-// statements of the open approval requests share, so the two scan alike
-// (scanOpenApprovalRequests). Each statement goes on with the documents it joins.
-const openApprovalAsksHead = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `
+// openApprovalAsksSelect is the select list shared by the present and historical
+// request reads, in scanOpenApprovalRequests order.
+const openApprovalAsksSelect = `
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression
+
+const openApprovalAsksHead = openApprovalAsksSelect + `
 		from asks a` + lastReplyJoin + `
 		cross join lateral jsonb_array_elements(`
 
@@ -154,15 +155,21 @@ func openApprovalAsksFor(ids string) string {
 // whose newest event at the cut is older than the documents of approval requests (event 186,599)
 // holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
 // request named one document, its approval.artifact_id, and the statement finds the request by
-// that document, with null documents (scanOpenApprovalRequests). The shadow is a relation of its
-// own, which the index asks_open_approval_documents does not serve, so the statement does not test
-// the path of the documents.
+// that document, with null documents (scanOpenApprovalRequests). Candidate IDs come
+// from matching historical events before the asks shadow reconstructs their state.
+// The fenced lateral keeps that reconstruction per candidate, as issueCandidateChildren
+// does for issues. The shadow's state and membership still decide the answer.
 var openApprovalAsksAtCutStatement = openApprovalAsksAtCutFor(`$1::text[]`)
 
 func openApprovalAsksAtCutFor(ids string) string {
-	return openApprovalAsksHead + `coalesce(a.approval -> 'documents',
+	return openApprovalAsksSelect + `
+		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
+		cross join lateral (
+			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+		) a` + lastReplyJoin + `
+		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.kind = 'approval' and a.state = 'open'
+		where a.state = 'open'
 		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
 }

@@ -1,0 +1,274 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+// Historical reads keep the request's membership, versions and turn at each cut,
+// even after another document joins the request and the request is answered.
+func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "ACME")
+	database := world.served.deps.Store
+	issue := asOfIssue(t, world.handler, map[string]any{
+		"project": "ACME", "title": "Approval history", "spec": "# Spec\n\nThe first version.\n",
+	})
+	owner := "/api/v1/issues/" + issue.Key
+	verification := uploadDocument(t, world.handler, owner, "verification.md", "# Verification\n\nCheck the spec.\n").Artifact
+	unrelated := uploadDocument(t, world.handler, owner, "notes.md", "# Notes\n\nNo approval requested.\n").Artifact
+	ids := []string{issue.PrimaryArtifactID, verification.ID, unrelated.ID, "00000000-0000-4000-8000-000000000099"}
+	request := func(both bool) model.Ask {
+		t.Helper()
+		return decodeBody[struct {
+			Ask model.Ask `json:"ask"`
+		}](t, asOfSessionWrite(t, world.handler, http.MethodPost,
+			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			map[string]any{"include_verification": both})).Ask
+	}
+	type snapshot struct {
+		name     string
+		cut      asof.Cut
+		requests map[string]openApprovalRequest
+		answers  []asOfAnswer
+	}
+	reads := []struct{ route, target string }{
+		{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + verification.ID},
+		{"GET /api/v1/issues/{key}/artifacts", owner + "/artifacts"},
+		{"GET /api/v1/issues/{key}", owner},
+	}
+	var snapshots []snapshot
+	capture := func(name, turn string, documents int) {
+		t.Helper()
+		world.settle(t)
+		requests := historicalApprovalRequests(t, database, openApprovalAsksStatement, ids)
+		if got := requests[issue.PrimaryArtifactID]; got.id == "" || got.waitingOn != turn || len(got.documents) != documents {
+			t.Fatalf("%s: spec request = %#v, want turn %s and %d named documents", name, got, turn, documents)
+		}
+		if _, found := requests[verification.ID]; found != (documents == 2) {
+			t.Fatalf("%s: verification request present = %t, want %t", name, found, documents == 2)
+		}
+		wantRequests := 1
+		if documents == 2 {
+			wantRequests = 2
+		}
+		if _, found := requests[unrelated.ID]; found || len(requests) != wantRequests {
+			t.Fatalf("%s: requests = %#v, want only matching documents", name, requests)
+		}
+		answers := make([]asOfAnswer, len(reads))
+		for i, read := range reads {
+			answers[i] = documentRead(t, world.handler, read.target)
+			if answers[i].status != http.StatusOK {
+				t.Fatalf("%s: GET %s: status=%d body=%s", name, read.target, answers[i].status, answers[i].body)
+			}
+		}
+		cut := cutAfterSettling(t, database, func() { world.settle(t) })
+		snapshots = append(snapshots, snapshot{name, cut, requests, answers})
+	}
+
+	beforeOpening := cutAfterSettling(t, database, func() { world.settle(t) })
+	opened := request(false)
+	capture("one document", "human", 0)
+	uploadDocument(t, world.handler, owner, "spec.md", "# Spec\n\nThe second version.\n")
+	capture("version moved", "agent", 0)
+	if expanded := request(true); expanded.ID != opened.ID {
+		t.Fatalf("expanded request = %s, want original %s", expanded.ID, opened.ID)
+	}
+	capture("second document and handback", "human", 2)
+	asOfWrite(t, world.handler, http.MethodPost, owner+"/comments", map[string]any{
+		"body": "Please check the rollback too.", "ask_id": opened.ID,
+	}, "alice")
+	capture("human reply", "agent", 2)
+	request(true)
+	capture("rewordless handback", "human", 2)
+	// An older writer can replace a two-document approval with its legacy
+	// first-document-only shape. The normalizer fills the row's one-document
+	// array, but the event records no documents, and neither names verification.
+	if _, err := database.Pool.Exec(context.Background(), `
+		with changed as (
+			update asks set approval = approval - 'documents' where id = $1::uuid returning *
+		), logged as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select a.issue_key, i.last_seq + 1, 'ask.edited', a.author,
+				jsonb_set(e.payload, '{approval}', a.approval - 'documents'), false
+			from changed a join issues i on i.key = a.issue_key
+			cross join lateral (
+				select payload from events where payload->>'id' = a.id::text
+				and type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')
+				order by id desc limit 1
+			) e returning issue_key, seq
+		)
+		update issues i set last_seq = e.seq from logged e where i.key = e.issue_key`, opened.ID); err != nil {
+		t.Fatalf("write a legacy first-document-only approval: %v", err)
+	}
+	if current := historicalApprovalRequests(t, database, openApprovalAsksStatement, []string{verification.ID}); len(current) != 0 {
+		t.Fatalf("legacy writer kept secondary membership: %#v", current)
+	}
+	// Matching events with no corresponding UUID ask must remain harmless.
+	if _, err := database.Pool.Exec(context.Background(), `
+		with logged as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select e.issue_key, i.last_seq + 1, e.type, e.actor,
+				jsonb_set(e.payload, '{id}', '"not-an-ask-uuid"'::jsonb), false
+			from issues i cross join lateral (
+				select * from events where issue_key = i.key and payload->>'id' = $1
+				order by id desc limit 1
+			) e where i.key = $2 returning issue_key, seq
+		)
+		update issues i set last_seq = e.seq from logged e where i.key = e.issue_key`, opened.ID, issue.Key); err != nil {
+		t.Fatalf("write an unrelated malformed event ID: %v", err)
+	}
+	legacyCut := cutAfterSettling(t, database, func() { world.settle(t) })
+	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+		map[string]any{"state": "approved"}, "alice")
+	world.settle(t)
+	if current := historicalApprovalRequests(t, database, openApprovalAsksStatement, ids); len(current) != 0 {
+		t.Fatalf("answered request still open now: %#v", current)
+	}
+	if got := historicalApprovalRequests(t, database, boundAtCut(t, openApprovalAsksAtCutStatement, beforeOpening), ids); len(got) != 0 {
+		t.Errorf("before opening: requests = %#v, want none", got)
+	}
+	legacy := historicalApprovalRequests(t, database, boundAtCut(t, openApprovalAsksAtCutStatement, legacyCut), ids)
+	if got := legacy[issue.PrimaryArtifactID]; len(legacy) != 1 || got.id != opened.ID || !got.documentsUnknown {
+		t.Errorf("legacy cut: requests = %#v, want the first document with unknown documents", legacy)
+	}
+
+	for _, before := range snapshots {
+		t.Run(before.name, func(t *testing.T) {
+			for _, form := range []struct {
+				name, statement string
+				arguments       []string
+			}{
+				{"document IDs", openApprovalAsksAtCutStatement, ids},
+				{"issue keys", openApprovalAsksAtCutFor(`array(select id::text from artifacts where issue_key = any($1::text[]) and kind = 'doc')`), []string{issue.Key}},
+			} {
+				got := historicalApprovalRequests(t, database, boundAtCut(t, form.statement, before.cut), form.arguments)
+				if !reflect.DeepEqual(got, before.requests) {
+					t.Errorf("%s at %s: requests = %#v, want %#v", form.name, before.cut, got, before.requests)
+				}
+			}
+			for i, read := range reads {
+				got := documentRead(t, world.handler, withAsOf(t, read.target, before.cut))
+				comparison := asOfComparison{route: read.route, cut: before.cut, world: &asOfWorld{}}
+				for _, problem := range comparison.problems(before.answers[i], got) {
+					t.Errorf("GET %s: %s", read.target, problem)
+				}
+			}
+		})
+	}
+}
+
+// historicalApprovalRequests uses the production scanner for a real SQL read.
+func historicalApprovalRequests(t testing.TB, database *store.Store, statement string, arguments []string) map[string]openApprovalRequest {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement, arguments)
+	if err != nil {
+		t.Fatalf("read approval requests: %v", err)
+	}
+	defer rows.Close()
+	requests := map[string]openApprovalRequest{}
+	if err := scanOpenApprovalRequests(rows, requests); err != nil {
+		t.Fatalf("scan approval requests: %v", err)
+	}
+	return requests
+}
+
+// The cut answer and its event reads stay fixed while unrelated approvals and
+// their histories grow, including approvals of other documents on the same owner.
+func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "ACME")
+	database := world.served.deps.Store
+	issue := asOfIssue(t, world.handler, map[string]any{
+		"project": "ACME", "title": "Approval lookup cost", "spec": "# Spec\n\nRead only its approval.\n",
+	})
+	requestApproval(t, world.handler, issue.PrimaryArtifactID)
+	cut := cutAfterSettling(t, database, func() { world.settle(t) })
+	statement := boundAtCut(t, openApprovalAsksAtCutStatement, cut)
+	ids := []string{issue.PrimaryArtifactID}
+	want := historicalApprovalRequests(t, database, statement, ids)
+	if len(want) != 1 {
+		t.Fatalf("matching requests = %#v, want the spec's open request", want)
+	}
+	before, beforePlan := sharedBlocks(t, database, statement, ids)
+	eventReads := func(plan json.RawMessage) float64 {
+		var total float64
+		for _, read := range explaintest.ScanReads(t, plan) {
+			if read.Relation == "events" && read.Node.Type != "Bitmap Index Scan" {
+				total += read.RowsRead
+			}
+		}
+		return total
+	}
+	beforeEvents := eventReads(beforePlan)
+	seedUnrelatedApprovalHistory(t, database, issue.Key, cut, 256, 32)
+	for _, table := range []string{"artifacts", "asks", "events"} {
+		if _, err := database.Pool.Exec(context.Background(), "vacuum analyze "+table); err != nil {
+			t.Fatalf("analyze %s: %v", table, err)
+		}
+	}
+	after, afterPlan := sharedBlocks(t, database, statement, ids)
+	afterEvents := eventReads(afterPlan)
+	t.Logf("historical approval blocks/call: before=%.0f after=%.0f; event rows/call: before=%.0f after=%.0f; matching asks=1 unrelated asks=256 unrelated events=8192",
+		before, after, beforeEvents, afterEvents)
+	if got := historicalApprovalRequests(t, database, statement, ids); !reflect.DeepEqual(got, want) {
+		t.Errorf("after unrelated history: requests = %#v, want %#v", got, want)
+	}
+	if afterEvents > beforeEvents || beforeEvents == 0 {
+		t.Errorf("event rows/call grew from %.0f to %.0f with one matching ask\n%s", beforeEvents, afterEvents, explaintest.Outline(t, afterPlan))
+	}
+	// Allow index-page growth, not reconstruction of the unrelated histories.
+	if bound := before*1.2 + 100; after > bound {
+		t.Errorf("historical approval blocks/call = %.0f, want <= %.0f (before %.0f)\n%s", after, bound, before, explaintest.Outline(t, afterPlan))
+	}
+}
+
+// seedUnrelatedApprovalHistory copies a real approval's row and event shape. Each
+// new request names a different document of the same issue, before the cut.
+func seedUnrelatedApprovalHistory(t testing.TB, database *store.Store, key string, cut asof.Cut, count, history int) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("seed unrelated approval history: %v", err)
+		}
+	}
+	exec(`create temporary table approval_noise (ask_id uuid, document_id uuid, n int) on commit drop`)
+	exec(`insert into approval_noise select gen_random_uuid(), gen_random_uuid(), n from generate_series(1, $1::int) n`, count)
+	exec(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+		select n.document_id, i.key, i.project_key, 'noise-' || n.n, 'noise-' || n.n || '.md', 'doc', i.created_by, $2::timestamptz - interval '1 second'
+		from approval_noise n cross join issues i where i.key = $1`, key, cut.Time())
+	exec(`insert into asks (id, issue_key, author, question, options, urgency, state, kind, approval, created_at)
+		select n.ask_id, $1, a.author, 'Approve another document?', a.options, a.urgency, 'open', 'approval',
+			jsonb_set(jsonb_set(a.approval, '{artifact_id}', to_jsonb(n.document_id::text)), '{documents}',
+				jsonb_build_array(jsonb_build_object('artifact_id', n.document_id::text, 'name', 'noise-' || n.n || '.md', 'version', 1, 'requested_version', 1))),
+			$2::timestamptz - interval '1 second'
+		from approval_noise n cross join lateral (select * from asks where issue_key = $1 and kind = 'approval' limit 1) a`, key, cut.Time())
+	exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select $1, i.last_seq + row_number() over (order by n.n, h),
+			case when h = 1 then 'ask.opened' else 'ask.edited' end, a.author,
+			jsonb_build_object('id', a.id::text, 'issue_key', $1, 'kind', 'approval', 'state', 'open',
+				'author', a.author, 'question', a.question, 'options', a.options, 'urgency', a.urgency, 'approval', a.approval),
+			false, $2::timestamptz - interval '1 second'
+		from approval_noise n join asks a on a.id = n.ask_id cross join generate_series(1, $3::int) h
+		join issues i on i.key = $1`, key, cut.Time(), history)
+	exec(`update issues set last_seq = (select max(seq) from events where issue_key = $1) where key = $1`, key)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
