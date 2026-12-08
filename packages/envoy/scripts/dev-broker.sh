@@ -171,12 +171,7 @@
 # dev-postgres.sh creates, starts or reuses, and refuses when it runs an image other than that
 # script's pinned pgvector one, or, with DEV_BROKER_POSTGRES_URL set
 # (postgres://<user>@<host>:<port>/<database>, a role that may create databases), on that server
-# through psql, with no Docker at all. In the container, the create waits until the server answers
-# over TCP (pg_isready -h 127.0.0.1), as dev-postgres.sh probes it: on the container's first
-# start, the image's entrypoint runs a server on the Unix socket alone to create the dispatch
-# database, then stops it and starts the real one, so a probe over the socket can answer from the
-# first, while the TCP port the broker connects to (127.0.0.1:55432) is still closed.
-# cmd/cipherd binds before it reports anything and
+# through psql, with no Docker at all. cmd/cipherd binds before it reports anything and
 # logs the address it actually bound; this script waits for that line and reads the real port from
 # it, so a curl success can only ever mean this instance's own broker answered. It reads the
 # metrics port from the broker's "broker metrics listening" line the same way, and prints it in
@@ -449,16 +444,13 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   # image other than its pinned one before this run creates anything. ---
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
-  # Over TCP, where the broker connects, not the socket, which the first start's setup server
-  # answers too (the header).
-  pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
   for _ in $(seq 1 30); do
-    if "${pg_ready[@]}" >/dev/null 2>&1; then
+    if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
+  if ! docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
     echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
     exit 1
   fi

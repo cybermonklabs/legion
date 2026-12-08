@@ -1,11 +1,6 @@
 kind: Fixed
 body: |-
-  `scripts/dev-broker.sh` creates its database in the `dispatch-pg` container only once the server
-  answers over TCP (`pg_isready -h 127.0.0.1`), as `scripts/dev-postgres.sh` probes it. It probed
-  the Unix socket, which on the container's first start answers from the server the image's
-  entrypoint runs to create the `dispatch` database, while the TCP port the broker connects to is
-  still closed, so on a fresh container a run could go on to its `create database` and its broker
-  before the real server was up. `scripts/judge-check.sh k10b` lists its control's imports with
+  `scripts/judge-check.sh k10b` lists its control's imports with
   `GONOPROXY=none` and `GOENV=off` beside `GOPROXY=off`, so a `GONOPROXY` or `GOPRIVATE` the
   machine sets, or a value written with `go env -w`, no longer sends that listing to the network.
 time: 2026-12-07T10:02:15Z
