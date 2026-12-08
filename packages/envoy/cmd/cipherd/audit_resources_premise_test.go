@@ -238,7 +238,7 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 					declares++
 				}
 			case kind == "discovery":
-				allowed = strings.HasPrefix(q, "select g.state, c.phase,") && strings.Contains(q, "from audit_generations g join audit_export_cursor") || strings.HasPrefix(q, "select id, at from audit where source_generation = $1 and xact_id is null") || strings.HasPrefix(q, "select xact_id::text, id, at from audit where source_generation = $1 and xact_id is not null")
+				allowed = strings.HasPrefix(q, "select g.state, g.created_at, transaction_timestamp(), c.phase,") && strings.Contains(q, "from audit_generations g join audit_export_cursor") || strings.HasPrefix(q, "select id, at from audit where source_generation = $1 and xact_id is null") || strings.HasPrefix(q, "select xact_id::text, id, at from audit where source_generation = $1 and xact_id is not null")
 			case kind == "sampler":
 				allowed = q == "select source_generation, phase, xact_id::text, last_id from audit_export_cursor" || strings.HasPrefix(q, "select min(at) from (select at from audit where source_generation = $1") || strings.HasPrefix(q, "select least( (select min(at) from (select at from audit where source_generation = $1") || q == "select clock_timestamp()"
 			}
