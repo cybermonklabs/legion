@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -79,12 +80,17 @@ func trailerRun(t *testing.T, dir string, env []string, stdin, name string, args
 // trailerRunInput runs name with args in dir, with env, and with stdin as its standard input: a
 // pipe for any reader but an *os.File, which the command gets as its descriptor 0. It answers the
 // exit status and what the command printed. A command that cannot start, or that still runs when
-// its limit (trailerRunLimit) passes, fails the test. The command runs in a process group of its
-// own, and the limit kills the whole group, so a chain of gits that run one another without end
-// stops there too and holds no output pipe open.
+// its limit passes, fails the test. The limit is its share of what is left of the test binary's
+// deadline less 30 s (testwait.Remaining), and no limit under -timeout 0: a git that a loaded
+// machine makes slow passes; one that never ends fails its row by name and leaves the tests
+// behind it their own time, and the margin holds the kill, WaitDelay and the row's cleanups,
+// before go test's alarm panics the binary. A fixed minute failed a run that a loaded machine made
+// slower than that. The command runs in a process group of its own, and the limit kills the whole
+// group, so a chain of gits that run one another without end stops there too and holds no output
+// pipe open.
 func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, name string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	limit := trailerRunLimit(t)
+	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -96,7 +102,7 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%s %q still ran when its limit of %s, %s before the test binary's deadline, passed: %s", name, args, limit.Round(time.Millisecond), testBoundMargin, errb.String())
+		t.Fatalf("%s %q still ran when its limit of %s, its share of what was left of the test binary's deadline, passed: %s", name, args, limit.Round(time.Millisecond), errb.String())
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -108,23 +114,38 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	return 0, out.String(), errb.String()
 }
 
-// trailerRunLimit is how long trailerRunInput lets a command run before it kills its group: what
-// is left of the test binary's deadline less testBoundMargin, and no limit under -timeout 0. A git
-// that a loaded machine makes slow passes; one that never ends fails its row by name, and the
-// margin holds the kill, WaitDelay and the row's cleanups, before go test's alarm panics the
-// binary. A fixed minute failed a run that a loaded machine made slower than that.
-func trailerRunLimit(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, testBoundMargin)
-}
-
-// fifoWriter is the shell that writes text into the FIFO at path, in the background: the writer
-// holds none of the command's output, and gives up after trailerRunLimit as t has it now, so a
-// run where nothing opens the FIFO leaves no writer behind past the test binary's deadline. A
-// shorter limit fails a slow run that does open it: the writer gives up first, and git then waits
-// on the open until the run's own limit. A run's limit is reckoned when it starts, after this, so
-// the writer outlasts it.
+// fifoWriter starts a writer owned by the shell that runs git. Its EXIT trap kills and reaps
+// the writer even when git never opens the FIFO, keeping git's status. The pid record lets the
+// test's cleanup check that each run ended its writer, and kill one a regression left behind.
 func fifoWriter(t *testing.T, path, text string) string {
-	return fmt.Sprintf(`(timeout %d sh -c 'printf "%s" > "%s"' >/dev/null 2>&1 &)`, int(trailerRunLimit(t).Seconds()), text, path)
+	t.Helper()
+	pids := filepath.Join(t.TempDir(), "fifo-writer-pids")
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pids)
+		if os.IsNotExist(err) {
+			return // This row never ran.
+		}
+		if err != nil {
+			t.Errorf("read FIFO writers: %v", err)
+			return
+		}
+		for _, word := range strings.Fields(string(data)) {
+			pid, err := strconv.Atoi(word)
+			if err != nil || pid <= 0 {
+				t.Errorf("FIFO writer pid %q is not a positive integer", word)
+				continue
+			}
+			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Errorf("FIFO writer %d outlived its git run: cmdline %q, read error %v", pid, cmdline, err)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return fmt.Sprintf(`{ { printf "%s" > "%s"; } >/dev/null 2>&1 &
+fifo_writer=$!
+printf '%%s\n' "$fifo_writer" >> %s; }`, text, path, shellprefix.Literal(pids))
 }
 
 // trailerRepo is a new repository under the test's temporary directory, made by git alone.
@@ -926,8 +947,9 @@ func TestGitWrapperAfterRunsAHostScriptWithNoInterpreterLine(t *testing.T) {
 // answers a signal that came before it put back the signal's own action (endedBySignal), and the
 // row would pass without reading what the signal does to the read: a fixed second and a half
 // before the signal let a loaded machine send it there. A legion git that ends before it reads, or
-// that still runs after the signal, fails the row by name, with the test binary's deadline as the
-// only bound on either wait.
+// that still runs after the signal, fails the row by name, with no bound on either wait but the
+// test binary's deadline: the first gives up at its share of what is left of it less the margin
+// (testwait.Remaining), the second at the deadline less the margin (testwait.Receive).
 func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -975,7 +997,7 @@ func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 			return false
 		}
 	}
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "legion git to read the message's first bytes from its standard input", func() bool {
+	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "legion git to read the message's first bytes from its standard input", func() bool {
 		return ended() || pipeEmpty(t, reader)
 	})
 	if ended() {
