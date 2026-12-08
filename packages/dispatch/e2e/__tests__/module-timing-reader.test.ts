@@ -423,6 +423,46 @@ describe("evidence of one real run", () => {
   );
 
   test(
+    "a supported envelope takes one U+FEFF at a raw line's start or just before its timestamp",
+    () => {
+      const lines = run.stderr.split("\n");
+      const begin = lines.find((line) => line.startsWith("DISPATCH_E2E_MODULE_TIMING_BEGIN "));
+      const at = lines.findIndex((line) => line.startsWith("DISPATCH_E2E_MODULE_TIMING_RECORD "));
+      const record = lines[at];
+      if (!begin || !record) throw new Error("No real BEGIN or RECORD frame");
+      const quoted = JSON.stringify({
+        metadata: { gitDiff: `+\ufeff${begin}\n+\ufeffDISPATCH_E2E_MODULE_TIMING_END {}` },
+      });
+      const inPayload = record.replace('":"', '":"\ufeff');
+      expect(inPayload).not.toBe(record);
+      const envelopes: ((line: string, mark: string) => string)[] = [
+        (line, mark) => `${mark}${line}`,
+        (line, mark) => `${mark}2026-12-08T12:00:00.1234567Z ${line}`,
+        (line, mark) => `browser\tRun Playwright\t${mark}2026-12-08T12:00:00.1234567Z ${line}`,
+      ];
+      for (const wrap of envelopes) {
+        const marked = (changed = wrap(record, "\ufeff")) =>
+          [
+            wrap(quoted, "\ufeff"),
+            ...lines.map((line, index) => (index === at ? changed : wrap(line, "\ufeff"))),
+          ].join("\n");
+        // Positive control: one U+FEFF opens every line, BEGIN, RECORD and END included, and a
+        // quoted copy of a frame that holds U+FEFF stays ordinary output.
+        expect(readModuleTimingRecords(marked())).toEqual([observed]);
+        // A second U+FEFF, one after the envelope, or one in the payload is message text: the
+        // frame becomes ordinary output, or its payload is not what the footer signed.
+        for (const changed of [
+          wrap(record, "\ufeff\ufeff"),
+          wrap(`\ufeff${record}`, "\ufeff"),
+          wrap(inPayload, "\ufeff"),
+        ])
+          expect(() => readModuleTimingRecords(marked(changed))).toThrow("sha256 mismatch");
+      }
+    },
+    rowLimit()
+  );
+
+  test(
     "one invalid invocation refuses the whole log, however valid the others",
     () => {
       const broken = run.stderr.replace('"settled"', '"failed"');

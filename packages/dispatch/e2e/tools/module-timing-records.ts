@@ -129,9 +129,12 @@ const frameKinds = ["BEGIN", "CONTEXT", "MANIFEST", "RECORD", "OBSERVATION", "EN
 type FrameKind = (typeof frameKinds)[number];
 type DefinitionKind = Exclude<FrameKind, "BEGIN" | "END">;
 /** A GitHub Actions log line is `<timestamp> <message>`; `gh run view --log` writes
- *  `<job>\t<step>\t<timestamp> <message>`. Only the one separating space is removed, so an
+ *  `<job>\t<step>\t<timestamp> <message>`. GitHub's log download starts some lines with one
+ *  U+FEFF, so one U+FEFF is part of the envelope at a raw line's start or just before its
+ *  timestamp; any other U+FEFF is message text. Only the one separating space is removed, so an
  *  indented message stays indented and is never a frame. */
-const envelope = /^(?:[^\t]*\t[^\t]*\t)?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
+const envelope =
+  /^(?:(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z |\ufeff)/;
 function requireField(condition: unknown, field: string): asserts condition {
   if (!condition) throw new Error(`Invalid module timing evidence: ${field}`);
 }
