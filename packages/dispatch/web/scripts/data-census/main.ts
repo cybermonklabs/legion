@@ -19,7 +19,6 @@ export type ParseCliResult =
 
 export const USAGE = "usage: bun run census:data --group wire|reads [--json]";
 
-/** What a breach is, which the report says right after the count of files it read. */
 const BREACH = "a place where the web app reads server data in a way that INFRA-7103 removes";
 
 /** Flags the command refuses, with or without a value, since no file keeps the counts. */
@@ -150,7 +149,6 @@ export function formatReport(result: CensusResult, options: FormatReportOptions)
     }
   }
 
-  // One `count <kind> <n>: <sentence>` line per kind of the group.
   for (const kind of kinds) {
     lines.push(`count ${kind.id} ${countOf(kind.id)}: ${kind.description}`);
   }

@@ -14,7 +14,6 @@ const scratch = temporaryDirectories("data-census-cli");
 const BREACH_LINE =
   "breach: a place where the web app reads server data in a way that INFRA-7103 removes";
 
-/** What `spy` printed: each call's arguments joined by spaces, one line per call. */
 function printedText(spy: Mock<typeof console.log>): string {
   return spy.mock.calls.map((call) => call.join(" ")).join("\n");
 }
