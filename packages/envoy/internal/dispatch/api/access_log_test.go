@@ -1158,12 +1158,20 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 			commentAnswer := awaitResponse(t, commentReply)
 			requireOwnWriteStatus(t, commentAnswer, http.StatusCreated)
 
-			lines := accessLines(t, logged)
-			requireDismissedFieldAlone(t, database, requestLineAmong(t, lines, row.method, row.route), "inbox_dismissed=0")
+			requestLine := func(method, route string) string {
+				t.Helper()
+				named := routeLines(t, logged, method, route)
+				if len(named) != 1 {
+					t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
+						len(named), method, route, strings.Join(accessLines(t, logged), "\n"))
+				}
+				return named[0]
+			}
+			requireDismissedFieldAlone(t, database, requestLine(row.method, row.route), "inbox_dismissed=0")
 			requireDismissedFieldAlone(t, database,
-				requestLineAmong(t, lines, http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
+				requestLine(http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
 			requireDismissedFieldAlone(t, database,
-				requestLineAmong(t, lines, http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
+				requestLine(http.MethodPost, "/api/v1/issues/{key}/comments"), "inbox_dismissed=1")
 			requireOwnDismissal(t, f, ownWrite{
 				person: "alice", rootID: root.ID, at: decodeBody[model.Message](t, agentAnswer).CreatedAt, agent: true,
 			})
@@ -1210,24 +1218,6 @@ func requireWaitsOnTheRestore(t *testing.T, hold gateHold, pid, restore uint32, 
 		t.Fatalf("%s's backend %d waits for %s (err %v), want a %s lock the restore's backend %d holds",
 			what, pid, waiting, err, locktype, restore)
 	}
-}
-
-// requestLineAmong is the one line of lines naming method and route. None, or more than one,
-// fails t.
-func requestLineAmong(t *testing.T, lines []string, method, route string) string {
-	t.Helper()
-	var named []string
-	for _, line := range lines {
-		gotMethod, _ := horizontest.Field(line, "method")
-		gotRoute, _ := horizontest.Field(line, "route")
-		if gotMethod == method && gotRoute == route {
-			named = append(named, line)
-		}
-	}
-	if len(named) != 1 {
-		t.Fatalf("%d access-log lines name %s %s, want 1:\n%s", len(named), method, route, strings.Join(lines, "\n"))
-	}
-	return named[0]
 }
 
 // A socket that outlives its request resolves its caller again on every heartbeat, and that
