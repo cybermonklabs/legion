@@ -300,7 +300,7 @@ The image this repository builds and publishes for every CI job that can launch 
 Firefox (the row built from .github/docker/browser.Dockerfile in .github/ci-images.yaml)
 starts from Playwright's own browser host, which bakes Chromium, WebKit and Firefox and
 every host package they need under /ms-playwright - where its PLAYWRIGHT_BROWSERS_PATH
-points. The Dockerfile adds PostgreSQL 18, pgvector, pg_textsearch 1.3.1, the SeaweedFS `weed`
+points. The Dockerfile adds PostgreSQL 18, pgvector, pg_textsearch 1.5.1, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
 of .github/ci-tools.yaml, in the second-source step of ./.github/actions/setup-bun, which
 runs before any browser step here - flock, a C/C++ toolchain for the dependency whose
