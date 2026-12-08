@@ -38,6 +38,9 @@ import (
 // So a direct publish in the roll window inside the gap or during an unanswered read goes over core
 // NATS, stored, with no MsgId and no acknowledgement.
 func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
+	if c != nil && c.beforePublishTransport != nil {
+		c.beforePublishTransport(topic)
+	}
 	jetStream := c.publishTakesJetStream(ctx, topic)
 	if c != nil && c.afterPublishTransport != nil {
 		c.afterPublishTransport(topic, jetStream)
@@ -45,8 +48,8 @@ func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
 	return jetStream
 }
 
-// publishTakesJetStream is PublishTakesJetStream's decision, before its test hook
-// (WithAfterPublishTransport) is told of it.
+// publishTakesJetStream is PublishTakesJetStream's decision, between its test hooks
+// (WithBeforePublishTransport, export_test.go, and WithAfterPublishTransport).
 func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	if !c.UsesCoreTransport(topic) {
 		return true
@@ -56,13 +59,6 @@ func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	}
 	c.rereadForTransport(ctx)
 	return c.DeployedStreamCaptures(topic)
-}
-
-// transportReadsSubjects reports whether PublishTakesJetStream judges topic on a read of the
-// deployed subjects (rereadForTransport), which can wait on its ctx: a topic the subjects the
-// client holds leave on core NATS that is no role lane, on a client that is not nil.
-func (c *Client) transportReadsSubjects(topic string) bool {
-	return c != nil && c.UsesCoreTransport(topic) && !subjectsCapture(roleLaneSubjects, topic)
 }
 
 // rereadForTransport is a publish transport's read of the deployed subjects again
@@ -123,28 +119,36 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // listener's send route publishes this way: its sender limit charges nothing for a copy the stream
 // already held, and one for a copy this call may have stored (cmd/listener's
 // senderCharge.published). It is the transport's judgement (PublishTakesJetStream) followed by the
-// publish on the transport it chose (PublishAckOn).
+// publish on the transport it chose, the one PublishAckOn makes (publishOn).
 //
 // The path is publishPathOf's, the one the other five publish functions take through this one. A
 // topic this build stores goes through JetStream while the deployed stream captures it and is
 // never sent over core NATS: while the deployed stream does not capture it, as a read of its
 // subjects that started after this call confirms, this returns the zero StoredAck and an error
 // wrapping ErrSubjectNotDeployed before anything is sent, so no core subscriber is handed a copy
-// the stream does not hold and no sender is answered as if it were stored (PublishAckOn).
+// the stream does not hold and no sender is answered as if it were stored (publishOn).
 //
-// A message past the server's max payload is ErrTooLarge before anything waits or reads ctx. A
-// judgement made on a read of the deployed subjects waits on ctx (transportReadsSubjects), and the
-// header the message carries turns on it, so before that read the message is held to the bound by
-// TooLargeToPublish, which counts no header for such a topic and so refuses only what either
-// transport would; PublishAckOn then checks it with the header the judged transport puts on it.
-// Any other topic's judgement reads nothing, and PublishAckOn makes the one check.
+// A message past the server's max payload is ErrTooLarge before anything waits or reads ctx. The
+// envelope is encoded once, and the message is checked with no header (envelopeToSend) before the
+// judgement, whose read of the deployed subjects can wait on ctx: a message whose encoding alone is
+// past the bound is refused there whichever transport it would take, and its refusal counts no
+// header. The judgement then puts on the message the header of the transport it chose
+// (transportHeader), and the message is checked again with it before that transport's publish reads
+// ctx or waits. The header that check counts and the transport the message is sent on are the one
+// judgement's, and no judgement comes before the first check, so a read of the deployed subjects
+// that lands before the judgement can neither make the size check wait on a read nor have the
+// message sent with a header its check did not count.
 func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
-	if c.transportReadsSubjects(item.Topic) {
-		if err := c.TooLargeToPublish(item); err != nil {
-			return StoredAck{}, err
-		}
+	msg, err := c.envelopeToSend(item.Topic, item, nil)
+	if err != nil {
+		return StoredAck{}, err
 	}
-	return c.PublishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic))
+	jetStream := c.PublishTakesJetStream(ctx, item.Topic)
+	msg.Header = transportHeader(item, jetStream)
+	if err := c.checkSend(msg); err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishOn(ctx, msg, jetStream)
 }
 
 // PublishAckOn publishes item on its own topic as PublishAckWithin does, bounded as it is, on
@@ -164,20 +168,38 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // them alone would reject, during a roll, a message the newer build's stream stores.
 //
 // The message is checked before that read and before anything else waits or reads ctx
-// (envelopeToSend): its subject, and its size against the server's max payload with the headers
-// the transport puts on it, the Nats-Msg-Id the envelope earns (storedMsgID) on JetStream and none
-// on core NATS. The envelope is encoded once, for the check and the send.
+// (envelopeToSend): its subject, and its size against the server's max payload with the header the
+// transport puts on it (transportHeader), the Nats-Msg-Id the envelope earns (storedMsgID) on
+// JetStream and none on core NATS. The envelope is encoded once, for the check and the send, which
+// publishOn makes as it makes PublishAckWithin's.
 func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	var header nats.Header
-	if jetStream {
-		header = msgIDHeader(storedMsgID(item))
-	}
-	msg, err := c.envelopeToSend(item.Topic, item, header)
+	msg, err := c.envelopeToSend(item.Topic, item, transportHeader(item, jetStream))
 	if err != nil {
 		return StoredAck{}, err
 	}
-	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
-		return StoredAck{}, subjectNotDeployed(item.Topic)
+	return c.publishOn(ctx, msg, jetStream)
+}
+
+// transportHeader is the header a publish of item on its own topic carries on the transport
+// jetStream names: the Nats-Msg-Id the envelope earns (storedMsgID) on JetStream, none for an
+// envelope that earns none, and none on core NATS.
+func transportHeader(item contracts.Envelope, jetStream bool) nats.Header {
+	if !jetStream {
+		return nil
+	}
+	return msgIDHeader(storedMsgID(item))
+}
+
+// publishOn sends msg, an envelope's encoding on its own topic that has passed the size check with
+// the header transportHeader names for jetStream on it, over that transport: the one publish of
+// PublishAckWithin and of PublishAckOn, each after the one encoding it makes. Before it sends
+// anything it refuses a topic this build stores that the deployed stream does not capture, once a
+// read of its subjects that started after this call agrees (undeployedOnFreshRead), and otherwise
+// publishes over core NATS (publishCore), answering the zero StoredAck, or through JetStream
+// (publishJetStream), answering the stream's acknowledgement.
+func (c *Client) publishOn(ctx context.Context, msg *nats.Msg, jetStream bool) (StoredAck, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), msg.Subject) {
+		return StoredAck{}, subjectNotDeployed(msg.Subject)
 	}
 	if !jetStream {
 		return StoredAck{}, c.publishCore(ctx, msg)

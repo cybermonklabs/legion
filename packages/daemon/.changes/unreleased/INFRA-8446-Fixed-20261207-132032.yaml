@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-    A role message the Envoy listener refuses for itself, a `400` or a `413` with the listener's own
-    error such as a message too large for NATS to take whole, now ends its outbox row, logged at
-    ERROR as `outbox role message refused by the listener and dropped`. Before, the row retried the
+    A role-message publish answered `400` or `413` with a decodable `listenerwire.APIError` whose
+    `error` is nonempty now ends its outbox row, logged after the finish commits at ERROR as
+    `outbox role message refused by the listener and dropped`. This classification uses the status
+    and JSON body; malformed bodies and empty errors remain retryable. Before, the row retried the
     refusal on its backoff, and each retry met the same refusal. The listener, from the release that
     carries the same change, counts a message's size before it resolves the role, so a role message
     past the server's max payload as the daemon sends it meets that `413` whether or not anyone holds

@@ -230,6 +230,21 @@ a bucket its grant does not open yet, its first read not complete, or a copy pas
 holds no records, so a target with no entry within the gone horizon gets the `404` there, and one
 whose entry stands is still judged by its probe, as above.
 
+The bus applies this early size check to stored and core envelope publishes, role forwards, raw
+stored writes, publish-window sends and relay-frame publishes (`internal/bus/payload_size.go`,
+`checkSend`).
+It measures the message's current data and headers, without counting its subject or reply, even
+when the caller changed a received message.
+`PublishAckWithin` encodes and checks the envelope with no header before judging its transport,
+since that judgement can read the deployed subjects and wait.
+It then installs and checks the chosen transport's header before that transport waits or reads the
+context, and shares the prepared-message send path with explicit-transport `PublishAckOn`.
+Each entry point encodes once.
+A publish window checks its own deadline first (`WindowUntil`); an expired window still answers
+`ErrWindowDeadline`, on which its caller stops the batch.
+Rooms and key-value writes keep their separate size and refusal contracts (`Rooms.prepareSend`,
+`KeyValue.tooLarge`).
+
 `POST /v1/messages/publish` answers the publish of a topic the stream captures that failed, and a
 role send's first role-holder resolution that did not answer, exactly the same way; that
 resolution (the claim read and the holder's session read; it writes nothing to the role bucket, so

@@ -235,3 +235,11 @@ func HookCoverage(c *Client) (events, covered uint64) {
 func WithBeforeBackgroundInstall(hook func(*nats.Conn)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeBackgroundInstall = hook })
 }
+
+// WithBeforePublishTransport runs before as PublishTakesJetStream begins, before it judges a
+// publish's transport, with the topic, on the caller's goroutine, so a test can land a read of the
+// deployed subjects after a publish's size check and before the judgement (PublishAckWithin). It is
+// compiled into the package's tests only; no production connect can set it.
+func WithBeforePublishTransport(before func(topic string)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforePublishTransport = before })
+}

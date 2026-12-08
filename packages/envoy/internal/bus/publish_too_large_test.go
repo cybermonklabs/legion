@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // NATS takes a message only whole, and two limits decide what whole can be: nats.go refuses a
@@ -266,7 +271,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 // nothing at any size, so 2 MiB proves the row.
 func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+	client, err := Connect([]string{"nats://" + testport.Refused(t)}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 	if err != nil {
 		t.Fatalf("connect in the background: %v", err)
 	}
@@ -288,4 +293,188 @@ func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	if _, err := client.PublishAckWithin(spent, big); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTooLarge) {
 		t.Errorf("a stored publish of a 2 MiB message under a deadline already past = %v, want the wait's own context.DeadlineExceeded", err)
 	}
+}
+
+// A received message retains nats.go's cached size even when its caller changes its data or
+// headers. The size check must measure those current fields, as it measures a fresh message with
+// the same fields. Both sends run under an ended context on an unavailable client, so nats.go's
+// own size refusal cannot hide a missing early check. The unchanged received message and its fresh
+// equivalent remain small and reach the connection wait instead.
+func TestTheSizeCheckMeasuresTheCurrentFieldsOfAReceivedMessage(t *testing.T) {
+	t.Parallel()
+	rig := newSendSizeRig(t)
+	conn := testnats.Connect(t, testnats.URL(t))
+	const subject = "test.size.received"
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe for the received message: %v", err)
+	}
+	if err := conn.PublishMsg(&nats.Msg{Subject: subject, Reply: "test.size.reply", Header: nats.Header{"Size-Test": []string{"small"}}, Data: []byte("p")}); err != nil {
+		t.Fatalf("send the small message to receive: %v", err)
+	}
+	received, err := sub.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("receive the small message: %v", err)
+	}
+	data, header := received.Data, received.Header
+	unchanged := received.Size()
+	check := func(name string, oversized bool) {
+		t.Helper()
+		fresh := &nats.Msg{Subject: received.Subject, Reply: received.Reply, Header: received.Header, Data: received.Data}
+		current := fresh.Size() - len(fresh.Subject) - len(fresh.Reply)
+		if oversized && (current <= smallMaxPayload || received.Size() != unchanged || received.Size() == fresh.Size()) {
+			t.Fatalf("UNKNOWN: %s has current size %d and received size %d (original %d), want a current size past %d and an unchanged received-size cache",
+				name, current, received.Size(), unchanged, smallMaxPayload)
+		}
+		for _, message := range []struct {
+			name string
+			msg  *nats.Msg
+		}{{"received", received}, {"fresh", fresh}} {
+			var got error
+			testwait.Returns(t, name+" of the "+message.name+" message to answer", func() {
+				got = rig.consumers.Publish(rig.ended, message.msg)
+			})
+			if oversized {
+				if want := sizeText(current, smallMaxPayload); !errors.Is(got, ErrTooLarge) || !errors.Is(got, ErrRefused) || !strings.Contains(got.Error(), want) {
+					t.Errorf("%s of the %s message = %v, want ErrTooLarge and ErrRefused saying %q before the ended context is read", name, message.name, got, want)
+				}
+			} else if !errors.Is(got, ErrReconnecting) || !errors.Is(got, context.Canceled) || errors.Is(got, ErrTooLarge) {
+				t.Errorf("%s of the %s message = %v, want the connection wait's canceled context and not ErrTooLarge", name, message.name, got)
+			}
+		}
+	}
+	check("the unchanged small fields", false)
+	received.Data = []byte(strings.Repeat("p", smallMaxPayload+1))
+	check("the enlarged body", true)
+	received.Data = data
+	received.Header = nats.Header{"Size-Test": []string{strings.Repeat("h", smallMaxPayload)}}
+	check("the enlarged headers with the small body", true)
+	received.Header = header
+	check("the small fields restored", false)
+}
+
+// A topic only the deployed subjects capture can cease to be captured between a publish's size
+// check and its actual transport judgement. The hook narrows the stream and reads that narrowing
+// into the client's snapshot just before the judgement; the relay holds the judgement's own
+// reread. A body past the bound must answer before the hook, any reread, or any read of its ended
+// context. The small control must reach the held reread and publish over core NATS once released.
+func TestPublishAckWithinChecksSizeBeforeATransportSnapshotChange(t *testing.T) {
+	t.Parallel()
+	requireOnlyNewerCaptures(t)
+	_, uri := startSmallMaxPayloadServer(t)
+	admin := testnats.Connect(t, uri)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the stream's admin: %v", err)
+	}
+	cfg := *streamCfg
+	cfg.Replicas = 1
+	cfg.Subjects = append(slices.Clone(streamCarriedSubjects), newerSubject)
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatalf("create the stream with the newer subject: %v", err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
+	judged := make(chan error, 1)
+	var client *Client
+	client, err = Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithBeforePublishTransport(func(topic string) {
+		if topic != newerTopic {
+			judged <- fmt.Errorf("transport judgement of %s, want %s", topic, newerTopic)
+			return
+		}
+		narrow := cfg
+		narrow.Subjects = slices.Clone(streamCarriedSubjects)
+		if _, err := js.UpdateStream(&narrow); err != nil {
+			judged <- fmt.Errorf("narrow the stream before the transport judgement: %w", err)
+			return
+		}
+		client.readDeployedSubjects(testwait.Context(t), admin, untilGiveUp(t))
+		if !client.UsesCoreTransport(topic) {
+			judged <- fmt.Errorf("the narrowing left %s captured in the client's snapshot", topic)
+			return
+		}
+		judged <- nil
+	}))...)
+	if err != nil {
+		t.Fatalf("connect through the stream-info relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	release := make(chan struct{})
+	letRead := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letRead)
+	relay.HoldNext(release)
+	if client.UsesCoreTransport(newerTopic) || !client.DeployedStreamCaptures(newerTopic) {
+		t.Fatalf("UNKNOWN: the initial deployed snapshot does not capture %s", newerTopic)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	counted := &sizeContextReads{Context: ended}
+	big := sizeEnvelope(newerTopic, strings.Repeat("p", smallMaxPayload+1))
+	ack, err := client.PublishAckWithin(counted, big)
+	if want := sizeText(encodedSize(t, big), smallMaxPayload); ack != (StoredAck{}) || !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the oversized publish answered %+v, %v, want no acknowledgement and ErrTooLarge saying %q", ack, err, want)
+	}
+	select {
+	case err := <-judged:
+		t.Fatalf("the oversized publish reached the transport judgement before refusing its size (%v)", err)
+	default:
+	}
+	if reads := counted.reads.Load(); reads != 0 {
+		t.Fatalf("the oversized publish read its context %d times before refusing its size", reads)
+	}
+	if reads := relay.Sent(); reads != 0 {
+		t.Fatalf("the oversized publish sent %d rereads of the deployed subjects, want none", reads)
+	}
+	type result struct {
+		ack StoredAck
+		err error
+	}
+	published := make(chan result, 1)
+	ctx := testwait.Context(t)
+	go func() {
+		ack, err := client.PublishAckWithin(ctx, sizeEnvelope(newerTopic, "p"))
+		published <- result{ack, err}
+	}()
+	if err := testwait.Receive(t, "the small publish's snapshot change before its transport judgement", judged); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the small publish's transport judgement to reach its held reread", func() (int, bool) {
+		reads := relay.Sent()
+		return reads, reads == 1
+	})
+	select {
+	case got := <-published:
+		t.Fatalf("the small publish answered %+v, %v before its transport judgement's reread was released", got.ack, got.err)
+	default:
+	}
+	letRead()
+	got := testwait.Receive(t, "the small publish to complete once its transport reread is released", published)
+	if got.ack != (StoredAck{}) || got.err != nil {
+		t.Fatalf("the small publish on the narrowed snapshot answered %+v, %v, want core NATS's zero acknowledgement and nil error", got.ack, got.err)
+	}
+}
+
+// sizeContextReads counts every method by which a publish can inspect its context.
+type sizeContextReads struct {
+	context.Context
+	reads atomic.Int32
+}
+
+func (c *sizeContextReads) Deadline() (time.Time, bool) {
+	c.reads.Add(1)
+	return c.Context.Deadline()
+}
+
+func (c *sizeContextReads) Done() <-chan struct{} {
+	c.reads.Add(1)
+	return c.Context.Done()
+}
+
+func (c *sizeContextReads) Err() error {
+	c.reads.Add(1)
+	return c.Context.Err()
+}
+
+func (c *sizeContextReads) Value(key any) any {
+	c.reads.Add(1)
+	return c.Context.Value(key)
 }

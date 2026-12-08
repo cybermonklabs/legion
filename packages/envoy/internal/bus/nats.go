@@ -61,6 +61,7 @@ type connectOpts struct {
 	signalledRecordRead         func(found error)
 	watchWentOn                 func()
 	afterPublishTransport       func(topic string, jetStream bool)
+	beforePublishTransport      func(topic string)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	// beforeBackgroundInstall, when not nil, runs in a background start between the dial and the
 	// install of the connection it returned (startClient). It is nil outside tests: a test sets it
@@ -717,6 +718,11 @@ type Client struct {
 	// (WithAfterPublishTransport) to land a read of the deployed subjects between a caller's one
 	// decision and the send it makes on that decision (PublishAckOn).
 	afterPublishTransport func(topic string, jetStream bool)
+	// beforePublishTransport, when not nil, runs as PublishTakesJetStream begins, before it judges
+	// the topic's transport, with the topic, on the caller's goroutine. It is nil outside tests: a
+	// test sets it (WithBeforePublishTransport, export_test.go) to land a read of the deployed
+	// subjects between a publish's size check and its transport's judgement (PublishAckWithin).
+	beforePublishTransport func(topic string)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -835,13 +841,11 @@ type Client struct {
 	connectedConn atomic.Pointer[nats.Conn]
 	// maxPayload is the max payload of the server the installed connection last reported, and 0
 	// while the client has read none, as a background start's first connection has not before it
-	// connects (install). It is the bound the size checks hold every send to before the send waits or
-	// reads its context (checkSend, TooLargeToPublish), and the one a refusal of nats.go's names
-	// (refused). It is an atomic that connFlagMu's holders write (markConnected, noteConnection),
-	// and a reader loads it alone, rather than read nats.Conn.MaxPayload: that takes nats.go's
-	// connection lock, which a reconnect holds across its dial and handshake and a stalled write
-	// holds too, so a size check made through it would wait out the attempt for a refusal that
-	// needs no server.
+	// connects (install). checkSend and TooLargeToPublish load it without taking a lock, as refused
+	// does when naming nats.go's size refusal. connFlagMu's holders write it (markConnected,
+	// noteConnection). Reading nats.Conn.MaxPayload instead would take nats.go's connection lock,
+	// which a reconnect holds across its dial and handshake and a stalled write holds too, so a
+	// size check made through it would wait out the attempt for a refusal that needs no server.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -1182,6 +1186,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		signalledRecordRead:         opts.signalledRecordRead,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
+		beforePublishTransport:      opts.beforePublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -3134,7 +3139,7 @@ func (c *Client) undeployedOnFreshRead(ctx context.Context, ask SubjectsAsk, top
 // (and ReachesNoSession and PublishTakesJetStream through it) and undeployedOnFreshRead read:
 // UndeployedRefusal, PublishAckOn, PublishStoredAck (and PublishStoredAs through it) and
 // PublishRetained refuse by the latter, and PublishAckWithin (and the five publish functions that
-// go through it) reads both, through PublishTakesJetStream and PublishAckOn. publishJetStream
+// go through it) reads both, through PublishTakesJetStream and publishOn. publishJetStream
 // reads it not at all: its callers have decided the path already. Its answers,
 // in order:
 //

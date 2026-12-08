@@ -18,15 +18,16 @@ import (
 // nats.go's, so they answer while a reconnect attempt holds nats.go's connection lock across its
 // handshake, which nats.Conn.MaxPayload waits for. The client reaches its own server through a
 // handshake hold (testnats.HandshakeHold), the hold drops the connection, and the row waits until
-// the reconnect's CONNECT has reached the hold and the lock is taken (HoldReconnect). Then
-// TooLargeToPublish and a core publish of a message past the bound must each answer ErrTooLarge
-// within that attempt (AnswersWithinAttempt): once both have answered the lock must still be taken,
-// nats.go must not have let it go since they began, and no later attempt may have reached the hold.
-// A check that waited for the lock answers only once the attempt ends at the client's connect
-// timeout, so the subtest fails on the lock's state, and the row then fails on the checks by name:
-// they waited for nats.go's connection lock. The verdict reads the lock's own state and the hold's
-// counts, never how long a call took; AnswersWithinAttempt's one wall-clock bound is its 30 s guard
-// against a call that never answers.
+// the reconnect's CONNECT has reached the hold and the lock is taken. It gives the connection a
+// connect timeout of the test's own first (HoldReconnectUntilEnded), so the attempt it holds ends
+// only when the row ends it, at its cleanup's Release, and no timer of the client's ends it before
+// the row reads the lock. Then TooLargeToPublish and a core publish of a message past the bound
+// must each answer ErrTooLarge within that attempt (AnswersWithinAttempt): once both have answered
+// the lock must still be taken, nats.go must not have let it go since they began, and no later
+// attempt may have reached the hold. A check that waited for the lock gives no answer while the
+// attempt is held, so the wait for its answer, the shared give-up (testwait), fails the subtest
+// naming it, and the row then fails on the checks by name: they waited for nats.go's connection
+// lock. The verdict reads the lock's own state and the hold's counts, never how long a call took.
 func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) {
 	t.Parallel()
 	_, server := startSmallMaxPayloadServer(t)
@@ -47,7 +48,7 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 	big := sizeEnvelope(topic, strings.Repeat("p", smallMaxPayload+1))
 	conn := client.Connection()
 
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	var answers []error
 	if !t.Run("within the held attempt", func(t *testing.T) {
 		answers = hold.AnswersWithinAttempt(t, conn, "a size check of a message past the max payload",
@@ -70,13 +71,15 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 // through a handshake hold already in force, so its first attempt is held and fails at its
 // timeout, and nats.go goes on reconnecting in the background. The start runs on a goroutine of
 // its own and is held between its dial and its install (WithBeforeBackgroundInstall) until the row
-// has seen a later attempt's CONNECT held with the lock taken (AwaitAttempt). The row then lets the
+// has given the connection it dialed a connect timeout of the test's own and seen a later attempt's
+// CONNECT held with the lock taken (HoldReconnectUntilEnded): that attempt ends only when the row
+// ends it, so no timer of the client's ends it before the row reads the lock. The row then lets the
 // install run, which must be over within that attempt (AnswersWithinAttempt): once the start has
 // returned the lock must still be taken, nats.go must not have let it go since the install began,
-// and no later attempt may have reached the hold. An install that read the bound would wait out
-// the attempt, and the row would fail there, on the start by name. The control is the bound
-// itself: unknown while the hold stands, and the server's once the hold is released and the client
-// has connected.
+// and no later attempt may have reached the hold. An install that read the bound would wait for the
+// lock until the row ends the attempt, so the wait for the start's answer, the shared give-up,
+// fails the row there, on the start by name. The control is the bound itself: unknown while the
+// hold stands, and the server's once the hold is released and the client has connected.
 func TestABackgroundStartInstallsWithoutWaitingForAHeldReconnect(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
@@ -134,7 +137,7 @@ func TestABackgroundStartInstallsWithoutWaitingForAHeldReconnect(t *testing.T) {
 	if conn == nil {
 		t.Fatalf("UNKNOWN: the start returned without reaching its install (%v), so no held attempt was measured", err)
 	}
-	hold.AwaitAttempt(t, conn, hold.Attempts())
+	hold.HoldReconnectUntilEnded(t, conn)
 	if !t.Run("within the held attempt", func(t *testing.T) {
 		hold.AnswersWithinAttempt(t, conn, "the background start's install", func() error {
 			letInstall()

@@ -17,8 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A refusal nats.go made of a message for its size is named without waiting for nats.go's
+// connection lock (Client.refused reads Client.maxPayload), so the diagnostic answers while a
+// write of nats.go's own is stalled on its socket holding that lock (HoldStalledWrite). It is
+// waited for through the shared give-up (testnats.Answers): a diagnostic that waited for the lock
+// gives no answer while the write is stalled, and the wait for it fails naming it. Once it has
+// answered the lock must still be held (RequireLockHeld), and the answer must wrap ErrTooLarge and
+// name the message's exact size and the server's bound.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
-	// Not parallel: the oversized-envelope diagnostic must return within 1 s on the wall clock.
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	client, hold := heldHandshakeClient(t, WithConnectInBackground())
 	conn := client.Connection()
@@ -35,7 +42,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 		t.Fatalf("oversized publish returned %v, want ErrMaxPayload", refusal)
 	}
 	hold.HoldStalledWrite(t, conn)
-	got := testnats.AnswersWithin(t, time.Second, "the oversized-envelope diagnostic", func() error {
+	got := testnats.Answers(t, "the oversized-envelope diagnostic", func() error {
 		return client.refused(refusal, &nats.Msg{Subject: "testbus.too-large", Data: payload})
 	})[0]
 	testnats.RequireLockHeld(t, conn)

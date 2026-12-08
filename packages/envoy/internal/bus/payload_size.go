@@ -1,6 +1,7 @@
-// What NATS takes whole: the one size rule every send of this client holds its message to, the
-// headers it counts, and the refusal a message past the server's max payload earns. The rest of
-// the package's refusals keep files of their own the same way (confirm.go, denials.go).
+// What NATS takes whole: the one size rule the client's sends of a caller's envelope or bytes hold
+// their message to, the headers it counts, and the refusal a message past the server's max payload
+// earns. The rest of the package's refusals keep files of their own the same way (confirm.go,
+// denials.go).
 
 package bus
 
@@ -14,35 +15,40 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// checkSend is the size check every send of the client makes of msg before it waits on a
-// reconnect, reads its context or deadline, or sends anything: the ErrTooLarge of a message whose
-// data and headers (messageBytes) are past the max payload the client last read, and nil
-// otherwise. nats.go refuses such a message before sending it (nats.ErrMaxPayload, which refused
-// names), but a JetStream publish reads its context first (nats.go v1.55.0 requestWithContext), a
-// core one is refused on an ended context first (publishConfirmed), and a wait for a reconnect
-// comes before either, so a caller whose time had run out read the refusal as a bus that did not
-// answer, though the bus was never asked. The sends that make it are every one a caller's payload
-// reaches: the stored and core publishes of an envelope (envelopeToSend: PublishStoredAck,
-// PublishAckOn, PublishCoreContext, StartRequestStoredTo, StartRequestStoredWithin), the raw
-// stored writes (publishStoredRaw, PublishRetained), a window's sends (window.send,
-// window.request) and SessionConsumers.Publish; PublishAckWithin asks TooLargeToPublish first
-// where its transport's judgement reads. A publish window reads its deadline before this check
-// (WindowUntil). It reads Client.maxPayload, whose comment says why that field and not
-// nats.Conn.MaxPayload.
+// checkSend is the size check a send of the client makes of msg before it waits on a reconnect,
+// reads its context or deadline, or sends anything: the ErrTooLarge of a message whose data and
+// headers (messageBytes) are past the max payload the client last read, and nil otherwise. nats.go
+// refuses such a message before sending it (nats.ErrMaxPayload, which refused names), but a
+// JetStream publish reads its context first (nats.go v1.55.0 requestWithContext), a core one is
+// refused on an ended context first (publishConfirmed), and a wait for a reconnect comes before
+// either, so a caller whose time had run out read the refusal as a bus that did not answer, though
+// the bus was never asked. The sends that make it are the publishes of an envelope (envelopeToSend:
+// PublishStoredAck, PublishAckWithin, PublishAckOn, PublishCoreContext, StartRequestStoredTo,
+// StartRequestStoredWithin), the raw stored writes (publishStoredRaw, PublishRetained), a window's
+// sends (window.send, window.request) and a relay frame (SessionConsumers.Publish).
+// PublishAckWithin makes it twice: of the message with no header, before its transport's judgement,
+// which can wait, and again once that judgement has put the transport's header on the message. A
+// publish window reads its deadline before this check (WindowUntil). A room's sends and a
+// key-value write are not among them and keep their own contracts: a room refuses a body past the
+// max payload less its seal's overhead (rooms.go's prepareSend), and a key-value write names the
+// refusal nats.go or the bucket makes of its value (kv.go's tooLarge). It reads Client.maxPayload,
+// whose comment says why that field and not nats.Conn.MaxPayload.
 func (c *Client) checkSend(msg *nats.Msg) error {
 	return payloadTooLarge(int64(messageBytes(msg)), c.maxPayload.Load())
 }
 
-// TooLargeToPublish answers the ErrTooLarge a publish of item on its own topic (PublishAckWithin)
-// would meet because the message - the envelope as that publish encodes it, and the Nats-Msg-Id
+// TooLargeToPublish answers the ErrTooLarge of a publish of item on its own topic
+// (PublishAckWithin) whose message - the envelope as that publish encodes it, and the Nats-Msg-Id
 // header it carries where the envelope earns one (storedMsgID) and the publish takes JetStream -
 // is past the max payload the client last read, and nil for a message within it or while the
-// client knows none. The transport is the one PublishTakesJetStream answers without a read: a
-// topic the subjects the client holds send over core NATS (UsesCoreTransport) carries no header,
-// and if a read of the subjects sends it over JetStream after all, that publish's own check counts
-// the header (PublishAckOn). It sends nothing and reads no state of nats.go's, as checkSend does
-// not, so a caller asks it before any other bus work for the message. The envelope is counted as
-// it is encoded rather than kept.
+// client knows none. Such a publish is refused too, before it sends anything, though where the
+// encoding alone is past the bound it names the size with no header, since it checks the message
+// before it judges its transport. The transport is the one PublishTakesJetStream answers without a
+// read: a topic the subjects the client holds send over core NATS (UsesCoreTransport) carries no
+// header, and if a read of the subjects sends it over JetStream after all, the publish counts the
+// header in its own check once its judgement has put it on the message (PublishAckWithin). It
+// sends nothing and reads no state of nats.go's, as checkSend does not, so a caller asks it before
+// any other bus work for the message. The envelope is counted as it is encoded rather than kept.
 //
 // A caller may add fields to the envelope before it publishes (cmd/listener's sender stamp), and a
 // forward of it carries another dedupe key and header (StartRequestStoredTo), so nil does not
@@ -109,10 +115,14 @@ func pastMaxPayload(size, maxPayload int64) error {
 }
 
 // messageBytes is what nats.go holds msg to against the server's max payload: its data and its
-// headers as nats.go encodes them (nats.go v1.55.0 Conn.publish counts len(data)+len(hdr)), which
-// nats.Msg.Size counts with the subject and the reply, which the max payload leaves out.
+// headers as nats.go encodes them (nats.go v1.55.0 Conn.publish counts len(data)+len(hdr)). It
+// measures msg's Data and Header as they are now, on a nats.Msg of its own that shares them rather
+// than copies them and holds no subject or reply, which the max payload leaves out: nats.Msg.Size
+// answers a received message's size as it arrived (its cached wsz), whatever its fields have held
+// since, so a message a caller received and then changed would be measured as it came.
 func messageBytes(msg *nats.Msg) int {
-	return msg.Size() - len(msg.Subject) - len(msg.Reply)
+	current := nats.Msg{Header: msg.Header, Data: msg.Data}
+	return current.Size()
 }
 
 // msgIDHeader is the header a stored publish under msgID carries: Nats-Msg-Id, or none for an

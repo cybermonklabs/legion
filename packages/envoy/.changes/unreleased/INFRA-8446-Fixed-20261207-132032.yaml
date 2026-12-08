@@ -21,10 +21,14 @@ body: |-
   kept for a keep within the bound, even where a forward of the message would be too large, and
   `404` (`unclaimed` or `holder_lapsed`) for one past it.
 
-  Every send of the bus - a stored or core publish, a role forward, a raw stored write, a publish
-  window's send and a relay frame - now checks the size, headers included, before it waits on a
-  reconnect or reads its context, and a publish checks it before it reads the deployed stream's
-  subjects. So a webhook whose envelope is past the max payload is answered `422` and logged
+  The bus's stored and core envelope publishes, role forwards, raw stored writes, publish-window
+  sends and relay-frame publishes now check the size, headers included, before they wait on a
+  reconnect or read their context. A publish that judges its transport first checks its encoded
+  envelope with no header, before the judgement can read the deployed subjects or wait, then
+  checks the header of the chosen transport before that transport waits or reads the context.
+  Each publish entry point encodes once. The count measures current data and headers even when
+  the caller changed a received message. Rooms and key-value writes keep their separate size and
+  refusal contracts. So a webhook whose envelope is past the max payload is answered `422` and logged
   `<source> publish refused` whatever its deadline has left, while NATS reconnects, and on a topic
   the deployed stream does not capture, where each was a `503` logged `<source> publish failed`. A
   client that has not yet connected to the bus knows no bound, and its checks refuse nothing for

@@ -145,14 +145,14 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // deadline; a send to a live session in consumer delivery, which the route probes; a send to a
 // stopped session only its known-session record names, whose entry the route reads from the bucket
 // and for which it reports a wake; a send to a session neither store knows, which the route
-// answered 404 after that read and a wake; and a publish from a sender whose count under the sender
-// limit is empty, which the route answered 429. Every row must be 413 with no Retry-After, nothing
-// may reach the row's subjects (its own publish, its target's relay subject, the reads of its
-// target's session record) while the route runs, and no wake report may be raised: none in flight
-// once the route answers, and none published. The controls are the first three with a message
-// within the bound and a live deadline, each published, which the same watch sees, so a watch that
-// could not see a send cannot pass the refusals; and a small publish from the limited sender after
-// the refusals, which is the 429, so the limited rows' count was empty when their 413s came.
+// answered 404 after that read and a wake; sends and publishes from a sender whose count under the
+// sender limit is empty, which the route answers 429; and an authorized role-marked send to an
+// unclaimed role, whose claim read and resolution would answer first. Every oversized row must be
+// 413 with no Retry-After, nothing may reach the row's subjects (its own publish, its target's relay
+// subject, the reads of its target's session record or role claim) while the route runs, and no
+// wake report may be raised: none in flight once the route answers, and none published. Small
+// controls exercise the topic, live-session and stopped-session sends, which the same watch sees;
+// each limited-sender route's 429; and the role-marked send's unclaimed-role 404.
 //
 // The header band is a publish whose envelope is within the bound and whose Nats-Msg-Id header
 // takes it past, sent by that limited sender under each deadline. Only the route's early check,
@@ -179,10 +179,13 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	t.Cleanup(stopWakes)
 	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
 	rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(rig.deps, principal)
 	const (
 		live, stopped, unknown, limited = "ses_413_live", "ses_413_stopped", "ses_413_unknown", "ses_413_limited"
 		topic                           = "notifications.team.too-large"
 		coreTopic                       = "notifications.lxspec.too-large.all"
+		role                            = "oversized-unclaimed"
 	)
 	rig.register(t, live, nil)
 	rig.register(t, stopped, nil)
@@ -199,6 +202,8 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	sessionReads := []string{
 		"$JS.API.DIRECT.GET.KV_" + bus.SessionBucket, "$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + ".>",
 		"$JS.API.STREAM.MSG.GET.KV_" + bus.SessionBucket,
+		"$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket, "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + ".>",
+		"$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket,
 	}
 	watch := watchSubjects(t, rig.url, append([]string{
 		topic, coreTopic, bus.LegionWakeTopic,
@@ -211,6 +216,9 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	watch.through(t, conn)
 
 	request := func(ctx context.Context, path string, fields map[string]string) *httptest.ResponseRecorder {
+		if fields["role"] != "" {
+			ctx = withVerifiedPrincipal(ctx, principal)
+		}
 		body := map[string]string{"source": "agent"}
 		maps.Copy(body, fields)
 		encoded, err := json.Marshal(body)
@@ -279,6 +287,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 			{"a send to a live session", "/v1/messages/send", map[string]string{"target_session": live, "message": oversized}},
 			{"a send to a stopped session", "/v1/messages/send", map[string]string{"target_session": stopped, "message": oversized}},
 			{"a send to a session neither store knows", "/v1/messages/send", map[string]string{"target_session": unknown, "message": oversized}},
+			{"an authorized role-marked send to an unclaimed role", "/v1/messages/send", map[string]string{"target_session": live, "role": role, "source": "dispatch", "message": oversized}},
 		} {
 			refused(row.name+", "+deadline.name, request(deadline.ctx, row.path, row.body))
 		}
@@ -291,6 +300,9 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	watch.through(t, conn)
 	refused("a publish from a sender at its limit", request(context.Background(), "/v1/messages/publish", map[string]string{"topic": topic, "message": oversized, "source_session": limited}))
 	for _, deadline := range deadlines {
+		refused("a send from a sender at its limit, "+deadline.name, request(deadline.ctx, "/v1/messages/send", map[string]string{
+			"target_session": live, "message": oversized, "source_session": limited,
+		}))
 		refused("a publish within the bound but for its header, from a sender at its limit, "+deadline.name, request(deadline.ctx, "/v1/messages/publish", map[string]string{
 			"topic": topic, "message": band, "source_session": limited, "idempotency_key": headerKey,
 		}))
@@ -298,6 +310,28 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	if after := request(context.Background(), "/v1/messages/publish", map[string]string{"topic": topic, "message": "within the bound", "source_session": limited}); after.Code != http.StatusTooManyRequests {
 		t.Errorf("control: the limited sender's small publish after the refusal: status = %d, want 429, so its count was empty; body = %.300s", after.Code, after.Body.String())
 	}
+	if after := request(context.Background(), "/v1/messages/send", map[string]string{"target_session": live, "message": "within the bound", "source_session": limited}); after.Code != http.StatusTooManyRequests {
+		t.Errorf("control: the limited sender's small send after the refusal: status = %d, want 429, so its count was empty; body = %.300s", after.Code, after.Body.String())
+	}
+	watch.through(t, conn)
+
+	// This marked send is admitted as Dispatch's and reaches the unclaimed-role branch, rather
+	// than the named target's normal send. Its small control must keep nothing and answer that
+	// branch's 404; after its wake is published the watch is drained before the next size row.
+	roleControl := request(context.Background(), "/v1/messages/send", map[string]string{
+		"target_session": live, "role": role, "source": "dispatch", "message": "within the bound",
+	})
+	var roleRefusal listenerwire.RoleRefusal
+	if err := json.Unmarshal(roleControl.Body.Bytes(), &roleRefusal); err != nil || roleControl.Code != http.StatusNotFound ||
+		string(roleRefusal.Reason) != "unclaimed" || !strings.Contains(roleRefusal.Error, noSourceSessionSendRefusal) {
+		t.Fatalf("control: the authorized role-marked small send: status = %d, body = %s (%v), want the unclaimed-role 404 that keeps nothing",
+			roleControl.Code, roleControl.Body.String(), err)
+	}
+	assertNothingKept(t, rig.harness.client, role)
+	testwait.Until(t, "the small role-marked send's wake report to finish", func() (int, bool) {
+		inFlight := len(rig.deps.wakes.slots)
+		return inFlight, inFlight == 0
+	})
 	watch.through(t, conn)
 
 	// The core topic's band: an envelope within the bound by itself and one byte past it with the

@@ -21,27 +21,29 @@ import (
 // role's resolution. Under load those can spend the deadline - a large body read slowly spends it
 // before any of them - and the route then answered the 503 of a bus that did not answer, with
 // Retry-After: 1, so the sender sent the same bytes again.
-// TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish met it in CI. Each row serves its
-// request with a context that has already ended, the extreme of a deadline spent before the
-// handler got to the bus, and wants the 413 naming bus.ErrTooLarge, with no Retry-After and the
-// record's too_large outcome:
+// Each row serves its request with a context that has already ended, the extreme of a deadline
+// spent before the handler got to the bus, and wants the 413 naming bus.ErrTooLarge, with no
+// Retry-After and the record's too_large outcome:
 //   - a send to a session no cache holds, whose route would read the session bucket first;
 //   - a send to a session the cache holds, whose route would stamp and publish;
 //   - a publish to a team topic, which would stamp and publish;
-//   - a publish to a role lane, which would resolve the role's holder first.
+//   - a publish to a role lane, which would resolve the role's holder first;
+//   - an authorized role-marked send, which would read the role's claim before its target.
 //
 // The control is each request with a short message under the same ended context: it is the 503
 // of a bus that did not answer, with Retry-After: 1, so each row's route spends the ended context
 // on bus work once the size check lets a message through, and the size check answers only the
-// size. TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork holds the routes of the
-// first three rows to sending nothing under a spent deadline; this test adds the role lane, the
-// record, and the control under the same ended context.
+// size. TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork holds these routes to
+// sending nothing under a spent deadline and proves that small direct sends reach the sender-limit
+// and role-marked branches; this test adds the record and the control under the same ended context.
 func TestAMessagePastTheMaxPayloadIsAnswered413BeforeAnythingWaits(t *testing.T) {
 	t.Parallel()
 	const live, unknown = "ses_oversized_live_target", "ses_oversized_uncached_target"
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, []string{live})
 	state := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(state, principal)
 	maxPayload := int(client.Conn.MaxPayload())
 	if maxPayload <= 0 {
 		t.Fatalf("the server announced a max payload of %d bytes", maxPayload)
@@ -49,6 +51,7 @@ func TestAMessagePastTheMaxPayloadIsAnswered413BeforeAnythingWaits(t *testing.T)
 	oversized := strings.Repeat("a", maxPayload+1)
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
+	ended = withVerifiedPrincipal(ended, principal)
 	send := func(logger *logging.Logger) http.HandlerFunc { return sendHandler(state, logger) }
 	publish := func(logger *logging.Logger) http.HandlerFunc { return publishHandler(state, logger) }
 	for _, row := range []struct {
@@ -68,6 +71,9 @@ func TestAMessagePastTheMaxPayloadIsAnswered413BeforeAnythingWaits(t *testing.T)
 		}},
 		{"a publish to a role lane", "/v1/messages/publish", publish, func(message string) map[string]any {
 			return map[string]any{"topic": contracts.RoleTopicPrefix + "oversized-reviewer", "source": "agent", "source_session": "ses_oversized_sender", "message": message}
+		}},
+		{"an authorized role-marked send", "/v1/messages/send", send, func(message string) map[string]any {
+			return map[string]any{"target_session": live, "role": "oversized-reviewer", "source": "dispatch", "message": message}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
