@@ -249,7 +249,7 @@ var routineColumns = `
 	select p.oid, n.nspname::text, p.proname::text, p.proowner,
 		` + isExtensionMemberSQL("pg_proc", "p.oid") + `,
 		l.lanname::text,
-		coalesce((select substr(setting, length('search_path=') + 1) from unnest(p.proconfig) setting where starts_with(setting, 'search_path=') limit 1), '')
+		coalesce((select pg_catalog.substr(setting, pg_catalog.length('search_path=') + 1) from pg_catalog.unnest(p.proconfig) setting where pg_catalog.starts_with(setting, 'search_path=') limit 1), '')
 	from pg_catalog.pg_proc p
 	join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 	join pg_catalog.pg_language l on l.oid = p.prolang`

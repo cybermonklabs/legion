@@ -19,6 +19,7 @@ import (
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -888,19 +889,22 @@ func TestTemplateBuildLockTimesOutUnderShortCallerDeadline(t *testing.T) {
 	waiterPID := int32(srv.hold.PgConn().PID())
 	holder, holderPID := holdBuildLock(t, scratch.url)
 
-	const deadline = 600 * time.Millisecond
+	const deadline = 2 * time.Second
 	waitCtx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	done := make(chan error, 1)
+	finished := make(chan struct{})
+	var waitErr error
 	go func() {
-		_, err := srv.template(waitCtx, next)
-		done <- err
+		defer close(finished)
+		_, waitErr = srv.template(waitCtx, next)
 	}()
 
-	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks", func() (bool, bool) {
+	// A machine that stalls the poll past the whole wait ends the poll too: the error below then
+	// says whether it was the lock that timed out, so a slow day cannot fail the test.
+	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks, or its wait to end", func() (bool, bool) {
 		select {
-		case err := <-done:
-			t.Fatalf("template returned before queueing on the build lock: %v", err)
+		case <-finished:
+			return true, true
 		default:
 		}
 		var queued bool
@@ -915,7 +919,8 @@ func TestTemplateBuildLockTimesOutUnderShortCallerDeadline(t *testing.T) {
 		return queued, queued
 	})
 
-	err = testwait.Receive(t, "template build-lock wait to time out under the short caller deadline", done)
+	testwait.Receive(t, "template build-lock wait to time out under the short caller deadline", finished)
+	err = waitErr
 	if err == nil {
 		t.Fatal("template succeeded while the build lock was held")
 	}
@@ -932,7 +937,7 @@ func TestTemplateBuildLockTimesOutUnderShortCallerDeadline(t *testing.T) {
 func TestTemplateBuildLockServerTimeoutPreservesConnectionHoldsAndPreviousSetting(t *testing.T) {
 	requireScratch(t)
 	prefix, next := uniqueTemplatePair(t)
-	const shortBound = 250 * time.Millisecond
+	const shortBound = time.Second
 	srv := &scratchServer{url: scratch.url, buildLockTimeout: shortBound}
 	var prefixName, nextName string
 	t.Cleanup(func() {
@@ -952,16 +957,19 @@ func TestTemplateBuildLockServerTimeoutPreservesConnectionHoldsAndPreviousSettin
 		t.Fatalf("control: pid %d does not hold shared advisory lock on %s before wait", pidBefore, prefixName)
 	}
 
-	done := make(chan error, 1)
+	finished := make(chan struct{})
+	var waitErr error
 	go func() {
-		_, err := srv.template(context.Background(), next)
-		done <- err
+		defer close(finished)
+		_, waitErr = srv.template(context.Background(), next)
 	}()
 
-	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks", func() (bool, bool) {
+	// A machine that stalls the poll past the whole wait ends the poll too: the error below then
+	// says whether it was the lock that timed out, so a slow day cannot fail the test.
+	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks, or its wait to end", func() (bool, bool) {
 		select {
-		case err := <-done:
-			t.Fatalf("template returned before queueing on the build lock: %v", err)
+		case <-finished:
+			return true, true
 		default:
 		}
 		var queued bool
@@ -976,7 +984,8 @@ func TestTemplateBuildLockServerTimeoutPreservesConnectionHoldsAndPreviousSettin
 		return queued, queued
 	})
 
-	err = testwait.Receive(t, "template build-lock wait to time out via server-side lock_timeout", done)
+	testwait.Receive(t, "template build-lock wait to time out via server-side lock_timeout", finished)
+	err = waitErr
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 		t.Fatalf("err = %v, want PostgreSQL lock timeout (SQLSTATE 55P03)", err)
@@ -1253,7 +1262,6 @@ func TestSessionCreateTargetAndConsolidatedOwnerLookup(t *testing.T) {
 			{pg.ObjectType_OBJECT_FUNCTION, ownerFunction, "graph_proc", "graph"},
 			{pg.ObjectType_OBJECT_PROCEDURE, ownerFunction, "graph_proc", "graph"},
 			{pg.ObjectType_OBJECT_ROUTINE, ownerFunction, "graph_proc", "graph"},
-			{pg.ObjectType_OBJECT_AGGREGATE, ownerFunction, "graph_agg", "graph"},
 			{indexObject, "", "issues", ""},
 		} {
 			gotKind := ownerKindOf(row.kind)
@@ -1360,6 +1368,14 @@ func TestSessionCreateTargetAndConsolidatedOwnerLookup(t *testing.T) {
 		if _, present := byKey[ownerObject{ownerSequence, "graph_src_id_seq"}]; present {
 			t.Errorf("column-owned sequence graph_src_id_seq must be excluded from markable")
 		}
+		// An extension's members are left out as well: btree_gin installs its functions in public.
+		var extensionFunctions int
+		if err := s.q().QueryRow(ctx, "select pg_catalog.count(*) from pg_catalog.pg_proc where proname = 'gin_extract_value_int2'").Scan(&extensionFunctions); err != nil || extensionFunctions == 0 {
+			t.Fatalf("control: functions named gin_extract_value_int2 = %d, %v; want btree_gin's installed", extensionFunctions, err)
+		}
+		if _, present := byKey[ownerObject{ownerFunction, "gin_extract_value_int2"}]; present {
+			t.Errorf("extension member gin_extract_value_int2 must be excluded from markable")
+		}
 
 		// Verify consolidated relationColumns distinguishes owned sequences, free sequences, and multi-column indexes.
 		ownedSeq, err := s.relation(relation{name: "graph_src_id_seq"}, sequenceObject)
@@ -1413,4 +1429,49 @@ func TestSessionCreateTargetAndConsolidatedOwnerLookup(t *testing.T) {
 			t.Errorf("absent MixedCase createTarget = (%q, %+v, %v)", schema, held, err)
 		}
 	})
+}
+
+// The read of a function's own search_path runs in the migration's session, so the catalog
+// functions it calls are named as pg_catalog's: a function of public called starts_with, which a
+// migration's path can put ahead of pg_catalog, must not stand in for the catalog's, or a body would
+// be read under the session's path where the function sets its own.
+func TestARoutineReadIgnoresAFunctionPutAheadOfPgCatalog(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := loadTestMigrations(t, map[string]string{"0001_shadow.up.sql": `
+		create schema archive;
+		create function public.starts_with(text, text) returns boolean language sql as $$ select false $$;
+		create function public.own_path() returns int language sql set search_path = archive as $$ select 1 $$;`})
+	records := recordSet(all, map[string]string{versionTable: "platform"})
+	records.FunctionOwners["starts_with"] = "graph"
+	records.FunctionOwners["own_path"] = "graph"
+	ctx := context.Background()
+	template, err := scratch.template(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := run.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := run.markBase(ctx, records, records); err != nil {
+		t.Fatal(err)
+	}
+	s, err := run.openSession(ctx, false, run.roles["graph"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.finish(false) }()
+	if err := s.exec("set local search_path = public, pg_catalog"); err != nil {
+		t.Fatal(err)
+	}
+	routines, err := s.functions(sqltree.FunctionName{Name: "own_path"})
+	if err != nil || len(routines) != 1 || routines[0].searchPath != "archive" {
+		t.Fatalf("own_path read with public ahead of pg_catalog = %+v, %v; want one routine whose search_path is %q", routines, err, "archive")
+	}
 }

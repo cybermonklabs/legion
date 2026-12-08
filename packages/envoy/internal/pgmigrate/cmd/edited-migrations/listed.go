@@ -43,7 +43,7 @@ func ownerKindOf(kind pg.ObjectType) ownerKind {
 		return ownerSequence
 	case typeObject(kind):
 		return ownerType
-	case functionObject(kind) || kind == pg.ObjectType_OBJECT_AGGREGATE:
+	case functionObject(kind):
 		return ownerFunction
 	default:
 		return ""
