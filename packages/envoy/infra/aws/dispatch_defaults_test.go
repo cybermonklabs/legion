@@ -491,7 +491,7 @@ func TestDispatchSecretAdministratorsLeadTheDeployers(t *testing.T) {
 
 // Once deployers or administrators are named, each secret the component holds is readable only by
 // the roles whose tasks inject it and by the deployers: the execution role for each secret the
-// component generates, and the five task roles that read the database's credentials for those. A
+// component generates, and the five execution roles whose tasks read the database's credentials. A
 // reader left out of a policy keeps its task from starting.
 func TestDispatchSecretPoliciesLetTheirReadersRead(t *testing.T) {
 	args := minimalDispatchArgs()
@@ -529,7 +529,7 @@ func TestDispatchSecretPoliciesLetTheirReadersRead(t *testing.T) {
 		require.Equal(t, deployer, readers[1], generated)
 	}
 	credentials := readersOf("dispatch-database-credentials-policy")
-	require.Len(t, credentials, 6, "the five task roles and the deployer")
+	require.Len(t, credentials, 6, "the five execution roles and the deployer")
 	require.True(t, strings.HasSuffix(credentials[0], execution))
 	require.Equal(t, deployer, credentials[5])
 }

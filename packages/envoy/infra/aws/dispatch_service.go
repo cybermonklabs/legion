@@ -2,6 +2,7 @@ package aws
 
 import (
 	"cmp"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -290,32 +291,37 @@ func (b *dispatchBuild) newCensus(attachment, read pulumi.Resource) error {
 // broker-caller; with tailnet, the Tailscale sidecar that serves it on the tailnet.
 func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.StringOutput {
 	s, args := b.s, b.args
-	values := []any{logs.Name, args.NatsUrl, b.credentials.Arn, b.secrets.signingKey, b.secrets.agentToken,
-		args.EnvoyUrl, args.EnvoyApiTokenSecretArn, b.files.Bucket, b.region}
-	extra := map[string]int{}
-	add := func(key string, v any) {
-		extra[key] = len(values)
-		values = append(values, v)
+	// Every value the containers read from another resource, by name. A name the renderer reads and
+	// this map does not hold stops the preview, rather than render another value in its place.
+	inputs := pulumi.StringMap{
+		"logGroup": logs.Name, "natsUrl": args.NatsUrl, "credentials": b.credentials.Arn,
+		"signingKey": b.secrets.signingKey, "agentToken": b.secrets.agentToken, "envoyUrl": args.EnvoyUrl,
+		"envoyToken": args.EnvoyApiTokenSecretArn, "filesBucket": b.files.Bucket, "region": b.region,
 	}
 	if args.SignIn != nil {
-		add("issuer", args.SignIn.Issuer)
-		add("clientId", b.signInClient.ID().ToStringOutput())
-		add("clientSecret", b.secrets.signInClientSecret)
+		inputs["issuer"] = args.SignIn.Issuer
+		inputs["clientId"] = b.signInClient.ID().ToStringOutput()
+		inputs["clientSecret"] = b.secrets.signInClientSecret
 	}
 	if args.GithubAppPemSecretArn != nil {
-		add("appPem", b.secrets.appPem)
+		inputs["appPem"] = b.secrets.appPem
 	}
 	if br := args.Broker; br != nil {
-		add("eksName", br.EksClusterName)
-		add("eksEndpoint", br.EksClusterEndpoint)
-		add("eksCa", br.EksClusterCaData)
+		inputs["eksName"], inputs["eksEndpoint"], inputs["eksCa"] = br.EksClusterName, br.EksClusterEndpoint, br.EksClusterCaData
 	}
 	if args.Tailnet != nil {
-		add("tailnetSecret", args.Tailnet.ClientSecretArn)
+		inputs["tailnetSecret"] = args.Tailnet.ClientSecretArn
 	}
-	return pulumi.All(values...).ApplyT(func(v []any) string {
-		str := func(i int) string { return v[i].(string) }
-		group, region := str(0), str(8)
+	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
+		var missing []string
+		str := func(name string) string {
+			value, ok := v[name]
+			if !ok {
+				missing = append(missing, name)
+			}
+			return value
+		}
+		group, region := str("logGroup"), str("region")
 		env := []core.Object{
 			environment("HOME", "/home/envoy"),
 			environment("DISPATCH_LISTEN_HOST", "0.0.0.0"),
@@ -324,8 +330,8 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		}
 		if args.SignIn != nil {
 			env = append(env,
-				environment("DISPATCH_SIGNIN_ISSUER", str(extra["issuer"])),
-				environment("DISPATCH_SIGNIN_CLIENT_ID", str(extra["clientId"])),
+				environment("DISPATCH_SIGNIN_ISSUER", str("issuer")),
+				environment("DISPATCH_SIGNIN_CLIENT_ID", str("clientId")),
 				environment("DISPATCH_SIGNIN_GROUP", args.SignIn.Group))
 		}
 		if args.GithubAppPemSecretArn != nil {
@@ -336,12 +342,12 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		}
 		config := core.PyJSON(core.Object{
 			{Key: "dispatch", Value: core.Object{{Key: "enabled", Value: true}, {Key: "serverUrl", Value: s.publicURL}}},
-			{Key: "envoy", Value: core.Object{{Key: "enabled", Value: true}, {Key: "natsUrls", Value: []string{str(1)}}}},
+			{Key: "envoy", Value: core.Object{{Key: "enabled", Value: true}, {Key: "natsUrls", Value: []string{str("natsUrl")}}}},
 		}, core.PyJSONOptions{EnsureASCII: true})
 		env = append(env,
-			environment("DISPATCH_FILE_STORE_BUCKET", str(7)),
+			environment("DISPATCH_FILE_STORE_BUCKET", str("filesBucket")),
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
-			environment("ENVOY_URL", str(5)),
+			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
 		mounts := []core.Object{}
 		if br := args.Broker; br != nil {
@@ -351,15 +357,15 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
 		}
 		secrets := []core.Object{
-			secretFrom("DATABASE_URL", str(2)+":database_url::"),
-			secretFrom("DISPATCH_SIGNING_KEY", str(3)),
+			secretFrom("DATABASE_URL", str("credentials")+":database_url::"),
+			secretFrom("DISPATCH_SIGNING_KEY", str("signingKey")),
 		}
 		if args.SignIn != nil {
-			secrets = append(secrets, secretFrom("DISPATCH_SIGNIN_CLIENT_SECRET", str(extra["clientSecret"])))
+			secrets = append(secrets, secretFrom("DISPATCH_SIGNIN_CLIENT_SECRET", str("clientSecret")))
 		}
-		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str(4)), secretFrom("ENVOY_TOKEN", str(6)))
+		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str("agentToken")), secretFrom("ENVOY_TOKEN", str("envoyToken")))
 		if args.GithubAppPemSecretArn != nil {
-			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str(extra["appPem"])))
+			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str("appPem")))
 		}
 		containers := []core.Object{{
 			{Key: "name", Value: s.name},
@@ -387,9 +393,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 				{Key: "memory", Value: 256},
 				{Key: "environment", Value: []core.Object{
 					environment("AWS_REGION", region),
-					environment("EKS_CLUSTER_NAME", str(extra["eksName"])),
-					environment("EKS_CLUSTER_ENDPOINT", str(extra["eksEndpoint"])),
-					environment("EKS_CLUSTER_CA_DATA", str(extra["eksCa"])),
+					environment("EKS_CLUSTER_NAME", str("eksName")),
+					environment("EKS_CLUSTER_ENDPOINT", str("eksEndpoint")),
+					environment("EKS_CLUSTER_CA_DATA", str("eksCa")),
 					environment("TOKEN_NAMESPACE", br.Namespace),
 					environment("TOKEN_SERVICE_ACCOUNT", br.ServiceAccount),
 					environment("TOKEN_AUDIENCE", br.Audience),
@@ -403,9 +409,12 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			})
 		}
 		if t := args.Tailnet; t != nil {
-			containers = append(containers, tailnetSidecar(t, str(extra["tailnetSecret"]), group, region))
+			containers = append(containers, tailnetSidecar(t, str("tailnetSecret"), group, region))
 		}
-		return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true})
+		if len(missing) > 0 {
+			return "", fmt.Errorf("%s: Dispatch's containers read %v, which the component resolved none of", dispatchType, missing)
+		}
+		return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true}), nil
 	}).(pulumi.StringOutput)
 }
 
