@@ -69,25 +69,29 @@ import { asUser } from "./users";
  * keeping its own layout. Each place below draws every state it draws, and each header is swept
  * through its own width, from 216 px to the widest it is drawn at, 4 px at a time, the way a host
  * of that width would draw it: the header reads its own width (`@container`) and nothing else,
- * so a host can only change the header's width. At every step the row asserts seven things of
- * what the page draws:
+ * so a host can only change the header's width. At every step the row checks what the page draws:
  *
  * - no drawn part of the header overlaps another;
  * - no drawn part crosses the header's own edge, read from the text's own ranges, clipped where
  *   a box clips it, and never from the box around the text: a time spilling out of a `min-w-0`
  *   box that has shrunk to nothing is drawn outside that box, and the box alone says nothing;
- * - the copy control is on the first line, the line of the row's first part;
+ * - the copy control shares a line with the row's topmost drawn part, not its first DOM part;
  * - every field the header draws there is drawn and visible, a name that truncates keeping at
  *   least 12 px of itself;
  * - the row draws the lines its place's layout draws at that width (`Lines`), so a header
  *   stacked into rows where its place draws one line fails, as a header that never wraps does;
  *   where it draws one line, every part of the row stands on it, each starting above the foot
  *   of every other;
- * - the words of the row's first line - the kind, who asked, the live link's arrow, the time,
- *   the label and the dots between them - stand on one baseline, within a pixel of the first
- *   one's, whatever the height of the boxes beside them;
+ * - text runs sharing a line with the row's first measured text run stand on that run's
+ *   baseline, within a pixel, whatever the height of the boxes beside them;
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
- *   drawn between them, each line read from what is drawn on it, clipped where a box clips it.
+ *   drawn between them, each line read from what is drawn on it, clipped where a box clips it;
+ * - card headers keep kind/state/copy on the top line, with the one-line asker/session group
+ *   below at the left edge, or after kind and before state/copy on a shared wide line; time is
+ *   one line, after the asker/session group on the same line or on its single next line at
+ *   provenance's left edge, with no extra group before or after provenance;
+ * - where `Drawn.kindAboveQuestion` is set, the question fills the row below the header and
+ *   the bullet stays vertically centred on the kind.
  *
  * Each project sweeps at its own size of control: the desktop's 32 px boxes and the phone's
  * 44 px touch boxes. Every button is a 44 px touch box below `xl` where a pointer is coarse,
@@ -109,10 +113,10 @@ import { asUser } from "./users";
  * (`--container-ask-block-line`), read from `e2e/ask-header-rows.ts`. They also read a 20rem narrow
  * body sample, where the long name must stay on one line. Each width is read just under and at
  * it, on both sides of the touch floor, which switches at `xl` and moves with the font too: at
- * 1279 px and at `xl` (`XL_SIDES`). Both hold the same seven assertions there.
+ * 1279 px and at `xl` (`XL_SIDES`). Both hold the same checks there.
  *
  * The rows that read headers at the one width a reader meets each at are
- * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same seven assertions there. What the rows of
+ * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same checks there. What the rows of
  * both files share - the session that asks, the answered block they seed, the widths a layout
  * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
  *

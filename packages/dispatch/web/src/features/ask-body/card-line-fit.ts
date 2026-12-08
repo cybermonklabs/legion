@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
  * The elements of an ask card's line (`AskHeader.tsx`'s `CardAskHeader`) whose sizes choose its
  * layout, each set by the header's own `ref`.
  */
-export interface CardLineParts {
+interface CardLineParts {
   /** Who asked and when (`[data-ask-card-asked]`), which has no box under a hidden ancestor. */
   readonly asked: RefObject<HTMLSpanElement | null>;
   /** The state label's dot where no kind leads, which the wide line draws in the label/copy
@@ -39,7 +39,7 @@ export interface CardLineParts {
 /** The lines an ask card's line takes (`useCardLineFit`): its narrow rows from 32rem of ask body
  *  too (`stacked`), and the time with the badge on a line of their own under who asked
  *  (`split`). */
-export interface CardLineChoice {
+interface CardLineChoice {
   readonly split: boolean;
   readonly stacked: boolean;
 }
@@ -176,7 +176,7 @@ function lineChoice(
 
 /** What `useCardLineFit` answers: the lines the card's line takes, and the parts whose sizes say
  *  so, which the header sets by its own refs. */
-export interface CardLineFit extends CardLineChoice {
+interface CardLineFit extends CardLineChoice {
   readonly parts: CardLineParts;
 }
 

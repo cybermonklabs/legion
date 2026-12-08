@@ -556,7 +556,7 @@ a later version does to an approval.
 
 ## How an ask reaches its agents
 
-The asking agent's name, at the end of the question's first line, opens a panel.
+The asking agent's name in the card header opens a panel.
 The panel copies the session's ID, and its title and tmux target where it has them.
 It also holds **Reaches N**: every agent session that receives this ask's answer and replies, in two groups:
 

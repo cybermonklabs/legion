@@ -188,7 +188,9 @@ There the name and a session's attribution truncate when the line has insufficie
 Then only the name's width and the time's horizontal position change.
 When the line has enough room, the name and time stay fixed.
 Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
-The header sweeps check these ordered groups geometrically at every sampled width, in one browser call per header read (`readHeader`, `e2e/ask-header-reader.ts`), which sizes the header to each width, reads it there and then restores its original style.
+The header sweeps check these ordered groups geometrically at every sampled width (`readHeader`, `e2e/ask-header-reader.ts`).
+All requested widths are sampled in one browser call, which sizes the header to each width, reads it there and then restores its original style.
+A range sweep reads the host width separately to set its upper bound.
 Only card headers wait two native browser rendering frames, in the page, after each width and after the restoration, so their resize observers can choose the lines.
 With `page.clock` installed, the reader uses Playwright's bound native `requestAnimationFrame`, not the clock's callbacks.
 Decision-block and record headers use CSS layout and need no frame wait.

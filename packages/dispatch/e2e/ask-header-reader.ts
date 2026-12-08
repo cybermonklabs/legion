@@ -5,8 +5,9 @@
 // its host draws it, where a row holds that host's widths alone - `STEP` px at a time, the way a
 // host of that width would draw it; a switch-width row is that reading at the widths a layout
 // switches at alone; and a host-width row is one reading at its host's width. Each reading fails
-// on the seven checks `ask-header-sweep.e2e.ts`'s head names, and, where a place names a part
-// that stands on a line of its own (`Drawn.alone`), on that part's line. What each place draws
+// on the shared geometry and card-only ordered-group checks `ask-header-sweep.e2e.ts`'s head
+// names, and on the kind/question/bullet guard where `Drawn.kindAboveQuestion` is set. A place
+// naming a part on a line of its own (`Drawn.alone`) also holds that line. What each place draws
 // (`Drawn`) and what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
@@ -83,7 +84,7 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
+  /** Each failure of the checks `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -109,7 +110,9 @@ export function drawnField(reading: Reading, name: string): FieldReading & { rea
 }
 
 /** A card's ordered groups, using drawn spans and line bands rather than its layout flags.
- *  Only the time may take a line after the one-line asker and session controls. */
+ *  Kind/state/copy stay on the top line. The one-line asker/session group follows the kind on a
+ *  shared wide line, or starts at the left edge below state/copy. Time stays on the asker's line
+ *  or its single next line, with no extra group before the asker or after the time. */
 function cardGroupFailures(reading: Reading, narrow: boolean): string[] {
   const failures: string[] = [];
   const check = (holds: boolean, message: string) => {
@@ -579,9 +582,8 @@ async function readHeader(
           fail("the row's parts stand on more than one line, where its place draws 1");
         }
       }
-      // The words of the row's first line stand on one baseline: every text run the line
-      // draws - the kind, who asked, the time, the label and the marks between them - within
-      // the slack of the first run's, whatever the height of the boxes beside them. A run's
+      // The row's text runs sharing a line with its first measured run stand on that run's
+      // baseline, within the slack, whatever the height of the boxes beside them. A run's
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
       // the font the page draws it in, so runs of two sizes are read on one measure.
       const runs: { name: string; rect: Box; baseline: number }[] = [];
@@ -804,12 +806,12 @@ async function readHeaders(
   drawn: Drawn,
   widths: ReadWidths | null
 ): Promise<Reading[]> {
-  // The host's current width bounds this sweep; every requested width is measured separately.
-  const own = await hostWidth(header, drawn);
   const swept: number[] = [];
   if (widths !== null && "at" in widths) {
     swept.push(...widths.at);
   } else if (widths !== null) {
+    // The host's current width bounds this sweep; every requested width is measured separately.
+    const own = await hostWidth(header, drawn);
     for (let width = widths.from; width < Math.max(widths.widest, own); width += widths.step) {
       swept.push(width);
     }
@@ -847,7 +849,7 @@ interface Failure {
   readonly width: number;
 }
 
-/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`, in
+/** Every failure of the checks `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`, in
  *  `readings`, with the width it was read at. */
 function failuresOf(readings: readonly Reading[]): Failure[] {
   return readings.flatMap(({ failures, width }) => failures.map((message) => ({ message, width })));
