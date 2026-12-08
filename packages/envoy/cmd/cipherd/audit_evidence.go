@@ -42,10 +42,13 @@ const evidenceListingFile = "listing.txt"
 // Its exit is the report's (audit.EvidenceComplete, EvidenceFindings, EvidenceMissing or
 // EvidenceForm), and it writes the report, of schema judge-evidence/1, as one JSON line on
 // standard output; for exit 3 it also writes one line on standard error naming the input outside
-// its form. A copied object that is missing, cannot be read or fails a check is the report's
-// missing evidence, which names its key and kind. An input file that is missing or cannot be read,
-// of which no report can be made, exits audit.EvidenceMissing too, with one line on standard error
-// and nothing on standard output. A usage error (exitEvidenceUsage) writes one line on standard
+// its form. A report whose write to standard output fails is named on one line on standard error,
+// and of exit EvidenceComplete exits EvidenceMissing, since no complete evidence reached its
+// reader; a report of another exit keeps it. A copied object that is missing, cannot be read or
+// fails a check is the report's missing evidence, which names its key and kind. An input file that
+// is missing or cannot be read, of which no report can be made, exits audit.EvidenceMissing too,
+// with one line on standard error and nothing on standard output. A usage error
+// (exitEvidenceUsage), a --from or --to of the zero time among them, writes one line on standard
 // error and nothing on standard output; each the flags show is found before anything is read.
 func auditEvidenceProject(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	usage := func(reason string) int {
@@ -83,6 +86,10 @@ func auditEvidenceProject(ctx context.Context, args []string, stdout, stderr io.
 		return usage("--to must be an RFC 3339 time, as 2026-12-07T11:00:00Z")
 	}
 	switch {
+	case from.IsZero():
+		return usage("--from is the zero time")
+	case to.IsZero():
+		return usage("--to is the zero time")
 	case to.Before(from):
 		return usage("--to is before --from")
 	case *lookback < 0:
@@ -116,16 +123,18 @@ func auditEvidenceProject(ctx context.Context, args []string, stdout, stderr io.
 	if report.Exit == exitEvidenceUsage {
 		return usage(report.Usage)
 	}
-	if line, err := json.Marshal(report); err != nil {
-		fmt.Fprintf(stderr, "broker: %s: writing the report: %s\n", auditEvidenceProjectName, oneLine(err.Error()))
-	} else if _, err := fmt.Fprintf(stdout, "%s\n", line); err != nil {
-		fmt.Fprintf(stderr, "broker: %s: writing the report: %s\n", auditEvidenceProjectName, oneLine(err.Error()))
+	exit := report.Exit
+	if err := json.NewEncoder(stdout).Encode(report); err != nil {
+		fmt.Fprintf(stderr, "broker: %s: the report cannot be written to standard output: %s\n", auditEvidenceProjectName, oneLine(err.Error()))
+		if exit == audit.EvidenceComplete {
+			exit = audit.EvidenceMissing
+		}
 	}
 	if report.Refusal != nil {
 		refusal := audit.EvidenceFormError{Record: report.Refusal.Record, Path: report.Refusal.Path, Code: report.Refusal.Code}
 		fmt.Fprintf(stderr, "broker: %s: an input outside its form: %s\n", auditEvidenceProjectName, oneLine(refusal.Error()))
 	}
-	return report.Exit
+	return exit
 }
 
 // readEvidenceArchive reads the archive copy in dir as the projector takes it: listing.txt

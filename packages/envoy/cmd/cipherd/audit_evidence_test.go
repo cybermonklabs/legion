@@ -324,13 +324,17 @@ type evidenceRun struct {
 }
 
 // runEvidenceProject runs binary with args, audit-evidence project's among them, in PATH alone: no
-// broker setting, no database and no storage endpoint.
-func runEvidenceProject(t *testing.T, binary string, args ...string) evidenceRun {
+// broker setting, no database and no storage endpoint. Its standard output is a buffer the run
+// reads the report from, or out where out is set.
+func runEvidenceProject(t *testing.T, binary string, out *os.File, args ...string) evidenceRun {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if out != nil {
+		cmd.Stdout = out
+	}
 	run := evidenceRun{exit: exitCodeOf(t, cmd.Run()), stdout: stdout.String(), stderr: stderr.String()}
 	t.Logf("broker %s exited %d; stdout %q; stderr %q", strings.Join(args, " "), run.exit, truncate(run.stdout), truncate(run.stderr))
 	if strings.Contains(run.stdout+run.stderr, archiveSentinel) {
@@ -346,6 +350,22 @@ func runEvidenceProject(t *testing.T, binary string, args ...string) evidenceRun
 	return run
 }
 
+// unwritableOutput is an empty file open for reading alone, as a run's standard output: each write
+// the run makes to it fails with the system's own error.
+func unwritableOutput(t *testing.T) *os.File {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "stdout")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { out.Close() })
+	return out
+}
+
 // TestAuditEvidenceProjectExitsByItsReport drives the built binary's audit-evidence project on part
 // C's world, written as files: an archive copy the archive's own writer made, beside its
 // listing.txt, the broker's log entries as gcloud writes them, and a classification. The command
@@ -353,9 +373,11 @@ func runEvidenceProject(t *testing.T, binary string, args ...string) evidenceRun
 // evidence; 1 for a call on a row of class b; 2 for a copied object that is corrupt, foreign,
 // missing or unreadable, the report naming its key and kind; 3 for a listing.txt line that is no
 // object URL, a classification with another member and a log entry with a member outside its
-// form, each named on standard error; and 4, before anything is read, for a usage error alone. A
-// missing or unreadable input file is missing evidence, exit 2, never 4. Exits 0 to 3 write the
-// report on standard output; no output holds a row's caller text.
+// form, each named on standard error; and 4, before anything is read, for a usage error alone, a
+// --from or --to of the zero time among them. A missing or unreadable input file is missing
+// evidence, exit 2, never 4. Exits 0 to 3 write the report on standard output; a report that
+// standard output refuses exits 2 for a report of exit 0 and keeps its exit 1, 2 or 3, with one
+// line more on standard error. No output holds a row's caller text.
 func TestAuditEvidenceProjectExitsByItsReport(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -390,10 +412,10 @@ func TestAuditEvidenceProjectExitsByItsReport(t *testing.T) {
 		change func(t *testing.T, f *evidenceFixture)
 		args   func(in evidenceInputs) []string
 		exit   int
-		// noReport is an input file no report can be made of: one line on standard error names
-		// the evidence missing, and standard output is empty.
-		noReport bool
-		check    func(t *testing.T, run evidenceRun)
+		// unread is the flag of an input file no report can be made of, "" for none: one line on
+		// standard error names the command and that flag, and standard output is empty.
+		unread string
+		check  func(t *testing.T, run evidenceRun)
 	}{
 		{name: "complete evidence", exit: audit.EvidenceComplete, check: func(t *testing.T, run evidenceRun) {
 			sum := sha256.Sum256(base.classes)
@@ -432,17 +454,17 @@ func TestAuditEvidenceProjectExitsByItsReport(t *testing.T) {
 				delete(f.archive, index)
 				f.archive[index+"/part"] = []byte("not an index")
 			}},
-		{name: "a missing --calls file", exit: audit.EvidenceMissing, noReport: true,
+		{name: "a missing --calls file", exit: audit.EvidenceMissing, unread: "-calls",
 			args: func(in evidenceInputs) []string {
 				return argsOf(evidenceInputs{in.archive, in.calls + ".absent", in.classes})
 			}},
-		{name: "an unreadable --calls file", exit: audit.EvidenceMissing, noReport: true,
+		{name: "an unreadable --calls file", exit: audit.EvidenceMissing, unread: "-calls",
 			args: func(in evidenceInputs) []string { return argsOf(evidenceInputs{in.archive, in.archive, in.classes}) }},
-		{name: "a missing --classes file", exit: audit.EvidenceMissing, noReport: true,
+		{name: "a missing --classes file", exit: audit.EvidenceMissing, unread: "-classes",
 			args: func(in evidenceInputs) []string {
 				return argsOf(evidenceInputs{in.archive, in.calls, in.classes + ".absent"})
 			}},
-		{name: "a missing listing.txt", exit: audit.EvidenceMissing, noReport: true,
+		{name: "a missing listing.txt", exit: audit.EvidenceMissing, unread: "-archive",
 			change: func(t *testing.T, f *evidenceFixture) { delete(f.archive, "listing.txt") }},
 		{name: "a listing line that is no object URL", exit: audit.EvidenceForm, check: refused("listing.txt"),
 			change: func(t *testing.T, f *evidenceFixture) {
@@ -469,14 +491,18 @@ func TestAuditEvidenceProjectExitsByItsReport(t *testing.T) {
 			if row.args != nil {
 				args = row.args(in)
 			}
-			run := runEvidenceProject(t, binary, args...)
+			run := runEvidenceProject(t, binary, nil, args...)
 			if run.exit != row.exit {
 				t.Fatalf("exit %d; want %d", run.exit, row.exit)
 			}
 			switch {
-			case row.noReport:
-				if run.report != nil || !strings.Contains(run.stderr, "not complete") || strings.Count(strings.TrimSuffix(run.stderr, "\n"), "\n") != 0 {
-					t.Fatalf("a missing or unreadable input file wrote %q and %q; want one line on standard error and no report", run.stdout, run.stderr)
+			case row.unread != "":
+				// The line is read without the inputs' directory, whose name holds the test's.
+				line := strings.ReplaceAll(run.stderr, filepath.Dir(in.archive), "")
+				if run.report != nil || !strings.Contains(line, auditEvidenceProjectName) || !strings.Contains(line, row.unread) ||
+					strings.Count(strings.TrimSuffix(run.stderr, "\n"), "\n") != 0 {
+					t.Fatalf("a missing or unreadable input file wrote %q and %q; want one line on standard error naming %s and %s, and no report",
+						run.stdout, run.stderr, auditEvidenceProjectName, row.unread)
 				}
 				return
 			case run.report == nil || run.report.Exit != row.exit:
@@ -485,43 +511,63 @@ func TestAuditEvidenceProjectExitsByItsReport(t *testing.T) {
 			if row.check != nil {
 				row.check(t, run)
 			}
+
+			// The same run with a standard output that refuses each write: a report of exit 0 exits
+			// 2, since no complete evidence reached its reader, and one of exit 1, 2 or 3 keeps its
+			// exit. Standard error holds the run's own lines and one line more, naming the command.
+			want := row.exit
+			if want == audit.EvidenceComplete {
+				want = audit.EvidenceMissing
+			}
+			unwritten := runEvidenceProject(t, binary, unwritableOutput(t), args...)
+			more := strings.Replace(unwritten.stderr, run.stderr, "", 1)
+			if unwritten.exit != want || !strings.Contains(unwritten.stderr, run.stderr) || strings.Count(more, "\n") != 1 ||
+				!strings.HasSuffix(more, "\n") || !strings.Contains(more, auditEvidenceProjectName) {
+				t.Fatalf("with standard output refusing the report: exit %d, stderr %q; want exit %d and one line more than %q naming %s",
+					unwritten.exit, unwritten.stderr, want, run.stderr, auditEvidenceProjectName)
+			}
 		})
 	}
 
 	// A usage error exits 4 before anything is read, here an --archive that does not exist: one
-	// line on standard error, the command's form, and nothing on standard output.
+	// line on standard error, the command's form and after it the flag in error, where one is, and
+	// nothing on standard output.
 	absent := evidenceInputs{archive: filepath.Join(t.TempDir(), "absent"), calls: "calls.json", classes: "classes.json"}
 	window := func(from, to string, extra ...string) []string {
 		return append([]string{auditEvidenceCommand, auditEvidenceProjectCommand, "--archive", absent.archive, "--calls", absent.calls,
 			"--classes", absent.classes, "--from", from, "--to", to}, extra...)
 	}
-	from, to := evidenceFrom.Format(time.RFC3339), evidenceTo.Format(time.RFC3339)
+	from, to, zero := evidenceFrom.Format(time.RFC3339), evidenceTo.Format(time.RFC3339), time.Time{}.Format(time.RFC3339)
 	for _, row := range []struct {
 		name string
 		args []string
-		says string
+		// flag is the flag the line names after the command's form, as -name, "" for none.
+		flag string
 	}{
 		{"no word after audit-evidence", []string{auditEvidenceCommand}, ""},
 		{"another word after audit-evidence", []string{auditEvidenceCommand, "verify"}, ""},
-		{"no flag", []string{auditEvidenceCommand, auditEvidenceProjectCommand}, "--archive is required"},
+		{"no flag", []string{auditEvidenceCommand, auditEvidenceProjectCommand}, "-archive"},
 		{"no --from", []string{auditEvidenceCommand, auditEvidenceProjectCommand, "--archive", absent.archive, "--calls", absent.calls,
-			"--classes", absent.classes, "--to", to}, "--from is required"},
+			"--classes", absent.classes, "--to", to}, "-from"},
 		{"an unknown flag", window(from, to, "--bucket", "example-audit-bucket"), "-bucket"},
-		{"an argument after the flags", window(from, to, "extra"), "no argument"},
-		{"a --from outside its form", window("2026-12-07 10:00", to), "--from"},
-		{"a --to outside its form", window(from, "1765101600"), "--to"},
-		{"--to before --from", window(to, from), "--to is before --from"},
+		{"an argument after the flags", window(from, to, "extra"), ""},
+		{"a --from outside its form", window("2026-12-07 10:00", to), "-from"},
+		{"a --to outside its form", window(from, "1765101600"), "-to"},
+		{"a --from of the zero time", window(zero, to), "-from"},
+		{"a --to of the zero time", window(from, zero), "-to"},
+		{"--to before --from", window(to, from), "-to"},
 		{"a --lookback outside its form", window(from, to, "--lookback", "a day"), "-lookback"},
-		{"a negative --lookback", window(from, to, "--lookback", "-1h"), "--lookback is negative"},
+		{"a negative --lookback", window(from, to, "--lookback", "-1h"), "-lookback"},
 		{"a --padding outside its form", window(from, to, "--padding", "5"), "-padding"},
-		{"a negative --padding", window(from, to, "--padding", "-1m"), "--padding is negative"},
+		{"a negative --padding", window(from, to, "--padding", "-1m"), "-padding"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			run := runEvidenceProject(t, binary, row.args...)
-			if run.exit != audit.EvidenceUsage || run.stdout != "" || !strings.Contains(run.stderr, "usage: broker "+auditEvidenceProjectForm) ||
-				!strings.Contains(run.stderr, row.says) || strings.Count(strings.TrimSuffix(run.stderr, "\n"), "\n") != 0 {
-				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 4, no report and one usage line saying %q", run.exit, run.stdout, run.stderr, row.says)
+			run := runEvidenceProject(t, binary, nil, row.args...)
+			_, reason, formed := strings.Cut(run.stderr, "usage: broker "+auditEvidenceProjectForm)
+			if run.exit != audit.EvidenceUsage || run.stdout != "" || !formed || !strings.Contains(reason, row.flag) ||
+				strings.Count(strings.TrimSuffix(run.stderr, "\n"), "\n") != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 4, no report and one usage line naming %q after the form", run.exit, run.stdout, run.stderr, row.flag)
 			}
 		})
 	}
