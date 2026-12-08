@@ -4,26 +4,27 @@ go_library(
     name = "deliveryrank",
     srcs = [
         "answer.go",
+        "explain.go",
         "load.go",
         "rank.go",
+        "stack_lending.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryrank",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/refs",
-        "@com_github_jackc_pgx_v5//:pgx",
-    ],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
 )
 
 go_test(
     name = "deliveryrank_test",
     srcs = [
+        "explain_test.go",
         "load_test.go",
         "rank_test.go",
+        "stack_lending_test.go",
     ],
     embed = [":deliveryrank"],
     deps = [
-        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",

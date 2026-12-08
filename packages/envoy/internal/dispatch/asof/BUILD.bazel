@@ -40,7 +40,6 @@ go_test(
     ],
     deps = [
         ":asof",
-        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",

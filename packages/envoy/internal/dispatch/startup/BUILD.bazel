@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "startup_test",
     srcs = [
+        "delivery_rank_cutover_test.go",
         "parallel_rule_test.go",
         "started_test.go",
     ],
@@ -25,7 +26,10 @@ go_test(
     embed = [":startup"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
