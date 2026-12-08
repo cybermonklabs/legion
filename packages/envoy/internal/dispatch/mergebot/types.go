@@ -207,6 +207,9 @@ type Store interface {
 	LastGroup(ctx context.Context, repo string) (Group, bool, error)
 	// GroupAtOrBefore retains the PassAt cutoff and picks the newest judgement.
 	GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (Group, bool, error)
+	// TestedBases answers GitHub's recorded bases for the requested group heads. A head absent
+	// from the map has no tested base; the queue reader's fallback is not evidence.
+	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
 	// DayGroups answers that UTC day's groups in judgement/recheck order.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
