@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -199,22 +200,27 @@ func TestAnUnpinnedMessageWhoseHoldWaitCrossesItsBoundIsKeptWithoutAnotherForwar
 // held_past_bound. One pinned to its holder after a forward that may be stored is not kept either,
 // since that forward's outcome is unknown and a forward once more past the duplicate window would
 // be no duplicate of it: it is held again at its bound, and ends at the stop under the stop rule as
-// stop_unknown. Before, the hold judged only the wait it set, and the late wake forwarded the
-// message. The holds wait on a fake clock the row moves.
+// stop_unknown. A message whose role's claim ended while its hold waited is kept under
+// held_past_bound too, not as a role nobody claims: past the bound the wait's end is the message's
+// end there, with no resolution of the role's holder, which would keep it under unclaimed. Before,
+// the hold judged only the wait it set, and the late wake forwarded the message. The holds wait on
+// a fake clock the row moves.
 func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		first  error
-		pinned bool
+		name      string
+		first     error
+		pinned    bool
+		claimEnds bool
 	}{
-		{"resolved again", fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent), false},
-		{"pinned to its holder", stalledForward, true},
+		{"resolved again", fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent), false, false},
+		{"pinned to its holder", stalledForward, true, false},
+		{"resolved again after its role's claim ended", fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent), false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
-			const role = "held-past-its-bound"
-			claimFor(t, harness, role, "ses_held_past_bound")
+			const role, holder = "held-past-its-bound", "ses_held_past_bound"
+			claimFor(t, harness, role, holder)
 			var clock atomic.Int64
 			clock.Store(time.Now().UnixNano())
 			var forwards atomic.Int32
@@ -233,9 +239,20 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 			})
 			cfg = wireTestRoleForwarder(t, cfg)
 			item, msg := laneMessage(t, role, "held-past-its-bound")
+			probe := exceptionProbe(t, harness.client)
 
 			coreNATSDeliveryHandler(cfg)(msg)
 			fake.AwaitArmedAt(t, "the first hold's wait", fake.Now().Add(roleHoldFirst))
+			if row.claimEnds {
+				// The holder gives the role up while the message's hold waits. The claim names no
+				// process, so the release is the forced one DELETE /v1/interests/<session_id> makes.
+				if _, err := harness.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+					t.Fatalf("release %s's claim of %s: %v", holder, role, err)
+				}
+				if claim, err := harness.registry.RoleClaim(testwait.Context(t), role); err != nil || claim.HolderSessionID != "" {
+					t.Fatalf("role %s's claim after %s released it is %+v (read error %v), want none", role, holder, claim, err)
+				}
+			}
 			fake.Advance(roleHoldFirst)
 			if row.pinned {
 				fake.AwaitArmedAt(t, "the hold at the bound of the message whose forward may be stored", fake.Now().Add(2*roleHoldFirst))
@@ -255,6 +272,15 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 			if !row.pinned {
 				if len(kept) != 1 || kept[0]["reason"] != string(roleKeptPastHoldBound) {
 					t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptPastHoldBound, logs)
+				}
+				if row.claimEnds {
+					if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(role), role); stored != 1 {
+						t.Fatalf("the role's kept lane holds %d copies, want the one kept at the bound", stored)
+					}
+					if kept, ok := readKeptRoleMessage(t, harness.client, role); !ok || kept.EventID != item.EventID {
+						t.Fatalf("the role's kept copy is %+v (present %v), want event %s", kept, ok, item.EventID)
+					}
+					noException(t, probe)
 				}
 				return
 			}

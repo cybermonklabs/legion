@@ -433,17 +433,32 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItGoesToAnoth
 func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
+	// Hold the listener's age clock still: advancing it by roleHoldBound must reach equality,
+	// not that bound plus the wall time spent publishing and reading the holder's record.
+	rig.clock.mu.Lock()
+	rig.clock.at = time.Now().Truncate(time.Millisecond)
+	rig.clock.mu.Unlock()
 	const a, role, message = "ses_o3_a", "o3", "a held message at its hold bound"
 	holder := rig.relayed(a, answerDone)
 	rig.claim(rig.mux, a, role)
 	loseFirstAcknowledgementOf(rig, message, func() { rig.clock.advance(roleHoldBound) })
 
+	took := rig.clock.Now()
 	item := rig.onLane(role, message)
-	// The message ends forwarded, or kept, or with the line that it was not kept.
-	waitFor(t, "the held message to end", func() bool {
+	// Also observe a refusal at the hold bound, so an inclusive guard fails the forward-count
+	// assertion below rather than waiting for the unresolved message to end at the stop.
+	// The cause distinguishes this refusal from any hold of the first lost acknowledgement.
+	waitFor(t, "the held message to end or its final pinned forward to be refused at the hold bound", func() bool {
 		logs := rig.harness.logs.String()
-		return countLogged(logs, hourForwardLine, item.EventID)+endsOf(logs, item.EventID) > 0
+		refused := linesIn(logs, roleHeldLine, map[string]any{"event_id": item.EventID, "error": errPastHoldBound.Error()})
+		return countLogged(logs, hourForwardLine, item.EventID)+endsOf(logs, item.EventID) > 0 || len(refused) > 0
 	})
+	if got := countLogged(rig.harness.logs.String(), hourForwardLine, item.EventID); got != 1 {
+		t.Fatalf("the message ended forwarded %d times, want 1: its final pinned forward must be allowed at the exact hold bound %s:\n%s",
+			got, roleHoldBound, rig.harness.logs.String())
+	}
+	t.Logf("the final pinned forward ended at listener age %s (hold bound %s), clock %s",
+		rig.clock.Now().Sub(took), roleHoldBound, rig.clock.Now().Format(time.RFC3339Nano))
 	rig.cfg().roleForwards.settled(t)
 
 	heardOnce(t, holder, "the role's holder "+a, message, item.EventID)

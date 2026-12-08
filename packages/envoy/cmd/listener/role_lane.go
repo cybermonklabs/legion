@@ -78,13 +78,13 @@ const rolePinDroppedLine = "listener role message's pinned holder has no session
 // forward of a message to its holder carries one Nats-Msg-Id, which the stream drops as a duplicate
 // only inside that window, counted from when it stored the first, which is after the lane took the
 // message. So a forward the stream stored while its answer was lost would be stored a second time
-// by an attempt after the window. No attempt starts past this bound: each is judged by it where it
+// by an attempt after the window. No publish starts past this bound: each is judged by it where it
 // starts - a held message's wait ending (hold), a forward its holder's worker takes from the
-// queue (publish), the pinned forward a message makes once more at its end there (keepHeld) - and
-// a message past it goes to that end instead (keepHeld, under roleKeptPastHoldBound): kept on its
-// role's kept lane, so the kept copy's hour, and the forward its handover makes, end inside the
-// window, once no forward of it may be stored, and held for its forward once more while that
-// forward's outcome is unknown.
+// queue (publish), and every pinned forward once more, after its holder's record is read
+// (forwardPinnedOnceMore, settleBeforeTheDrop). A pinned forward at the bound itself is allowed.
+// A message past it goes to its end there (keepHeld, under roleKeptPastHoldBound): kept on its
+// role's kept lane once no forward of it may be stored, or held without another forward while
+// that forward's outcome is unknown, until the stop rule ends it.
 const roleHoldBound = contracts.DeliveryDuplicateWindow - roleKeepWindow
 
 // roleHeldUnkeptLine is the ERROR line of a role message the listener's stop could neither forward
@@ -179,8 +179,8 @@ type roleForward struct {
 // errorLogged says the message's hold has logged its one ERROR (roleHeldLine, roleForwarder.hold):
 // every later hold logs at DEBUG, however many attempts the lane makes. atBound says the message
 // reached roleHoldBound: every attempt after it is its end at the bound (roleForwarder.keepHeld) on
-// the hold's backoff - the pinned forward once more while it is pinned, and the keep once it is
-// not - and never a resolution or a forward to another holder.
+// the hold's backoff, never a resolution or a forward to another holder. A pinned forward once
+// more is allowed only through the bound itself; past it the unresolved message stays held.
 type roleHeld struct {
 	attempts       int
 	since          time.Time
@@ -953,14 +953,15 @@ type streamCapturesRead func(ctx context.Context, subject string, window time.Du
 // so the bound is judged again where the attempt starts. A message held again at that end
 // (roleHeld.atBound) - its keep failed on NATS, or its forward once more had an unknown outcome
 // again - waits the hold's delay like any other, and its next attempt is that end again, never a
-// resolution or a forward to another holder.
+// resolution or a forward to another holder. No pinned forward starts strictly past the bound.
 //
 // A pinned message whose outcome no attempt can learn is held this way while the listener runs,
 // keeping its slot, which the lane's slots count as they count every held message
-// (roleLaneFullLine): one whose forward once more would end past the stream's duplicate window, so
-// is not made (errPastDuplicateWindow), held until the stop; and one pinned to a holder whose
-// session has no record while the role's claim still names it, whose copy is neither withdrawn nor
-// counted delivered (errPinnedHolderClaims), held until the holder's record is back, the claim
+// (roleLaneFullLine): one past its hold bound (errPastHoldBound), or whose forward once more would
+// end past the stream's duplicate window (errPastDuplicateWindow), held until the stop without
+// another forward; and one pinned to a holder whose session has no record while the role's claim
+// still names it, whose copy is neither withdrawn nor counted delivered (errPinnedHolderClaims),
+// held until the holder's record is back, the claim
 // moves, or the stop. At the stop each ends under the stop rule as stop_unknown. No keep or forward
 // to another holder is made while its last forward's outcome is unknown (R5 of
 // dispatch://INFRA-8449), at the cost of a slot held that long.
@@ -1065,9 +1066,9 @@ const roleKeepRefusedLine = "listener role message refused by its keep"
 // its last forward is unknown (R5 of dispatch://INFRA-8449). A forward once more that ended the
 // message ends it. One that leaves the outcome unknown again - an answer that settles nothing, a
 // read of the pinned holder's record that failed, a stop that leaves no time for a forward, a
-// duplicate window that would end before it - makes no keep: at the stop the message ends under
-// the stop rule as stop_unknown (endUnderTheStopRule), with that forward's line, and at the hold
-// bound it is held again for its forward once more (hold, roleHeld.atBound).
+// hold bound already passed, or a duplicate window that would end before it - makes no keep: at
+// the stop the message ends under the stop rule as stop_unknown (endUnderTheStopRule), with that
+// forward's line, and otherwise it stays held at the bound (hold, roleHeld.atBound).
 //
 // Every other message is kept once on its role's kept lane (keepRoleLaneMessage), which the role's
 // next live holder is handed by a handover of any listener. A message the stop can keep nowhere -
@@ -1162,11 +1163,11 @@ const (
 	pinnedUnknown
 )
 
-// errStopLeftNoForward and errPastDuplicateWindow are why a pinned message's end made no forward
-// once more (forwardPinnedOnceMore): each leaves the outcome of the forward that set the pin
-// unknown.
+// These errors explain why a pinned message's end made no forward once more
+// (forwardPinnedOnceMore): each leaves the outcome of the forward that set the pin unknown.
 var (
 	errStopLeftNoForward   = errors.New("the stop left too little time for a forward once more")
+	errPastHoldBound       = errors.New("the message's hold bound passed before a forward once more")
 	errPastDuplicateWindow = errors.New("the stream's duplicate window for the message would end before a forward once more")
 )
 
@@ -1175,9 +1176,10 @@ var (
 // Nats-Msg-Id once that holder's session record has been read (pinnedHolderStands), standing or
 // gone, while the forward still ends inside the stream's duplicate window counted from when the
 // lane took the message (roleHeld.pastDuplicateWindow), so it is the first forward's duplicate if
-// that was stored - at the hold bound too, which ends an hour before that window. The forward
-// carries the resolution of the forward that set the pin (roleHeld.resolvedAt), and its
-// acknowledgement, a duplicate's included, is judged as every forward's is (judgeStoredForward):
+// that was stored. The hold bound itself allows one final pinned forward; strictly past it no
+// forward starts, even when the holder read began before it. The forward carries the resolution
+// of the forward that set the pin (roleHeld.resolvedAt), and its acknowledgement, a duplicate's
+// included, is judged as every forward's is (judgeStoredForward):
 // a copy that is the message's delivery ends it forwarded, and a withdrawn one, which no takeover
 // copy can follow, leaves the message to the keep, whose handover reaches the role's holder, as
 // the only copy. A refusal under a rule ends the message as a later refusal of a message whose
@@ -1201,6 +1203,10 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 	default:
 		stands, err = pinnedHolderStands(share, f.cfg, held.pinned)
 	}
+	// The holder read can block across the bound. Equality still allows the final pinned attempt.
+	if err == nil && !held.since.IsZero() && f.cfg.now().After(held.since.Add(roleHoldBound)) {
+		err = errPastHoldBound
+	}
 	if err == nil {
 		forward := held.pinnedForward(item)
 		subject := contracts.LegacyAgentSubject(held.pinned)
@@ -1222,7 +1228,7 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 			return pinnedEnded, nil, nil
 		}
 	}
-	if errors.Is(err, errStopLeftNoForward) || errors.Is(err, errPastDuplicateWindow) {
+	if errors.Is(err, errStopLeftNoForward) || errors.Is(err, errPastHoldBound) || errors.Is(err, errPastDuplicateWindow) {
 		attrs = append(attrs, slog.String("no_forward", err.Error()))
 	}
 	attrs = append(attrs, slog.Bool("pinned_holder_stands", stands), slog.String("error", err.Error()))
@@ -1242,10 +1248,16 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 // as a later refusal of a message whose copy may be stored ends (endForward) rather than go to
 // another holder. Any other outcome leaves it unknown - a claim that still names the pinned holder
 // among them (errPinnedHolderClaims) - so the message is held again, pin and all (hold), and no
-// forward goes to another holder while the last one's outcome is unknown. Its answer is recorded
-// on the message held again (roleHeld.forwardAnswered; roleHeld.mayBeStored for a copy the stream
-// stored).
+// forward goes to another holder while the last one's outcome is unknown. The holder read in
+// deliverRoleMessage can cross the hold bound too: a forward that would start strictly past it
+// is refused and the message stays held at its bound. A forward's answer is recorded on the
+// message held again (roleHeld.forwardAnswered; roleHeld.mayBeStored for a copy the stream stored).
 func (f *roleForwarder) settleBeforeTheDrop(ctx context.Context, item contracts.Envelope, held roleHeld) bool {
+	if !held.since.IsZero() && f.cfg.now().After(held.since.Add(roleHoldBound)) {
+		held.atBound = true
+		f.hold(item, held.pinned, held, errPastHoldBound)
+		return false
+	}
 	forward := held.pinnedForward(item)
 	subject := contracts.LegacyAgentSubject(held.pinned)
 	ack, err := f.cfg.forwardAndWait(ctx, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
