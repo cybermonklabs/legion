@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -146,9 +147,11 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// What the job observed is stored with line feeds alone (pmdoc.LineFeeds), as every text a
+	// write stores is, read so before it is cut to its bound.
 	row := specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
-		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
+		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(pmdoc.LineFeeds(input.Observed)),
 		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
 		// The principal is the broker's own spelling of the run's workflow (oauthwire.ResultPrincipal),
 		// so the identity on a result is the one the broker authenticated.

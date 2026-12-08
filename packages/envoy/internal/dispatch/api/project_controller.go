@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -107,6 +108,13 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	if len(input.Session) == 0 || json.Unmarshal(input.Session, &session) != nil ||
 		(session != nil && (strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session)) {
 		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
+		return
+	}
+	// The session is stored, announced and compared with the one published before as sent, so one
+	// that holds a lone carriage return is refused (loneCRRefusal); the check above refuses one at
+	// either end.
+	if session != nil && pmdoc.HoldsALoneCR(*session) {
+		writeError(w, r, apicode.InvalidProject, loneCRRefusal("session"))
 		return
 	}
 

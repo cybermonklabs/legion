@@ -659,6 +659,10 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	// it into (refs' standing text), so it is read with line feeds alone (pmdoc.LineFeeds), as a
 	// comment's body is.
 	input.Heading = pmdoc.LineFeeds(input.Heading)
+	// The early warning and the prevention are stored with line feeds alone too, as every text a
+	// write stores is.
+	input.EarlyWarning = pmdoc.LineFeeds(input.EarlyWarning)
+	input.Prevention = pmdoc.LineFeeds(input.Prevention)
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},

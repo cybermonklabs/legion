@@ -1279,17 +1279,17 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 func literalLineFeeds(node *Node) *Node {
 	switch node.Type {
 	case "text":
-		if !HasMark(node, "inlineCode") || !holdsALoneCR(node.Text) {
+		if !HasMark(node, "inlineCode") || !HoldsALoneCR(node.Text) {
 			return node
 		}
-		return &Node{Type: node.Type, Attrs: node.Attrs, Text: loneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
 	case "html":
 		value, held := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get()
-		if !held || !holdsALoneCR(value) {
+		if !held || !HoldsALoneCR(value) {
 			return node
 		}
 		attrs := node.Attrs
-		attrs.Core = HTMLAttrs{Value: Some(loneCRLineFeeds(value))}
+		attrs.Core = HTMLAttrs{Value: Some(LoneCRLineFeeds(value))}
 		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children}
 	case "frontmatter":
 		if children, changed := textLineFeeds(node.Children); changed {
@@ -1315,7 +1315,7 @@ func codeBlockLineFeeds(node *Node) *Node {
 		}
 		return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 	}
-	first, rest, _ := strings.Cut(loneCRLineFeeds(language), "\n")
+	first, rest, _ := strings.Cut(LoneCRLineFeeds(language), "\n")
 	core.Language = Some(strings.TrimSuffix(first, "\r"))
 	attrs := node.Attrs
 	attrs.Core = core
@@ -1341,19 +1341,21 @@ func codeBlockLineFeeds(node *Node) *Node {
 func textLineFeeds(nodes []*Node) ([]*Node, bool) {
 	out, changed := nodes, false
 	for index, node := range nodes {
-		if node.Type != "text" || !holdsALoneCR(node.Text) {
+		if node.Type != "text" || !HoldsALoneCR(node.Text) {
 			continue
 		}
 		if !changed {
 			out, changed = slices.Clone(nodes), true
 		}
-		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: loneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
 	}
 	return out, changed
 }
 
-// holdsALoneCR reports whether text holds a carriage return no line feed follows (loneCRAt).
-func holdsALoneCR(text string) bool {
+// HoldsALoneCR reports whether text holds a carriage return no line feed follows (loneCRAt). It
+// reads text in place and makes no copy, so a write can refuse an identifier that holds a lone
+// carriage return before it trims or stores the identifier.
+func HoldsALoneCR(text string) bool {
 	for from := 0; ; {
 		index := strings.IndexByte(text[from:], '\r')
 		if index < 0 {
@@ -1366,9 +1368,15 @@ func holdsALoneCR(text string) bool {
 	}
 }
 
-// loneCRLineFeeds is text with each lone carriage return written as a line feed
-// (loneCRsAsLineFeeds).
-func loneCRLineFeeds(text string) string {
+// LoneCRLineFeeds is text with each carriage return that no line feed follows, a lone one,
+// written as a line feed (loneCRsAsLineFeeds). Both are one byte, so the result is as long as
+// text, and a CR LF stays the two bytes it is. Text that holds no lone carriage return
+// (HoldsALoneCR), text whose only carriage returns open CR LFs among it, is answered as it is,
+// with no copy.
+func LoneCRLineFeeds(text string) string {
+	if !HoldsALoneCR(text) {
+		return text
+	}
 	written := []byte(text)
 	loneCRsAsLineFeeds(written)
 	return string(written)

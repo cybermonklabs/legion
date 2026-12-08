@@ -456,7 +456,7 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 // references of a carriage return and a line feed, one of them behind a backslash.
 var imageAltSeeds = []string{
 	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
-	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
+	"a\n- b", "a\nb", "one|two", "one\\|two",
 	"", "a plain alt", "plain words and spaces", "naïve café 𝔸lpha 😀",
 	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
 	"a&#13;b", "a\\&#13;b", "a&#10;b",

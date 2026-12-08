@@ -286,6 +286,12 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	seen := make(map[string]struct{}, len(sessionIDs))
 	requested := make([]string, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
+		// An id is kept as sent, in the recipients and, for an id no session holds, in the key's
+		// recovery point, so one that holds a lone carriage return is refused before the trim
+		// (loneCRRefusal).
+		if pmdoc.HoldsALoneCR(sessionID) {
+			return nil, errorf(apicode.BroadcastInput, "%s", loneCRRefusal("each session id in session_ids"))
+		}
 		trimmed := strings.TrimSpace(sessionID)
 		if trimmed == "" {
 			continue

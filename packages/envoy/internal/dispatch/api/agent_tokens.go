@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const agentTokenPrefixLength = 8
@@ -132,7 +133,8 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
 // its body.
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
-	input.Name = strings.TrimSpace(input.Name)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return

@@ -139,6 +139,11 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	// read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	input.Standard = pmdoc.LineFeeds(input.Standard)
 	input.Measurement = pmdoc.LineFeeds(input.Measurement)
+	// The reference, the value and where it was taken are stored with line feeds alone too, as
+	// every text a write stores is.
+	input.Reference = pmdoc.LineFeeds(input.Reference)
+	input.Value = pmdoc.LineFeeds(input.Value)
+	input.TakenWhere = pmdoc.LineFeeds(input.TakenWhere)
 	if refusal := input.constraintShape(); refusal != "" {
 		writeError(w, r, apicode.ConstraintInput, refusal)
 		return

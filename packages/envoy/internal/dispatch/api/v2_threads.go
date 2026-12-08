@@ -301,7 +301,7 @@ type issueHandoffsV2Query struct {
 // caller that sent `Dispatch-Trees: 1`, as the read of one handoff gives them (handoffRead).
 type handoffV2 struct {
 	model.HandoffSummary
-	// Body is the handoff's body, the exact text written, with include=body.
+	// Body is the handoff's body, the text as stored, with include=body.
 	Body *string `json:"body,omitempty"`
 	// FieldTrees is handoffRead's FieldTrees of Body: the tree of each string the card draws from
 	// it, keyed by that string's JSON Pointer into it, only with include=body and the header.

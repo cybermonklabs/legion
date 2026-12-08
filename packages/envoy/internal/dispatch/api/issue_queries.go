@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1233,9 +1234,10 @@ func labelFilterLimit(key string) (int, bool) {
 }
 
 // normalizeLabels trims values and folds them case-insensitively, keeping each label's first
-// spelling. It refuses a blank label, one past the units its limit gives it, and more than
-// contracts.MaxIssueLabels values that their limits count, counted before the fold as they always
-// were.
+// spelling. It refuses a blank label, one past the units its limit gives it, one that holds a lone
+// carriage return, read before the trim (loneCRRefusal), and more than contracts.MaxIssueLabels
+// values that their limits count, counted before the fold as they always were. A label filter is
+// read the same way, so it names a label as a write stores it.
 func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	counted := 0
 	for _, value := range values {
@@ -1249,6 +1251,9 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	labels := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
+		if pmdoc.HoldsALoneCR(value) {
+			return nil, errorf(apicode.LabelsInput, "%s", loneCRRefusal("each label"))
+		}
 		label := strings.TrimSpace(value)
 		units, _ := limit(strings.ToLower(label))
 		if length := itemblocks.Units16(label); length == 0 || (units > 0 && length > units) {

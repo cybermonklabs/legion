@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -72,6 +73,13 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 	}
 	if name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
+		return model.Artifact{}, false
+	}
+	// The name is an identifier the owner's other names and every lookup by name compare as
+	// stored, so one sent with a lone carriage return is refused, read before the trim
+	// (loneCRRefusal).
+	if pmdoc.HoldsALoneCR(input.Name) {
+		writeError(w, r, apicode.InvalidArtifact, loneCRRefusal("name"))
 		return model.Artifact{}, false
 	}
 	if refusal := newArtifactNameRefusal(name); refusal != nil {

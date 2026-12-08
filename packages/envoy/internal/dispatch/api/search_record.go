@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -297,8 +298,11 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // up to contracts.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
 // every record within its 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes) and
 // changes nothing the search ran or answered.
+//
+// The words are kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is,
+// before they are cut, so the cut counts the text the record keeps.
 func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(text.StorableReplacement(written), contracts.SearchQueryMax)
+	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.

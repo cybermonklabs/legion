@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // getDeliverySettings answers GET /api/v1/settings/delivery and GET /api/v2/settings/delivery with
@@ -68,6 +69,10 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if field := deliverySettingsLoneCR(&input); field != "" {
+		writeError(w, r, apicode.DeliverySettingsInput, loneCRRefusal(field))
 		return
 	}
 	repoOwner, repoName, err := parseSourceRepo(input.DeployRepo)
@@ -143,6 +148,41 @@ func optionalJobName(name *string) *string {
 		return nil
 	}
 	return &trimmed
+}
+
+// deliverySettingsLoneCR names the first member of input that holds a lone carriage return
+// (pmdoc.HoldsALoneCR), the single texts before the lists, or answers "" where none does. Each is a
+// workflow path, a job or step name, an author or a repository that a reader matches by its exact
+// text, so putDeliverySettings refuses such a member (loneCRRefusal) before any rule trims it.
+func deliverySettingsLoneCR(input *deliverySettingsInput) string {
+	for _, text := range []struct {
+		name  string
+		value *string
+	}{
+		{"deploy_workflow_path", &input.DeployWorkflowPath},
+		{"production_apply_step_name", input.ProductionApplyStepName},
+		{"pr_checks_workflow_path", &input.PRChecksWorkflowPath},
+		{"staging_e2e_job_name", input.StagingE2EJobName},
+		{"staging_apply_job_name", input.StagingApplyJobName},
+		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
+	} {
+		if text.value != nil && pmdoc.HoldsALoneCR(*text.value) {
+			return text.name
+		}
+	}
+	for _, list := range []struct {
+		name   string
+		values []string
+	}{
+		{"production_job_names", input.ProductionJobNames},
+		{"population_authors", input.PopulationAuthors},
+		{"excluded_repos", input.ExcludedRepos},
+	} {
+		if slices.ContainsFunc(list.values, pmdoc.HoldsALoneCR) {
+			return "each entry of " + list.name
+		}
+	}
+	return ""
 }
 
 // trimmedProductionJobNames is production_job_names as delivery_settings stores it: each name

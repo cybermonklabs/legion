@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -112,6 +113,12 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[agentInterruptInput](r)
 	if !agentstream.ValidTurnID(input.TurnID) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
+		return
+	}
+	// The turn is the one the session is asked to stop and each withdrawal's event names, as
+	// sent, so one that holds a lone carriage return is refused before either (loneCRRefusal).
+	if pmdoc.HoldsALoneCR(input.TurnID) {
+		writeError(w, r, apicode.InterruptInput, loneCRRefusal("turn_id"))
 		return
 	}
 	if s.deps.AgentStream == nil {

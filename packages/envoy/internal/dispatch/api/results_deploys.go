@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -146,6 +147,15 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	}
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
 		return model.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	}
+	// The url and the config fingerprint are stored as sent, and a fingerprint is compared byte
+	// for byte with the one its daemon holds, so either that holds a lone carriage return is refused
+	// (loneCRRefusal).
+	if pmdoc.HoldsALoneCR(input.URL) {
+		return model.Deploy{}, false, errorf(apicode.DeployInput, "%s", loneCRRefusal("url"))
+	}
+	if input.ConfigFingerprint != nil && pmdoc.HoldsALoneCR(*input.ConfigFingerprint) {
+		return model.Deploy{}, false, errorf(apicode.DeployInput, "%s", loneCRRefusal("config_fingerprint"))
 	}
 	if input.ConfigFingerprint != nil {
 		if length := utf8.RuneCountInString(*input.ConfigFingerprint); length < 1 || length > deployFingerprintMax {

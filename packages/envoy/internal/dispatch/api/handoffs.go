@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // handoffPhasePattern is a handoff's phase, the routes' {phase}: a lowercase slug. Legion writes
@@ -91,7 +92,11 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		writeError(w, r, apicode.HandoffInput, "body is required: the handoff, one JSON object")
 		return
 	}
-	body := []byte(*input.Body)
+	// The body is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	// Valid JSON holds a raw carriage return only as whitespace between its tokens, so the stored
+	// body is the same JSON value as the one sent; it is read so before the cap and the checks below.
+	text := pmdoc.LineFeeds(*input.Body)
+	body := []byte(text)
 	if length := len(body); length > contracts.DispatchHandoffBodyMax {
 		writeError(w, r, apicode.CapExceededTooLarge,
 			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax))
@@ -103,7 +108,7 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 		return
 	}
-	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, *input.Body, actor)
+	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -853,6 +853,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
+			if refuseLoneCRActSession(w, r, actor, body.Actor) {
+				return
+			}
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
@@ -905,6 +908,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
+			if refuseLoneCRActSession(w, r, actor, body.Actor) {
+				return
+			}
 			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
 			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
 			// write stored with its carriage returns is still the note sent again.
@@ -941,9 +947,10 @@ func actorIdentity(actor model.Actor) string {
 
 // changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
 // (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
-// put on or taken off the ask's followers, recorded as who the credential acts for, with readBack,
-// where it is given, reading what the route answers of the ask and the session on the write's own
-// transaction before it commits (writeAskFollower). It writes a refusal itself and answers false.
+// (followerPathSession) put on or taken off the ask's followers, recorded as who the credential
+// acts for, with readBack, where it is given, reading what the route answers of the ask and the
+// session on the write's own transaction before it commits (writeAskFollower). It writes a refusal
+// itself and answers false.
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
@@ -956,16 +963,14 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return false
 	}
 	// A person at a browser writes as themselves (followerActor); every other credential acts
 	// as the addressed session, or as a person on another, as its body and scopes say.
 	actor = actor.Recorded()
 	if !human {
-		var ok bool
 		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
 			return false
 		}

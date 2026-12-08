@@ -644,7 +644,7 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 // model. Every other source's components stay. The snapshot keeps each file
 // as committed; the components' rows, their digests and their display trees
 // all take the prose with its lone carriage returns read as line feeds
-// (loneCRsAsLineFeeds).
+// (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -653,6 +653,7 @@ func (i *Importer) project(
 	files map[string][]byte,
 	parsed notes.Model,
 ) (model.ArchitectureSource, error) {
+	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
@@ -705,16 +706,7 @@ func (i *Importer) project(
 	// Both projections travel as one batch per table: the per-row INSERTs are unchanged, so
 	// a failure still names the component or edge that caused it.
 	components := &pgx.Batch{}
-	var projected []notes.Component
-	for index, component := range parsed.Components {
-		if prose, wrote := loneCRsAsLineFeeds(component.Prose); wrote {
-			// Only prose changes. Copy the slice once so the caller's model stays unchanged.
-			if projected == nil {
-				projected = slices.Clone(parsed.Components)
-			}
-			component.Prose = prose
-			projected[index].Prose = prose
-		}
+	for _, component := range parsed.Components {
 		var parent *string
 		if component.Parent != "" {
 			parent = &component.Parent
@@ -727,9 +719,6 @@ func (i *Importer) project(
 			insert into components (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID)
-	}
-	if projected != nil {
-		parsed.Components = projected
 	}
 	if err := execBatch(ctx, tx, components, func(index int) string {
 		return "project component " + parsed.Components[index].ID
@@ -820,34 +809,22 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 	}
 }
 
-// loneCRsAsLineFeeds is text with each carriage return that no line feed follows written as a
-// line feed, and whether it wrote one. Both are one byte and a CR LF stays the two bytes it is;
-// text that holds no lone CR is answered as it is, with no copy.
-func loneCRsAsLineFeeds(text string) (string, bool) {
-	var lined strings.Builder
-	copied := 0
-	for from := 0; ; {
-		index := strings.IndexByte(text[from:], '\r')
-		if index < 0 {
-			break
-		}
-		at := from + index
-		from = at + 1
-		if from < len(text) && text[from] == '\n' {
+// proseLineFeeds is components with each prose's lone carriage returns written as line feeds
+// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
+// once, as only prose changes, so the caller's model stays as notes.Parse read it.
+func proseLineFeeds(components []notes.Component) []notes.Component {
+	out, copied := components, false
+	for index := range components {
+		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
+		if prose == components[index].Prose {
 			continue
 		}
-		if copied == 0 {
-			lined.Grow(len(text))
+		if !copied {
+			out, copied = slices.Clone(components), true
 		}
-		lined.WriteString(text[copied:at])
-		lined.WriteByte('\n')
-		copied = from
+		out[index].Prose = prose
 	}
-	if copied == 0 {
-		return text, false
-	}
-	lined.WriteString(text[copied:])
-	return lined.String(), true
+	return out
 }
 
 // recordComponentFacts records, in the import's transaction, when each component of parsed was
