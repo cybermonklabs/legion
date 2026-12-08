@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    `legion-sim feed` exports recorded format-3 window facts at one requested moment or a sorted,
+    deduplicated index of recorded changes. Repeated `--repository` flags select repositories,
+    `--sha256` checks the input, and required `--out` creates a private JSON file without replacing
+    an existing path. Standard output contains only a count, path and digest receipt. The typed,
+    store-free `internal/sim/windowfeed` API preserves observed heads, reviews, workflows, queue
+    stays and issue priority/rank courses without simulating a queue or deciding readiness, rank
+    or conflicts. Unknown observations, unsupported evaluator inputs and recorded read gaps stay
+    explicit; a successful export is not a replay, proof, completeness or parity claim.
+time: 2026-12-06T15:28:52Z
+custom:
+    Issue: legion-sim-feed

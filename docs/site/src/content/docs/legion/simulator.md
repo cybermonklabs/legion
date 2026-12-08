@@ -1,6 +1,6 @@
 ---
 title: The simulator
-description: legion-sim, the dev tool that runs a recorded window of a project's work again under admission, merge and priority rules picked by name, with how to collect a window, how to build, score, run, fit and forecast it, what each measure means, and what each run assumes.
+description: legion-sim, the dev tool that runs a recorded window of a project's work again under admission, merge and priority rules picked by name, with how to collect a window, how to build it, export its recorded facts, and score, run, fit and forecast it, what each measure means, and what each run assumes.
 sidebar:
   order: 7
 ---
@@ -531,7 +531,80 @@ An earlier merge-forward conflict remains fitting evidence, but a successful mer
 
 The file holds each repository file path of the window once and each set of those paths as differences between neighbouring paths of that list, which is what keeps the window of a long busy record inside the size a file store takes.
 It names the format it was written in, and every command that reads a window refuses a file of an earlier format, naming it and saying to build the window again.
-`run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.
+`feed`, `run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.
+
+## Export chronological recorded facts
+
+`legion-sim feed` reads a format-3 window without a store, network request, git command or simulation.
+It makes no readiness, ranking, conflict, queue-order or capacity decision.
+A successful export is not a replay, proof, completeness check or evaluator-parity claim.
+
+Choose exactly one mode and give a new output path:
+
+```sh
+"$TMPDIR/legion-sim" feed --window w1.json.gz --sha256 '<the digest build printed>' \
+  --repository '<owner>/<repo>' --moments --out "$TMPDIR/moments.json"
+"$TMPDIR/legion-sim" feed --window w1.json.gz --sha256 '<the digest build printed>' \
+  --repository '<owner>/<repo>' --at 2026-11-21T20:00:00Z --out "$TMPDIR/facts-at.json"
+```
+
+Repeat `--repository` to select more repositories; omit it to select all recorded repositories.
+Names are deduplicated and sorted, and an unknown or unread repository is refused.
+`--moments` writes the sorted, deduplicated moment index from the window's start through its input end (`To + After`), including the start boundary.
+It adds no cadence, no unobserved end boundary and no repeated full snapshots.
+`--at` writes typed repository views at that RFC3339 moment, within the input reach (`From - Before` through `To + After`).
+The JSON identifies the input format, input digest, selected repositories and mode.
+The output file is private (mode `0600`); an existing file, directory or symlink is refused.
+Standard output contains only a short mode/count/path/output-digest receipt, not the recorded facts.
+
+The store-free API is `internal/sim/windowfeed.New`, followed by `Moments(start, end)` or `At(moment)`.
+It selects repositories in `New`, builds its moment index and its view index once each, on first use, and leaves the input window unchanged.
+Concurrent `Moments` and `At` calls on one feed are safe, and the pull requests that link one issue share that issue's projection within one `At` call.
+Repository and pull-number order are presentation order, not merge-window rank.
+Each view includes the recorded default branch, its observed base SHA where branch attribution is explicit, observed pull requests and merge groups, queue stays, reviews, workflows and linked issue priority/rank courses.
+Pull requests and groups remain in the view after a recorded close, merge or group end, so those boundary observations and workflow results remain readable.
+`open` and queue `member` are nullable; an unobserved value is not `false`.
+A pull with no recorded creation time names `created` missing.
+It names `open` missing only while its open state is unknown.
+Future heads and priority/rank changes stay hidden until their recorded times.
+A workflow run's start time and attempt number appear only from its recorded latest start.
+Final workflow results appear only from the recorded end.
+Queue exit details, including the removal `eventId`, appear only from the recorded exit.
+Queue membership is unknown before the first observed entry or exit, true during a recorded stay and false at its exit unless another observed stay is active.
+A recorded exit with no recorded entry appears from that exit with no `entered` field and a named `queue_entry` missing declaration; before that exit the feed shows nothing of the stay.
+Every other queue-stay field keeps the window's JSON name, and its recorded value once reached.
+Queue stays do not record a queue head SHA; workflow head SHAs of merge groups are separate observations.
+
+Each omitted unknown fact has a named `missing` declaration, either on the fact or among the view's unsupported inputs.
+An empty priority/rank course means no observation has been reached, not a known no-priority or lowest-rank value.
+A recorded empty priority value remains in the course.
+Another project's marker or an unknown issue attribution never becomes a known lowest rank.
+Reviews are raw observations, not standing approvals or reviewer permission: a review's recorded dismissal time appears only from that time, and a review the window records as dismissed with no time stays as recorded.
+Workflow names are not required-check context names; final workflow status and conclusion appear only at the recorded end.
+A reached merge with no recorded merge commit names `merge_commit` missing, and a reached queue exit with no recorded cause names `queue_exit_cause` missing; the source of an exit cause stays optional.
+A reached queue exit marked merged with no recorded merge commit names `queue_merge_commit` missing, whether or not the pull's own merge time has been reached or recorded.
+`baseBranch` and a pull request's `recordedBase` are recorded metadata, not a historical ref-name course.
+`recordedBase` is the pull request's base at collection.
+While a recorded base change remains in the future, the pull names `base_branch` missing.
+It does not compare that later base with the default branch at the earlier moment.
+The base SHA is the commit the window's reader `Repository.BaseAt` selects on the recorded default branch at that moment, and the current pull head uses `PullRequest.HeadAt`.
+That reader skips a commit recorded on another branch, so a real earlier commit labeled with the default branch is exported when a later commit belongs to another branch.
+A selected commit that names no branch, which the reader accepts from windows written by hand, stays unknown: the view omits `baseSha` and names `base_sha` missing, and the feed infers no branch and searches for no replacement commit.
+With no default branch recorded, or no selectable commit by that moment, `base_sha` is named missing too.
+Each time the reader can select a new commit is a moment of the index.
+
+Evaluator-side consumers must keep these unsupported inputs unknown:
+
+- Required-check contexts, requirements history and check-context results; raw workflow observations are not those inputs.
+- Reviewer permission, merger write permission and draft/head-ref/base-ref/stack courses.
+- Forward-merge carry and directional Base/Below conflict answers; recorded git verdicts are not those evaluator answers.
+- Other-project attribution and rank where no recorded issue supplies them.
+- `merge_after` completion, coverage and peers; recorded predecessor links alone do not supply them.
+- Queue settings history, capacity limits and complete queue-read coverage; taken settings are snapshots and observed group overlap is not a capacity limit.
+
+`unreadable` and `missingAncestors` preserve the window's read gaps, with no invented repository read-clock or precise gap duration.
+Per-repository views retain unqualified unreadable subjects conservatively because the format does not type their ownership or observation time; the export also retains the window-wide lists.
+The feed adds no collector, reader, window field, queue model or missing-data fallback.
 
 ## Read a window's own measures
 
