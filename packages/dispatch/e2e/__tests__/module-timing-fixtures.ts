@@ -17,7 +17,9 @@ import { runBounded } from "./bounded-subprocess";
 
 export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 export const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
-/** The CI identity a fixture run hands its child. */
+export const preload = fileURLToPath(
+  new URL("../tools/module-timing-preload.cjs", import.meta.url)
+);
 export const fixtureCI = {
   GITHUB_RUN_ID: "module-timing-proof",
   GITHUB_RUN_ATTEMPT: "2",
@@ -76,16 +78,12 @@ interface FixtureRuns {
   retain(name: string, data: string): void;
 }
 
-/** Runs for one group. `root` exists before the first run; `retained`, where given, receives
- *  each run's raw output, witnesses and metadata as `<group>.<name>.*` as soon as it ends. */
-export function fixtureRuns(options: {
-  group: string;
-  root: string;
-  preload: string;
-  from: string;
-  retained: string | undefined;
-}): FixtureRuns {
-  const { group, root, preload, from, retained } = options;
+/** Runs for one group. `root` exists before the first run; `MODULE_TIMING_PROOF_DIR`, where set,
+ *  receives each run's raw output, witnesses and metadata as `<group>.<name>.*` as soon as it
+ *  ends. */
+export function fixtureRuns(options: { group: string; root: string; from: string }): FixtureRuns {
+  const { group, root, from } = options;
+  const retained = process.env.MODULE_TIMING_PROOF_DIR;
   const names = new Set<string>();
   const retain = (name: string, data: string) => {
     if (!retained) return;
@@ -124,8 +122,11 @@ export function fixtureRuns(options: {
       const childEnv: Env = {
         ...process.env,
         CI: undefined,
-        // Playwright's JSON reporter writes to this file instead of stdout, which `run` reads.
+        // A caller's value for any of these would send the child's JSON report away from the
+        // stdout or file that `run` reads, or have the child write the caller's last-run file.
         PLAYWRIGHT_JSON_OUTPUT_NAME: undefined,
+        PLAYWRIGHT_JSON_OUTPUT_FILE: undefined,
+        PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: undefined,
         JEST_WORKER_ID: undefined,
         FORCE_COLOR: "0",
         NO_COLOR: undefined,
@@ -221,7 +222,6 @@ export function fixtureRuns(options: {
   };
 }
 
-/** The run's one complete timing block. */
 export function block(run: FixtureRun): ModuleTimingBlock {
   const [value, ...others] = run.blocks;
   if (!value || others.length > 0)

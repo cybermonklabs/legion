@@ -3,7 +3,6 @@
  *  rows, errors, witnessed work and exit must match the unobserved run exactly, and the reader
  *  must refuse the evidence the failure left. */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { readModuleTimingRecords } from "../tools/module-timing-records";
@@ -11,15 +10,8 @@ import { rowLimit } from "./bounded-subprocess";
 import { block, type FixtureRun, fixtureRuns, reportedRows } from "./module-timing-fixtures";
 import { framedLines, readWire } from "./module-timing-wire";
 
-const preload = fileURLToPath(new URL("../tools/module-timing-preload.cjs", import.meta.url));
 const root = temporaryDirectory("module-timing-observer");
-const runs = fixtureRuns({
-  group: "observer",
-  root,
-  preload,
-  from: import.meta.url,
-  retained: process.env.MODULE_TIMING_PROOF_DIR,
-});
+const runs = fixtureRuns({ group: "observer", root, from: import.meta.url });
 
 /** What the application did: each row's status and errors, the run's own errors, every witnessed
  *  piece of work and the exit code. Nothing here depends on the observer. */

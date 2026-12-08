@@ -19,21 +19,15 @@ import {
   fixtureRuns,
   fixtures,
   milliseconds,
+  preload,
   type ReportSuite,
   reportedRows,
   testSpans,
 } from "./module-timing-fixtures";
 import { framedLines, readWire, type WireItem, writeBlock } from "./module-timing-wire";
 
-const preload = fileURLToPath(new URL("../tools/module-timing-preload.cjs", import.meta.url));
 const root = temporaryDirectory("module-timing-collector");
-const runs = fixtureRuns({
-  group: "collector",
-  root,
-  preload,
-  from: import.meta.url,
-  retained: process.env.MODULE_TIMING_PROOF_DIR,
-});
+const runs = fixtureRuns({ group: "collector", root, from: import.meta.url });
 
 describe("a run with global hooks, a reporter and awaited module work", () => {
   let standard: FixtureRun;

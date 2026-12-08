@@ -25,16 +25,9 @@ import {
   writeBlock,
 } from "./module-timing-wire";
 
-const preload = fileURLToPath(new URL("../tools/module-timing-preload.cjs", import.meta.url));
 const reader = fileURLToPath(new URL("../tools/module-timing-records.ts", import.meta.url));
 const root = temporaryDirectory("module-timing-reader");
-const runs = fixtureRuns({
-  group: "reader",
-  root,
-  preload,
-  from: import.meta.url,
-  retained: process.env.MODULE_TIMING_PROOF_DIR,
-});
+const runs = fixtureRuns({ group: "reader", root, from: import.meta.url });
 let standardRun: Promise<FixtureRun> | undefined;
 function standard(): Promise<FixtureRun> {
   standardRun ??= runs.run("standard", { env: { MODULE_TIMING_LIFECYCLE: "1" } });
