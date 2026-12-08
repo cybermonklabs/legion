@@ -1197,7 +1197,8 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edits, err := s.loadAskEdits(r.Context(), s.deps.Store.Pool, ask.ID)
+	// The ask's rewrite reads the newest of these edits, so the one statement gives both.
+	edits, err := s.loadAskEditsAndRewrite(r.Context(), s.deps.Store.Pool, &ask)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1409,7 +1410,7 @@ var (
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), its rewrite (attachAskRewrites)
+// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
 // and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
 // ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
 // list read through it.

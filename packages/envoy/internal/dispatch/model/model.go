@@ -2777,7 +2777,7 @@ type Ask struct {
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
-	// ask reads only (api.loadAskReadDetails, api.attachAskReadFields), never on the ask.* event
+	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
 	// payloads.
 	Rewrite *TextRewrite `json:"rewrite,omitempty"`
 }

@@ -8,13 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite). It is
 // read beside the rest of what a read attaches, never by a write, never into an event payload,
-// and never at a cut (queueAskReadDetails, attachAskReadFields):
+// and never at a cut (queueAskReadDetails, loadAskEditsAndRewrite):
 //
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
@@ -68,15 +69,68 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 	})
 }
 
-// attachAskRewrites reads the asks' rewrites in one query on q (readAskRewrites) and stamps each
-// ask with its own.
-func attachAskRewrites(ctx context.Context, q queryer, asks []*model.Ask) error {
-	rewrites, err := readAskRewrites(ctx, q, distinctAskIDs(asks))
-	if err != nil {
-		return err
+// askEditsAndRewriteStatement reads, $1 one ask's id and $2 askRewriteBound, every ask.edited of
+// that ask, oldest first, each beside the ask's ask_rewrites row: the edits of the single-ask read
+// and its rewrite in one statement (loadAskEditsAndRewrite). The edits are read by ask id in a
+// materialized step, through events_ask_payload_id, as askRewritesStatement's are. An ask never
+// edited answers one row, which holds no edit.
+const askEditsAndRewriteStatement = `
+	with edits as materialized (
+		select e.id, e.created_at, e.payload
+		from events e
+		where e.type = 'ask.edited' and e.payload->>'id' = $1::text
+	)
+	select e.payload->'previous', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
+		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
+		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
+	from (select $1::text::uuid as id) k
+	left join edits e on true
+	left join ask_rewrites r on r.ask_id = k.id
+	order by e.id`
+
+// loadAskEditsAndRewrite reads every rewording of ask, oldest first, as loadAskEdits does, and
+// stamps ask with its rewrite, where it has one, from the same statement
+// (askEditsAndRewriteStatement): the single-ask read already reads the ask's ask.edited events for
+// its edits, and the newest of them is the one a rewrite reads, so the rewrite costs that read no
+// statement of its own (TestExpertPressStatementCounts). A read at a cut reads the edits alone,
+// from the cut's own events (askEventsSource), and no rewrite.
+func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *model.Ask) ([]model.AskEdit, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.loadAskEdits(ctx, q, ask.ID)
 	}
-	applyAskRewrites(asks, rewrites)
-	return nil
+	bound := askRewriteBound()
+	rows, err := q.Query(ctx, askEditsAndRewriteStatement, ask.ID, intervalOf(bound))
+	if err != nil {
+		return nil, fmt.Errorf("load ask edits: %w", err)
+	}
+	defer rows.Close()
+	edits := []model.AskEdit{}
+	var rewrite *model.TextRewrite
+	for rows.Next() {
+		row := askRewriteRow{id: ask.ID}
+		var editedBy []byte
+		if err := rows.Scan(&row.previous, &editedBy, &row.editedAt, &row.rewrite, &row.state, &row.startedAt,
+			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+			return nil, fmt.Errorf("scan ask edit: %w", err)
+		}
+		if row.editedAt != nil {
+			edit, err := askEditOf(row.previous, editedBy, *row.editedAt)
+			if err != nil {
+				return nil, err
+			}
+			edits = append(edits, edit)
+		}
+		// The rows come oldest first, so the last row's is the rewrite: the newest edit's, or the
+		// run's.
+		if rewrite, err = row.textRewrite(bound); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load ask edits: %w", err)
+	}
+	ask.Rewrite = rewrite
+	return edits, nil
 }
 
 // readAskRewrites reads the rewrites of the asks ids names in one query on q, by ask id: an ask

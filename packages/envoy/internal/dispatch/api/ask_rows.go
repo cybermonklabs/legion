@@ -451,9 +451,10 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 }
 
 // attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row: its inbound
-// graph-edge count (attachAskBacklinkCounts), the part ids of its options and of its answer with
-// its part revision (attachAskPartIDs), and its rewrite (attachAskRewrites). A write attaches
-// none. A list of asks reads the same fields, with their identity events, in one batch instead
+// graph-edge count (attachAskBacklinkCounts) and the part ids of its options and of its answer
+// with its part revision (attachAskPartIDs). A write attaches none. That read takes the ask's
+// rewrite from the statement that reads its edits (loadAskEditsAndRewrite). A list of asks reads
+// the same fields and the rewrite, with their identity events, in one batch instead
 // (queueAskReadDetails, loadAskReadDetails). A read at a cut reads none of them, as
 // queueAskReadDetails reads none.
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
@@ -463,10 +464,7 @@ func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks [
 	if err := attachAskBacklinkCounts(ctx, q, who, asks); err != nil {
 		return err
 	}
-	if err := attachAskPartIDs(ctx, q, asks); err != nil {
-		return err
-	}
-	return attachAskRewrites(ctx, q, asks)
+	return attachAskPartIDs(ctx, q, asks)
 }
 
 func (s *server) loadAskAnchorArtifact(
