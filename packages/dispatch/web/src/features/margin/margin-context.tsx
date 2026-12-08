@@ -351,21 +351,37 @@ function giveWay(
   store.discard(refused.mutationKey);
 }
 
+/** The one empty placement map the margin holds, so a withdraw that repeats changes no state. */
+const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
+
+/** Whether `held` and `next` hold the same placements in the same order: the same ids, each at
+ *  the same `pos` and `top`. */
+function samePlacements(
+  held: ReadonlyMap<string, MarkPlacement>,
+  next: ReadonlyMap<string, MarkPlacement>
+): boolean {
+  if (held.size !== next.size) return false;
+  const nextEntries = next.entries();
+  for (const [id, { pos, top }] of held) {
+    const entry = nextEntries.next();
+    if (entry.done) return false;
+    const [nextId, placement] = entry.value;
+    if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
+  }
+  return true;
+}
+
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {
   const queryClient = useQueryClient();
   const store = heldSends(queryClient);
   const unsent = unsentDraftsOf(queryClient);
   const [blockFilterId, setBlockFilterId] = useState<string>();
-  const [blockPlacements, setBlockPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [blockPlacements, setBlockPlacements] = useState(NO_PLACEMENTS);
   const [documentBridge, setDocumentBridge] = useState<DocumentBridge>();
   const [focusRequest, setFocusRequest] = useState<{ markId: string; seq: number }>();
   const [hoveredItemId, setHoveredItemId] = useState<string>();
   const [hoveredMarkId, setHoveredMarkId] = useState<string>();
-  const [markPlacements, setMarkPlacements] = useState<ReadonlyMap<string, MarkPlacement>>(
-    () => new Map()
-  );
+  const [markPlacements, setMarkPlacements] = useState(NO_PLACEMENTS);
   const [placementsReported, setPlacementsReported] = useState(false);
   const [composes, setComposes] = useState<ReadonlyMap<string, DocumentCompose>>(() => new Map());
   const [shownCompose, setShownCompose] = useState<ShownCompose>();
@@ -694,8 +710,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     markItemIds.current = nextMarkItemIds;
   }, []);
   const withdrawPlacements = useCallback(() => {
-    setBlockPlacements(new Map());
-    setMarkPlacements(new Map());
+    setBlockPlacements(NO_PLACEMENTS);
+    setMarkPlacements(NO_PLACEMENTS);
     setPlacementsReported(false);
   }, []);
   // Placements describe the registered document, so each registration - the next document, or
@@ -729,12 +745,15 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if (composers.current.get(name) === composer) composers.current.delete(name);
     };
   }, []);
+  // A publish can repeat the placements the margin holds, since the editor reports after any DOM
+  // change that could move a block; keeping the held map then changes no state and re-renders
+  // nothing.
   const publishBlockPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
-    setBlockPlacements(placements);
+    setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
   }, []);
   const publishMarkPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
-    setMarkPlacements(placements);
+    setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
   }, []);
   const filterToBlock = useCallback((blockId: string) => {
