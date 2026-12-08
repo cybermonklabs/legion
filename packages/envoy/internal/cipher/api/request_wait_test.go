@@ -243,7 +243,7 @@ func endsAt(t *testing.T, steps []time.Time, end time.Time, why string) {
 // TestReadRequestWaitsForTheDecision checks a second broker's actual commit through
 // the held HTTP answer, without moving the five-second fallback timer.
 func TestReadRequestWaitsForTheDecision(t *testing.T) {
-	// Serial: this test measures the notification's one-second HTTP bound.
+	// Not parallel: answerBy measures the notification's one-second HTTP bound.
 	for _, row := range []struct {
 		name    string
 		approve bool
