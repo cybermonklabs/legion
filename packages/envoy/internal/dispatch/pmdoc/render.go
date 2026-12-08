@@ -40,6 +40,20 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
+	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
+	// written before any such line, so none starts at the markdown's first byte.
+	htmlLineAt int
+	// htmlLine is where the last line of inline HTML the inline run being written wrote starts
+	// where the line after it reads only after it: a line indentHTMLLine indented four columns in, or
+	// the last line of a value holding a line feed on the line a hard break opens (writeInlineHTML);
+	// 0 before any such line.
+	htmlLine int
+	// breakLineHTML is each html node of the tree being written that stands on the line a hard
+	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
+	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
+	// their later lines.
+	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
@@ -179,7 +193,9 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
 	live := doc.Children
-	doc = asWritten(doc)
+	written := asWritten(doc)
+	breakLineHTML := htmlOnBreakLines(doc, written)
+	doc = written
 	sources.bindOrigins(live, doc)
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
@@ -190,7 +206,7 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	}
 	sources.startTopLevel()
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, false, spanCells, recordLayout, sources)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, sources)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
@@ -198,7 +214,7 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
 		sources.restartDocument()
-		r = renderBlocks(doc, labels, true, spanCells, recordLayout, sources)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, sources)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -209,8 +225,8 @@ func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout 
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool, sources *renderSources) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, sources: sources}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources *renderSources) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, sources: sources}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

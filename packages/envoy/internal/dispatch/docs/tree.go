@@ -272,8 +272,8 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 // already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
 // its marks map under their keys, in the order of the keys. A rebuild from the latest saved
 // version puts back what that version holds, an element this build may not create yet among it,
-// and an upload's rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held
-// and margin nil are encodeDocumentTree.
+// and the shared automatic rebuild (rebuildUpload) puts back the tree and the margin its fork
+// holds. held and margin nil are encodeDocumentTree.
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -387,18 +387,25 @@ func renderTreeWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextS
 	return markdown, offsets, sources, nil
 }
 
-// renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
-// from the same render: for a write that hands the operation it writes through the rendering it
-// made of the tree it wrote, which a warm operation offers the room's update observer, whose
-// replica splices later updates into the layout beside the markdown (writtenRendering,
-// renderedReplica.keep).
-func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
+// renderTreeWithLayout is renderTreeWithSources recording the rendering's pmdoc.Layout as
+// well, from the same render. A warm write offers all of it to its room's replica and reads.
+func renderTreeWithLayout(tree *pmdoc.Node) (renderedTree, error) {
+	valid, err := pmdoc.ValidateDocument(tree, "Render")
+	if err != nil {
+		countDocumentRender("")
+		return renderedTree{}, renderTreeError(err)
+	}
+	wants, segments := liveAnchorSegments(tree)
+	markdown, offsets, layout, top, ranges, err := valid.RenderWithSources(wants, true)
 	countDocumentRender(markdown)
 	if err != nil {
-		return "", nil, nil, renderTreeError(err)
+		return renderedTree{}, renderTreeError(err)
 	}
-	return markdown, offsets, layout, nil
+	for i := range segments {
+		segments[i].Range = ranges[i]
+	}
+	sources := TextSources{TopLevel: top, Anchors: segments}
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, sources: &sources}, nil
 }
 
 // renderTreeError is what a render of a tree a write parsed answers for err: a tree the renderer
@@ -434,25 +441,18 @@ func documentMarkdownWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, sources, documentSchemaError(err)
 }
 
-// documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
-// pmdoc.Layout as well, from the same render, for a rendering the room's replica may keep and
-// splice a changed block into later (renderedReplica.updateChangesMarkdown).
-func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
-// replicaRenderingOf is tree's rendering as a room's replica keeps one (replicaRendering): the
-// markdown and the layout recorded with it, rendered once (documentRenderingWithLayout). A tree
-// that does not render has none, and the rendering's error, a document outside the schema among
-// them.
+// replicaRenderingOf is tree's markdown, block offsets, layout and sources from one whole render.
+// A tree that does not render has no rendering and returns the document's rendering error.
 func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
-	markdown, _, layout, err := documentRenderingWithLayout(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "Render")
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	rendered, err := renderValidTextSources(valid, true)
 	if err != nil {
 		return nil, err
 	}
-	return &replicaRendering{markdown: markdown, layout: layout}, nil
+	return wholeReplicaRendering(rendered.markdown, rendered.offsets, rendered.layout, rendered.sources), nil
 }
 
 // documentMarkdownValid is documentMarkdown of a tree readForkTree already validated, which the
@@ -493,20 +493,19 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderDocumentForUpdate is renderDocument of the document whose fragment is fragment, read
-// without pmdoc.Read's deep copy (readFragmentForRendering), recording the rendering's layout from
-// the same render: for the update observer's render, which runs the render and discards the tree
-// before releasing the replica's lock (renderedReplica.updateChangesMarkdown), so nothing retains
-// the tree past this call to alias a later reader - a caller that reads tree past the call (the
-// ask blocks updateChangesMarkdown hands classify, walked before the lock is released) aliases
-// none of it by doing so, since tree itself, not a copy of it, is what the caller walks.
-func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (string, *pmdoc.Node, *pmdoc.Layout, error) {
+// renderDocumentForUpdate reads and renders the replica's fragment without copying its values.
+// The result carries the markdown, block offsets and layout of one render. The caller holds the
+// replica lock until it is done with the tree, including any walk to find the update's asks.
+func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replicaRendering, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
-	markdown, _, layout, err := documentRenderingWithLayout(tree)
-	return markdown, tree, layout, err
+	rendered, err := replicaRenderingOf(tree)
+	if err != nil {
+		return tree, nil, err
+	}
+	return tree, rendered, nil
 }
 
 // renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and
