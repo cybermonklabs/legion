@@ -32,8 +32,8 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-The instruction cuts below use the texts at `605c67fb7612b3a945ad2430da92443a65069e6e`.
-The code-support cuts use the retained contribution at `45b6f17be5c444d02a2967b490e3e687057e715c`.
+Every cut below uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+The code targets keep those bytes in this checkout too, so each manifest builds here.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
