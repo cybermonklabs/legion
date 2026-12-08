@@ -107,6 +107,10 @@ type serverSearchState struct {
 	// server the deployment builds leaves it, means searchKeywordBudgetAtACut. Only a test sets
 	// it, beside searchBound (splitSearchStatementsAtACut).
 	searchCutKeywordBudget time.Duration
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (searchBoundsAtACut); zero keeps the server's statementBound.
+	// Only a test sets it.
+	cutStatementBound time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group

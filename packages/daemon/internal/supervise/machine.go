@@ -3477,11 +3477,12 @@ func (c Claim) ServingCheck() CheckLook {
 // ServingRetro is the run of the retro of no phase, after an issue's close or beside its merge,
 // that the task this claim's worker took is of, and 0 for a claim that has taken none that carried
 // one. It is what says a turn's completion that names no check is that retro's report
-// (api/handoff.go): no field of the completion names the retro, so this accessor, unlike
-// ServingCheck, decides which call it is. It reads the same three sources in the same order
-// (serving), with the same older work: anything the claim has served at all (servedAnything),
-// since the agent of a retro of no phase is the issue's own worker, which served the run's phases
-// before it.
+// (api/handoff.go), but for one that carries no rating once the record holds that retro's own
+// report, which is no report of that retro: no field of the completion names the retro, so this
+// accessor, unlike ServingCheck, decides which call it is. It reads the same three sources in the
+// same order (serving), with the same older work: anything the claim has served at all
+// (servedAnything), since the agent of a retro of no phase is the issue's own worker, which served
+// the run's phases before it.
 //
 // Two tasks take the retro back once a turn has confirmed them: a task of a phase (a worker handed
 // phase work again is back in the workflow), and the task of a look (so a report from that look's
