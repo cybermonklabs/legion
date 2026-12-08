@@ -6,6 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
+	"github.com/pulumi/pulumi-command/sdk/go/command"
+	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
@@ -156,6 +160,45 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Equal(t, "0.0.0.0/0", egress["cidrBlocks"].ArrayValue()[0].StringValue())
 	require.NotContains(t, children, "dispatch-task-egress-https")
 	require.Equal(t, "The Fargate tasks of Dispatch dispatch", children["dispatch-task-sg"].Inputs["description"].StringValue())
+}
+
+// A second resource given the network Dispatch made, and not ordered after Dispatch's service, waits
+// for that network's egress, as one given NatsService's or WebhookListener's does: the vpcId and
+// subnetIds outputs carry it.
+func TestDispatchNetworkOutputsCarryTheMadeNetworksEgress(t *testing.T) {
+	m := defaultDispatchMocks(t)
+	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
+		awsp, err := aws.NewProvider(ctx, "dispatch-aws", &aws.ProviderArgs{Region: pulumi.String("us-west-2")})
+		if err != nil {
+			return err
+		}
+		cmd, err := command.NewProvider(ctx, "dispatch-command", nil)
+		if err != nil {
+			return err
+		}
+		rnd, err := random.NewProvider(ctx, "dispatch-random", nil)
+		if err != nil {
+			return err
+		}
+		d, err := envoyaws.NewDispatch(ctx, "dispatch", minimalDispatchArgs(), pulumi.Providers(awsp, cmd, rnd))
+		if err != nil {
+			return err
+		}
+		_, err = ec2.NewSecurityGroup(ctx, "second", &ec2.SecurityGroupArgs{
+			VpcId: d.VpcId, Description: d.SubnetIds.Index(pulumi.Int(0)),
+		}, pulumi.Provider(awsp))
+		return err
+	}))
+	var second pulumitest.Registration
+	for _, r := range m.Registrations() {
+		if r.Name == "second" {
+			second = r
+		}
+	}
+	deps := strings.Join(second.RPC.GetDependencies(), " ")
+	for _, egress := range []string{"::dispatch-nat", "::dispatch-private-routes", "::dispatch-private-0-routes"} {
+		require.Contains(t, deps, egress)
+	}
 }
 
 // Every task the component runs once reaches a public registry and Secrets Manager, so each waits
