@@ -195,14 +195,15 @@ var retainedEventTypes = map[string]string{
 // bytes an event, rounded up. So the margin over each measured figure is its type's allowance
 // plus what the rounding to 64 added.
 //
-// The table now has 32 indexes. The two newer ones are partial indexes of issue events:
+// The table now has 33 indexes. Two of the three newer partial indexes hold issue events:
 // events_issue_parent holds an issue.created, issue.updated or issue.closed event whose payload
 // names a parent, and events_issue_blocked_by holds every issue.created, issue.updated and
-// issue.closed event. A batch of any other type adds no entry to either, so every other type's
-// allowance is as it was. By the rule those three types would take the allowance of all 32
-// indexes, (2 × 32 + 2) × 8,192 / 1,000 = 541 bytes an event, and a bound of 2,653. A bound is
-// stated again by the rule only when its measured figure passes it, and no figure passes the bound
-// stated at 30 indexes, so each bound stays as stated.
+// issue.closed event. The third, events_session_failed_message_deliveries, holds message.delivery
+// events whose state is failed and whose actor is a session. By the rule, a type whose events
+// enter this index would take the allowance of all 33 indexes:
+// (2 × 33 + 2) × 8,192 / 1,000 = 558 bytes an event, rounded up.
+// A bound is stated again only when its measured figure passes it. No measured figure passes
+// the bound stated at 30 indexes, so each bound stays as stated.
 var eventBytesBounds = map[string]int64{
 	"access_group.changed":                      924,
 	"architecture.sync_failed":                  3804,
@@ -286,9 +287,9 @@ var eventBytesBounds = map[string]int64{
 // of that time gain entries over it (eventBytesBounds): 62 pages, (2 × 30 + 2) × 8,192 / 7,099 = 72
 // bytes an event, rounded up. So the bound is 1,536 + 72 = 1,608.
 //
-// The table has 32 indexes now (eventBytesBounds names the two newer partial ones), so by the
-// rule, which counts all of them, the allowance would be 66 pages,
-// (2 × 32 + 2) × 8,192 / 7,099 = 77 bytes an event, rounded up, and the bound 1,613. A bound is
+// The table has 33 indexes now (eventBytesBounds names the three newer partial ones), so by the
+// rule, which counts all of them, the allowance would be 68 pages,
+// (2 × 33 + 2) × 8,192 / 7,099 = 79 bytes an event, rounded up, and the bound 1,615. A bound is
 // stated again by the rule only when its measured figure passes it, and the measured mean does not
 // pass 1,608, so the bound stays as stated.
 //
@@ -1258,8 +1259,8 @@ func eventsAllowancePages(t *testing.T, database *store.Store) (pages, indexes i
 	return 2*indexes + tables, indexes
 }
 
-// emptyEvents empties the events table, and project_access_changes with it: the one table that
-// references events, which a truncate of events alone refuses. The bound test alone calls it, on
+// emptyEvents empties events and both tables that reference it: project_access_changes and
+// event_write_ids. It uses truncate events cascade. The bound test alone calls it, on
 // the database newRegisteredTestServer opens for a test that passes no store (storetest.Open):
 // that database is the test's own, so the truncate reaches no other test's events.
 //
