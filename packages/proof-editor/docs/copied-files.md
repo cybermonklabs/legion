@@ -226,9 +226,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
-71. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
 
-72. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
+72. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+
+73. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
 
 ## The two micromark copies
 
