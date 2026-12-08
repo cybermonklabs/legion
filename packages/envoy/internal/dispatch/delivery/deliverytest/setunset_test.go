@@ -27,6 +27,12 @@ import (
 // TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
 // TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
 // TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
+//
+// Its store's pool pings each connection on every acquire, in both modes
+// (store.PingEveryAcquireForTest): under pgxpool's own policy, which store.Open keeps, a pool pings
+// a connection only where it sat idle more than a second, so whether the migrate's first acquire
+// pinged after Open's own ping would turn on the copy's timing. Every ping is still sent and
+// compared.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -34,7 +40,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Spans:     []string{"seed deliverytest"},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
-			database, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "delivery_setunset"))
+			database, err := store.OpenConfiguredForTest(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "delivery_setunset"), store.PingEveryAcquireForTest)
 			if err != nil {
 				t.Fatal(err)
 			}
