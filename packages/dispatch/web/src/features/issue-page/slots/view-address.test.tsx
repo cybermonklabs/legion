@@ -223,12 +223,9 @@ test("a comment of the issue, named on the Plan view's address, draws the outlin
   ).toBeNull();
 });
 
-// A key pressed on the Plan view's step is an act of the following too, but the step it leaves the
-// focus on leaves the page with the view where the view then draws no node the address names.
-// The outline drawn in the view's place lands as it does where the reader pressed nothing: with
-// the comments read out the view draws the task's step with the focus, `j` is pressed there, and
-// once the comments answer, the outline lands on the comment's row.
-test("`j` on the Plan view's step, before it draws the outline in its place for a comment of the issue named on its address, leaves the focus on the comment's row", async () => {
+// A key on the step ends the address's landing before the outline replaces the view;
+// see the module doc of `components/focus-place.ts`.
+test("`j` on the Plan view's step ends the landing before the outline replaces the view for a comment", async () => {
   answerVerificationReads();
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
@@ -240,7 +237,8 @@ test("`j` on the Plan view's step, before it draws the outline in its place for 
     );
   });
   await act(async () => commentsOut.resolve([...TWO_THREADS]));
-  await rowTakesFocus(view, COMMENT_ROW, "the comments answering after `j`");
+  await waitFor(() => expect(view.container.querySelector(COMMENT_ROW)).not.toBeNull());
+  expect(document.activeElement).toBe(document.body);
 });
 
 // Every entry the browser makes has the key "default", so each fragment it changes under the Plan
@@ -670,4 +668,36 @@ test("an approval request marked on the Spec view's address draws the view, with
     "tabindex",
     "0"
   );
+});
+
+test("a Spec address whose absent line arrives after the reader's act and a live loss keeps focus on the body", async () => {
+  answerVerificationReads();
+  const comments = Promise.withResolvers<Comment[]>();
+  spyOn(api, "listComments").mockReturnValue(comments.promise);
+  const view = drawStage("#b-no-such-block", {
+    issue: { ...issueDetails(), artifacts: [], primary_artifact_id: null },
+    preset: "spec",
+  });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    await waitFor(() => expect(view.container.querySelector("[data-spec-body]")).not.toBeNull());
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => comments.resolve([]));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "No row for this block" })).toBeDefined()
+    );
+    expect(view.container.querySelector("[data-spec-body]")).toBeNull();
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    control.remove();
+    view.unmount();
+  }
 });

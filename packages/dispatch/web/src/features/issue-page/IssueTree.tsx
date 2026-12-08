@@ -1485,15 +1485,24 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  *
  * It is exported for the Plan view's chart, which is to land on the row an address names as the
  * outline does, and for the Spec view's tree, which does the same.
+ *
+ * `acts` carries the followed address's earlier acts into the landing and its frame;
+ * see the module doc of `components/focus-place.ts`.
  */
 export function landOnRow(
   row: HTMLElement,
   held: RefObject<AbortController | undefined>,
-  landed?: () => void
+  landed?: () => void,
+  acts?: AbortSignal
 ): AbortController {
-  held.current?.abort();
   const landing = abortOnReaderAct();
+  if (acts?.aborted === true) {
+    landing.abort();
+    return landing;
+  }
+  held.current?.abort();
   held.current = landing;
+  acts?.addEventListener("abort", () => landing.abort(), { once: true, signal: landing.signal });
   // The focus as the landing finds it. Moved before the frame to a control that does not hold
   // the row - a script's focus, which is no act of the reader's - it stays there, as it would
   // have had it moved just after the landing.

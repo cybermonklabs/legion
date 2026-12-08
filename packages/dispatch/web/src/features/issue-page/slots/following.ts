@@ -11,6 +11,12 @@ import { useLocation } from "react-router-dom";
  * (`./body`), which could not import the stage back.
  */
 export function useFollowing(): string {
-  const { hash, key, pathname, search } = useLocation();
-  return `${key} ${pathname}${search}${hash}`;
+  const { hash, key, pathname, search, state } = useLocation();
+  const address = `${pathname}${search}${hash}`;
+  // The message fallback replaces its address without starting another landing's act watch;
+  // see the module doc of `components/focus-place.ts`.
+  const continued = state?.continuedFrom;
+  if (continued?.address === address && typeof continued.following === "string")
+    return continued.following;
+  return `${key} ${address}`;
 }

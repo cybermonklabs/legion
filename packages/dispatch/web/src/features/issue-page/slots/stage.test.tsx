@@ -217,3 +217,40 @@ test("the stage takes the first thing a view says for each following of an addre
     for (const read of reads) read.mockRestore();
   }
 });
+
+test("an empty view stops its take before a late row follows the reader's act and a live loss", async () => {
+  const draw = (rows: boolean) => (
+    <ViewStage>
+      <div role="tree" tabIndex={-1}>
+        {rows && (
+          <div data-node-row="" role="treeitem" tabIndex={0}>
+            A late question
+          </div>
+        )}
+      </div>
+    </ViewStage>
+  );
+  const view = render(draw(false));
+  const control = document.createElement("button");
+  document.body.append(control);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    act(() => view.getByRole("tree").focus());
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.rerender(draw(true)));
+    expect(view.getByRole("treeitem")).toBeDefined();
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    control.remove();
+    scroll.mockRestore();
+  }
+});

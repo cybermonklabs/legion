@@ -58,6 +58,8 @@ export function messageRecord(
  *  later carries none. */
 export interface EntryFocus {
   readonly threadEntry: string;
+  /** The message fallback's following at its replacement address; see `components/focus-place.ts`'s module doc. */
+  readonly continuedFrom?: { readonly following: string; readonly address: string };
 }
 
 /** The entry the history state `state` focuses, or undefined where it names none. */

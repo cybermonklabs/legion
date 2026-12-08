@@ -211,15 +211,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
 }
 
 /**
- * Starts the controller the reader's first act since the address was followed aborts
- * (`READER_ACTS`), and puts it in `into`: one for each following, as the body keys this on the
- * following (`useFollowing`) where it is handed no controller's ref - drawn by the stage in a
- * view's place where the focus was the view's (`StageSlot`), or bare in the outline's own tests -
- * and the stage keys its own so. It draws nothing. It is
- * started in a layout effect, which runs before every passive effect of that commit, and every
- * reader of the controller reads it in a passive effect (`IssueTree.tsx`'s effect that reads
- * `addressActs`, `useFocusOnDraw`'s that calls `takesFocus`): a line drawn in the commit of the
- * following itself reads the following's own controller.
+ * Starts the following's reader-act controller in a layout effect, before a landing's passive
+ * effect reads it; see the module doc of `components/focus-place.ts`.
  */
 export function ReaderActsWatch({ into }: { into: ReaderActs }): ReactNode {
   useLayoutEffect(() => {
@@ -305,10 +298,8 @@ function MatchList({
 /** What the reader's first act since the address was followed aborts (`ReaderActsWatch`). */
 type ReaderActs = RefObject<AbortController | undefined>;
 
-/** The body's props: the slot's own, and the reader's acts since the address was followed, which
- *  the stage watches and hands the body it draws (`acts`). Left out, the body watches its own from
- *  its first draw: the stage leaves it out where it draws the body in a view's place while the
- *  focus was the view's (`StageSlot`), and the outline's own tests draw the body bare. */
+/** The stage supplies its following's watch; a body drawn alone starts its own watch.
+ *  See the module doc of `components/focus-place.ts`. */
 type BodySlotProps = SlotProps & { readonly acts?: ReaderActs };
 
 /** Whether an element drawn in the outline's place, `drawn`, takes the focus as it is drawn

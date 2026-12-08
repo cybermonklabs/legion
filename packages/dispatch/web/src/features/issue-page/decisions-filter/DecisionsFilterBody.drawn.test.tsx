@@ -2636,3 +2636,59 @@ test("nothing the body draws is hidden at a width", async () => {
   ).toEqual([]);
   expect(view.container.querySelectorAll("[data-decisions-body] [hidden]").length).toBe(0);
 });
+
+test("the opening's foot does not take a Details focus that a live update removed after a question was drawn", async () => {
+  const question = openAsk("q-live", true);
+  const untied = decisionNode("untied");
+  const view = renderBody({ children: [question, untied], made: [decision("untied")] });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    const foot = footControlOf(view);
+    expect(foot).not.toHaveFocus();
+    act(() => {
+      rowOf(view, question.id).focus();
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.again({ children: [untied] }));
+    await act(nextFrame);
+    expect(footControlOf(view)).toBe(foot);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    control.remove();
+  }
+});
+
+test("a decision address whose row arrives after the reader's act and a live loss leaves focus on the body", async () => {
+  const answer = Promise.withResolvers<IssueDecisions>();
+  const read = spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise);
+  const named = decisionNode("late");
+  const view = renderBody({ children: [], made: null }, { reveal: named.id });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => {
+      answer.resolve(decisionsRead([decision("late")]));
+      view.again({ children: [named], reveal: named.id });
+    });
+    await waitFor(() => expect(rowOf(view, named.id)).toBeDefined());
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    control.remove();
+    read.mockRestore();
+  }
+});

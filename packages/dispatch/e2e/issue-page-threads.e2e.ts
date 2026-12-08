@@ -59,6 +59,7 @@ import {
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
   allFirstPages,
@@ -2557,4 +2558,56 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
   });
+});
+
+// The message fallback and opened record are read after Tab to the rail; see the module doc
+// of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds the thread matrix and holds the message read through the reader's first Tab.
+test("a message address whose record opens after Tab keeps the focus on the reader's control", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const note = seed.messages.note;
+  const reader = await asUser(browser, READER);
+  try {
+    await withIssuePage(reader, READER);
+    const page = await reader.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seed.key}/messages`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    const address = buildIssuePath({ id: note, key: seed.key, kind: "message" });
+    await gotoIssue(page, address);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    expect(new URL(page.url()).pathname).toBe(address);
+    await expect(threadsView(page)).toHaveCount(0);
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => document.activeElement?.setAttribute("data-reader-placed", ""));
+    const placed = page.locator("[data-reader-placed]");
+    await expect(placed).toHaveCount(1);
+    await expect(placed).toBeFocused();
+    await expect(issuePage(page).locator("[data-reader-placed]")).toHaveCount(0);
+    released.resolve();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(threadsPath(seed.key, note));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", note);
+    await expect(recordEntry(page, note)).toHaveCount(1);
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+  } finally {
+    await reader.close();
+  }
 });

@@ -658,21 +658,11 @@ export function SpecFilterBody({
     zoom: undefined,
   });
 
-  // The tree's one tab stop: the row the focus last rested on (R9), else the row the address
-  // names once the reads have settled, where the reader has not acted since they followed the
-  // address, else the first statement. The address's row is the tab stop from the render that
-  // lands on it, as the Plan view's is: the stage gives a focus that rests on nothing to the
-  // tab-stop row as that render is drawn (`slots/stage.tsx`), before the landing's frame, and a
-  // landing whose row lost the focus to another row by then leaves the focus there
-  // (`landOnRow`). Whether the reader has acted since the following is read in the render that
-  // first finds the address's row in that following, and held for the rest of it, under the key
-  // the landing takes (the following and the row, `addressStop`): for a reader who acted the
-  // landing does nothing, but the stage still gives a focus they left on nothing - a turn of the
-  // wheel, or a key pressed on the page, before any statement was drawn - to the tab-stop row as
-  // the statements come, where the address's row would take it off screen; the first statement
-  // takes it instead. An act aborts `addressActs` and draws nothing, so a tab stop that read it
-  // at every render would move at whatever render came next. A row the reader moved to holds the
-  // tab stop itself (`stop`).
+  // The tab stop stays on the last focused row, else on the addressed statement when the reads
+  // settle before the reader acts, else on the first statement; see `components/focus-place.ts`'s
+  // module doc for the landing rule.
+  // Capturing the act once per following and row (`addressStop`) keeps a later render from moving
+  // the stop after an act that drew nothing.
   const { acted, following } = useAddressActed(addressActs);
   const addressed = readsSettled ? statements.find((node) => node.id === reveal) : undefined;
   const addressKey = addressed === undefined ? undefined : `${following}:${addressed.id}`;

@@ -782,6 +782,10 @@ in its reading view leaves the focus on the body, whose answer box the view's go
 the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
 turn of the history, and a reply under a view; the module doc of
 `web/src/components/focus-place.ts` states the hand-off rule.
+The late view landings after that removal run in `issue-page-q` (the Decisions foot, an
+addressed decision, and the stage's take without an address), `issue-page-k` (the Plan stage's
+take and chart landing), and `issue-page-j` (the Spec view's absent line); see the module doc
+of `web/src/components/focus-place.ts`.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s
