@@ -3774,9 +3774,10 @@ it, envoy-go was 31.2-32.3 minutes and the slowest job of each, and those groups
 minutes where the four without it took 7.3-14.9, set by daemon-go-race's first leg. envoy-go-race
 took 19.5-21.5 minutes, its one step ending with cmd/listener under the detector.
 
-So each step runs in legs, one job per leg, all at the same time, each over the packages
-`.github/go-legs.yaml` lists for it under packages/envoy, longest first, by area, so that a change
-to one area's code can run that area's legs:
+So each step runs in legs, one job per leg, all at the same time, over the packages
+`.github/go-legs.yaml` lists for it under packages/envoy, grouped by area, so that a change
+to one area's code can run that area's legs. Starting a leg's longest package first can shorten
+the step; refreshing the recorded times does not reorder its packages:
 
 - envoy-go's unit step, through `packages/envoy/scripts/database-skips.sh --count-table`, in five
   legs: the broker's command cmd/cipherd with the writer hold's client and the NATS auth service,
