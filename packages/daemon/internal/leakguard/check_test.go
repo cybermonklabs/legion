@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -100,7 +101,7 @@ func TestResolveFindsTheCheckInTheDocumentedOrder(t *testing.T) {
 func TestResolveReadsTheCheckAgainAtEveryCall(t *testing.T) {
 	dir := t.TempDir()
 	check := filepath.Join(dir, checkName)
-	if err := os.WriteFile(check, []byte("#!/bin/sh\n"+passes), 0o700); err != nil {
+	if err := testexec.WriteFile(check, []byte("#!/bin/sh\n"+passes), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+dir)})
@@ -292,7 +293,7 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "record")
 	gh := "#!/bin/sh\n{\n  echo \"argv=$*\"\n  echo \"read=${PUBLIC_LEAK_CHECK_VISIBILITY_READ}\"\n  echo \"host=${GH_HOST}\"\n} > \"" + record + "\"\necho public\n"
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+dir)})
@@ -758,7 +759,7 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 	killsItself := func(t *testing.T, name, script string, env ...string) *Guard {
 		t.Helper()
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\nkill -KILL $$\n"), 0o700); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\nkill -KILL $$\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		guard := New(Options{Env: append(append(fixtureenv.Isolated(t.TempDir()), env...), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))})
@@ -920,7 +921,7 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 	// before the real one, and the check's bash still finds everything else.
 	neverAnswers := func(t *testing.T, name string) string {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")

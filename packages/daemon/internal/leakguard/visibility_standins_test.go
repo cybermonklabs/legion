@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The stand-ins and helpers the visibility tests share: visibility_graphql_test.go's reads of
@@ -85,7 +87,7 @@ func printsResponse(status string, headers []string, body string) string {
 // front of PATH: the guard looks its programs up on the PATH of the environment it was given.
 func writeProgram(t *testing.T, dir, name, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
