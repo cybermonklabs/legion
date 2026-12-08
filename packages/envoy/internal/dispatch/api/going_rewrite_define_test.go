@@ -346,8 +346,9 @@ func TestDefinitionToolKeepsAnUnansweredSideQuestion(t *testing.T) {
 	}
 }
 
-// TestDefinitionAndRewriteToolsKeepTheRunsTokenScopes never upgrades a run's personal token:
-// person-only routes refuse a read-only grant, and even a person-scoped run reads its own words.
+// TestDefinitionAndRewriteToolsKeepTheRunsTokenScopes never upgrades a run's personal token: person-only
+// routes refuse a grant whose token holds no person scope now, as a token narrowed in Settings after
+// the run began holds none, and even a person-scoped run reads its own words.
 func TestDefinitionAndRewriteToolsKeepTheRunsTokenScopes(t *testing.T) {
 	t.Parallel()
 	rw := newRewriteRig(t, nil)
@@ -358,7 +359,7 @@ func TestDefinitionAndRewriteToolsKeepTheRunsTokenScopes(t *testing.T) {
 	rig.fixture(t, "bob", http.MethodPost, "/api/v1/definitions",
 		map[string]any{"ask_id": ask, "words": []string{"bobword"}})
 	grants := goingGrantRig{database: rig.database}
-	token := mintPersonalToken(t, rig.mux, "alice", "read-only", []string{model.ScopeRead}).Token
+	token := personalTokenOwnedBy(t, rig.database, "alice")
 	beforeCalls := len(rw.stand.Requests())
 	for _, call := range []struct {
 		tool      string
@@ -371,7 +372,7 @@ func TestDefinitionAndRewriteToolsKeepTheRunsTokenScopes(t *testing.T) {
 		{"dispatch_define_words", map[string]any{"ask_id": ask, "words": []any{"node"}}, true},
 	} {
 		t.Run(call.tool, func(t *testing.T) {
-			run, lease := rig.working(t, "alice", "Call "+call.tool+" with a read-only token")
+			run, lease := rig.working(t, "alice", "Call "+call.tool+" with a token that holds no person scope")
 			grants.granted(t, rig.served, run, goingStarting(goingBearer(token)))
 			if call.write {
 				rig.approve(t, run, call.tool, call.arguments)
