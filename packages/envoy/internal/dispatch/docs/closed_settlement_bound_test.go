@@ -12,10 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // One resumption pass arms at most settlementResumeBatch documents, closed and open issues'
@@ -29,8 +32,16 @@ import (
 // rows. The other documents must settle within the passes their count needs: their count over the
 // bound, rounded up, plus one. The failing counts are chosen for that bound: with N others, more
 // than 50 + (50 × ⌈N/50⌉ − N) failing documents would take enough of the passes that the others
-// miss it on a correct build. The tests run each pass at age 0 and wait until every settlement it
-// armed has ended before the next, so each pass meets every row free.
+// miss it on a correct build. The tests run each pass at age 0, and run every settlement it armed
+// and wait until each has ended before the next, so each pass meets every row free.
+//
+// Each document is on an issue of its own (seedOwedDocuments). A settlement holds its issue's
+// owner lock from its read to its commit (lockArtifactOwner), so the documents of one issue
+// settle one after another; on issues of their own a pass's settlements, and each failing one's
+// retries, run beside each other. Which documents a pass arms reads only the pending-settlement
+// rows, not their issues. And the services' settle delay is an hour, so no settlement runs on its
+// timer: the test runs each settlement a pass armed, and each retry of a failed one, itself
+// (settleThePassNow), so they start as the test runs them and the tests wait out no timer.
 
 const (
 	// owedBeforeThePass is the paragraph each seeded document's live text holds, which its store
@@ -47,8 +58,8 @@ var errEverySettlementFails = errors.New("the test fails every settlement of thi
 
 // TestTheResumptionArmsNoMoreThanItsBoundInOnePass seeds, in the order of their pending rows, 5
 // documents outside the Proof schema and 50 whose version write fails, then 120 others, by turns
-// on CORE-2, which is closed, and on CORE-1, which is open: the bound is one bound over both
-// issues. The passes go as settlementResumeBatch = 50 makes them:
+// on a closed issue and on an open one: the bound is one bound over closed and open issues'
+// documents. The passes go as settlementResumeBatch = 50 makes them:
 //
 //  1. the 55 failing documents are all untried, so the pass takes the 50 marked first;
 //  2. the 5 failing documents not yet tried and the 45 others marked first;
@@ -64,14 +75,14 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 		t.Fatalf("settlementResumeBatch is %d, want 50: the spec gives the reason for 50, and this test's counts are chosen for it", settlementResumeBatch)
 	}
 	database, service := boundedResumptionService(t)
-	schema := seedOwedDocuments(t, service, "CORE", "CORE-1", "outside-the-schema", 5)
+	schema := seedOwedDocuments(t, service, "CORE", "outside-the-schema", 5)
 	for _, id := range schema {
 		leaveTheSchema(t, service, id)
 	}
-	hooked := seedOwedDocuments(t, service, "CORE", "CORE-1", "failing", 50)
-	open := seedOwedDocuments(t, service, "CORE", "CORE-1", "open", 60)
-	closed := seedOwedDocuments(t, service, "CORE", "CORE-2", "closed", 60)
-	setIssueClosedHere(t, service, "CORE-2", true)
+	hooked := seedOwedDocuments(t, service, "CORE", "failing", 50)
+	open := seedOwedDocuments(t, service, "CORE", "open", 60)
+	closed := seedOwedDocuments(t, service, "CORE", "closed", 60)
+	closeTheIssuesOf(t, service, closed)
 	var others []string
 	for i := range closed {
 		others = append(others, closed[i], open[i])
@@ -81,10 +92,9 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 	markOwedInOrder(t, database, order)
 	kinds := documentKinds(map[string][]string{
 		"outside the schema": schema, "failing at the version write": hooked,
-		"on the closed CORE-2": closed, "on the open CORE-1": open,
+		"on a closed issue": closed, "on an open issue": open,
 	})
 	service.afterSettleVersionWrite = failOnTheHook(hooked)
-	service.settle = closedSettlementDelay
 
 	for i, want := range [][]string{
 		failing[:50],
@@ -98,7 +108,7 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 			t.Fatalf("%s armed %d documents (%s), above the bound of %d", pass, len(armed), describeDocuments(armed, kinds), settlementResumeBatch)
 		}
 		requireArmed(t, pass, armed, want, kinds)
-		waitForSettlementsToEnd(t, service, armed)
+		settleThePassNow(t, service, armed)
 	}
 	if left := unsettledDocuments(t, database, others); len(left) > 0 {
 		t.Fatalf("%d of the 120 other documents (%s) have not settled after 4 passes, the most their count allows", len(left), describeDocuments(left, kinds))
@@ -109,26 +119,28 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 // TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass runs the resumption on two
 // services of one database (newProcessPair), one pass on each. It seeds, in the order of their
 // pending rows, 5 documents outside the Proof schema and 55 whose version write fails, then 40
-// others, all on DOC-1. Pass 1 runs on task A and takes the 50 failing documents marked first.
-// Pass 2 runs on task B, which ran none of them: it takes the 10 failing documents no pass has
-// tried and the 40 others, since what pass 1 tried is in the rows, not in task A's memory. So the
-// 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's record of its passes, pass 2 ran
-// there, and A's record shows it armed nothing more.
+// others, each on an issue of its own in project DOC. Pass 1 runs on task A and takes the 50
+// failing documents marked first. Pass 2 runs on task B, which ran none of them: it takes the 10
+// failing documents no pass has tried and the 40 others, since what pass 1 tried is in the rows,
+// not in task A's memory. So the 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's
+// record of its passes, pass 2 ran there, and A's record shows it armed nothing more.
 func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T) {
 	t.Parallel()
 	if settlementResumeBatch != 50 {
 		t.Fatalf("settlementResumeBatch is %d, want 50: this test's counts are chosen for it", settlementResumeBatch)
 	}
 	pair := newProcessPair(t)
+	drainsToTheGiveUp(t, pair.taskA)
+	drainsToTheGiveUp(t, pair.taskB)
 	a, b := pair.taskA, pair.taskB
 	// Each pass a service runs is counted on its own hooks (countSettlementResumption).
 	a.hooks, b.hooks = newTestHooks(), newTestHooks()
-	schema := seedOwedDocuments(t, a, "DOC", "DOC-1", "outside-the-schema", 5)
+	schema := seedOwedDocuments(t, a, "DOC", "outside-the-schema", 5)
 	for _, id := range schema {
 		leaveTheSchema(t, a, id)
 	}
-	hooked := seedOwedDocuments(t, a, "DOC", "DOC-1", "failing", 55)
-	others := seedOwedDocuments(t, a, "DOC", "DOC-1", "owed", 40)
+	hooked := seedOwedDocuments(t, a, "DOC", "failing", 55)
+	others := seedOwedDocuments(t, a, "DOC", "owed", 40)
 	failing := slices.Concat(schema, hooked)
 	order := slices.Concat(failing, others)
 	markOwedInOrder(t, pair.database, order)
@@ -137,11 +149,10 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	})
 	fail := failOnTheHook(hooked)
 	a.afterSettleVersionWrite, b.afterSettleVersionWrite = fail, fail
-	a.settle, b.settle = closedSettlementDelay, closedSettlementDelay
 
 	first := resumptionPass(t, a, order)
 	requireArmed(t, "pass 1, on task A", first, failing[:50], kinds)
-	waitForSettlementsToEnd(t, a, first)
+	settleThePassNow(t, a, first)
 	closeIdleConnections(pair.database)
 
 	armedOnA := resumptionCounts(t, a, order)
@@ -152,7 +163,7 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	if after := resumptionCounts(t, a, order); !maps.Equal(after, armedOnA) {
 		t.Fatal("task A's record of its passes moved while pass 2 ran on task B: the pass did not run on task B alone")
 	}
-	waitForSettlementsToEnd(t, b, second)
+	settleThePassNow(t, b, second)
 	if left := unsettledDocuments(t, pair.database, others); len(left) > 0 {
 		t.Fatalf("%d of the 40 other documents have not settled after 2 passes, the most their count allows: pass 2 on task B armed %d documents (%s)",
 			len(left), len(second), describeDocuments(second, kinds))
@@ -162,51 +173,74 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 }
 
 // boundedResumptionService is a document service with its test hooks on and an hour's settle
-// delay, on a database holding project CORE and its issues CORE-1 and CORE-2, both open.
+// delay, on a database holding project CORE, whose issues the seed creates (seedOwedDocuments).
+// Its cleanup's Shutdown waits for each resident room's durable appends and settles each that
+// still owes one, the failing documents among them, and a durable append the drain cuts short
+// fails the shutdown, and with it the test. So the drain ends where the test gives up
+// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
+// span on the wall clock that a loaded machine can outlast; and the cleanup waits for Shutdown
+// through the shared wait (docstest.Shutdown), so a shutdown that never returns fails the test by
+// name rather than holding the test binary to its timeout.
 func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
-			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V');
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Origins:   testOrigins,
-		Settle:    time.Hour,
-		TestHooks: true,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		TestHooks:             true,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	return database, service
 }
 
-// seedOwedDocuments creates count documents of issueKey in project projectKey, named slug-1 to
-// slug-count, in one statement, each with version 1 reading versionedBeforeThePass; service then
-// seeds each one's live text, owedBeforeThePass, into the store (SeedText), which leaves it owing
-// a settlement that writes a version. It answers their ids.
-func seedOwedDocuments(t *testing.T, service *Service, projectKey, issueKey, slug string, count int) []string {
+// seedOwedDocuments creates count documents in project projectKey, named slug-1 to slug-count,
+// each on an issue of its own, numbered on from the project's highest, and each with version 1
+// reading versionedBeforeThePass; service then seeds each one's live text, owedBeforeThePass,
+// into the store (SeedText), which leaves it owing a settlement that writes a version. It
+// answers their ids, in the order of their names.
+func seedOwedDocuments(t *testing.T, service *Service, projectKey, slug string, count int) []string {
 	t.Helper()
-	rows, err := service.store.Pool.Query(context.Background(), `
+	ctx := context.Background()
+	rows, err := service.store.Pool.Query(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select $1 || '-' || (top.number + n), $1, top.number + n, $2 || '-' || n, '{"kind":"user","id":"alice"}', 'U'
+		from (select coalesce(max(number), 0) as number from issues where project_key = $1) top,
+			generate_series(1, $3::int) n
+		returning key
+	`, projectKey, slug, count)
+	if err != nil {
+		t.Fatalf("create the issues of the %s documents: %v", slug, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("create the issues of the %s documents: %v", slug, err)
+	}
+	rows, err = service.store.Pool.Query(ctx, `
 		with created as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			select $1, $2, $3 || '-' || n, $3 || '-' || n || '.md', 'doc', false, '{"kind":"user","id":"alice"}'
-			from generate_series(1, $4::int) n
-			returning id
+			select o.key, $2, $3 || '-' || o.n, $3 || '-' || o.n || '.md', 'doc', false, '{"kind":"user","id":"alice"}'
+			from unnest($1::text[]) with ordinality as o(key, n)
+			returning id, issue_key
 		), versions as (
 			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select id, 1, $5, '[{"kind":"user","id":"alice"}]' from created
+			select id, 1, $4, '[{"kind":"user","id":"alice"}]' from created
 		)
-		select id::text from created
-	`, issueKey, projectKey, slug, count, versionedBeforeThePass)
+		select c.id::text from created c
+		join unnest($1::text[]) with ordinality as o(key, n) on o.key = c.issue_key
+		order by o.n
+	`, issues, projectKey, slug, versionedBeforeThePass)
 	if err != nil {
 		t.Fatalf("create the %s documents: %v", slug, err)
 	}
@@ -221,6 +255,30 @@ func seedOwedDocuments(t *testing.T, service *Service, projectKey, issueKey, slu
 		seedServiceText(t, service, id, owedBeforeThePass+"\n")
 	}
 	return ids
+}
+
+// closeTheIssuesOf closes the issue of each document of ids in one statement, as writeIssueClosed
+// closes one, and hands service each close's notification as setIssueClosedHere does.
+func closeTheIssuesOf(t *testing.T, service *Service, ids []string) {
+	t.Helper()
+	rows, err := service.store.Pool.Query(context.Background(), `
+		update issues set closed_at = now()
+		where key in (select issue_key from artifacts where id = any($1::uuid[]))
+		returning key
+	`, ids)
+	if err != nil {
+		t.Fatalf("close the issues of the documents: %v", err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("close the issues of the documents: %v", err)
+	}
+	if len(issues) != len(ids) {
+		t.Fatalf("closed %d issues of the %d documents, want one each", len(issues), len(ids))
+	}
+	for _, issue := range issues {
+		service.issueOpenChanged(store.WithTransactionTracking(context.Background()), issue)
+	}
 }
 
 // leaveTheSchema has service's room of artifactID take an element the Proof schema does not hold
@@ -318,15 +376,77 @@ func resumptionCounts(t *testing.T, service *Service, ids []string) map[string]i
 	return counts
 }
 
-// waitForSettlementsToEnd waits until no settlement of rooms is armed or running on service and
-// no room of them is failed and not yet evicted: each settlement a pass armed has ended, its
-// retries and its room's failure with it (retrySettleLocked, failRoomLocked), so the next pass
-// meets no row a settlement holds.
-func waitForSettlementsToEnd(t *testing.T, service *Service, rooms []string) {
+// settleThePassNow runs the settlement the pass armed for each of rooms now (SettleNow), where its
+// timer would run it only once the services' hour of settle delay had passed, and runs each retry
+// of a failed one (retrySettleLocked), which the service arms that hour out, now too: it waits
+// until each settlement it ran has ended or has failed and armed its retry, runs those retries,
+// and returns once no settlement of rooms is armed or running on service and no room of them is
+// failed and not yet evicted (settlementUnderway). So each settlement a pass armed has ended, its
+// retries and its room's failure with it (failRoomLocked), and the next pass meets no row a
+// settlement holds. A retry is told from the settlement the test ran by the failure
+// retrySettleLocked counts as it arms it (settleFailures). Its failure prints how many were still
+// underway and the retries armed.
+func settleThePassNow(t *testing.T, service *Service, rooms []string) {
 	t.Helper()
-	waitFor(t, roomWait(t), fmt.Sprintf("the %d settlements the pass armed to end", len(rooms)), func() bool {
-		return !slices.ContainsFunc(rooms, func(room string) bool { return settlementUnderway(service, room) })
-	})
+	// failed is the count of failures each room's state holds once the settlement the test ran
+	// last has failed and armed its retry.
+	failed := make(map[string]int, len(rooms))
+	for _, room := range rooms {
+		failed[room] = settleFailuresOf(service, room) + 1
+		service.SettleNow(room)
+	}
+	for {
+		reading := testwait.Until(t, fmt.Sprintf("the %d settlements the pass armed to end or to arm a retry (the count still underway, and the retries armed)", len(rooms)), func() (passSettlements, bool) {
+			var now passSettlements
+			for _, room := range rooms {
+				switch {
+				case retryArmed(service, room, failed[room]):
+					now.Retries = append(now.Retries, room)
+				case settlementUnderway(service, room):
+					now.Underway++
+				}
+			}
+			return now, len(now.Retries) > 0 || now.Underway == 0
+		})
+		if len(reading.Retries) == 0 {
+			return
+		}
+		for _, room := range reading.Retries {
+			failed[room]++
+			service.SettleNow(room)
+		}
+	}
+}
+
+// passSettlements is what settleThePassNow reads of a pass's settlements: how many are underway,
+// and the rooms whose settlement failed and armed its retry.
+type passSettlements struct {
+	Underway int
+	Retries  []string
+}
+
+// settleFailuresOf is the count of room's settlement failures its state on service holds, none
+// where the service holds no state for room.
+func settleFailuresOf(service *Service, room string) int {
+	state := service.lockExistingState(room)
+	if state == nil {
+		return 0
+	}
+	defer service.unlockState(room, state)
+	return state.settleFailures
+}
+
+// retryArmed is whether room's state on service holds failed settlement failures, none of its
+// settlements running and its retry armed, with its room not failed: the retry retrySettleLocked
+// armed once the settlement the test ran last had failed.
+func retryArmed(service *Service, room string, failed int) bool {
+	state := service.lockExistingState(room)
+	if state == nil {
+		return false
+	}
+	defer service.unlockState(room, state)
+	return state.failed == nil && state.settling == 0 && state.settleFailures == failed &&
+		service.isSettleTimerArmed(state.settle)
 }
 
 // settlementUnderway is whether a settlement of room is armed or running on service, or its room
@@ -341,12 +461,11 @@ func settlementUnderway(service *Service, room string) bool {
 }
 
 // closeIdleConnections closes each connection database's shared pool holds idle, which pgx keeps
-// for half an hour. A pass's settlements of one issue's documents queue on the issue's row
-// (lockArtifactOwner), each holding a connection of its process's shared pool, so one pass leaves
-// up to settlementResumeBatch of them idle. Two processes holding that many pass the 100
-// connections a default Postgres serves, which the test server is (cmd/dispatch/README.md sizes
-// the database for two processes), so the process that ran a pass gives them back before the
-// other runs the next.
+// for half an hour. Each settlement of a pass holds a connection of its process's shared pool
+// while it runs, and they run beside each other, so one pass leaves up to settlementResumeBatch
+// of them idle. Two processes holding that many pass the 100 connections a default Postgres
+// serves, which the test server is (cmd/dispatch/README.md sizes the database for two
+// processes), so the process that ran a pass gives them back before the other runs the next.
 func closeIdleConnections(database *store.Store) {
 	ctx := context.Background()
 	for _, conn := range database.Pool.AcquireAllIdle(ctx) {

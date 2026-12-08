@@ -14,6 +14,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The room cap counts live rooms, and the service forgets a document's state once its room has
@@ -32,11 +35,17 @@ import (
 //
 // The editor opens its documents a batch at a time, each batch idling out before the next, as
 // documents are opened over a day: what fills the cap is how many were touched, not how many are
-// open at once.
+// open at once. The service's cap is releaseRoomCap, and every count is the cap's: a tenth of it
+// written and a tenth read through the API, the cap's worth opened in the editor in two batches of
+// half of it, and one document untouched. The written rooms and one batch, the most live at one
+// time, stay below the cap, so only a service that counts every document it touched fills it. The
+// service's settle delay is an hour, so the settlement each write owes runs when the test runs it,
+// once the write is in (SettleNow), and not on its timer.
 func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
-	const written, read, opened = 100, 100, maxLiveRooms
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	service.settle = time.Hour
+	const written, read, opened, perBatch = releaseRoomCap / 10, releaseRoomCap / 10, releaseRoomCap, releaseRoomCap / 2
 	ids := createDocuments(t, database, written+read+opened+1)
 	writtenIDs, readIDs, openedIDs := ids[:written], ids[written:written+read], ids[written+read:len(ids)-1]
 	untouched := ids[len(ids)-1]
@@ -45,36 +54,37 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 
 	for _, id := range writtenIDs {
 		appendThroughAPI(t, service, id)
+		service.SettleNow(id)
 	}
 	for _, id := range readIDs {
 		if _, err := service.Text(context.Background(), id); err != nil {
 			t.Fatalf("read document %s: %v", id, err)
 		}
 	}
-	for batch := range slices.Chunk(openedIDs, 200) {
+	for batch := range slices.Chunk(openedIDs, perBatch) {
 		openInEditor(t, service, httpServer.URL, batch)
-		waitFor(t, 30*time.Second, "the rooms the editor opened to go idle", func() bool {
-			return len(service.srv.Rooms()) <= written
-		})
+		waitForLiveRooms(t, service, "the rooms the editor opened to go idle", written)
 	}
 	if connection, err := dialDocument(t, httpServer.URL, untouched); err != nil {
 		t.Errorf("open a document nobody touched after %d were: %v, want it admitted", len(ids)-1, err)
 	} else {
 		leaveDocument(connection)
 	}
-	waitFor(t, 30*time.Second, "the untouched document's room to go idle", func() bool {
-		return len(service.srv.Rooms()) <= written
-	})
+	waitForLiveRooms(t, service, "the untouched document's room to go idle", written)
 	waitForStateToFollowLiveRooms(t, service)
 }
 
 // Rooms the API opens - an agent's write, a read that warms the room - with no peer ever joining
 // are evicted on the idle schedule too, so touching more documents than the cap through the API
 // alone leaves a new document openable and the service's per-document maps empty once they idle.
+// The service's cap is releaseRoomCap; the API touches fifty documents more than it. Its settle
+// delay is an hour, so the settlement each write owes runs when the test runs it, once the write is
+// in (SettleNow), and not on its timer.
 func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
-	ids := createDocuments(t, database, maxLiveRooms+51)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	service.settle = time.Hour
+	ids := createDocuments(t, database, releaseRoomCap+51)
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -82,32 +92,31 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	for index, id := range touched {
 		if index%2 == 0 {
 			appendThroughAPI(t, service, id)
+			service.SettleNow(id)
 			continue
 		}
 		if _, err := service.docTree(context.Background(), id); err != nil {
 			t.Fatalf("warm read of document %s: %v", id, err)
 		}
 	}
-	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
-		return len(service.srv.Rooms()) == 0
-	})
+	waitForLiveRooms(t, service, "the rooms the API opened to go idle", 0)
 	connection, err := dialDocument(t, httpServer.URL, untouched)
 	if err != nil {
 		t.Fatalf("open a document nobody touched after %d were: %v, want it admitted", len(touched), err)
 	}
 	leaveDocument(connection)
-	waitFor(t, 30*time.Second, "the untouched document's room to go idle", func() bool {
-		return len(service.srv.Rooms()) == 0
-	})
+	waitForLiveRooms(t, service, "the untouched document's room to go idle", 0)
 	waitForStateToFollowLiveRooms(t, service)
 }
 
 // A document opened and left without an edit never armed a settlement, so its state holds no
 // timer, and it goes with its room even while another document's settlement timer sits between its
-// registration and its attachment, which the register holds as a nil entry.
+// registration and its attachment, which the register holds as a nil entry. The service's rooms
+// idle out only after an hour (heldRoomIdleTimeout), past any run, so no sweep of ygo's can release
+// this state in place of the path the test proves.
 func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	t.Parallel()
-	service, _ := newRoomReleaseService(t)
+	service, _ := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
 	const id = "00000000-0000-4000-8000-000000000513"
 	timerID := service.nextSettleTimer.Add(1)
 	service.registerSettleTimer(timerID)
@@ -123,10 +132,11 @@ func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 // settlement's timer to the close (closeRecordLocked), and nothing arms one again on the closed
 // room, so its state goes with its room. Its pending-settlement row stays: the resumption settles
 // the document from it whether or not the issue reopens (resumeOwedSettlements), as does its
-// room's next load.
+// room's next load. The service's rooms idle out after an hour (heldRoomIdleTimeout), past any
+// run, so no sweep of ygo's stands in for the close.
 func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
+	service, database := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	ctx := context.Background()
 	ids := createDocuments(t, database, 3)
@@ -138,9 +148,7 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 		t.Fatalf("close the documents' issue: %v", err)
 	}
 	service.issueOpenChanged(ctx, "DOC-1")
-	waitFor(t, 30*time.Second, "the closed issue's rooms to close", func() bool {
-		return len(service.srv.Rooms()) == 0
-	})
+	waitForLiveRooms(t, service, "the closed issue's rooms to close", 0)
 	waitForStateToFollowLiveRooms(t, service)
 	var owed int
 	if err := database.Pool.QueryRow(ctx, `
@@ -159,6 +167,7 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
+	drainsToTheGiveUp(t, service)
 	actor := model.Actor{Kind: "session", ID: "seeding-session"}
 	released := false
 	service.afterStateLookup = func(room string) {
@@ -200,22 +209,43 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	}
 }
 
+// releaseRoomCap is the room cap (Deps.MaxLiveRooms) of the tests that touch more documents than
+// the cap, a tenth of production's maxLiveRooms: a socket's admission compares the count of rooms
+// that hold places with the cap (reserveRoom), and nothing reads the cap's size, so the tests'
+// counts, written from it, prove at a hundred what they would at a thousand.
+const releaseRoomCap = 100
+
 // newRoomReleaseService is a document service whose rooms idle out a second after their last
-// peer leaves rather than a minute, so a test can watch a thousand of them go.
+// peer leaves rather than a minute, so a test can watch them go. ygo's idle sweeper evicts them on
+// the wall clock (provider/websocket/idle_sweep.go), which no clock of the test's reaches, so a
+// test waits for the evictions themselves.
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
+	t.Helper()
+	return newRoomReleaseServiceWith(t, 0, time.Second)
+}
+
+// newRoomReleaseServiceWith is newRoomReleaseService with a room cap of roomCap (Deps.MaxLiveRooms;
+// zero is maxLiveRooms) and rooms that idle out idle after their last use (Deps.RoomIdleTimeout).
+// ygo's idle sweeper reads the window when the first room starts it, and New sets it before any.
+// A test whose rooms must leave only through a close it asks for hands heldRoomIdleTimeout. Its
+// cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test gives
+// up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
+// span on the wall clock that a loaded machine can outlast.
+func newRoomReleaseServiceWith(t *testing.T, roomCap int, idle time.Duration) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Origins:  testOrigins,
-		Settle:   20 * time.Millisecond,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Origins:               testOrigins,
+		Settle:                20 * time.Millisecond,
+		MaxLiveRooms:          roomCap,
+		RoomIdleTimeout:       idle,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	// ygo's idle sweeper reads it when the first room starts it, so it is set before any room.
-	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -296,53 +326,68 @@ func appendThroughAPI(t *testing.T, service *Service, id string) {
 	}
 }
 
-// openInEditor opens each document as a browser does, waits for its room to be live, and leaves.
+// openInEditor opens each document as a browser does, eight at a time, finds its room live and
+// leaves. ygo loads a socket's room before it answers the handshake (Server.ServeHTTP's
+// getOrCreateRoom, then the upgrade) and evicts no room a socket is joining, so the room of a
+// socket the dial returned is live: one that is not fails the open, as a refused socket does. The
+// opens run off the test goroutine, so the wait for the last of them is the shared wait
+// (testwait.Returns), and a socket that never answers fails the test naming the opens.
 func openInEditor(t *testing.T, service *Service, serverURL string, ids []string) {
 	t.Helper()
-	work := make(chan string)
-	failures := make(chan error, len(ids))
-	var workers sync.WaitGroup
-	for range 8 {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for id := range work {
-				connection, err := dialDocument(t, serverURL, id)
-				if err != nil {
-					failures <- fmt.Errorf("open document %s: %w", id, err)
-					continue
-				}
-				deadline := time.Now().Add(10 * time.Second)
-				for service.srv.GetDoc(id) == nil && time.Now().Before(deadline) {
-					time.Sleep(time.Millisecond)
-				}
-				if service.srv.GetDoc(id) == nil {
-					failures <- fmt.Errorf("document %s's room never went live", id)
-				}
-				leaveDocument(connection)
-			}
-		}()
-	}
-	for _, id := range ids {
-		work <- id
-	}
-	close(work)
-	workers.Wait()
-	close(failures)
+	ctx := testwait.Context(t)
 	var refused []error
-	for err := range failures {
-		refused = append(refused, err)
-	}
+	testwait.Returns(t, "the editor's opens", func() {
+		work := make(chan string)
+		failures := make(chan error, len(ids))
+		var workers sync.WaitGroup
+		for range 8 {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for id := range work {
+					connection, err := dialDocumentWithin(ctx, serverURL, id)
+					if err != nil {
+						failures <- fmt.Errorf("open document %s: %w", id, err)
+						continue
+					}
+					if service.srv.GetDoc(id) == nil {
+						failures <- fmt.Errorf("document %s's room was not live once its socket was admitted", id)
+					}
+					leaveDocument(connection)
+				}
+			}()
+		}
+		for _, id := range ids {
+			work <- id
+		}
+		close(work)
+		workers.Wait()
+		close(failures)
+		for err := range failures {
+			refused = append(refused, err)
+		}
+	})
 	if len(refused) > 0 {
 		t.Errorf("%d of %d editor opens failed; the first: %v", len(refused), len(ids), refused[0])
 	}
 }
 
-// dialDocument opens id's document socket as a browser does, through documentDialer; a refusal
-// names the status it answered.
+// dialDocument opens id's document socket as a browser does (dialDocumentWithin), under the shared
+// wait's give-up (testwait.Context); a refusal names the status it answered.
 func dialDocument(t *testing.T, serverURL, id string) (*gws.Conn, error) {
 	t.Helper()
-	connection, response, err := documentDialer(t).Dial(
+	return dialDocumentWithin(testwait.Context(t), serverURL, id)
+}
+
+// dialDocumentWithin opens id's document socket as a browser does, through gorilla's default
+// dialer less its handshake's 45 s: the handshake ends on the server's answer, and its one bound
+// is ctx's deadline, which gorilla puts on the connection while the handshake runs. The server's
+// whole admission of the socket, the room's load among it, comes before that answer. A refusal
+// names the status it answered.
+func dialDocumentWithin(ctx context.Context, serverURL, id string) (*gws.Conn, error) {
+	dialer := *gws.DefaultDialer
+	dialer.HandshakeTimeout = 0
+	connection, response, err := dialer.DialContext(ctx,
 		"ws"+strings.TrimPrefix(serverURL, "http")+"/ws/doc/"+id,
 		http.Header{"X-Dispatch-User": []string{"alice"}},
 	)
@@ -357,17 +402,35 @@ func dialDocument(t *testing.T, serverURL, id string) (*gws.Conn, error) {
 }
 
 // leaveDocument closes connection as a browser tab does, with a close frame, and waits for the
-// server's close in reply.
+// server's close in reply. Its callers hand it no t, so it waits as a helper with none does
+// (testwait.ReceiveInHelper): the close frame's write and the reads up to the server's close run
+// on a goroutine of their own with no deadline, and the wait's one bound is the test binary's
+// deadline less testwait's margin. A wait that gives up says so on stderr, and the tab then closes
+// its socket without the reply; the server forgets a socket that closes either way.
 func leaveDocument(connection *gws.Conn) {
-	deadline := time.Now().Add(5 * time.Second)
-	_ = connection.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.CloseNormalClosure, ""), deadline)
-	_ = connection.SetReadDeadline(deadline)
-	for {
-		if _, _, err := connection.NextReader(); err != nil {
-			break
+	replied := make(chan struct{})
+	go func() {
+		defer close(replied)
+		_ = connection.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.CloseNormalClosure, ""), time.Time{})
+		for {
+			if _, _, err := connection.NextReader(); err != nil {
+				return
+			}
 		}
-	}
+	}()
+	_, _ = testwait.ReceiveInHelper("leaveDocument", "the server's close in reply to the tab's", replied)
 	_ = connection.Close()
+}
+
+// waitForLiveRooms waits until at most most of ygo's rooms are live (Server.Rooms), and fails
+// naming what with the count it last read. The rooms it waits on go once ygo's idle sweep evicts
+// them, or a close the test asked for ends them.
+func waitForLiveRooms(t *testing.T, service *Service, what string, most int) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		live := len(service.srv.Rooms())
+		return live, live <= most
+	})
 }
 
 // waitForStateToFollowLiveRooms waits until every map the service keeps per document holds the
@@ -377,20 +440,10 @@ func leaveDocument(connection *gws.Conn) {
 // releases the state, so this holds a few milliseconds after the room count does.
 func waitForStateToFollowLiveRooms(t *testing.T, service *Service) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, "every map the service keeps per document to hold the live rooms at most", func() ([]string, bool) {
 		problems := perDocumentStateProblems(service)
-		if len(problems) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			for _, problem := range problems {
-				t.Error(problem)
-			}
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return problems, len(problems) == 0
+	})
 }
 
 func perDocumentStateProblems(service *Service) []string {

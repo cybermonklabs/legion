@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two processes editing one document settle it as one process does (plan D3.7): a content change
@@ -37,6 +38,8 @@ import (
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	drainsToTheGiveUp(t, pair.taskA)
+	drainsToTheGiveUp(t, pair.taskB)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -96,6 +99,8 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	drainsToTheGiveUp(t, pair.taskA)
+	drainsToTheGiveUp(t, pair.taskB)
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
@@ -227,12 +232,16 @@ func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog
 // store's, to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes
 // them where the default logger points as each is written, and a nil clock is the real clock. It
 // shuts down through docstest.Shutdown as newTestServiceInstanceOnClock does.
+// Its cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test
+// gives up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's
+// ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast.
 func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
 	t.Helper()
 	gated := newGatedAppends(database, logger)
 	deps := testServiceDeps(database)
 	deps.Persistence = gated
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -282,13 +291,41 @@ func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, afte
 // the store held the agent's row ahead of the updates it edits, which every reader of the store - a
 // cold fork, a read, the other process's catch-up - took for the document.
 //
-// Peers on both processes and agent writes on both interleave, 200 rounds: each round a peer on one
-// process rewrites a paragraph, the other process catches up, and there a peer rewrites another
-// paragraph, whose appends are held while an agent edits it. The paragraphs are rewritten rather
-// than added, and the history is compacted every few rounds as rooms' persistence compacts it, so a
-// round costs the same at the end as at the start.
+// Peers on both processes and agent writes on both interleave: each round a peer on one process
+// rewrites a paragraph, the other process catches up, and there a peer rewrites another paragraph,
+// whose appends are held while an agent edits it. The paragraphs are rewritten rather than added,
+// and the history is compacted every few rounds as rooms' persistence compacts it.
+//
+// The rounds run in ten runs of twenty-five, side by side, 250 rounds and 20 compactions in all,
+// each run on a document, a database and two processes of its own (storedHistoryRun). Each run
+// holds a document's first rounds, the first of them making the checks a document's first round
+// makes; a compaction after its tenth round and another after its twentieth, each with both rooms
+// live across it, and five full rounds after the second; either process as the writer, in turn,
+// task A first; and at its end both rooms caught up, neither failed, and each rendering the store.
+// What a round checks, that the stored history loads with nothing pending after each of its steps,
+// holds the round's own texts and renders as its rooms do, asks nothing of what the rounds before
+// it left, which is a larger document: a browser of its own for each edit, and the text each
+// rewrote.
 func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	t.Parallel()
+	const runs, roundsPerRun = 10, 25
+	for run := range runs {
+		first := run * roundsPerRun
+		t.Run(fmt.Sprintf("rounds %d to %d", first, first+roundsPerRun-1), func(t *testing.T) {
+			t.Parallel()
+			storedHistoryRun(t, first, roundsPerRun)
+		})
+	}
+}
+
+// storedHistoryRun runs rounds first to first+rounds-1 of TestStoredHistoryIsNeverTorn on a
+// document of their own, which two processes of their own (task A and task B) serve from a
+// database of its own. Rounds are counted from the run's first: task A writes in the run's first
+// round and every second one after it, and the history is compacted after every compactEvery-th.
+// The run's first round also makes the checks a document's first round makes, which read every
+// stored row (requireStoredOnce) and the rows that owe a settlement (pendingAuthorRows). The
+// rounds' names, in texts, actors and failures, are their numbers in the whole test.
+func storedHistoryRun(t *testing.T, first, rounds int) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, gateA := newGatedServiceInstance(t, database)
@@ -321,10 +358,11 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		}
 	}
 
-	const rounds, compactEvery = 200, 10
+	const compactEvery = 10
 	otherText, typedText := "Other-start.", "Typed-start."
-	for round := range rounds {
-		writer, other := processes[round%2], processes[(round+1)%2]
+	for step := range rounds {
+		round := first + step
+		writer, other := processes[step%2], processes[(step+1)%2]
 		typist := model.Actor{Kind: "user", ID: fmt.Sprintf("typist-%d", round)}
 
 		// A peer on the other process types; its append lands, and the writer's room catches up.
@@ -338,11 +376,20 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 
 		// A peer on the writer's process rewrites a paragraph and then types a keystroke into it,
 		// while the room's appends are held: the rewrite's append waits at the gate, and the
-		// keystroke's is queued behind it.
+		// keystroke's is queued behind it. The rewrite's append would first linger for the room's
+		// next updates (roomAppendLinger, on the wall clock) before it reached the gate; a reader
+		// asking for the room's appends, as another process's room query does (askRoomAppends), ends
+		// that linger, so the append goes to the gate as soon as the room's persistence takes it. The
+		// ask ends before the keystroke, whose append is held behind the rewrite's as before.
 		writer.gate.hold()
 		writer.service.addConnection(artifactID, 2, typist)
+		asked := writer.service.askRoomAppends(artifactID)
 		editAsPeer(t, writer.service, artifactID, replaceRun(typedText, fmt.Sprintf("Typed-%d-x.", round)))
-		waitFor(t, roomWait(t), "the typist's rewrite to wait at the gate", func() bool { return writer.gate.waiting.Load() == 1 })
+		testwait.Until(t, "the typist's rewrite to wait at the gate", func() (int32, bool) {
+			waiting := writer.gate.waiting.Load()
+			return waiting, waiting == 1
+		})
+		asked()
 		keystroke := editAsPeer(t, writer.service, artifactID, replaceRun(fmt.Sprintf("Typed-%d-x.", round), fmt.Sprintf("Typed-%d-xy.", round)))
 		writer.service.removeConnection(artifactID, 2)
 		if !writer.service.hasPendingUpdates(artifactID) {
@@ -361,7 +408,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		writer.gate.release()
 		waitForLandedAppends(t, writer.service, artifactID)
 		stored := requireStoreNeverTorn(t, database, artifactID, fmt.Sprintf("round %d: after the held appends landed on %s", round, writer.name))
-		if round == 0 {
+		if step == 0 {
 			requireStoredOnce(t, database, artifactID, keystroke)
 			if owed := pendingAuthorRows(t, database, artifactID); !slices.Contains(owed, typist) {
 				t.Fatalf("pending authors = %+v, want the typist %s, whose updates the agent's transaction stored", owed, typist.ID)
@@ -374,7 +421,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 			t.Fatalf("round %d: the stored document %q lacks %q or %q", round, stored, typedText, otherText)
 		}
 
-		if (round+1)%compactEvery == 0 {
+		if (step+1)%compactEvery == 0 {
 			// Both rooms at the head, as a compaction that keeps the head row alone leaves them
 			// standing.
 			catchUp(other)

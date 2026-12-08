@@ -1,27 +1,38 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rebuildUpdateItems is the number of paragraphs each update of oversizedHistory adds; eleven of
 // them exceed ygo's cap of 1<<20 items in one update.
 const rebuildUpdateItems = 100_000
+
+// rebuildHistoryClient is the client oversizedHistory's updates are written as. ygo's crdt.New
+// draws a 32-bit client at random (crdt.NewClientID); any one of them makes the same history.
+const rebuildHistoryClient = 3_141_592_653
 
 // oversizedHistory is eleven updates one client made in turn, each prepending rebuildUpdateItems
 // empty paragraphs. Each is accepted on its own: AppendUpdate applies it to an empty document,
@@ -29,31 +40,96 @@ const rebuildUpdateItems = 100_000
 // leave, within ygo's pending cap of 100,000 items. Merged, they are one client's 1.1 million
 // items, which ygo refuses from that client's header before it integrates any (sjawhar/ygo
 // v1.55.1-sami.2, crdt/update.go:831-842 decodeStructs), so the history cannot load and no load
-// of it walks a million items first. Each paragraph is prepended because ygo finds an insert
-// position by walking the fragment's children from its start (crdt/yxml.go leftChildAt):
-// appending takes quadratic time, about 30 s for 100,000.
+// of it walks a million items first.
+//
+// The updates are written in ygo's V1 encoding directly (prependedParagraphs), not made through a
+// document: a document integrates every one of the 1.1 million items before it can encode them,
+// which took seconds of each caller's time under the race detector, and the bytes are the same.
+// Each call first holds that encoding to the one a document makes of three updates of three
+// prepended paragraphs (paragraphsPrependedThroughADocument), so a ygo whose encoding of them
+// moves fails the caller here rather than handing it a history of another shape.
 func oversizedHistory(t *testing.T) [][]byte {
 	t.Helper()
-	doc := crdt.New()
+	written := prependedParagraphs(rebuildHistoryClient, 3, 3)
+	if made := paragraphsPrependedThroughADocument(rebuildHistoryClient, 3, 3); !slices.EqualFunc(written, made, bytes.Equal) {
+		t.Fatalf("three updates of three prepended paragraphs: prependedParagraphs writes %x, a ygo document encodes %x", written, made)
+	}
+	return prependedParagraphs(rebuildHistoryClient, 11, rebuildUpdateItems)
+}
+
+// prependedParagraphs is the V1 updates a document of client makes when it prepends items empty
+// paragraphs to its fragment in each of updates transactions, as ygo encodes them
+// (crdt/update.go encodeItem): each update is one struct group of the client's next items clocks
+// and no deletions; each paragraph is a type item (wire tag 7) of an XML element named
+// "paragraph" (type class 3). A prepended paragraph's right origin is the paragraph inserted just
+// before it, at its clock less one; the document's very first paragraph has no origin, so it names
+// its parent, the root fragment, instead. Each paragraph is prepended because a document finds an
+// insert position by walking the fragment's children from its start (crdt/yxml.go leftChildAt),
+// so making a history that appends takes quadratic time, about 30 s for 100,000.
+func prependedParagraphs(client uint64, updates, items int) [][]byte {
+	const (
+		typeItem          = 7    // wire tag of ContentType
+		hasRightOrigin    = 0x40 // info flag: the right origin's ID follows
+		namedRootParent   = 1    // parent info: a root type, by name
+		xmlElementClass   = 3    // type class of YXmlElement, followed by its node name
+		paragraphNodeName = "paragraph"
+	)
+	encoded := make([][]byte, updates)
+	for index := range encoded {
+		start := uint64(index * items)
+		encoded[index] = encoding.EncodeBytes(func(enc *encoding.Encoder) {
+			enc.WriteVarUint(1) // one client's struct group
+			enc.WriteVarUint(uint64(items))
+			enc.WriteVarUint(client)
+			enc.WriteVarUint(start)
+			for clock := start; clock < start+uint64(items); clock++ {
+				if clock == 0 {
+					enc.WriteUint8(typeItem)
+					enc.WriteUint8(namedRootParent)
+					enc.WriteVarString(fragmentName)
+				} else {
+					enc.WriteUint8(typeItem | hasRightOrigin)
+					enc.WriteVarUint(client)
+					enc.WriteVarUint(clock - 1)
+				}
+				enc.WriteUint8(xmlElementClass)
+				enc.WriteVarString(paragraphNodeName)
+			}
+			enc.WriteVarUint(0) // no client's deletions
+		})
+	}
+	return encoded
+}
+
+// paragraphsPrependedThroughADocument is what prependedParagraphs writes, made the way a person's
+// document makes it: a ygo document of client prepends items empty paragraphs to its fragment in
+// each of updates transactions, and each update is what the transaction added.
+func paragraphsPrependedThroughADocument(client uint64, updates, items int) [][]byte {
+	doc := crdt.New(crdt.WithClientID(crdt.ClientID(client)))
 	fragment := doc.GetXmlFragment(fragmentName)
-	updates := make([][]byte, 11)
-	for index := range updates {
+	encoded := make([][]byte, updates)
+	for index := range encoded {
 		before := doc.StateVector()
 		doc.Transact(func(transaction *crdt.Transaction) {
-			for range rebuildUpdateItems {
+			for range items {
 				fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
 			}
 		})
-		updates[index] = crdt.EncodeStateAsUpdateV1(doc, before)
+		encoded[index] = crdt.EncodeStateAsUpdateV1(doc, before)
 	}
-	return updates
+	return encoded
 }
 
-// rebuildDocument rebuilds the way the route does: inside a transaction joined with Service.Join,
-// committed only when the rebuild succeeds.
+// rebuildDocument is rebuildDocumentWithin on context.Background().
 func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown *string) (RebuildReport, VersionResult, error) {
 	t.Helper()
-	ctx := context.Background()
+	return rebuildDocumentWithin(t, context.Background(), service, artifactID, markdown)
+}
+
+// rebuildDocumentWithin rebuilds on ctx the way the route does: inside a transaction joined with
+// Service.Join, committed only when the rebuild succeeds.
+func rebuildDocumentWithin(t *testing.T, ctx context.Context, service *Service, artifactID string, markdown *string) (RebuildReport, VersionResult, error) {
+	t.Helper()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin rebuild: %v", err)
@@ -78,8 +154,8 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	// Not parallel: under the race detector this test grows the binary by about 1.3 GB
 	// (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside
-	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB. It also
-	// lets the cold read's fold run past coldReadTimeout (letTheColdFoldFinish).
+	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB. Its cold
+	// read's fold is bounded on a clock nothing moves, so it runs to its end (coldFoldService).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persistence := NewPgVersioned(database)
@@ -89,13 +165,12 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 		}
 	}
 
-	service := newSchemaRepairService(database)
+	service := coldFoldService(database)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown rebuilt service: %v", err)
 		}
 	})
-	letTheColdFoldFinish(t)
 	// The read meets the history that does not decode itself, the state a rebuild repairs.
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("read over-cap history: %v, want ErrDocumentUnloadable", err)
@@ -193,9 +268,9 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := newSchemaRepairService(database)
+	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown service: %v", err)
 		}
 	})
@@ -234,9 +309,9 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := newSchemaRepairService(database)
+	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown service: %v", err)
 		}
 	})
@@ -261,6 +336,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 func TestRebuildDocumentRefusesALiveRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "before\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load live room: %v", err)
@@ -325,7 +401,7 @@ func TestRebuildDocumentWritesThroughItsInjectedPersistence(t *testing.T) {
 		invalid:        true,
 	}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	replacement := "replacement\n"
 	if _, _, err := rebuildDocument(t, service, artifactID, &replacement); err != nil {
 		t.Fatalf("rebuild document: %v", err)
@@ -351,7 +427,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 		t.Fatalf("store a version past the element limit: %v", err)
 	}
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version past the element limit: %v", err)
 	}
@@ -369,7 +445,7 @@ func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdow
 		t.Fatalf("store the latest version: %v", err)
 	}
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	return service
 }
 
@@ -444,7 +520,7 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	before := history(t)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	_, _, err := rebuildDocument(t, service, artifactID, nil)
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.HasPrefix(err.Error(), "document too large to store: ") || !strings.Contains(err.Error(), fmt.Sprintf("exceed the %d", maxUpdateItems)) {
 		t.Fatalf("rebuild from a version past ygo's item cap: %v, want ErrDocumentTooLarge naming the cap, unwrapped", err)
@@ -457,32 +533,46 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 // Markdown a caller supplies to a rebuild is weighed as a new document's is (SeedText): its
 // rendering, which can run longer than what was sent, may hold no more than one upload. 16,384
 // headings of exactly 1 MiB, which render as 1,064,959 bytes, are refused and replace no history;
-// the same headings two bytes shorter rebuild the document.
+// the same headings two bytes shorter rebuild the document. The two rebuilds are independent, so
+// each runs beside the other on a document and a database of its own.
 func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	headings := func(width int) string {
 		return strings.Repeat("# "+strings.Repeat("a", width-3)+"\n", 16_384)
 	}
-	long := headings(64)
-	if _, _, err := rebuildDocument(t, service, artifactID, &long); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), "1064959 bytes") {
-		t.Fatalf("rebuild from 1 MiB of headings that render as 1,064,959 bytes: %v, want ErrDocumentTooLarge naming the rendering", err)
+	// rebuilding is a document whose history does not load, and a service that rebuilds it through
+	// a store counting the histories it replaced.
+	rebuilding := func(t *testing.T) (*Service, *rebuildCaptureStore, string) {
+		t.Helper()
+		database := storetest.Open(t)
+		artifactID := createDocument(t, database, "before\n")
+		persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
+		service := New(Deps{Store: database, Persistence: persist})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+		return service, persist, artifactID
 	}
-	if persist.rebuilds != 0 {
-		t.Fatalf("the refused rebuild replaced the history %d times, want none", persist.rebuilds)
-	}
-	persist.invalid = true
-	short := headings(62)
-	if _, _, err := rebuildDocument(t, service, artifactID, &short); err != nil {
-		t.Fatalf("rebuild from headings whose rendering fits: %v", err)
-	}
-	if persist.rebuilds != 1 {
-		t.Fatalf("the rebuild that fits replaced the history %d times, want once", persist.rebuilds)
-	}
+	t.Run("headings whose rendering passes one upload", func(t *testing.T) {
+		t.Parallel()
+		service, persist, artifactID := rebuilding(t)
+		long := headings(64)
+		if _, _, err := rebuildDocument(t, service, artifactID, &long); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), "1064959 bytes") {
+			t.Fatalf("rebuild from 1 MiB of headings that render as 1,064,959 bytes: %v, want ErrDocumentTooLarge naming the rendering", err)
+		}
+		if persist.rebuilds != 0 {
+			t.Fatalf("the refused rebuild replaced the history %d times, want none", persist.rebuilds)
+		}
+	})
+	t.Run("headings whose rendering fits", func(t *testing.T) {
+		t.Parallel()
+		service, persist, artifactID := rebuilding(t)
+		short := headings(62)
+		if _, _, err := rebuildDocument(t, service, artifactID, &short); err != nil {
+			t.Fatalf("rebuild from headings whose rendering fits: %v", err)
+		}
+		if persist.rebuilds != 1 {
+			t.Fatalf("the rebuild that fits replaced the history %d times, want once", persist.rebuilds)
+		}
+	})
 }
 
 // A rebuild from supplied markdown writes a version only where the latest version does not hold
@@ -500,7 +590,7 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	stored := respellLatestVersion(t, database, changed, respelledLooseList)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	markdown := looseList
 	_, written, err := rebuildDocument(t, service, same, &markdown)
@@ -538,9 +628,9 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := newSchemaRepairService(database)
+	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
 	})
@@ -551,7 +641,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 		tree.Children = append(tree.Children, ask)
 		return tree
 	})
-	settleCurrentGeneration(t, service, artifactID)
+	settleWhenDurable(t, service, artifactID)
 
 	stored, err := service.Text(context.Background(), artifactID)
 	if err != nil {
@@ -569,9 +659,13 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	}
 	// The rebuild path runs for a document that does not load, which is the maintenance case:
 	// rebuildCaptureStore{invalid: true} is how rebuild_test stands one up.
-	rebuilding := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	rebuilding := New(Deps{
+		Store:                 database,
+		Persistence:           &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true},
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+	})
 	testcleanup.Add(t, func() {
-		if err := rebuilding.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), rebuilding); err != nil {
 			t.Errorf("shutdown rebuilding service: %v", err)
 		}
 	})
@@ -585,9 +679,9 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	// The same bytes as a caller's markdown, into a document where that ask is new.
 	var invalid *ErrInvalidAskBlock
 	third := createDocument(t, database, "")
-	fresh := newSchemaRepairService(database)
+	fresh := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
-		if err := fresh.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), fresh); err != nil {
 			t.Errorf("shutdown fresh service: %v", err)
 		}
 	})
@@ -603,6 +697,23 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, stored, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("the same bytes over the document holding that ask: %v, want it stored", err)
 	}
+}
+
+// settleWhenDurable runs the room's settlement at its current generation once every live update
+// is durable, as settleCurrentGeneration does, with no bound of its own on the two waits before
+// it: the service's waits for the room's updates to reach persistence and then to land
+// (waitForPendingUpdates, waitForDurableAppends) end on those facts, under the shared wait's
+// bound alone (testwait.Context), however long a loaded machine takes to land an append.
+func settleWhenDurable(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
+		t.Fatalf("wait for the room's live updates to reach persistence: %v", err)
+	}
+	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
+		t.Fatalf("wait for the room's live updates to become durable: %v", err)
+	}
+	settleNow(service, artifactID)
 }
 
 // corruptStoredHistory makes artifactID's stored history one update ygo cannot decode, at the head
@@ -640,14 +751,25 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	// Task A's holds query waits for task B's answer for roomWait, not production's roomQueryWait,
-	// as the process pair's do (newSeededProcessPair): the refusal is what this test reads.
-	taskA.roomQueries.wait = roomWait(t)
+	// Both processes run on one fake nothing moves, so neither the bound on task B's send of its
+	// answer to task A's holds query (roomSyncSendTimeout) nor task A's wait for that answer
+	// (roomQueries) ends before the answer comes: the refusal is what this test reads, and an
+	// answer a loaded machine is slow to carry across Postgres must still reach it. The rebuild
+	// runs on the shared wait's context (testwait.Context), so an answer that never comes ends the
+	// holds query where the test gives up, and requireLiveRebuildRefusal fails the test by name.
+	// Each process's listener hub runs on a held clock (pglisten.Hub.Clock, clocktest.Held), so
+	// its idle wait never ends into a ping whose bound could drop the connection task A's query
+	// crosses: the query has no catch-up after a reconnect. On that clock the LISTEN's bound and
+	// the redial's backoff never fire either: a correct run needs neither, and a LISTEN that never
+	// stands fails the test by name at the shared wait.
+	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	taskA, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
+	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
+	drainsToTheGiveUp(t, taskA)
+	drainsToTheGiveUp(t, taskB)
 	seedServiceText(t, taskA, artifactID, "before\n")
-	runRoomSync(t, newRoomSync(taskA))
-	runRoomSync(t, newRoomSync(taskB))
+	runRoomSyncOnClock(t, newRoomSync(taskA), clocktest.Held())
+	runRoomSyncOnClock(t, newRoomSync(taskB), clocktest.Held())
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
@@ -658,11 +780,24 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	head := storedHead(t, database, artifactID)
 	saved := savedVersion(t, database, artifactID)
 
-	_, _, err := rebuildDocument(t, taskA, artifactID, nil)
+	_, _, err := rebuildDocumentWithin(t, testwait.Context(t), taskA, artifactID, nil)
 	requireLiveRebuildRefusal(t, err, saved, "is open in another Dispatch process", "Stop. Ask a person whether to rebuild the document after two minutes")
 	if after := storedHead(t, database, artifactID); after != head {
 		t.Fatalf("the refused rebuild moved the head from %d to %d", head, after)
 	}
+}
+
+// drainsToTheGiveUp ends service's Shutdown drain where the test gives up
+// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
+// on the wall clock that a loaded machine can outlast, and returns service. A drain that budget
+// cuts short fails a cleanup that checks Shutdown's error, and leaves alive for the leak check a
+// service whose cleanup does not. Each test calls it on its own services and on those that helpers
+// other files share build for it (newTestService, newPeeredService, newTestServiceInstance,
+// newProcessPair, newSchemaRepairService), whose budget settlement_repair_test.go depends on.
+func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
+	t.Helper()
+	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
+	return service
 }
 
 // Two rebuilds of one document on two processes that each loaded the same history that cannot
@@ -678,6 +813,8 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	drainsToTheGiveUp(t, taskA)
+	drainsToTheGiveUp(t, taskB)
 	seedServiceText(t, taskA, artifactID, "before\n")
 	corruptStoredHistory(t, database, artifactID)
 	head := storedHead(t, database, artifactID)
@@ -692,23 +829,37 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	if _, _, err := lockArtifactOwner(ctx, gate, artifactID); err != nil {
 		t.Fatalf("lock the document's owner: %v", err)
 	}
-	results := make(chan error, 2)
-	for _, service := range []*Service{taskA, taskB} {
+	// Each rebuild runs in a transaction the test began, so the test knows its backend, and the
+	// owner lock is let go only once both of those backends queue behind it: a count of the
+	// backends queued there is met by any other session of either process that takes the issue's
+	// lock, and one rebuild could then replace the history before the other had validated it.
+	answers := make([]chan error, 2)
+	backends := make([]uint32, 2)
+	for index, service := range []*Service{taskA, taskB} {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin rebuild %d's transaction: %v", index+1, err)
+		}
+		answers[index], backends[index] = make(chan error, 1), tx.Conn().PgConn().PID()
 		go func() {
-			results <- joinedWrite(service, func(ctx context.Context) error {
+			answers[index] <- joinedWriteIn(service, tx, func(ctx context.Context) error {
 				_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"})
 				return err
 			})
 		}()
 	}
-	storetest.WaitForLockWaiters(t, gate, 2)
+	for index, backend := range backends {
+		if err, early := storetest.WaitForQueuedBehind(t, gate, backend, answers[index]); early {
+			t.Fatalf("rebuild %d answered (%v) before its backend queued behind the issue's owner lock", index+1, err)
+		}
+	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the issue's owner lock: %v", err)
 	}
 	var succeeded int
 	var refusals []error
-	for range 2 {
-		if err := <-results; err == nil {
+	for index, answer := range answers {
+		if err := testwait.Receive(t, fmt.Sprintf("rebuild %d to return once the issue's owner lock was let go", index+1), answer); err == nil {
 			succeeded++
 		} else {
 			refusals = append(refusals, err)
@@ -725,6 +876,20 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	if after := storedHead(t, database, artifactID); rows != 1 || after != head+1 {
 		t.Fatalf("after the rebuilds the history holds %d rows at head %d, want the one row a single rebuild seeds at %d", rows, after, head+1)
 	}
+}
+
+// joinedWriteIn is joinedWrite inside tx, a transaction the caller began, and so knows the backend
+// of: it joins tx with Service.Join, runs write, and commits when write succeeds. It returns
+// write's own error or the commit's, and never fails the test itself, so a goroutine may call it.
+func joinedWriteIn(service *Service, tx pgx.Tx, write func(ctx context.Context) error) error {
+	ctx := context.Background()
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := write(joined); err != nil {
+		return err
+	}
+	return ledger.Commit(ctx)
 }
 
 // requireLiveRebuildRefusal holds a DOCUMENT_LIVE refusal of a rebuild to the one rule every such
