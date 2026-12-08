@@ -109,8 +109,8 @@ func ScanMetaOnly() ScanOption {
 // watch lives in a context derived from ctx. Once the scan is done with its watcher -- its first
 // delivery whole, timed out, ended by ctx, or ended by visitLive -- a separate goroutine stops it
 // and cancels its context, releasing the goroutine nats.go parks on it. The scan never waits for
-// that stop's consumer delete. A caller that must runs the scan under a ScanStops' Context, whose
-// Wait joins the stop and not the drain after it. Retirement reads while the stop runs, joins it
+// that stop's consumer delete. A caller that must wait for the delete uses ScanStops.Context.
+// ScanStops.Wait joins Stop, not the drain after it. Retirement reads while the stop runs, joins it
 // and keeps reading until the updates close or bus.AbandonedWatcherDrain passes on the idle clock
 // after the stop. nats.go's delivery callback blocks holding the watcher's lock on a full 256-entry
 // buffer, so a watcher stopped and left unread would park its subscription's goroutine for good.
@@ -263,9 +263,9 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 //
 // The caller creates the watch in a context derived from ctx and hands its cancel to this loop.
 // Retirement owns the stop, that cancel and the bounded drain (drainAfterStop), so no return waits
-// for the stop's consumer delete. A ScanStops ctx carries has the stop registered before the loop
-// returns and released once the stop has returned and the cancel has run, not after the drain's
-// tail (ScanStops). An early close needs only the cancel, and registers nothing. The loop does not
+// for the stop's consumer delete. If ctx carries a ScanStops owner, the loop registers Stop before
+// it returns and releases the registration after Stop returns and cancel runs, not after the
+// drain's tail. An early close needs only the cancel, and registers nothing. The loop does not
 // log a failed stop after the caller's ctx ends because nats.go unsubscribes the watch when ctx
 // ends.
 func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
