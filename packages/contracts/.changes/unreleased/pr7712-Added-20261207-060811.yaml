@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `dispatch_issue_update` takes `expected_sequence`, a whole number from 1: the issue's
+  `last_seq` from the caller's own read, which Dispatch's PATCH and status change routes already
+  read and answer with `409 ISSUE_CHANGED` when the issue changed since. Its rule refuses
+  `expected_sequence` beside `reason` or status `done` ("expected_sequence goes without reason
+  and without status done"), since a close posts its reason as a message before the close is sent
+  and that message moves the sequence; a close without its reason is refused for both rules at
+  once. The options of the status change go with it beside any status but `done`. Alone it names
+  no field, so an update with `expected_sequence` and nothing else is refused as before.
+  `packages/envoy/internal/contracts/dispatch_tools_generated.go` carries the new field, and the
+  going catalogue offers it on `dispatch_issue_update`.
+time: 2026-12-07T06:08:11Z
+custom:
+    Issue: pr7712

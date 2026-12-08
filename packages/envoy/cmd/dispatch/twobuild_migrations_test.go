@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // editedMigration is the shipped migration the next release edits in place. attributionRule is
@@ -58,9 +57,10 @@ func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
 			t.Fatalf("this tree has no migration %s", name)
 		}
 		release := set[index]
-		// The overlay's key is the migration in the checkout, where cmdtest's go build reads it:
-		// under Bazel the working directory is the runfiles tree, whose path no build reads.
-		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))
+		source, err := filepath.Abs(filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))
+		if err != nil {
+			t.Fatal(err)
+		}
 		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
 		replacement := filepath.Join(dir, name)
 		if err := os.WriteFile(replacement, edited, 0o644); err != nil {

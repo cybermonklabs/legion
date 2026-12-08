@@ -1,5 +1,8 @@
 package census
 
+//ci:reads .gitattributes TestRootGitattributesUsesOnlyKnownClassesAndEveryClass reads the root census under ../../../..
+//ci:reads .gitattributes TestRootGitattributesSetsEveryClassByValue reads the root census under ../../../..
+
 import (
 	"context"
 	"fmt"

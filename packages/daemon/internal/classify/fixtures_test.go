@@ -1,5 +1,7 @@
 package classify
 
+//ci:reads packages/contracts/fixtures/classification/** fixtureFiles (fixtureDirectory, runtime.Caller sourceDirectory)
+
 import (
 	"bytes"
 	"crypto/sha256"
@@ -16,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -150,7 +151,7 @@ func sourceDirectory(t *testing.T) string {
 	if !ok {
 		t.Fatal("locate classifier test source")
 	}
-	return filepath.Dir(testcheckout.Runfile(path))
+	return filepath.Dir(path)
 }
 
 func replayFixture(function string, input json.RawMessage) ([]byte, error) {

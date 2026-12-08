@@ -1,5 +1,8 @@
 package main
 
+//ci:reads .dispatch/architecture/** TestABaselineLineMatchesOnlyItsImport builds write's model, and with it the baseline's exclusions, from the real module notes.
+//ci:reads packages/envoy/** TestABaselineLineMatchesOnlyItsImport reads cmd/dispatch-modules/baseline.txt and packages/envoy/go.mod, and walks packages/envoy through tables.TreePackages and tables.LintPackages.
+
 import (
 	"os"
 	"path/filepath"
@@ -88,7 +91,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	}
 	var rows []checked
 
-	repo, err := findRepository(realEnvoy(t))
+	repo, err := findRepository(realEnvoy)
 	if err != nil {
 		t.Fatal(err)
 	}

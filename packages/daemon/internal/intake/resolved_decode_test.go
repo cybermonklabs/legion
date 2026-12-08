@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/daemon/internal/dispatch/testdata/resolved/* TestEveryDispatchReadDecodesEachPriorityField reads the listing and detail bodies through ../dispatch/testdata/resolved
+
 import (
 	"context"
 	"encoding/json"

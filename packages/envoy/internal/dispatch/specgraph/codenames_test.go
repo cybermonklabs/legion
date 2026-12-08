@@ -1,5 +1,7 @@
 package specgraph
 
+//ci:reads packages/envoy/cmd/spec-check/testdata/** codeNamesTexts reads each file under ../../../cmd/spec-check/testdata for TestCodeNamesIsItsFormWithNoByteCheck
+
 import (
 	"bytes"
 	"encoding/json"

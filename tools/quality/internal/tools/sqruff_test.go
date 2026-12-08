@@ -1,5 +1,7 @@
 package tools
 
+//ci:reads .sqruff TestIntegrationSqruff lints with the root configuration under ../../../..
+
 import (
 	"context"
 	"errors"

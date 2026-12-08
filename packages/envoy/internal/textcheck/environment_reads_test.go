@@ -1,5 +1,8 @@
 package textcheck
 
+//ci:reads packages/envoy/cmd/dispatch/**/*.go !**/*_test.go !packages/envoy/cmd/dispatch/**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks it, testdata and node_modules passed over, and parses each .go file but the test files
+//ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go !packages/envoy/internal/dispatch/**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks it, testdata and node_modules passed over, and parses each .go file but the test files
+
 import (
 	"fmt"
 	"go/ast"
@@ -16,15 +19,10 @@ import (
 	"testing"
 )
 
-// storetestImport is the package under internal/dispatch that reads the process environment for
-// itself, test support that only test files may import: the Postgres fixture of Dispatch's tests
-// (DISPATCH_TEST_DATABASE_URL).
+// storetestImport is the one package under internal/dispatch that reads the process environment
+// for itself: the Postgres fixture of Dispatch's tests (DISPATCH_TEST_DATABASE_URL), which only
+// test files may import.
 const storetestImport = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-
-// testSupport is the tree of each such package, by its import path.
-var testSupport = map[string]string{
-	storetestImport: "store/storetest/",
-}
 
 // environmentReaders are the functions that read the process environment, by package.
 var environmentReaders = map[string][]string{
@@ -36,25 +34,18 @@ var environmentReaders = map[string][]string{
 // an environment reader as "<path> <package>.<name>", whatever name the file imports the package
 // under, and each dot import of a reader's package as "<path> import . <package>": with the
 // package's names unqualified, a read cannot be told from a call to the file's own function, so
-// the import is the finding. It also returns the files that import a test-support package
-// (testSupport).
-func environmentReads(roots ...string) (reads, supportImporters []string, err error) {
+// the import is the finding. It also returns the files that import storetest.
+func environmentReads(roots ...string) (reads, storetestImporters []string, err error) {
 	readers := slices.Sorted(maps.Keys(environmentReaders))
-	supports := slices.Sorted(maps.Keys(testSupport))
 	_, err = goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
-		// A file of a test-support package's own tree is test support: its environment reads are
-		// the fixture's, and its import of the package is a shared helper's that only test files
-		// import in turn (TestTheGuardFindsAStoretestImportOutsideTheFixtureTree).
-		for _, importPath := range supports {
-			if strings.Contains(filepath.ToSlash(at), testSupport[importPath]) {
-				return
-			}
+		// A file of the Postgres fixture's own tree is test support: its environment reads are the
+		// fixture's, and its import of storetest is a shared helper's that only test files import
+		// in turn (TestTheGuardFindsAStoretestImportOutsideTheFixtureTree).
+		if strings.Contains(filepath.ToSlash(at), "store/storetest/") {
+			return
 		}
-		for _, importPath := range supports {
-			if len(importNames(file, importPath)) > 0 {
-				supportImporters = append(supportImporters, at)
-				break
-			}
+		if len(importNames(file, storetestImport)) > 0 {
+			storetestImporters = append(storetestImporters, at)
 		}
 		// The name each environment-reading package has in this file.
 		packages := map[string]string{}
@@ -85,7 +76,7 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 	if err != nil {
 		return nil, nil, err
 	}
-	return reads, supportImporters, nil
+	return reads, storetestImporters, nil
 }
 
 // goFiles parses each non-test Go file under roots, testdata and node_modules passed over, or with
@@ -156,19 +147,18 @@ func writeFile(t *testing.T, name, contents string) string {
 
 // Dispatch reads its environment in one place: processSettings, over the settings table. Any
 // other reference to the process environment under cmd/dispatch or internal/dispatch is a reader
-// the table, `envoy-dispatch settings` and the generated configuration reference do not list, but
-// a test-support package's (testSupport), which only test files import.
+// the table, `envoy-dispatch settings` and the generated configuration reference do not list.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
-	reads, supportImporters, err := environmentReads(filepath.Join("..", "..", "cmd", "dispatch"), filepath.Join("..", "dispatch"))
+	reads, storetestImporters, err := environmentReads(filepath.Join("..", "..", "cmd", "dispatch"), filepath.Join("..", "dispatch"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"../../cmd/dispatch/settings.go os.LookupEnv"}; !slices.Equal(reads, want) {
 		t.Errorf("environment reads outside the settings table: %q, want only %q (processSettings). Add the variable as a row of the settings table in cmd/dispatch/settings_<feature>.go and hand its reader the value", reads, want)
 	}
-	if len(supportImporters) > 0 {
-		t.Errorf("non-test files import a test-support package (%s), which reads the environment outside the settings table: %q", strings.Join(slices.Sorted(maps.Keys(testSupport)), ", "), supportImporters)
+	if len(storetestImporters) > 0 {
+		t.Errorf("non-test files import %s, which reads DISPATCH_TEST_DATABASE_URL outside the settings table: %q", storetestImport, storetestImporters)
 	}
 }
 

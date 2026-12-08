@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/envoy/internal/dispatch/store/migrations/* requireRemovalIndexMigrations reads the migration set through pgmigrate.Load, for TestEachForeignKeyCheckOfARemovalProbesAnIndex
+
 import (
 	"context"
 	"net/http"

@@ -5,6 +5,8 @@
 // one breaks tools that read paths a line at a time.
 package main
 
+//ci:reads packages/envoy/internal/dispatch/architecture/notes/testdata/** testdataDir joins ../../internal/dispatch/architecture/notes/testdata, which TestTheBuiltBinary's built binary reads
+
 import (
 	"bytes"
 	"context"
@@ -20,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -297,11 +298,14 @@ func expectNoCommand(t *testing.T, stream, out string) {
 }
 
 // testdataDir is the absolute path of name under the notes package's testdata directory, the note
-// sets notes.ReadSet's own tests read: the checkout's copy, since under Bazel each file of the
-// runfiles tree is a link, which ReadSet refuses.
+// sets notes.ReadSet's own tests read.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
+	dir, err := filepath.Abs(filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // writeFile writes content to path.

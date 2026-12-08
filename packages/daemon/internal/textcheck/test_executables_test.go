@@ -1,5 +1,7 @@
 package textcheck
 
+//ci:reads packages/daemon/**/*.go TestEveryProgramFileIsWrittenUnderTheForkLock calls testexec.RequireGuarded on ../.., whose Unguarded (packages/envoy/testexec/unguarded.go) walks it, passes over node_modules, vendor, testdata and dot directories, and through unguardedInPackage parses every .go file under packages/daemon it finds, test files included
+
 import (
 	"testing"
 

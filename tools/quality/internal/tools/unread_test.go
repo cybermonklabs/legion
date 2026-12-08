@@ -1,5 +1,7 @@
 package tools
 
+//ci:reads .golangci.yml TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt and TestGolangciUnreadNamesAChangedFileTheDefaultTagsLeaveOut put the repository's golangci-lint configuration at ../../../../.golangci.yml in their temporary module
+
 import (
 	"context"
 	"os"

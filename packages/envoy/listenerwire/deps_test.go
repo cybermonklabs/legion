@@ -4,8 +4,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // listenerwire imports the standard library and httpoutage, the outage rule Outage reads, which
@@ -15,9 +13,7 @@ import (
 func TestListenerwireImportsOnlyTheStandardLibraryAndHttpoutage(t *testing.T) {
 	const self = "github.com/sjawhar/envoy/listenerwire"
 	const rule = "github.com/sjawhar/envoy/httpoutage"
-	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
-	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".").Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

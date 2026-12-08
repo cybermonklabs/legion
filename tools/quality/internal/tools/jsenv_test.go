@@ -1,5 +1,8 @@
 package tools
 
+//ci:reads tools/quality/npm/package.json TestIntegrationNpmToolsInstallsOnceIntoTheCache installs the report's npm tools from it under ../../npm
+//ci:reads tools/quality/npm/bun.lock TestIntegrationNpmToolsInstallsOnceIntoTheCache installs the report's npm tools from it under ../../npm
+
 import (
 	"context"
 	"crypto/sha256"

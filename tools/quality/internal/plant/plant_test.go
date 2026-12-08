@@ -68,9 +68,7 @@ func TestNoStoredPlantedFileIsAShellFile(t *testing.T) {
 			return err
 		}
 		n++
-		// The mode of the file a link names: under Bazel each file of the runfiles tree is a link
-		// to the checkout's file, whose own mode is the stored one.
-		info, err := os.Stat(p)
+		info, err := d.Info()
 		if err != nil {
 			return err
 		}

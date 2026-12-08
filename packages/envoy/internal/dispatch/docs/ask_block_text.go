@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -126,14 +125,15 @@ func (s *Service) SetAskBlockText(
 			// leaves the block at most one list, and writes at most one itself.
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
 		}
-		attributes := pmdoc.Attrs{}
+		var attributes pmdoc.BlockValues
+		patch := pmdoc.AskOfValues(&attributes)
 		if edit.Multiple != nil {
 			want.Multiple = *edit.Multiple
-			attributes["multiple"] = *edit.Multiple
+			patch.SetMultiple(*edit.Multiple)
 		}
 		if edit.Urgency != nil {
 			want.Urgency = *edit.Urgency
-			attributes["urgency"] = *edit.Urgency
+			patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
 		}
 		// A markdown question's plain reading is the written block's, taken once it is built.
 		if edit.Question != nil && !edit.QuestionMarkdown {
@@ -459,13 +459,13 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 	var walk func(node *pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "image" {
-			src, _ := node.Attrs["src"].(string)
-			pictures = append(pictures, src)
+			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
+			pictures = append(pictures, attrs.Src.Value())
 		}
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
-				href, _ := mark.Attrs["href"].(string)
-				links = append(links, href)
+				attrs, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+				links = append(links, attrs.Href.Value())
 			}
 		}
 		for _, child := range node.Children {
@@ -578,9 +578,11 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	written := &pmdoc.Node{Type: node.Type, Attrs: maps.Clone(node.Attrs), Children: children}
-	written.Attrs["multiple"] = decided.Multiple
-	written.Attrs["urgency"] = decided.Urgency
+	written := attributesOf(node)
+	written.Children = children
+	view := pmdoc.AskOf(written)
+	view.SetMultiple(decided.Multiple)
+	view.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
 	reads, err := parseAskBlock(written)
 	if err != nil {
 		return false, err
@@ -816,7 +818,7 @@ func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
 		}
 		// A paragraph the document has yet to stamp an id into has no block an insert names.
 		insert := "after that paragraph's block once the document has settled its block ids (a few seconds)"
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			insert = fmt.Sprintf("after %q", "block:"+id)
 		}
 		return &ErrAskBlockUnrepresentable{Field: "block", Reason: loses + fmt.Sprintf(
@@ -842,7 +844,7 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 		return "", fmt.Errorf("render a block of a broken ask: %w", err)
 	}
 	name := "a block with no id"
-	if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+	if id := child.ID(); id != "" {
 		name = fmt.Sprintf("block %q", id)
 	}
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
@@ -889,7 +891,7 @@ func refuseAskContentEdit(tree *pmdoc.Node, block askBlock) error {
 		if err != nil {
 			return err
 		}
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == "" {
+		if child.ID() == "" {
 			settled = false
 		}
 		parts = append(parts, quoted)

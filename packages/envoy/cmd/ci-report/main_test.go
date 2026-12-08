@@ -433,7 +433,9 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	t.Run("outside a git checkout the step refuses with one line and makes no call", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		copyFS(t, filepath.Join(dir, ".dispatch", "spec"), probeSpec)
+		if err := os.CopyFS(filepath.Join(dir, ".dispatch", "spec"), os.DirFS(probeSpec)); err != nil {
+			t.Fatal(err)
+		}
 		stub := newStub(t)
 		// GIT_CEILING_DIRECTORIES keeps git from finding a repository above the directory.
 		got := runReporter(t, binary, dir, append(stub.env("store"), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir)), p.args(stub.path)...)

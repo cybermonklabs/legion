@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/hash-gate/** hashGateEvent
+
 import (
 	"encoding/json"
 	"fmt"
