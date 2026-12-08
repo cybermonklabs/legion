@@ -708,7 +708,8 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_timeout=900"],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--test_timeout=900", "--jobs=1"],
       "pattern_sets": [
         {
           "from": "envoy-go/skips",

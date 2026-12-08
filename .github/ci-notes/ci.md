@@ -232,6 +232,12 @@ The sampler joins before the driver returns; a sampling or live-log write error 
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
+`arm64-timeout-900` uses `--jobs=1` to keep its full API test-package archive compilations from overlapping other Bazel actions in the same invocation.
+Its startup flag `--host_jvm_args=-Xmx1g` bounds the Bazel JVM heap to one GiB.
+These bounds follow the configuration into every shard entry that holds its labels, without changing its target population or `--test_timeout=900`.
+They bound action concurrency and JVM heap, not total runner memory.
+Runner fit still requires the complete configured work and live memory/disk samples on the ARM runner; source checks and command capture do not measure it.
+
 The shared `.github/actions/setup-bazel` action alone enables unprivileged user namespaces for every shard entry before its configuration groups run.
 The shard caller leaves `restore-cache` and `restore-disk-cache` at their `true` defaults, so the action runs its namespace step.
 The machine watch needs its own user, mount and PID namespaces and a private tmpfs mount.
