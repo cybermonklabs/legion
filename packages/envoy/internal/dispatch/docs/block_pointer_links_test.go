@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -275,7 +276,9 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
 	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
-	database, service := blockIndexService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	database, service := blockIndexServiceOnClock(t, clocktest.Held())
+	holdRoomsResident(t, service)
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})
 	target := writeIndexedDocument(t, database, service, "target", ":::callout{#k1 kind=\"note\" title=\"\"}\nA callout.\n:::\n")
 	checks := writeIndexedDocument(t, database, service, "checks", "First.\n")
@@ -370,6 +373,7 @@ func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) 
 func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
 	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	const (
 		r1 = "dispatch://CORE-1/artifact/target#b-r1"
 		r2 = "dispatch://CORE-1/artifact/target#b-r2"
@@ -415,7 +419,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+			t.Parallel()
 			database, service := blockIndexService(t)
 			writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n")
 			checks := writeIndexedDocument(t, database, service, "checks", test.markdown)
@@ -472,13 +476,14 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
 	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	const r1 = "dispatch://CORE-1/artifact/target#b-r1"
 	for _, test := range []struct{ name, id, written string }{
 		{name: "an id holding a space", id: "a b", written: "a b"},
 		{name: "an id holding U+0000", id: "c\x00d", written: "c\uFFFDd"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
+			t.Parallel()
 			database, service := blockIndexService(t)
 			writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nOne.\n:::\n")
 			checks := writeIndexedDocument(t, database, service, "checks", claimPointing("c1", r1, "It holds."))

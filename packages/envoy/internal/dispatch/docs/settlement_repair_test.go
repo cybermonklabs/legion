@@ -16,12 +16,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // While another build serves, settlement repairs an ask block's server-owned attributes - the
@@ -33,6 +36,7 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -62,6 +66,7 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
@@ -94,6 +99,7 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -109,14 +115,10 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		// This raw ygo close stands in for the idle sweep, which can evict the idle room between
 		// settlement's read and repair because no Server.Apply holds it then.
 		go func() { _ = service.srv.Server.CloseRoom(room, true) }()
-		deadline := time.Now().Add(5 * time.Second)
-		for service.srv.GetDoc(room) == held {
-			if time.Now().After(deadline) {
-				t.Error("the room was never closed")
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
+		testwait.Until(t, "the raw close to take the idle room out of ygo's map", func() (bool, bool) {
+			removed := service.srv.GetDoc(room) != held
+			return removed, removed
+		})
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	if !replaced.Load() {
@@ -141,6 +143,7 @@ func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -178,6 +181,7 @@ func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *te
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -244,6 +248,7 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -273,18 +278,14 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	}
 }
 
-// requireLatestVersionMarkdown requires the document's latest version to hold want.
-func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, want string) {
+// requireLatestVersionMarkdown requires the latest version to hold want and returns its number and authors.
+func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, want string) (int, []model.Actor) {
 	t.Helper()
-	var markdown string
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&markdown); err != nil {
-		t.Fatalf("read the latest document version: %v", err)
-	}
+	number, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
 	if markdown != want {
 		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
 	}
+	return number, authors
 }
 
 // A browser that deletes the ask block settlement is repairing, between the reconciliation and its
@@ -295,6 +296,7 @@ func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, wa
 func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	service.settleRoom(artifactID, 0)
@@ -385,7 +387,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -402,7 +404,8 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 			})
 		}
 	}
-	reports, err := service.BackfillBlockIDs(context.Background())
+	ctx := testwait.Context(t)
+	reports, err := service.BackfillBlockIDs(ctx)
 	if err != nil {
 		t.Fatalf("backfill documents: %v", err)
 	}
@@ -423,8 +426,6 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 		tree.Children[0].Attrs.BlockID = pmdoc.Some("marker")
 		return tree
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
 	}
@@ -444,6 +445,7 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -476,6 +478,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	// closeWaitsForRepair) for a room close that waits on the repair, where a close of another
 	// test's service would count as its own.
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	pause := pauseRepairCommits(service)
 	generation := owedStamp(t, service, artifactID)
@@ -487,17 +490,28 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	// The eviction goes as far as the held commit lets it: it retires the room's persistence worker,
 	// whose exit compaction then waits for the document's lock, or it waits for the commit to reach
 	// the room's persistence first.
-	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
+	type evictionWait struct {
+		closeWaiting bool
+		lockWaiters  int
+	}
+	testwait.Until(t, "the failed room's eviction to retire its worker or wait for the repair's commit", func() (evictionWait, bool) {
+		if closeWaitsForRepair() {
+			return evictionWait{closeWaiting: true}, true
+		}
+		waiting := lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%")
+		return evictionWait{lockWaiters: waiting}, waiting > 0
+	})
+	// A deadlocked settlement can hold the advisory lock that teardown needs.
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			endRoomLockHolders(t, service)
+		}
 	})
 	pause.let()
-	select {
-	case <-settled:
-	case <-time.After(recoveryBound):
-		endRoomLockHolders(t, service)
-		t.Fatal("deadlock: the settlement never returned once its room failed under its commit")
+	testwait.Receive(t, "the settlement to return once its room failed under its commit", settled)
+	if err := service.awaitRoomRecovery(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("the failed room did not recover: %v", err)
 	}
-	awaitRecovered(t, service, artifactID)
 
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
@@ -524,21 +538,31 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 		// the room; stamps says the next settlement stamps it, the room being open still.
 		kept   string
 		stamps bool
+		drains bool // Shutdown settles under the drain budget before closing the room.
 	}{
 		{"Evict", func(service *Service, artifactID string) error {
 			return service.Evict(context.Background(), artifactID)
-		}, "before, edited\n\nadded\n", true},
+		}, "before, edited\n\nadded\n", true, false},
 		{"an issue's close", func(service *Service, artifactID string) error {
 			service.setRoomIssueOpen(context.Background(), artifactID, false, true)
 			return nil
-		}, "before, edited\n\nadded\n", false},
+		}, "before, edited\n\nadded\n", false, false},
 		{"Shutdown with an editor connected", func(service *Service, artifactID string) error {
 			service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "editor"})
 			return service.Shutdown(context.Background())
-		}, "", false},
+		}, "", false, true},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			start := time.Now()
+			drainClock := clocktest.New(start)
+			service, artifactID := newTestServiceOnClock(t, nil, drainClock)
+			holdRoomsResident(t, service)
+			// On failure let an armed drain expire before the service cleanup runs.
+			testcleanup.Add(t, func() {
+				if t.Failed() {
+					drainClock.Advance(ShutdownDrainBudget)
+				}
+			})
 			service.settle = time.Hour
 			pause := pauseRepairCommits(service)
 			generation := owedStamp(t, service, artifactID)
@@ -560,6 +584,15 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				defer close(closed)
 				closeErr = closer.close(service, artifactID)
 			}()
+			if closer.drains {
+				// Keep Shutdown's own settlement in the same order: it waits on the owner
+				// lock the paused repair holds until the drain expires, then tries to close.
+				if _, early, _ := storetest.AwaitOwnerLockWaiter(t, service.store, "Shutdown's own settlement of the room", closed); early {
+					t.Fatalf("Shutdown returned (%v) before its settlement waited on the owner lock", closeErr)
+				}
+				drainClock.AwaitArmedAt(t, "Shutdown's drain budget", start.Add(ShutdownDrainBudget))
+				drainClock.Advance(ShutdownDrainBudget)
+			}
 			awaitCloseWaitingForRepair(t, service, closed)
 
 			_, update := peerEdit(t, held, replaceRun("before", "before, edited"))
@@ -571,21 +604,16 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			}()
 			// The room's persistence worker takes the second commit and waits there for the
 			// repair's slot, which the repair's commit, still held, has yet to reach.
-			waitFor(t, 10*time.Second, "the second writer's commit to reach the room's persistence", func() bool {
-				return goroutinesIn("consumeSuppressedPersistence") > 0
+			testwait.Until(t, "the second writer's commit to reach the room's persistence", func() (int, bool) {
+				waiting := goroutinesIn("consumeSuppressedPersistence")
+				return waiting, waiting > 0
 			})
 			pause.let()
 			for _, step := range []struct {
 				name string
 				done <-chan struct{}
 			}{{"the settlement", settled}, {"the second writer", written}, {"the room's close", closed}} {
-				select {
-				case <-step.done:
-				case <-time.After(10 * time.Second):
-					service.purgeSuppressedPersistence(artifactID)
-					endRoomLockHolders(t, service)
-					t.Fatalf("deadlock: %s never returned once the room closed under the settlement's repair commit", step.name)
-				}
+				testwait.Receive(t, step.name+" to return once the room closed under the settlement's repair commit", step.done)
 			}
 			if closeErr != nil || writeErr != nil {
 				t.Fatalf("close = %v, second writer = %v", closeErr, writeErr)
@@ -611,8 +639,7 @@ func owedStamp(t *testing.T, service *Service, artifactID string) uint64 {
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the edit to reach persistence: %v", err)
 	}
@@ -648,12 +675,18 @@ func settleUnderPause(t *testing.T, service *Service, pause *repairCommitPause, 
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	select {
-	case <-pause.held:
-	case <-settled:
+	committed := testwait.Until(t, "the settlement to commit into the room or return", func() (bool, bool) {
+		select {
+		case <-pause.held:
+			return true, true
+		case <-settled:
+			return false, true
+		default:
+			return false, false
+		}
+	})
+	if !committed {
 		t.Fatal("the settlement returned without committing into the room")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the settlement never committed into the room")
 	}
 	return settled
 }
@@ -682,25 +715,27 @@ func closeWaitsForRepair() bool {
 		goroutinesIn("(*roomServer).closeInstance", "sync.(*RWMutex).Lock") > 0
 }
 
-// awaitCloseWaitingForRepair blocks until a close the service makes of the room waits for the
-// paused repair's commit (closeWaitsForRepair), failing at once if the close returns first, and
-// otherwise only after a ceiling no ordering of the close's own waits reaches - Shutdown's close
-// comes after its own settlement of the room has waited, up to its drain budget, for the document
-// lock the paused repair holds. On the ceiling it reports where the service's goroutines stand and
-// what the database's sessions wait on, so a close held up elsewhere names what held it.
+// awaitCloseWaitingForRepair waits for the close to reach the paused repair's commit gate.
+// Shutdown reaches this gate after its own settlement stops waiting on the owner lock.
+// If this wait fails, it reports where goroutines and database sessions are blocked.
 func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan struct{}) {
 	t.Helper()
-	ceiling := time.After(ShutdownDrainBudget + 2*time.Minute)
-	for !closeWaitsForRepair() {
+	ok := false
+	defer func() {
+		if !ok {
+			describeCloseWait(t, service)
+		}
+	}()
+	testwait.Until(t, "the room's close to wait for the repair's commit", func() (bool, bool) {
 		select {
 		case <-closed:
 			t.Fatal("the room's close returned without waiting for the repair's commit")
-		case <-ceiling:
-			describeCloseWait(t, service)
-			t.Fatal("the room's close never waited for the repair's commit")
-		case <-time.After(10 * time.Millisecond):
+		default:
 		}
-	}
+		blocked := closeWaitsForRepair()
+		return blocked, blocked
+	})
+	ok = true
 }
 
 // describeCloseWait logs the stack of every goroutine standing in the service's close, shutdown
@@ -839,24 +874,22 @@ func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *
 }
 
 // requireNoSuppressedSlots waits for the room's persistence worker to consume every suppression
-// slot queued for room. A slot still queued at the deadline is released before the test fails,
-// so the worker it holds lets the test's shutdown finish.
+// slot queued for room. If the wait fails, it purges the slots so shutdown can finish.
 func requireNoSuppressedSlots(t *testing.T, service *Service, room, when string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		service.suppressMu.Lock()
-		queued := len(service.suppressed[room])
-		service.suppressMu.Unlock()
-		if queued == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
+	ok := false
+	defer func() {
+		if !ok {
 			service.purgeSuppressedPersistence(room)
-			t.Fatalf("%s: %d suppression slots still queued for the room", when, queued)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	}()
+	testwait.Until(t, when+": the room's persistence worker to consume every suppression slot (the count last read)", func() (int, bool) {
+		service.suppressMu.Lock()
+		defer service.suppressMu.Unlock()
+		queued := len(service.suppressed[room])
+		return queued, queued == 0
+	})
+	ok = true
 }
 
 // editAsPeer writes a tree change as a browser's edit reaches the room: made in a document of its

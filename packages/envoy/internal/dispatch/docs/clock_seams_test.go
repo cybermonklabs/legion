@@ -27,12 +27,14 @@ import (
 // clock and bound unless a test hands it one: the rows of this file read one seam each, the way
 // the package's later rows lean on it.
 
-// newSeamService is a document service on database built from deps, shut down when the test ends.
+// newSeamService builds a document service from deps and registers its shutdown at test end.
+// The cleanup leaves the service's drain budget intact and fails by name if Shutdown does not
+// return within the shared test wait (docstest.Shutdown).
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -61,9 +63,9 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 // Deps.Clock left nil is the real clock, and the reference excerpt reconciliation hands its
 // statements no moment, so the database's now() stamps and judges every retry; a settle delay left
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
-// reconciliation's moment is its reading; two moments stay the wall clock's whatever the clock
-// (the drain deadline and the excerpt retry's due time, the last two rows of this file), and so do
-// the timers duty runs until it takes a clock.
+// reconciliation's moment and timer use that clock. Shutdown's drain deadline stays on the wall
+// clock (the last row of this file), and so do the timers of the other loops duty runs, until they
+// take a clock.
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -353,20 +355,16 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 	testwait.Receive(t, "the settlement to return", settled)
 }
 
-// A reconciliation pass on a fake clock, however far the fake stands from the wall clock, answers
-// its next run on the wall clock, the one its loop arms a timer on (duty.RunWoken): the wait to
-// the one retry owed, judged at the fake's reading, from the wall clock's present. A due time on
-// the fake's own timeline, years behind the wall, would read to the loop as long past.
-func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
+// A reconciliation pass on a fake clock answers its next run on that same clock, which drives
+// the loop's timer (duty.RunWoken). The due time is the wait to the retry from the fake's reading,
+// added to that reading, even when the fake stands years behind the wall clock.
+func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnThatClock(t *testing.T) {
 	t.Parallel()
-	// A moment of the wall clock before this row was written: any due time on the wall clock is
-	// after it, and any on the fake's 2020 timeline is years before.
-	wallFloor := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocuments(t, database, 1)[0]
 	deps := testServiceDeps(database)
-	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
+	deps.Clock = newExcerptClock()
 	service := newSeamService(t, deps)
 	deferred := service.excerptMoment()
 	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 1, deferred)
@@ -382,9 +380,9 @@ func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
 		t.Fatalf("read the owed document's retry: %v", err)
 	}
 	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); due.Before(wallFloor.Add(wait)) {
-		t.Fatalf("the pass answers its next run at %v, before %v, a moment of the wall clock's before this row was written, plus the retry's wait of %v: the due time is on the fake's timeline",
-			due, wallFloor, wait)
+	if due := service.reconcileExcerptPass(ctx); !due.Equal(deps.Clock.Now().Add(wait)) {
+		t.Fatalf("the pass answers its next run at %v, want %v, the fake's reading plus the retry's wait of %v",
+			due, deps.Clock.Now().Add(wait), wait)
 	}
 }
 

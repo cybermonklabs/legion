@@ -117,22 +117,17 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	atHead := service.srv.GetDoc(artifactID) != nil && !roomBehind(t, service, artifactID)
 	editAsConnectedPeer(t, service, artifactID, connection,
 		model.Actor{Kind: "user", ID: fmt.Sprintf("peer-%d", connection)}, appendBlocks(t, text+"\n"))
-	deadline := time.Now().Add(roomWait(t))
-	for time.Now().Before(deadline) {
-		if strings.Contains(storedMarkdown(t, service.store, artifactID), text) {
-			if head := storedHead(t, service.store, artifactID); head <= before {
-				t.Fatalf("the room's edit is stored at head %d, want one past %d", head, before)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			if atHead && roomBehind(t, service, artifactID) {
-				t.Fatal("the room stood at the head before its edit and behind it after: its cursor missed its own append")
-			}
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	waitForLandedAppends(t, service, artifactID)
+	if !strings.Contains(storedMarkdown(t, service.store, artifactID), text) {
+		t.Fatalf("the room's edit %q never reached the store (room failure: %v): its append was refused",
+			text, service.roomFailure(artifactID))
 	}
-	t.Fatalf("the room's edit %q never reached the store (room failure: %v): its append was refused",
-		text, service.roomFailure(artifactID))
+	if head := storedHead(t, service.store, artifactID); head <= before {
+		t.Fatalf("the room's edit is stored at head %d, want one past %d", head, before)
+	}
+	if atHead && roomBehind(t, service, artifactID) {
+		t.Fatal("the room stood at the head before its edit and behind it after: its cursor missed its own append")
+	}
 }
 
 // A settlement from a room behind the head catches that room up under the document's lock it

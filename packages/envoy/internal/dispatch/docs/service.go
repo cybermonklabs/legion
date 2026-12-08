@@ -132,15 +132,16 @@ type Deps struct {
 	// or that the machine is slow to write, still goes out, where the second would end the socket
 	// with no close frame.
 	CloseFrameDeadline clock.Deadline
-	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
-	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
-	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
-	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
-	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
+	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send bound
+	// run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout, relayClock), a
+	// conditional edit's release bound (conditionalEditReleaseTimeout), a published write's loss
+	// check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark (MarkWait,
+	// markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
 	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments), a
 	// close's read of the document's pending-settlement row (closeRowFactsTimeout,
-	// readCloseRowFacts), Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement
-	// timer (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake
+	// readCloseRowFacts), Shutdown's drain budget (ShutdownDrainBudget), each room's settlement
+	// timer (scheduleSettleAfterLocked), and the reference excerpt reconciliation's timer
+	// (RunReferenceExcerptReconciliation). Nil means the real clock. A test hands a clocktest fake
 	// and moves it past the wait; with a fake, every settlement waits until the test moves the fake
 	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
 	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
@@ -407,7 +408,7 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
-	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
+	// afterExcerptRead runs in ReconcileReferenceExcerpts once it has read one document outside a
 	// transaction and cut its excerpts, and before it opens the transaction that takes the
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
 	// version in that window.
@@ -478,6 +479,10 @@ type Service struct {
 	// closes the room (evictFailed). Nil outside tests; tests use it to close and reload the room
 	// another way first.
 	beforeFailedEviction func(room string)
+	// excerptWaiting runs on the reference excerpt reconciliation loop each time it is about to
+	// wait (duty.WokenLoop.Waiting). Nil outside tests; tests use it to read when the timer is
+	// armed for, or that the loop rests with no timer and no queued wake.
+	excerptWaiting func(at time.Time, ok bool)
 	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append to a
 	// closed issue's document starts (refuseClosedIssueAppend), with the refused instance's mark
 	// taken and before the close runs. Nil outside tests; tests use it to count the closes that

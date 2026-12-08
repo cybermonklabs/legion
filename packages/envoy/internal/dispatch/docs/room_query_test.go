@@ -278,7 +278,9 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	// Not parallel: it holds each query to roomQueryWait, 500 ms, and no more than 300 ms past it.
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := newQueryProcessesTo(t, logger)
-	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
+	// Production's wait, which this test holds: the pair's own is what is left of the shared wait
+	// at each query (waitEach, newSeededProcessPairTo).
+	pair.taskA.roomQueries.waitEach = nil
 	pair.taskA.roomQueries.wait = roomQueryWait
 	silent := uuid.NewString()
 	conn, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+silent)

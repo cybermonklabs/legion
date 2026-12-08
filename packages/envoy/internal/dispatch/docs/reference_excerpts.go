@@ -676,29 +676,26 @@ func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask
 // pglisten.Hub wake the server passes to RunReferenceExcerptReconciliation.
 const ExcerptsOwedChannel = "dispatch_excerpts_owed"
 
-// referenceExcerptBatch is how many documents one reconciliation pass reads, and
-// referenceExcerptRetryCeiling the longest a document that keeps failing waits between attempts
-// (refs.DeferExcerptsAt).
 const (
-	referenceExcerptBatch        = 20
+	// referenceExcerptBatch is how many documents one reconciliation pass reads.
+	referenceExcerptBatch = 20
+
+	// referenceExcerptMinGap is the least time from one pass's start to the next one's,
+	// whatever woke it (duty.WokenLoop.MinGap), and the base wait when another process
+	// holds the lease (duty.WokenLoop.Retry). It is the step the timer this loop replaced
+	// took while a batch was full, so under load the loop runs no more often than that timer
+	// did.
+	referenceExcerptMinGap = 2 * time.Second
+
+	// referenceExcerptRetryBase is how long a document whose read or record failed waits
+	// before its first retry, before jitter and doubling (refs.DeferExcerptsAt). It is
+	// also how long a pass whose own read failed waits before the next.
+	referenceExcerptRetryBase = time.Minute
+
+	// referenceExcerptRetryCeiling caps a failing document's retry wait before jitter
+	// (refs.DeferExcerptsAt).
 	referenceExcerptRetryCeiling = 6 * time.Hour
 )
-
-// excerptSchedule is the reconciliation's pace. minGap is the least time from one pass's start to
-// the next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a pass waits when
-// another process holds the lease (duty.WokenLoop.Retry); retryBase is how long a document whose
-// read or record failed waits before its first retry, doubling with each failure after
-// (refs.DeferExcerptsAt), and how long a pass whose own read failed waits before the next. A test
-// runs the loop faster.
-type excerptSchedule struct {
-	minGap    time.Duration
-	retryBase time.Duration
-}
-
-// referenceExcerptSchedule is the server's pace: two seconds between passes, the step the timer
-// this loop replaced took while a batch was full, so under load the loop runs no more often than
-// that timer did; one minute before a failed document's first retry.
-var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBase: time.Minute}
 
 // ReferenceExcerptLease names the lease one reconciliation pass runs under. The excerpts it
 // stores are the same whichever process cuts them, and a mention is owed one until some process
@@ -730,26 +727,24 @@ const ReferenceExcerptLease = "reference-excerpts"
 // that fails is tried again by the next pass. A mention owed an excerpt is answered with the
 // document's name until this stores one.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
-}
-
-func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
 	ctx = store.WithTransactionTracking(ctx)
 	// marked is whether a pass of this process has marked the stale excerpts; a marking that
 	// failed is tried again by the next pass that runs.
 	marked := false
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  ReferenceExcerptLease,
-		Leases: leases,
-		Logger: s.logger,
-		Wake:   wake,
-		MinGap: schedule.minGap,
-		Retry:  schedule.minGap,
+		Lease:   ReferenceExcerptLease,
+		Leases:  leases,
+		Logger:  s.logger,
+		Wake:    wake,
+		MinGap:  referenceExcerptMinGap,
+		Retry:   referenceExcerptMinGap,
+		Clock:   s.clock,
+		Waiting: s.excerptWaiting,
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
 			}
-			return s.reconcileExcerptPass(ctx, schedule)
+			return s.reconcileExcerptPass(ctx)
 		},
 	})
 }
@@ -782,14 +777,12 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // reconcileExcerptPass is one pass of the reconciliation's batch, and returns when the loop next
 // needs to run with no wake: now while a full batch leaves documents it can still record, else the
 // earliest due time of a document it deferred, else never. A pass whose own read failed asks again
-// after schedule.retryBase. Where Deps.Clock is nil, as in production, the due time is the earliest
-// retry's own moment, as Postgres stamped it (refs.NextExcerptRetry). Where a test set a clock, the
-// retry was stamped and is judged on that clock's reading (excerptMoment), so the due time is the
-// wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall clock, the
-// one the loop arms its timer on (duty.RunWoken): a fake however far from the wall clock moves
-// the timer by no more than the wait.
-func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
-	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
+// after referenceExcerptRetryBase. Where Deps.Clock is nil, as in production, the due time is the
+// earliest retry's own moment, as Postgres stamped it (refs.NextExcerptRetry). Where a test sets a clock,
+// that clock stamps and judges the retry (excerptMoment). The pass adds the wait to that retry
+// (refs.NextExcerptRetryAt) to the reading of the same clock, on which the loop arms its timer.
+func (s *Service) reconcileExcerptPass(ctx context.Context) time.Time {
+	documents, full, err := s.ReconcileReferenceExcerpts(ctx)
 	if documents > 0 {
 		s.log().Info("dispatch: reconciled reference excerpts", "documents", documents)
 	}
@@ -798,9 +791,9 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		return time.Time{}
 	case err != nil:
 		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
-		return time.Now().Add(schedule.retryBase)
+		return s.clock.Now().Add(referenceExcerptRetryBase)
 	case full:
-		return time.Now()
+		return s.clock.Now()
 	}
 	var next time.Time
 	if judged := s.excerptMoment(); judged == nil {
@@ -809,7 +802,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		var wait time.Duration
 		var owed bool
 		if wait, owed, err = refs.NextExcerptRetryAt(ctx, s.store.Pool, judged); err == nil && owed {
-			next = time.Now().Add(wait)
+			next = s.clock.Now().Add(wait)
 		}
 	}
 	if err != nil {
@@ -817,7 +810,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 			return time.Time{}
 		}
 		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
-		return time.Now().Add(schedule.retryBase)
+		return s.clock.Now().Add(referenceExcerptRetryBase)
 	}
 	return next
 }
@@ -832,13 +825,7 @@ func (s *Service) excerptMoment() *time.Time {
 	return store.MomentOn(s.excerptClock)
 }
 
-// ReconcileReferenceExcerpts runs one batch of the reconciliation at the server's pace
-// (reconcileReferenceExcerpts).
-func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
-	return s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
-}
-
-// reconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it
+// ReconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it
 // (TextWithBlocks), with no transaction or connection held, then records its mentions' excerpts at
 // the version the drift named in a transaction that first takes the document owner's lock
 // (lockArtifactOwner). Under that lock, a removed document or one whose latest version is now
@@ -850,29 +837,29 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // (ErrDocNewerContent) is one a newer build wrote while two builds serve one database: its mentions
 // stay owed, for a build that reads it, and it is deferred so the batches after it are read. A
 // document it cannot read or record for any other reason is logged and deferred too
-// (refs.DeferExcerptsAt, retryBase after its first failure), its mentions left owed, so one
-// document never holds back the rest of its batch nor the batches after it; a recorded document's
-// backoff row is deleted. documents counts the ones recorded, and full reports a full batch at
-// least one of whose documents it recorded, skipped or deferred, so the next batch reads documents
-// this one did not, or a version this one did not read. A recorded or a removed document leaves the
-// drift a batch reads, and a deferred one is left out of it until its retry falls due, unless a
-// newer version has replaced the one it was deferred at. A document skipped for a newer version
-// leaves it where that version recorded its rows; where that version was too large to cut, or
-// unrendered, the document stays owed whole at that version (refs.OweExcerpts), and the next batch
-// lists it again at that version.
+// (refs.DeferExcerptsAt, referenceExcerptRetryBase before jitter on its first failure), its
+// mentions left owed, so one document never holds back the rest of its batch nor the batches
+// after it; a recorded document's backoff row is deleted. documents counts the ones recorded, and
+// full reports a full batch at least one of whose documents it recorded, skipped or deferred, so
+// the next batch reads documents this one did not, or a version this one did not read. A recorded
+// or a removed document leaves the drift a batch reads, and a deferred one is left out of it until
+// its retry falls due, unless a newer version has replaced the one it was deferred at. A document
+// skipped for a newer version leaves it where that version recorded its rows; where that version
+// was too large to cut, or unrendered, the document stays owed whole at that version
+// (refs.OweExcerpts), and the next batch lists it again at that version.
 //
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
 // database's clock, or on a test's fake (excerptMoment): a document deferred after a pass that ran
 // longer than its backoff still waits the whole of it, rather than falling due at once.
-func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time.Duration) (documents int, full bool, err error) {
+func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
 	drifted, err := refs.DriftedExcerptsAt(ctx, s.store.Pool, referenceExcerptBatch, s.excerptMoment())
 	if err != nil {
 		return 0, false, err
 	}
 	moved := 0
 	deferDocument := func(document refs.ExcerptDrift) {
-		if err := refs.DeferExcerptsAt(ctx, s.store.Pool, document.FromID, document.Version, retryBase, referenceExcerptRetryCeiling, s.excerptMoment()); err != nil {
+		if err := refs.DeferExcerptsAt(ctx, s.store.Pool, document.FromID, document.Version, referenceExcerptRetryBase, referenceExcerptRetryCeiling, s.excerptMoment()); err != nil {
 			if ctx.Err() == nil {
 				s.log().Error("dispatch: reference excerpt reconciliation could not defer a document; the next batch reads it again",
 					"artifact", document.FromID, "error", err)

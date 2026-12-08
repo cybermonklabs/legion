@@ -117,7 +117,8 @@ func newTestServiceOnDatabaseOnClock(t *testing.T, database *store.Store, logger
 	return newTestServiceWith(t, deps)
 }
 
-// newTestServiceWith builds a test service with caller-supplied dependencies, including its clock.
+// newTestServiceWith builds a test service with caller-supplied dependencies, including its clock,
+// through newSeamService and sets its formKept gate.
 func newTestServiceWith(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := newSeamService(t, deps)
@@ -6182,46 +6183,67 @@ func (s *Service) room(name string) *roomState {
 	return state
 }
 
-// recordActor makes actor a pending author of room's next version, and its latest editor, as a
-// landed browser edit does. Under the document's advisory lock (AppendUpdatesWithCredit) it makes
-// the writes such an append makes: a durable pending author, and a pending-settlement row saying
-// the document owes a settlement from that edit and naming actor as its latest edit source
-// (updateOwedStatement). It then names actor on the room's record, where a
-// settlement on this process reads the source while that row stands. A test staging a document
-// that owes no settlement deletes the row after this call (clearPendingSettlementRow).
+// recordActor records an actor's edit credit for one room through recordActorIn.
 func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	t.Helper()
-	ctx := context.Background()
+	s.recordActorIn(t, []string{room}, actor)
+}
+
+// recordActorIn records the same edit credit in each room in one transaction. Under the
+// documents' advisory locks (AppendUpdatesWithCredit), it writes a durable pending author
+// and a pending-settlement row for each room. The row says the document owes a settlement
+// from that edit and names actor as its latest edit source (updateOwedStatement).
+// It then names actor on each room's record, where a settlement on this process reads the
+// source while that row stands. A test staging a document that owes no settlement deletes
+// the row after this call (clearPendingSettlementRow).
+func (s *Service) recordActorIn(t *testing.T, rooms []string, actor model.Actor) {
+	t.Helper()
+	if len(rooms) > 1 {
+		rooms = slices.Clone(rooms)
+		slices.Sort(rooms)
+	}
+	ctx := testwait.Context(t)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin recording %s: %v", actor.ID, err)
 	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		t.Fatalf("lock the document to record %s: %v", actor.ID, err)
+	defer tx.Rollback(context.Background())
+	for _, room := range rooms {
+		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+			t.Fatalf("lock document %s to record %s: %v", room, actor.ID, err)
+		}
 	}
-	if err := upsertPendingAuthors(ctx, tx, room, pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)); err != nil {
-		t.Fatalf("record %s as a pending author: %v", actor.ID, err)
+	var plan appendPlan
+	authors := pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)
+	for _, room := range rooms {
+		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+			t.Fatalf("queue %s as a pending author for %s: %v", actor.ID, room, err)
+		}
 	}
 	var owed owedUpdates
 	owed.credit(&actor, actor.Kind == "user")
-	statement, err := updateOwedStatement(room, owed)
-	if err != nil {
-		t.Fatalf("the statement recording %s's edit as owed: %v", actor.ID, err)
+	for _, room := range rooms {
+		statement, err := updateOwedStatement(room, owed)
+		if err != nil {
+			t.Fatalf("the statement recording %s's edit for %s as owed: %v", actor.ID, room, err)
+		}
+		plan.add(statement)
 	}
-	if err := statement.exec(ctx, tx); err != nil {
-		t.Fatalf("record the document as owing a settlement from %s's edit: %v", actor.ID, err)
+	if err := plan.send(ctx, tx); err != nil {
+		t.Fatalf("record %s's pending authorship and settlement credit: %v", actor.ID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	// Every recorder of an edit source moves creditSeq (creditContentChange, Ledger.creditRooms),
-	// which a room's load reads to tell a source recorded after its row read (editSourceMark).
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+	for _, room := range rooms {
+		state := s.lockState(room)
+		// Every recorder of an edit source moves creditSeq (creditContentChange, Ledger.creditRooms),
+		// which a room's load reads to tell a source recorded after its row read (editSourceMark).
+		state.creditSeq.Add(1)
+		state.lastActor = new(actor)
+		state.unsettled = true
+		s.unlockState(room, state)
+	}
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {

@@ -62,11 +62,11 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	return pair
 }
 
-// roomQueryTestWait gives each process what is left of the shared wait when its fixture is built.
+// roomQueryTestWait gives each process what is left of the shared wait at each query.
 // The room query takes a duration, not an absolute deadline. Production's roomQueryWait
-// is a latency budget: on a loaded machine an answer can take longer to cross Postgres
-// twice (INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget
-// itself. With -timeout 0, use the largest duration the query's timer can take.
+// is a latency budget: on a loaded machine an answer can take longer to cross Postgres twice.
+// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget itself. With -timeout 0,
+// use the largest duration the query's timer can take.
 func roomQueryTestWait(t *testing.T) time.Duration {
 	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
@@ -91,7 +91,9 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 // newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
 // store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
 // nil logger writes them where the default logger points as each is written, and a nil clock is
-// the real clock. Each process shuts down through docstest.Shutdown
+// the real clock. Each process's socket writes end at the test's give-up: the pair sets each
+// service's srv.PeerWriteTimeout after New to the span New gives for Deps.PeerWriteDeadline
+// (socketWriteTimeout). Each process shuts down through docstest.Shutdown
 // (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
 func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
@@ -99,12 +101,21 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
 	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
-	taskA.roomQueries.wait = roomQueryTestWait(t)
-	taskB.roomQueries.wait = roomQueryTestWait(t)
+	taskA.roomQueries.waitEach = func() time.Duration { return roomQueryTestWait(t) }
+	taskB.roomQueries.waitEach = func() time.Duration { return roomQueryTestWait(t) }
 	// ygo's real-clock sweeper must not close an idle room on a slow run. Set both timeouts
 	// before the first room loads.
 	holdRoomsResident(t, taskA)
 	holdRoomsResident(t, taskB)
+	// Each socket write of the pair's services ends at the test's give-up and not at ygo's ten
+	// seconds of the wall clock, so a reader a loaded machine is slow to write to keeps its socket
+	// (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa). The bound is
+	// srv.PeerWriteTimeout, the span New gives for Deps.PeerWriteDeadline (socketWriteTimeout),
+	// set here after New. Task A's server already serves, but no socket has connected yet: ygo
+	// reads the bound at each write, on a peer's writer goroutine, which starts only once a socket
+	// upgrades.
+	writes := socketGiveUp(t)
+	taskA.srv.PeerWriteTimeout, taskB.srv.PeerWriteTimeout = writes, writes
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
 	return processPair{
@@ -114,12 +125,19 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 	}
 }
 
-// runRoomSync runs both processes' room sync, as cmd/dispatch does: each process's listener makes
-// it a member (roomSyncMembers) and carries what the other announces.
+// runRoomSync is runRoomSyncOnClock on the real clock.
 func (pair processPair) runRoomSync(t *testing.T) {
 	t.Helper()
-	runRoomSync(t, newRoomSync(pair.taskA))
-	runRoomSync(t, newRoomSync(pair.taskB))
+	pair.runRoomSyncOnClock(t, nil)
+}
+
+// runRoomSyncOnClock runs both processes' room sync, as cmd/dispatch does, each on a listener hub
+// whose waits run on hubClock (runRoomSyncOnClock): each process's listener makes it a member
+// (roomSyncMembers) and carries what the other announces.
+func (pair processPair) runRoomSyncOnClock(t *testing.T, hubClock clock.Clock) {
+	t.Helper()
+	runRoomSyncOnClock(t, newRoomSync(pair.taskA), hubClock)
+	runRoomSyncOnClock(t, newRoomSync(pair.taskB), hubClock)
 }
 
 // openReader connects login's reader to the document on server and waits for the document.
