@@ -227,72 +227,154 @@ func (c resourceHorizonCounts) verdict(live bool) (auditStatus, string) {
 }
 
 // resourceCleanupBound is the store's existing 5-second detached cleanup context plus one 100-ms
-// observation interval.
+// observation interval: the longest the suite's finish waits, once its stops closed their readers'
+// connections, for a witness to decide the end of each source transaction whose ending
+// ReadyForQuery the relay never saw (unconfirmedEndRule), before it stops the 100-ms monitor.
 const resourceCleanupBound = 5*time.Second + 100*time.Millisecond
 
-// resourceUnendedRule judges, at time at, a source transaction whose COMMIT or ROLLBACK the relay
-// never saw answered: one still running, or one the broker ended by discarding a connection whose
-// cleanup it could not confirm. Its client was live until the connection closed, and the
-// transaction ended there if a 100-ms probe within resourceCleanupBound of the close found its
-// backend gone. The answer is "" for that end; "running" while the connection is open within ten
-// seconds of BEGIN, or closed but still inside its cleanup bound with no probe yet deciding;
-// "duration" when the connection was open, or closed, more than ten seconds after BEGIN; "open"
-// when a probe after the bound still found the backend; and "unobserved" when no probe shows
-// which once the bound has passed.
-func resourceUnendedRule(begin, closed, at time.Time, pid uint32, probes []time.Time, samples []backendSample) string {
+// endWitness is what unconfirmedEndRule judged a transaction's end by. Rule is its answer. Kind
+// is the witness: command_complete, the closing statement's CommandComplete COMMIT or ROLLBACK,
+// at End; live_connection, the relay still carrying the connection; probe_ended or probe_open,
+// the deciding probe, sent at Sent and answered at Done; none, no witness. Seconds is from BEGIN
+// to the time the witness bounds: End, Done for an end a probe showed, Sent for a transaction a
+// probe found open, and the judgment time for a live connection or no witness.
+type endWitness struct {
+	Rule    string    `json:"rule"`
+	Kind    string    `json:"kind"`
+	End     time.Time `json:"end,omitzero"`
+	Sent    time.Time `json:"probe_sent,omitzero"`
+	Done    time.Time `json:"probe_done,omitzero"`
+	Seconds float64   `json:"seconds_after_begin"`
+}
+
+// unconfirmedEndRule judges, at time at, the end of tx, a source transaction whose ending
+// ReadyForQuery the relay never saw, only by an observed end witness, from closed, when the relay
+// closed tx's connection (zero while it carries it), probes in the order they were sent, and
+// their samples. B is tx's BEGIN and R0 the Ready of its first statement, the reply after which
+// the server reported it open. In order:
+//
+//  1. A COMMIT or ROLLBACK statement whose CommandComplete tag is COMMIT or ROLLBACK is the
+//     server's own report that tx ended, at or before that statement's End: "" when End is
+//     within ten seconds of B, else "duration".
+//  2. Else, on a connection the relay still carries, where the server reported tx open and sent
+//     nothing closing it: "duration" when at is more than ten seconds after B, else "running",
+//     or "unobserved" when final.
+//  3. Else, on the closed connection, which cannot start another transaction, each probe sent
+//     after R0 in turn: one sent more than ten seconds after B that found tx's backend with a
+//     transaction start shows tx still open, a proven overrun, "open"; the first that found the
+//     backend absent, or present with no transaction start, shows tx ended at or before its
+//     Done: "" when Done is within ten seconds of B, else "unobserved", the end straddling the
+//     bound. With no deciding probe: "running" when not final and either at is within ten
+//     seconds of B or no probe sent more than ten seconds after B has answered, else
+//     "unobserved".
+//
+// Each answer carries the witness that decided it.
+func unconfirmedEndRule(tx pgrelay.Transaction, closed time.Time, probes []backendProbe, samples []backendSample, at time.Time, final bool) endWitness {
+	bound := tx.Begin.Add(10 * time.Second)
+	for _, s := range tx.Statements {
+		// ROLLBACK TO SAVEPOINT answers ROLLBACK too and ends nothing: the statement must be the
+		// COMMIT or ROLLBACK that checkSourcePremise lets a source transaction end with.
+		if q := sourceSQL(s.SQL); !s.End.IsZero() && (q == "commit" || q == "rollback") && (s.Tag == "COMMIT" || s.Tag == "ROLLBACK") {
+			w := endWitness{Kind: "command_complete", End: s.End, Seconds: s.End.Sub(tx.Begin).Seconds()}
+			if s.End.After(bound) {
+				w.Rule = "duration"
+			}
+			return w
+		}
+	}
 	if closed.IsZero() {
-		if at.Sub(begin) > 10*time.Second {
-			return "duration"
+		w := endWitness{Rule: "running", Kind: "live_connection", Seconds: at.Sub(tx.Begin).Seconds()}
+		if at.After(bound) {
+			w.Rule = "duration"
+		} else if final {
+			w.Rule = "unobserved"
 		}
-		return "running"
+		return w
 	}
-	if closed.Sub(begin) > 10*time.Second {
-		return "duration"
+	// R0: before it, the server had not reported tx open. A transaction without one has no probe.
+	var r0 time.Time
+	if len(tx.Statements) > 0 {
+		r0 = tx.Statements[0].Ready
 	}
-	present := map[time.Time]bool{}
+	// Whether each probe that found tx's backend found it in a transaction, by the probe's Sent.
+	inTransaction := map[time.Time]bool{}
 	for _, s := range samples {
-		if s.PID == pid {
-			present[s.At] = true
+		if s.PID == tx.PID {
+			inTransaction[s.At] = s.XactStart != nil
 		}
 	}
-	deadline := closed.Add(resourceCleanupBound)
-	for _, probe := range probes {
-		switch {
-		case probe.Before(closed):
-		case !present[probe] && !probe.After(deadline):
-			return ""
-		case !present[probe]:
-			// Present at the last probe within the bound, gone at the first after it.
-			return "unobserved"
-		case probe.After(deadline):
-			return "open"
+	answeredPastBound := false
+	for _, p := range probes {
+		answeredPastBound = answeredPastBound || p.Sent.After(bound)
+		if r0.IsZero() || !p.Sent.After(r0) {
+			continue
+		}
+		if open, present := inTransaction[p.Sent]; present && open {
+			if p.Sent.After(bound) {
+				return endWitness{Rule: "open", Kind: "probe_open", Sent: p.Sent, Done: p.Done, Seconds: p.Sent.Sub(tx.Begin).Seconds()}
+			}
+			continue
+		}
+		w := endWitness{Kind: "probe_ended", Sent: p.Sent, Done: p.Done, Seconds: p.Done.Sub(tx.Begin).Seconds()}
+		if p.Done.After(bound) {
+			w.Rule = "unobserved"
+		}
+		return w
+	}
+	w := endWitness{Rule: "unobserved", Kind: "none", Seconds: at.Sub(tx.Begin).Seconds()}
+	if !final && (!at.After(bound) || !answeredPastBound) {
+		w.Rule = "running"
+	}
+	return w
+}
+
+// judgeUnconfirmedEnd judges v, the "open" violation checkSourcePremise found in a transaction of
+// txs whose ending ReadyForQuery the relay never saw, by unconfirmedEndRule at time at, from
+// closed, each connection's close by its serial. It answers v with that judgment as its Witness
+// and, when the witness puts the end more than ten seconds after BEGIN ("duration" or "open"),
+// the rule as its Rule.
+func judgeUnconfirmedEnd(v premiseViolation, txs []pgrelay.Transaction, closed map[int]time.Time, probes []backendProbe, samples []backendSample, at time.Time, final bool) premiseViolation {
+	// Not found, it has no statement and no probe after its first Ready to witness its end.
+	tx := pgrelay.Transaction{Conn: v.Conn, PID: v.PID, Begin: v.Begin}
+	for _, t := range txs {
+		if t.Conn == v.Conn && t.Begin.Equal(v.Begin) {
+			tx = t
+			break
 		}
 	}
-	if !at.After(deadline) {
-		return "running"
+	v.Witness = unconfirmedEndRule(tx, closed[v.Conn], probes, samples, at, final)
+	if rule := v.Witness.Rule; rule == "duration" || rule == "open" {
+		v.Rule, v.Detail = rule, "no confirmed end: its witness puts its end more than ten seconds after BEGIN"
 	}
-	return "unobserved"
+	return v
 }
 
 // resourcePremise is one relay's source transactions judged against the live-client premise.
+// Ended is each transaction without a confirmed end that its witness showed ended within ten
+// seconds of BEGIN, and Unobserved each that no witness decided, both with their Witness.
 type resourcePremise struct {
-	Checked      map[string]int     `json:"checked"`
-	Duration     []premiseViolation `json:"duration_violations"`
-	Unobserved   []premiseViolation `json:"unobserved_ends"`
-	XID          []premiseViolation `json:"statement_or_xid_violations"`
-	EndedByClose int                `json:"ended_by_connection_close"`
-	Running      int                `json:"running_at_check"`
-	LostClients  int                `json:"lost_client_transactions"`
+	Checked     map[string]int     `json:"checked"`
+	Duration    []premiseViolation `json:"duration_violations"`
+	Unobserved  []premiseViolation `json:"unobserved_ends"`
+	XID         []premiseViolation `json:"statement_or_xid_violations"`
+	Ended       []premiseViolation `json:"witnessed_ends"`
+	Running     int                `json:"running_at_check"`
+	LostClients int                `json:"lost_client_transactions"`
 }
 
 // judgeResourcePremise judges txs, one relay's transactions, at time at, from that relay's
 // connections and the 100-ms backend probes and samples. A transaction whose client a relay
 // steering lost is the parent-approved orphan exception: its statement and transaction-ID
-// evidence is kept and its lifetime is judged elsewhere. A transaction without a confirmed end is
-// judged by resourceUnendedRule. One still running inside its premise is no violation of a check
-// made while the run goes on (final false), since a later final check judges it again. A final
-// check is the last that can observe it, so there a running transaction is an unobserved end.
-func judgeResourcePremise(txs []pgrelay.Transaction, conns []pgrelay.Connection, samples []backendSample, probes []time.Time, at time.Time, final bool) resourcePremise {
+// evidence is kept and its lifetime is judged elsewhere. A transaction whose ending ReadyForQuery
+// the relay never saw is judged only by an observed end witness (unconfirmedEndRule): its closing
+// statement's CommandComplete COMMIT or ROLLBACK; else its connection, while the relay carries
+// it; else the first probe sent after its first Ready that found its backend gone or out of a
+// transaction, or that, sent more than ten seconds after BEGIN, found it still in one. Each is
+// recorded with its witness: ended within ten seconds of BEGIN in Ended, past them in Duration,
+// undecided in Unobserved. One still running inside its premise is no violation of a check made
+// while the run goes on (final false), since a later final check judges it again. A final check
+// is the last that can observe it, so there the rule answers an unobserved end instead.
+func judgeResourcePremise(txs []pgrelay.Transaction, conns []pgrelay.Connection, samples []backendSample, probes []backendProbe, at time.Time, final bool) resourcePremise {
 	checked, violations := checkSourcePremise(txs, samples, nil)
 	j := resourcePremise{Checked: checked}
 	type txKey struct {
@@ -320,19 +402,15 @@ func judgeResourcePremise(txs []pgrelay.Transaction, conns []pgrelay.Connection,
 		case v.Rule == "duration":
 			j.Duration = append(j.Duration, v)
 		default:
-			switch rule := resourceUnendedRule(v.Begin, closed[v.Conn], at, v.PID, probes, samples); rule {
+			v = judgeUnconfirmedEnd(v, txs, closed, probes, samples, at, final)
+			switch v.Witness.Rule {
 			case "":
-				j.EndedByClose++
+				j.Ended = append(j.Ended, v)
 			case "running":
-				if final {
-					j.Unobserved = append(j.Unobserved, v)
-				} else {
-					j.Running++
-				}
+				j.Running++
 			case "unobserved":
 				j.Unobserved = append(j.Unobserved, v)
 			default:
-				v.Rule, v.Detail = rule, "no confirmed end: open or closed more than ten seconds after BEGIN, or backend present after the cleanup bound"
 				j.Duration = append(j.Duration, v)
 			}
 		}
@@ -583,39 +661,78 @@ func TestAuditResourcePremiseSamplerLossIsUnknown(t *testing.T) {
 	}
 }
 
-func TestAuditResourceUnendedTransactionJudgedByItsObservedEnd(t *testing.T) {
+func TestAuditResourceUnconfirmedEndJudgedOnlyByItsWitness(t *testing.T) {
 	t.Parallel()
 	begin := time.Unix(1_800_000_000, 0)
-	closed := begin.Add(8 * time.Second)
+	after := func(d time.Duration) time.Time { return begin.Add(d) }
 	const pid = 4242
-	probe := func(after time.Duration) time.Time { return closed.Add(after) }
-	seen := func(ats ...time.Time) []backendSample {
-		var out []backendSample
-		for _, at := range ats {
-			out = append(out, backendSample{At: at, PID: pid}, backendSample{At: at, PID: pid + 1})
-		}
-		return out
+	// R0: the BEGIN's reply, after which the server reported the transaction open.
+	ready := after(250 * time.Millisecond)
+	tx := func(closing ...pgrelay.Statement) pgrelay.Transaction {
+		statements := []pgrelay.Statement{{Conn: 1, PID: pid, SQL: "begin isolation level read committed read only", Start: begin, End: ready, Ready: ready, Tag: "BEGIN", Status: 'T'}}
+		return pgrelay.Transaction{Conn: 1, PID: pid, Begin: begin, Statements: append(statements, closing...)}
 	}
-	late := closed.Add(time.Minute)
+	// answered is a closing statement the server answered with tag at end, its ReadyForQuery never seen.
+	answered := func(tag string, end time.Duration) pgrelay.Statement {
+		return pgrelay.Statement{Conn: 1, PID: pid, Ordinal: 1, SQL: strings.ToLower(tag), Start: after(end - 250*time.Millisecond), End: after(end), Tag: tag}
+	}
+	probe := func(sent, done time.Duration) backendProbe { return backendProbe{Sent: after(sent), Done: after(done)} }
+	// A probe's sample of the transaction's backend in it, or out of a transaction, and of another
+	// backend, the one sample of a probe that found the transaction's absent.
+	inTx := func(p backendProbe) backendSample {
+		return backendSample{At: p.Sent, PID: pid, State: "idle in transaction", XactStart: &begin}
+	}
+	idle := func(p backendProbe) backendSample { return backendSample{At: p.Sent, PID: pid, State: "idle"} }
+	other := func(p backendProbe) backendSample { return backendSample{At: p.Sent, PID: pid + 1, State: "idle"} }
+	beforeReady := probe(125*time.Millisecond, 375*time.Millisecond)
+	done3 := probe(3*time.Second, 3500*time.Millisecond)
+	done8 := probe(7500*time.Millisecond, 8*time.Second)
+	done9 := probe(8500*time.Millisecond, 9*time.Second)
+	sent11 := probe(11*time.Second, 11500*time.Millisecond)
+	done12 := probe(11500*time.Millisecond, 12*time.Second)
+	live, late := time.Time{}, after(time.Minute)
 	for _, c := range []struct {
 		name    string
+		tx      pgrelay.Transaction
 		closed  time.Time
-		at      time.Time
-		probes  []time.Time
+		probes  []backendProbe
 		samples []backendSample
-		want    string
+		at      time.Time
+		// want is the judgment at a check while the run goes on; at the final check only its Rule
+		// may differ, to wantFinal.
+		want      endWitness
+		wantFinal string
 	}{
-		{"a discarded connection whose backend left within the cleanup bound", closed, late, []time.Time{probe(-time.Second), probe(100 * time.Millisecond), probe(4 * time.Second)}, seen(probe(-time.Second), probe(100*time.Millisecond)), ""},
-		{"a transaction still running inside its premise", time.Time{}, begin.Add(9 * time.Second), []time.Time{probe(time.Second)}, nil, "running"},
-		{"a connection still open past ten seconds", time.Time{}, begin.Add(10*time.Second + time.Millisecond), []time.Time{probe(time.Second)}, nil, "duration"},
-		{"a closed connection still inside its cleanup bound with no probe since", closed, probe(2 * time.Second), []time.Time{probe(-time.Second)}, seen(probe(-time.Second)), "running"},
-		{"a backend still present after the cleanup bound", closed, late, []time.Time{probe(time.Second), probe(6 * time.Second)}, seen(probe(time.Second), probe(6*time.Second)), "open"},
-		{"a live client that held the transaction past ten seconds", begin.Add(11 * time.Second), late, []time.Time{begin.Add(11*time.Second + 100*time.Millisecond)}, nil, "duration"},
-		{"a backend that left between the last probe in the bound and the first after it", closed, late, []time.Time{probe(5 * time.Second), probe(7 * time.Second)}, seen(probe(5 * time.Second)), "unobserved"},
-		{"no probe after the close once the bound passed", closed, late, []time.Time{probe(-time.Second)}, seen(probe(-time.Second)), "unobserved"},
+		{"a COMMIT answered 4 s after BEGIN, on a connection still live a minute after it", tx(answered("COMMIT", 4*time.Second)), live, nil, nil, late,
+			endWitness{Kind: "command_complete", End: after(4 * time.Second), Seconds: 4}, ""},
+		{"a ROLLBACK answered 11 s after BEGIN, its backend then gone", tx(answered("ROLLBACK", 11*time.Second)), after(11250 * time.Millisecond), []backendProbe{done12}, []backendSample{other(done12)}, late,
+			endWitness{Rule: "duration", Kind: "command_complete", End: after(11 * time.Second), Seconds: 11}, "duration"},
+		{"a live connection 11 s after BEGIN", tx(), live, nil, nil, after(11 * time.Second),
+			endWitness{Rule: "duration", Kind: "live_connection", Seconds: 11}, "duration"},
+		{"a live connection 5 s after BEGIN", tx(), live, nil, nil, after(5 * time.Second),
+			endWitness{Rule: "running", Kind: "live_connection", Seconds: 5}, "unobserved"},
+		{"a closed connection whose backend a probe sent after R0 found gone, done 9 s after BEGIN", tx(), after(8 * time.Second), []backendProbe{done3, done9}, []backendSample{inTx(done3), other(done3), other(done9)}, late,
+			endWitness{Kind: "probe_ended", Sent: done9.Sent, Done: done9.Done, Seconds: 9}, ""},
+		{"a connection closed 8 s after BEGIN whose backend a probe done 12 s after BEGIN found gone", tx(), after(8 * time.Second), []backendProbe{done8, done12}, []backendSample{inTx(done8), other(done8), other(done12)}, late,
+			endWitness{Rule: "unobserved", Kind: "probe_ended", Sent: done12.Sent, Done: done12.Done, Seconds: 12}, "unobserved"},
+		{"a backend a probe sent 11 s after BEGIN found still in the transaction", tx(), after(8 * time.Second), []backendProbe{done8, sent11}, []backendSample{inTx(done8), inTx(sent11)}, late,
+			endWitness{Rule: "open", Kind: "probe_open", Sent: sent11.Sent, Done: sent11.Done, Seconds: 11}, "open"},
+		{"a backend absent from a probe sent before R0", tx(), after(4 * time.Second), []backendProbe{beforeReady}, []backendSample{other(beforeReady)}, after(5 * time.Second),
+			endWitness{Rule: "running", Kind: "none", Seconds: 5}, "unobserved"},
+		{"a backend a probe found present with no transaction start", tx(), after(2500 * time.Millisecond), []backendProbe{done3}, []backendSample{idle(done3)}, late,
+			endWitness{Kind: "probe_ended", Sent: done3.Sent, Done: done3.Done, Seconds: 3.5}, ""},
+		{"a closed connection with no probe", tx(), after(4 * time.Second), nil, nil, after(5 * time.Second),
+			endWitness{Rule: "running", Kind: "none", Seconds: 5}, "unobserved"},
+		{"a closed connection past ten seconds before any probe sent after them answered", tx(), after(4 * time.Second), []backendProbe{done9}, []backendSample{inTx(done9)}, after(11 * time.Second),
+			endWitness{Rule: "running", Kind: "none", Seconds: 11}, "unobserved"},
 	} {
-		if got := resourceUnendedRule(begin, c.closed, c.at, pid, c.probes, c.samples); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		if got := unconfirmedEndRule(c.tx, c.closed, c.probes, c.samples, c.at, false); got != c.want {
+			t.Errorf("%s, at a check while the run goes on: %+v, want %+v", c.name, got, c.want)
+		}
+		final := c.want
+		final.Rule = c.wantFinal
+		if got := unconfirmedEndRule(c.tx, c.closed, c.probes, c.samples, c.at, true); got != final {
+			t.Errorf("%s, at the final check: %+v, want %+v", c.name, got, final)
 		}
 	}
 }
@@ -625,7 +742,7 @@ func TestAuditResourcePremiseJudgesRunningTransactionsAtTheirCheck(t *testing.T)
 	at := time.Unix(1_800_000_000, 0)
 	fill := func(conn int, pid uint32, begin time.Time, steered pgrelay.Action) pgrelay.Transaction {
 		statement := func(sql string, status byte) pgrelay.Statement {
-			return pgrelay.Statement{Conn: conn, PID: pid, SQL: sql, Start: begin, Status: status, Steered: steered}
+			return pgrelay.Statement{Conn: conn, PID: pid, SQL: sql, Start: begin, Ready: begin.Add(time.Millisecond), Status: status, Steered: steered}
 		}
 		return pgrelay.Transaction{Conn: conn, PID: pid, Begin: begin, Statements: []pgrelay.Statement{
 			statement("begin isolation level read committed read only", 'T'),
@@ -640,23 +757,30 @@ func TestAuditResourcePremiseJudgesRunningTransactionsAtTheirCheck(t *testing.T)
 		fill(4, 14, at.Add(-20*time.Second), pgrelay.ActionLoseSilently),
 	}
 	conns := []pgrelay.Connection{{Serial: 1, PID: 11}, {Serial: 2, PID: 12}, {Serial: 3, PID: 13, Closed: at.Add(-6 * time.Second)}, {Serial: 4, PID: 14, Closed: at.Add(-19 * time.Second)}}
-	gone := at.Add(-5900 * time.Millisecond)
-	samples := []backendSample{{At: gone, PID: 11}, {At: gone, PID: 12}}
-	j := judgeResourcePremise(txs, conns, samples, []time.Time{gone}, at, false)
-	if j.Running != 1 || j.EndedByClose != 1 || j.LostClients != 1 || len(j.Duration) != 1 || j.Duration[0].Conn != 2 || len(j.Unobserved) != 0 || len(j.XID) != 0 {
-		t.Errorf("want one running, one ended by close, one lost client and only connection 2 past its premise; got %+v", j)
+	// A probe sent after every BEGIN's reply that found the live connections' backends and neither
+	// closed one's: connection 3's ended 2.5 s after its BEGIN, and lost-client connection 4's
+	// would be an unobserved end but for the orphan exception.
+	gone := backendProbe{Sent: at.Add(-5750 * time.Millisecond), Done: at.Add(-5500 * time.Millisecond)}
+	samples := []backendSample{{At: gone.Sent, PID: 11}, {At: gone.Sent, PID: 12}}
+	probes := []backendProbe{gone}
+	j := judgeResourcePremise(txs, conns, samples, probes, at, false)
+	ended := endWitness{Kind: "probe_ended", Sent: gone.Sent, Done: gone.Done, Seconds: 2.5}
+	overrun := endWitness{Rule: "duration", Kind: "live_connection", Seconds: 12}
+	if j.Running != 1 || j.LostClients != 1 || len(j.Ended) != 1 || j.Ended[0].Conn != 3 || j.Ended[0].Witness != ended || len(j.Duration) != 1 || j.Duration[0].Conn != 2 || j.Duration[0].Rule != "duration" || j.Duration[0].Witness != overrun || len(j.Unobserved) != 0 || len(j.XID) != 0 {
+		t.Errorf("want connection 1 running, connection 3 ended by the probe that found its backend gone, connection 4 a lost client, and only connection 2 past its premise, open on its live connection; got %+v", j)
 	}
 	within, _ := resourcePremiseVerdicts(len(j.Duration), len(j.Unobserved), len(j.XID), len(samples), nil)
 	if within != auditFail {
 		t.Errorf("a transaction open past ten seconds beside a running one is %s, want FAIL", within)
 	}
-	j = judgeResourcePremise(txs[:1], conns[:1], samples, []time.Time{gone}, at, false)
+	j = judgeResourcePremise(txs[:1], conns[:1], samples, probes, at, false)
 	if within, _ := resourcePremiseVerdicts(len(j.Duration), len(j.Unobserved), len(j.XID), len(samples), nil); within != auditPass || j.Running != 1 {
 		t.Errorf("a transaction merely running at a mid-run check is %s with %+v, want PASS", within, j)
 	}
 	// The final check is the last that can observe it: there a running transaction is unproven.
-	j = judgeResourcePremise(txs[:1], conns[:1], samples, []time.Time{gone}, at, true)
-	if within, _ := resourcePremiseVerdicts(len(j.Duration), len(j.Unobserved), len(j.XID), len(samples), nil); within != auditUnknown || j.Running != 0 || len(j.Unobserved) != 1 {
+	j = judgeResourcePremise(txs[:1], conns[:1], samples, probes, at, true)
+	unobserved := endWitness{Rule: "unobserved", Kind: "live_connection", Seconds: 2}
+	if within, _ := resourcePremiseVerdicts(len(j.Duration), len(j.Unobserved), len(j.XID), len(samples), nil); within != auditUnknown || j.Running != 0 || len(j.Unobserved) != 1 || j.Unobserved[0].Witness != unobserved {
 		t.Errorf("a transaction still running at the final check is %s with %+v, want UNKNOWN", within, j)
 	}
 }

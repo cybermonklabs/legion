@@ -479,15 +479,19 @@ func (r *exportRig) readPage(ctx context.Context, slot int, token string, since,
 // then each that began before its read has ended or is past the ten-second premise.
 const premiseSettle = 11 * time.Second
 
-// premiseSettled reports whether, at now, every transaction of txs has ended, is more than ten
-// seconds past its BEGIN, or, its end never seen answered by the relay, is no longer running under
-// resourceUnendedRule, as the reader-resources premise judges it: from the close of its relay
-// connection in conns and the 100-ms backend samples and probes. It answers whether a premise
-// judgment of txs judges each at its end or past it.
-func premiseSettled(txs []pgrelay.Transaction, conns []pgrelay.Connection, samples []backendSample, probes []time.Time, now time.Time) bool {
+// premiseSettled reports whether, at now, every transaction of txs has ended or, its ending
+// ReadyForQuery never seen by the relay, is no longer running under unconfirmedEndRule, as the
+// reader-resources premise judges it at a check while the run goes on. Such a transaction runs
+// until a witness decides its end: a closing statement's CommandComplete COMMIT or ROLLBACK;
+// else, while its relay connection in conns is open, the passing of ten seconds after BEGIN, an
+// overrun; else the first 100-ms probe sent after its BEGIN's reply that found its backend gone
+// or out of a transaction, or, sent more than ten seconds after BEGIN, still in one. Without one
+// it runs until ten seconds after BEGIN have passed and a probe sent after them has answered. It
+// answers whether a premise judgment of txs judges each at its end or past it.
+func premiseSettled(txs []pgrelay.Transaction, conns []pgrelay.Connection, samples []backendSample, probes []backendProbe, now time.Time) bool {
 	closed := premiseCloses(conns)
 	for _, tx := range txs {
-		if tx.End.IsZero() && now.Sub(tx.Begin) <= 10*time.Second && resourceUnendedRule(tx.Begin, closed[tx.Conn], now, tx.PID, probes, samples) == "running" {
+		if tx.End.IsZero() && unconfirmedEndRule(tx, closed[tx.Conn], probes, samples, now, false).Rule == "running" {
 			return false
 		}
 	}
@@ -519,17 +523,19 @@ func premiseSpan(txs []pgrelay.Transaction, after, read time.Time, held func(pgr
 // transaction that began at or after after and before the call, held leaving out the ones a case
 // holds on purpose, under the one live-client premise (checkSourcePremise). The read time is taken
 // as it is called. Before it judges, it waits, at most premiseSettle, until every transaction of
-// that span on those relays has ended, is more than ten seconds past its BEGIN, or is no longer
-// running under resourceUnendedRule (premiseSettled), and only then stops the 100-ms backend
-// sampler, so a transaction that began just before the read is judged at its end, with
-// backend_xid samples to that end. An end the relay never saw answered is judged by
-// resourceUnendedRule, as the reader-resources premise judges it, in a final check: the
-// transaction ended when its connection closed within ten seconds of its BEGIN and a probe within
-// the cleanup bound found its backend gone; one open or closed more than ten seconds after its
-// BEGIN, or whose backend a probe found after the cleanup bound, stays a violation; one whose end
-// no probe showed is an unobserved end, UNKNOWN without a violation. kinds are the source kinds
-// the case must have observed on each such relay: a relay that carried none of one of them fails
-// both properties, its observation incomplete.
+// that span on those relays has ended or is no longer running under unconfirmedEndRule
+// (premiseSettled), and only then stops the 100-ms backend sampler, so a transaction that began
+// just before the read is judged at its end, with backend_xid samples to that end. An end the
+// relay never saw answered by ReadyForQuery is judged only by an observed end witness
+// (unconfirmedEndRule), as the reader-resources premise judges it, in a final check: the closing
+// statement's CommandComplete COMMIT or ROLLBACK, the end at its End; else the connection, while
+// the relay carries it; else the first 100-ms probe sent after the BEGIN's reply that found the
+// backend gone or out of a transaction, the end at or before its Done, or that, sent more than ten
+// seconds after BEGIN, found it still in one. A witnessed end within ten seconds of BEGIN is
+// recorded with its witness; one past them stays a violation; one no witness decided, or whose
+// witness straddles the bound, is an unobserved end, UNKNOWN without a violation. kinds are the
+// source kinds the case must have observed on each such relay: a relay that carried none of one
+// of them fails both properties, its observation incomplete.
 func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrelay.Transaction) bool, kinds ...string) {
 	read := time.Now()
 	auditWait(premiseSettle, func() bool {
@@ -557,28 +563,27 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 		if !r.started[slot] {
 			continue
 		}
-		checked, violations := checkSourcePremise(premiseSpan(relay.Transactions(), after, read, held), samples, nil)
+		span := premiseSpan(relay.Transactions(), after, read, held)
+		checked, violations := checkSourcePremise(span, samples, nil)
 		closed := premiseCloses(relay.Connections())
 		// The last check that can observe these transactions: one still running is unproven.
-		var judged, unobserved []premiseViolation
-		endedByClose := 0
+		var judged, ended, unobserved []premiseViolation
 		for _, v := range violations {
 			if v.Rule == "open" {
-				switch rule := resourceUnendedRule(v.Begin, closed[v.Conn], at, v.PID, probes, samples); rule {
+				v = judgeUnconfirmedEnd(v, span, closed, probes, samples, at, true)
+				switch v.Witness.Rule {
 				case "":
-					endedByClose++
+					ended = append(ended, v)
 					continue
-				case "running", "unobserved":
+				case "unobserved":
 					unobserved = append(unobserved, v)
 					continue
-				default:
-					v.Rule, v.Detail = rule, "no confirmed end: open or closed more than ten seconds after BEGIN, or backend present after the cleanup bound"
 				}
 			}
 			judged = append(judged, v)
 		}
 		duration, xid := premiseRules(judged)
-		observed := map[string]any{"broker": slot, "checked": checked, "violations": judged, "ended_by_connection_close": endedByClose, "unobserved_ends": unobserved, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
+		observed := map[string]any{"broker": slot, "checked": checked, "violations": judged, "witnessed_ends": ended, "unobserved_ends": unobserved, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
 		present := premisePresent(checked, kinds)
 		verdict, _ := resourcePremiseVerdicts(len(duration), len(unobserved), len(xid), len(samples), r.monitor.Err())
 		if present && verdict == auditUnknown {

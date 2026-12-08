@@ -29,14 +29,25 @@ type premiseViolation struct {
 	PID          uint32
 	Begin        time.Time
 	Rule, Detail string
+	// Witness is how unconfirmedEndRule judged a transaction whose ending ReadyForQuery the
+	// relay never saw; zero for every other violation.
+	Witness endWitness `json:",omitzero"`
+}
+
+// backendProbe is one answered pg_stat_activity read. Sent is taken before the read lists the
+// backends to ask for, and the read asks for every backend a relay connection has named by then,
+// so a probe sent after a connection named its backend asks for it, and that backend absent from
+// the probe's samples was gone by Done, when the answer was read whole. Each sample the probe
+// read has Sent as its At.
+type backendProbe struct {
+	Sent, Done time.Time
 }
 type backendMonitor struct {
 	mu      sync.Mutex
 	relays  []*pgrelay.Relay
 	samples []backendSample
-	// probes is the time of each answered pg_stat_activity read. Each read asks for every backend
-	// a relay connection has named so far, so a backend absent from a probe's samples was gone.
-	probes []time.Time
+	// probes is every answered read, in the order the monitor sent them.
+	probes []backendProbe
 	err    error
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -59,6 +70,7 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 		for {
+			sent := time.Now()
 			m.mu.Lock()
 			active := append([]*pgrelay.Relay(nil), m.relays...)
 			m.mu.Unlock()
@@ -73,12 +85,11 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 				}
 			}
 			if len(pids) > 0 {
-				at := time.Now()
 				rows, e := conn.Query(ctx, `select pid,state,xact_start,backend_xid::text,backend_xmin::text,left(query,64) from pg_stat_activity where pid=any($1)`, pids)
 				if e == nil {
 					var batch []backendSample
 					for rows.Next() {
-						s := backendSample{At: at}
+						s := backendSample{At: sent}
 						var pid int32
 						e = rows.Scan(&pid, &s.State, &s.XactStart, &s.BackendXID, &s.BackendXmin, &s.Query)
 						if e != nil {
@@ -91,10 +102,11 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 					if e == nil {
 						e = rows.Err()
 					}
+					done := time.Now()
 					m.mu.Lock()
 					m.samples = append(m.samples, batch...)
 					if e == nil {
-						m.probes = append(m.probes, at)
+						m.probes = append(m.probes, backendProbe{Sent: sent, Done: done})
 					}
 					m.mu.Unlock()
 				}
@@ -125,10 +137,10 @@ func (m *backendMonitor) Samples() []backendSample {
 	defer m.mu.Unlock()
 	return append([]backendSample(nil), m.samples...)
 }
-func (m *backendMonitor) Probes() []time.Time {
+func (m *backendMonitor) Probes() []backendProbe {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]time.Time(nil), m.probes...)
+	return append([]backendProbe(nil), m.probes...)
 }
 func (m *backendMonitor) Err() error { m.mu.Lock(); defer m.mu.Unlock(); return m.err }
 func sourceSQL(sql string) string    { return strings.ToLower(strings.Join(strings.Fields(sql), " ")) }
@@ -188,7 +200,7 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 		}
 		checked[kind]++
 		bad := func(rule, detail string) {
-			violations = append(violations, premiseViolation{kind, tx.Conn, tx.PID, tx.Begin, rule, detail})
+			violations = append(violations, premiseViolation{Kind: kind, Conn: tx.Conn, PID: tx.PID, Begin: tx.Begin, Rule: rule, Detail: detail})
 		}
 		if tx.End.IsZero() {
 			bad("open", "source transaction did not confirm its end")
