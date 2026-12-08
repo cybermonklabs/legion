@@ -1863,7 +1863,8 @@ port on the same database, up to five starts in all.
 Before sign-in or writes, readiness requires `GET /api/v1/projects` to reject a different bearer
 with 401 and accept the capture's fresh `DISPATCH_AGENT_TOKEN` with 200.
 An unauthenticated `/healthz` 200 alone cannot pass this check.
-Each start has a 600-second readiness deadline; only an address-in-use bind error permits another start.
+Each start has a 600-second readiness deadline.
+Only an address-in-use bind error permits another start.
 
 ```bash
 CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=disable' \
