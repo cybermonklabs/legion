@@ -3,10 +3,12 @@ package intake
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -38,7 +40,14 @@ const (
 	returnedStage
 )
 
-var intakeStageFields = [...]string{"prepare", "turn_wait", "lock_wait", "handler", "commit", "after_commit"}
+var intakeStageFields = [...]string{
+	preparedStage:  "prepare",
+	turnedStage:    "turn_wait",
+	lockedStage:    "lock_wait",
+	handledStage:   "handler",
+	committedStage: "commit",
+	returnedStage:  "after_commit",
+}
 
 // factTiming holds only timestamps, never a fact or message. The store's outcome watcher can run
 // the first commit hook after ApplyFact has returned. The mutex and frozen snapshot let that hook
@@ -47,7 +56,7 @@ type factTiming struct {
 	mu      sync.Mutex
 	clock   clock.Clock
 	started time.Time
-	ends    [6]time.Time
+	ends    [len(intakeStageFields)]time.Time
 	applied bool
 	frozen  bool
 }
@@ -132,9 +141,8 @@ type stageSample struct {
 	clock     clock.Clock
 	log       *slog.Logger
 	limit     uint64
-	window    time.Duration
 	started   bool
-	closing   bool
+	closing   atomic.Bool
 	ended     bool
 	deadline  time.Time
 	timer     clock.Timer
@@ -150,7 +158,7 @@ type consumerSample struct {
 }
 
 func newStageSample(project string, log *slog.Logger) *stageSample {
-	s := &stageSample{clock: clock.Real(), log: log, limit: intakeTimingFacts, window: intakeTimingWindow}
+	s := &stageSample{clock: clock.Real(), log: log, limit: intakeTimingFacts}
 	s.consumers = [3]consumerSample{
 		{sample: s, name: dispatchConsumerName(project), kind: "dispatch"},
 		{sample: s, name: githubConsumerName(project), kind: "github"},
@@ -166,12 +174,12 @@ func (s *stageSample) start() {
 		return
 	}
 	s.started = true
-	s.deadline = s.clock.Now().Add(s.window)
+	s.deadline = s.clock.Now().Add(intakeTimingWindow)
 	for i := range s.consumers {
 		s.log.Info(intakeTimingStart, "consumer", s.consumers[i].name,
-			"facts_per_consumer", s.limit, "window", s.window)
+			"facts_per_consumer", s.limit, "window", intakeTimingWindow)
 	}
-	s.timer = s.clock.AfterFunc(s.window, func() { s.close("window_elapsed") })
+	s.timer = s.clock.AfterFunc(intakeTimingWindow, func() { s.close("window_elapsed") })
 }
 
 func (s *stageSample) stop() {
@@ -186,8 +194,8 @@ func (s *stageSample) close(reason string) {
 }
 
 func (s *stageSample) closeLocked(reason string) {
-	if !s.closing {
-		s.closing, s.reason = true, reason
+	if s.closing.CompareAndSwap(false, true) {
+		s.reason = reason
 	}
 	if !s.ended && s.active == 0 {
 		s.ended = true
@@ -204,9 +212,14 @@ func (c *consumerSample) take() *factTiming {
 		return nil
 	}
 	s := c.sample
+	// After the window closes, a take returns here without the mutex the three consumers share.
+	// The check under the mutex below still catches a close that races this take.
+	if s.closing.Load() {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.started || s.closing {
+	if !s.started || s.closing.Load() {
 		return nil
 	}
 	now := s.clock.Now()
@@ -233,7 +246,7 @@ func (c *consumerSample) finish(timing *factTiming, decoded decodedMessage, meta
 	class, factType := timingClass(c.kind, decoded.Fact)
 	attributes := make([]any, 0, 34)
 	attributes = append(attributes, "consumer", c.name, "subject_class", class,
-		"fact", factType, "event_key", fmt.Sprintf("%x", key),
+		"fact", factType, "event_key", hex.EncodeToString(key[:]),
 		"outcome", timingOutcome(outcome), "delivered", deliveredCount(metadata))
 	if metadata != nil {
 		attributes = append(attributes, "stream_seq", metadata.Sequence.Stream, "delivery_seq", metadata.Sequence.Consumer)
@@ -243,7 +256,7 @@ func (c *consumerSample) finish(timing *factTiming, decoded decodedMessage, meta
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.active--
-	if s.closing {
+	if s.closing.Load() {
 		s.closeLocked(s.reason)
 	}
 }

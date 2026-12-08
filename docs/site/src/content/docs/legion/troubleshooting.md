@@ -2800,7 +2800,7 @@ tells nothing: that completion decides the issue.
   and one more for the fact's transaction and its wait on the apply lock, never below ten
   minutes, so `worker_rpc_timeout_seconds` is the key that changes it.
 - **`intake: fact stage timing`** is a temporary, bounded diagnostic of the three live intake
-  consumers, including facts under five seconds.
+  consumers, including facts that finish inside their acknowledgement window.
   Each consumer gets its first 1,000 decoded fact handlings during the first ten minutes of intake.
   Separate allowances prevent a busy consumer from taking another consumer's sample.
   There are at most 3,000 fact lines, three start lines and three end lines per daemon intake.
@@ -2851,9 +2851,16 @@ tells nothing: that completion decides the issue.
   than the consumer's acknowledgement window (`worker_rpc_timeout_seconds`), and intake reported
   the delivery in progress for `took`. The fact was applied: this is a fact that is slow, not one
   that failed.
-  This line continues after the bounded stage sample ends.
   One of them asks nothing of an operator.
-  A `took` creeping towards the handler limit, or many at once, warrants a read of the stage sample.
+  If `took` approaches the handler limit, or many slow facts occur, inspect their stage records when available.
+  When metadata is available, match a slow fact to its stage record by `consumer`, `stream_seq` and `delivery_seq`.
+  The sequence fields are present only when the delivery's metadata parsed.
+  `delivery_seq` distinguishes separate deliveries of the same event.
+  Only a selected handling has an `intake: fact stage timing` record.
+  The sample selects each consumer's first 1,000 decoded fact handlings that start during its first ten minutes.
+  A selected handling can finish after that window.
+  Slow-fact logging continues after sampling stops.
+  A delivery outside the sample has no stage timing record.
 
   The three entries above link here rather than say this again. Four things decide whether a
   second delivery of one event follows.
