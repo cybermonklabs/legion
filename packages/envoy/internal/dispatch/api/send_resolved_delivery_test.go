@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,12 +145,14 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 	}
 }
 
+const listenerSizeRefusal = "too large to publish whole: a message of 1048577 bytes, its headers included, against the server's max payload of 1048576 bytes"
+
 // A send the listener answers with an outage - a 408 or a 429 from something in front of it (the
 // listener answers no 408, and its own 429s reach no Bearer caller such as Dispatch), a 502, or a
 // 501 or 505 from whatever sits in front of it - is a failure a later try can outlast: the
 // attempt records it under listenerUnreachablePrefix, and the take-over retry asks again
-// (retryableDeliveryFailure). The listener's own 500 (listenerwire.FaultStatus) and its 400 are
-// its answers, which settle the attempt at once.
+// (retryableDeliveryFailure). The listener's own 500 (listenerwire.FaultStatus), 400 and size-413
+// are its answers, which settle the attempt at once.
 func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	session := "s1"
@@ -166,18 +169,39 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 		{http.StatusHTTPVersionNotSupported, `{"error":"HTTP version not supported"}`, true},
 		{http.StatusInternalServerError, `{"error":"envoy: the claim record of role legion-planner is unreadable: …"}`, false},
 		{http.StatusBadRequest, `{"error":"message is required"}`, false},
+		{http.StatusRequestEntityTooLarge, `{"error":"` + listenerSizeRefusal + `"}`, false},
 	} {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			var tries atomic.Int32
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				tries.Add(1)
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer listener.Close()
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
+			recorder := NewAgentPublishRecorder()
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL), AgentPublisher: recorder}}
 			outcome := s.sendResolvedDelivery(
 				context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, []byte(`{}`), false)
 			if outcome.failure == "" || outcome.envelopeID != nil {
 				t.Fatalf("a send the listener answered %d = %+v, want a failure and no envelope", tc.status, outcome)
+			}
+			if tc.status == http.StatusRequestEntityTooLarge {
+				if got := tries.Load(); got != 1 {
+					t.Errorf("size refusal made %d sends, want one", got)
+				}
+				if got := len(recorder.Published()); got != 0 {
+					t.Errorf("size refusal published %d fallback envelopes, want none", got)
+				}
+				if outcome.failure != listenerSizeRefusal {
+					t.Errorf("size refusal recorded %q, want the listener's exact reason %q", outcome.failure, listenerSizeRefusal)
+				}
+				if strings.HasPrefix(outcome.failure, noLiveSessionPrefix) {
+					t.Errorf("size refusal recorded as an unknown session: %q", outcome.failure)
+				}
+				if outcome.queued {
+					t.Error("size refusal reported queued, want no queued envelope")
+				}
 			}
 			if got := retryableDeliveryFailure(outcome.failure); got != tc.retried {
 				t.Fatalf("a send the listener answered %d recorded %q, retried %t; want retried %t", tc.status, outcome.failure, got, tc.retried)

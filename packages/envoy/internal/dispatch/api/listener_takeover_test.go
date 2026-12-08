@@ -350,7 +350,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	listener := startTakeOverListener(t)
 	clock := clocktest.New(time.Now())
 	listener.calls.on(clock)
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: listener.server.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
 	})
 
@@ -399,6 +399,9 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 		{name: "the listener refuses the send", script: []takeOverAnswer{
 			{takeOverSend, answerJSON(http.StatusBadRequest, `{"error":"message is required"}`)},
 		}, failure: "message is required", triesRoute: takeOverSend},
+		{name: "the listener refuses an oversized send", script: []takeOverAnswer{
+			{takeOverSend, answerJSON(http.StatusRequestEntityTooLarge, `{"error":"`+listenerSizeRefusal+`"}`)},
+		}, failure: listenerSizeRefusal, triesRoute: takeOverSend},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener.play(tc.script...)
@@ -417,12 +420,23 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			}
 			attempt := message.Deliveries[0]
 			states := attemptStates(t, database, "message_deliveries", "message_id", message.ID)
+			if queued := publishedBy(t, deps); len(queued) != 0 {
+				t.Errorf("Dispatch published %d fallback envelopes, want none", len(queued))
+			}
 			if tc.failure != "" {
+				if attempt.EnvelopeID != nil {
+					t.Errorf("refused attempt names envelope %q, want none", *attempt.EnvelopeID)
+				}
+				stored := messageAttempts(t, database, message.ID)
+				if len(stored) != 1 || stored[0].State != "failed" || stored[0].Error == nil ||
+					*stored[0].Error != tc.failure || stored[0].EnvelopeID != nil {
+					t.Errorf("stored attempts = %#v, want one failed with exact reason %q and no envelope", stored, tc.failure)
+				}
 				if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != tc.failure {
-					t.Fatalf("attempt = %#v, want failed with %q", attempt, tc.failure)
+					t.Errorf("attempt = %#v, want failed with %q", attempt, tc.failure)
 				}
 				if tries := listener.requestsTo(tc.triesRoute); tries != 1 {
-					t.Fatalf("the listener's %s was asked %d times, want once: a refusal is the listener's answer", tc.triesRoute, tries)
+					t.Errorf("the listener's %s was asked %d times, want once: a refusal is the listener's answer", tc.triesRoute, tries)
 				}
 				if !slices.Equal(states, []string{"1:failed"}) {
 					t.Fatalf("attempts = %v, want attempt 1 alone, failed", states)
