@@ -21,28 +21,20 @@ func TestDispatchLogsPgTextsearchAtBoot(t *testing.T) {
 		coalesce((select extversion from pg_catalog.pg_extension where extname = 'pg_textsearch'), 'none')`).Scan(&offered, &installed); err != nil {
 		t.Fatalf("read pg_textsearch versions from the test database: %v", err)
 	}
-	var scenario string
-	switch {
-	case offered == "none":
-		scenario = "not-offered"
-	case installed == "none":
-		scenario = "offered-not-installed"
-	default:
-		scenario = "offered-and-installed"
+	if offered == "none" || installed == "none" {
+		t.Fatalf("the migrated test database must offer and install pg_textsearch, got offered=%s installed=%s", offered, installed)
 	}
-	t.Run(scenario, func(t *testing.T) {
-		want := fmt.Sprintf(` level=INFO msg="dispatch: pg_textsearch" offered=%s installed=%s`, offered, installed)
-		t.Logf("catalogs expect:%s", want)
-		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
-		// The listening line marks the end of boot, so a missing extension line fails without waiting for it.
-		process.waitForLog(t, 30*time.Second, process.listeningLine())
-		process.waitHealthy(t)
-		lines := process.logLines("pg_textsearch")
-		if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
-			t.Fatalf("want exactly one pg_textsearch boot line ending in %q, got %d: %q", want, len(lines), lines)
-		}
-		t.Log(lines[0])
-	})
+	want := fmt.Sprintf(` level=INFO msg="dispatch: pg_textsearch" offered=%s installed=%s`, offered, installed)
+	t.Logf("catalogs expect:%s", want)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
+	// The listening line marks the end of boot, so a missing extension line fails without waiting for it.
+	process.waitForLog(t, 30*time.Second, process.listeningLine())
+	process.waitHealthy(t)
+	lines := process.logLines("pg_textsearch")
+	if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
+		t.Fatalf("want exactly one pg_textsearch boot line ending in %q, got %d: %q", want, len(lines), lines)
+	}
+	t.Log(lines[0])
 }
 
 func TestLogExtensionVersionsWhenNotOffered(t *testing.T) {

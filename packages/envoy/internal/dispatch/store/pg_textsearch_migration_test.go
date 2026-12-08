@@ -8,8 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// pgTextsearchVersion creates the extension pg_textsearch, whose bm25 index access method search's
-// keyword half ranks by, and holds no other statement.
+// pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
+// Search's keyword half will rank by BM25 using its bm25 index access method.
+// The indexes ship in a later release.
 const pgTextsearchVersion = 20261208053027
 
 // Every migration, run on a new database, leaves pg_extension holding pg_textsearch, and records

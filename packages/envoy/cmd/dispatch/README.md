@@ -1952,7 +1952,10 @@ Run again, it starts or reuses the same `dispatch-pg` container, which runs its 
 pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded, whose `vector` and `pg_textsearch` extensions the migrations need.
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
 A migration creates each of the three extensions.
-`pg_textsearch` is the BM25 index search's keyword half ranks by; a server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`): on Cloud SQL the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+`pg_textsearch` provides the BM25 index access method that search's keyword half will rank by.
+The indexes ship in a later release.
+A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
+On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image.
 The database retains the migrated schema; tests only truncate rows they create.
 
@@ -11231,7 +11234,8 @@ One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadli
 
 The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
 Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.
-The creation proof skips for a non-superuser because pg_textsearch is untrusted.
+Outside CI, the creation proof skips for a non-superuser because pg_textsearch is untrusted.
+On GitHub Actions (`GITHUB_ACTIONS=true`), it fails instead because CI must provide a superuser test login.
 Set `DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL` to a separate PostgreSQL 18 server with pgvector but no pg_textsearch extension files.
 Set `DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL` to a separate server with pgvector and pg_textsearch files, but without its library preloaded.
 Both failure fixtures need superuser test logins.

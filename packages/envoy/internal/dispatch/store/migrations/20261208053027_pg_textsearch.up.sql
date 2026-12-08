@@ -1,9 +1,9 @@
 -- 20261208053027_pg_textsearch.up.sql
 --
--- Creates the extension pg_textsearch, whose bm25 index access method and <@> operator search's
--- keyword half ranks by. The statement runs in the runner's transaction, as
--- 20261125125703_btree_gin.up.sql creates btree_gin. `if not
--- exists` leaves an extension that was created before this migration ran as it is, at its version:
+-- Creates the extension pg_textsearch. Search's keyword half will rank by BM25 using its bm25
+-- index access method and <@> operator. The indexes ship in a later release.
+-- The statement runs in the runner's transaction, as 20261125125703_btree_gin.up.sql creates btree_gin.
+-- `if not exists` leaves an extension that was created before this migration ran as it is, at its version:
 -- an issue pod's legion-testpg creates pg_textsearch in template1, so each database it makes holds
 -- the extension already.
 --
@@ -12,9 +12,12 @@
 -- a server that ships no pg_textsearch answers 0A000 ("extension \"pg_textsearch\" is not
 -- available"). The boot gives each of the two in Dispatch's own words (cmd/dispatch's
 -- explainMigrateError). On Cloud SQL the database flag cloudsql.enable_pg_textsearch puts it in
--- shared_preload_libraries (https://cloud.google.com/sql/docs/postgres/pg-textsearch); every test
--- and development Postgres of this repository runs the pgvector-textsearch image, which preloads
--- it (.github/ci-images.yaml).
+-- shared_preload_libraries (https://cloud.google.com/sql/docs/postgres/pg-textsearch).
+-- CI's Postgres services, the daemon test server and Envoy's testpg.Image use the
+-- pgvector-textsearch image, which preloads it (.github/ci-images.yaml).
+-- So do packages/envoy/scripts/dev-postgres.sh, Docker-based browser stacks and the cluster load test.
+-- The Docker-free browser stack uses PostgreSQL binaries from the browser or worker image
+-- instead (packages/dispatch/e2e/harness-postgres.ts).
 --
 -- Who can create it depends on the server. On Cloud SQL, only a member of the role
 -- cloudsqlsuperuser can create an extension (https://cloud.google.com/sql/docs/postgres/extensions);

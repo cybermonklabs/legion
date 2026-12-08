@@ -32,8 +32,9 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	if err := admin.QueryRow(ctx, `select current_user, current_setting('is_superuser')::boolean`).Scan(&login, &superuser); err != nil {
 		t.Fatalf("read whether the test server's login is a superuser: %v", err)
 	}
+	admin.Close(context.Background())
 	if !superuser {
-		t.Skipf("%s login %q is not a superuser: pg_textsearch is not trusted, so creating it in a template0 database needs a superuser", storetest.DatabaseURLEnv, login)
+		testdb.SkipOutsideCI(t, "%s login %q is not a superuser: pg_textsearch is not trusted, so creating it in a template0 database needs a superuser", storetest.DatabaseURLEnv, login)
 	}
 
 	databaseURL := testdb.DatabaseOn(t, serverURL, "template0", "dispatch_textsearch_boot")
