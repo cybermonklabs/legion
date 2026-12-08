@@ -325,6 +325,8 @@ export function parsedText(doc: HeldDocument): ParsedText | undefined {
  *  entry the capture answered, whose state the parser wrote onto it. */
 function answersAsks(parsed: ParsedText): boolean {
   if (parsed.textAsks !== undefined) return true;
-  const ids = new Set(parsed.blocks.filter((block) => block.type === "ask").map((block) => block.id));
+  const ids = new Set(
+    parsed.blocks.filter((block) => block.type === "ask").map((block) => block.id)
+  );
   return parsed.asks?.some((ask) => ids.has(ask.block_id)) === true;
 }

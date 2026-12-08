@@ -18,7 +18,7 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import { type ParserBuildForms, selectParserBuild, SOURCE_FILES } from "./dispatch-blocks-glue";
+import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";

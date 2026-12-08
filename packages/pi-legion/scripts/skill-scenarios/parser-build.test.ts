@@ -114,6 +114,7 @@ test("the stage refuses an unbuildable parser at the run's commit and records it
       );
     },
   });
+  if (selected === undefined) throw new Error("the check's build received no selection");
   expect(built).toEqual({ commit: own, built: true, ...selected, firstError: null });
   await expect(access(path.dirname(binaries[1] ?? ""))).rejects.toThrow();
   const fallback = fresh();
@@ -268,37 +269,42 @@ test("unsupported or ambiguous glue declarations stop staging as rig errors with
     const unreachable = async (): Promise<never> => {
       throw new Error("the stage continued past unsupported parser declarations");
     };
-    const result = rebuild(input, directory, {}, {
-      parser: (builtAt) =>
-        checkParserBuild(builtAt, {
-          checkout: async (_commit, destination) => {
-            const api = path.join(destination, "packages/envoy/internal/dispatch/api");
-            await mkdir(api, { recursive: true });
-            await writeFile(path.join(api, "handler.go"), `package api\n${declarations}\n`);
-          },
-          build() {
-            builds++;
-            throw new Error("the builder ran after selection should have failed");
-          },
-        }),
-      fetchCommits: unreachable,
-      blockSchema: unreachable,
-      dispatch: unreachable,
-      transcript(): AsyncIterable<string> {
-        throw new Error("the stage read the transcript");
-      },
-      repositoryId: unreachable,
-      scan: unreachable,
-      scanCredentials: unreachable,
-      staging: {
-        put: async () => {
-          uploads++;
-          throw new Error("the stage uploaded a case whose glue selection failed");
+    const result = rebuild(
+      input,
+      directory,
+      {},
+      {
+        parser: (builtAt) =>
+          checkParserBuild(builtAt, {
+            checkout: async (_commit, destination) => {
+              const api = path.join(destination, "packages/envoy/internal/dispatch/api");
+              await mkdir(api, { recursive: true });
+              await writeFile(path.join(api, "handler.go"), `package api\n${declarations}\n`);
+            },
+            build() {
+              builds++;
+              throw new Error("the builder ran after selection should have failed");
+            },
+          }),
+        fetchCommits: unreachable,
+        blockSchema: unreachable,
+        dispatch: unreachable,
+        transcript(): AsyncIterable<string> {
+          throw new Error("the stage read the transcript");
         },
-        delete: unreachable,
-      },
-      runJobs: unreachable,
-    });
+        repositoryId: unreachable,
+        scan: unreachable,
+        scanCredentials: unreachable,
+        staging: {
+          put: async () => {
+            uploads++;
+            throw new Error("the stage uploaded a case whose glue selection failed");
+          },
+          delete: unreachable,
+        },
+        runJobs: unreachable,
+      }
+    );
     await expect(result).rejects.toThrow(
       `the parser's build at ${commit} failed for a cause other than Go's compiler refusing it`
     );
