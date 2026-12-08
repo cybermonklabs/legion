@@ -8,4 +8,4 @@ body: |-
   answers a plain failure.
 time: 2026-12-08T05:24:43Z
 custom:
-    Issue: INFRA-8333-memory-post-replace
+    Issue: pr7933
