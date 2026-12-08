@@ -561,13 +561,10 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 // whose state events are off, so every state change the steps read is an issue write's.
 func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue, place record.TaskPlace, role string) record.Run {
 	t.Helper()
-	token := claim.Token("legion-legion-" + strings.ToLower(issue.Key) + "-" + role)
+	token, err := claim.AgentToken("legion", issue.Key, claim.Agent(role))
+	must(t, err)
 	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
-	step := place.StepPlace("a")
-	run, err := record.NewStore().StartRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, record.RunStart{Claim: token, StartedAt: at,
-		Record: func(record.StepRef) record.StepRecord {
-			return record.StepRecord{Task: step.Task, Step: step.Place, Kind: step.Kind, Role: role, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
-		}})
+	run, err := startTestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, token, role, record.RunEntry{}, at)
 	if err != nil {
 		t.Fatalf("start the run of %s at %+v: %v", issue.Key, place, err)
 	}
@@ -578,7 +575,7 @@ func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue,
 // store whose state events are off.
 func endStep(t *testing.T, ctx context.Context, tx pgx.Tx, run record.Run) {
 	t.Helper()
-	if _, ended, err := record.NewStore().EndRun(ctx, tx, run.Ref); err != nil || !ended {
+	if ended, err := endTestRun(ctx, tx, run.Ref); err != nil || !ended {
 		t.Fatalf("end the run %+v = %t, %v; want it ended", run.Ref, ended, err)
 	}
 }

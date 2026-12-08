@@ -174,6 +174,11 @@ func (p TaskPlace) StepPlace(task string) StepPlace {
 	return StepPlace{Task: task, Kind: p.Kind, Place: p.Position}
 }
 
+// TaskPlace is p's kind and position without its task identity.
+func (p StepPlace) TaskPlace() TaskPlace {
+	return TaskPlace{Kind: p.Kind, Position: p.Place}
+}
+
 // Started says whether a task standing at p has started its work: it stands at a step, its retro
 // or its merge. A task at no act has not: it waits there for its first step, and a stop keeps it
 // there (StopTask keeps the place), so a task stopped at no act is one whose work never ran.
@@ -565,8 +570,8 @@ func LineSteps(line []phase.Phase) []phase.Phase {
 // out of the workflow; the phase of the step at place, retro or merging at the task's retro or
 // merge; and admitted for a task at no act, which has not started. A task stopped or held keeps
 // its place, and the hold overlays this phase (Hold.From). A step place the line does not hold
-// derives no phase. The workflow writes an issue's phase from it (moveTask, putScope), and
-// Running reads the role of a running task's act from it.
+// derives no phase. StandingOfTask and the workflow's moveTask and putScope derive a task's
+// standing from it; the workflow's one writer copies that standing to the issue.
 func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	if state == TaskDone || state == TaskLeft {
 		return phase.Done
@@ -640,6 +645,13 @@ func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 	return ""
 }
 
+// PlaceRoleAt is the role that works place on steps, including the retro, merge and key owner's
+// acceptance (PlaceRole). A place with no role returns "".
+func PlaceRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
+	step, _ := StepAt(steps, place)
+	return PlaceRole(place.Kind, step)
+}
+
 // Running is each running task of p (TaskRunning), each held task among them (TaskHeld), and where
 // it stands, in the order of p's tasks, which is the order of their ids; nil where no task runs. A
 // held task is read as a running one (TaskState.RunningOrHeld). Each RunningStep holds the task,
@@ -656,8 +668,7 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		if !task.State.RunningOrHeld() {
 			continue
 		}
-		step, _ := StepAt(p.Steps[task.Task], task.Place)
-		role := PlaceRole(task.Place.Kind, step)
+		role := PlaceRoleAt(p.Steps[task.Task], task.Place)
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)
 		}
@@ -1357,7 +1368,7 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 // issue keeps for each role (StepRowOf, RoleRowAt's RowNow); the zero counts where rows hold no
 // such row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
 func ImplementerCounts(rows []PhaseRow) ReturnCounts {
-	row, _ := StepRowOf(rows, claim.RoleImplementer, "", 0)
+	row := RoleRowOfNoStep(rows, claim.RoleImplementer)
 	return ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
 }
 
@@ -1376,7 +1387,7 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 		if err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}
-		row, _ := StepRowOf(rows, claim.RoleImplementer, "", 0)
+		row := RoleRowOfNoStep(rows, claim.RoleImplementer)
 		row.Issue, row.Role = issue, claim.RoleImplementer
 		row.Pass, row.Rounds, row.ConflictRounds, row.BackwardMoves, row.CapTold = c.Pass, c.Rounds, c.ConflictRounds, c.BackwardMoves, c.CapTold
 		return s.PutPhase(ctx, tx, row)

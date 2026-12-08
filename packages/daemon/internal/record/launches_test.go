@@ -348,8 +348,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		sameStart("the boot's open of an uncounted run", startTotalsOf(tx), nil)
 
 		missing := start(t, tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, tester, at)
-		_, err = tx.Exec(t.Context(), `delete from step_starts where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
-			missing.Ref.Issue(), int64(missing.Ref.Generation()), missing.Ref.Task().String(), missing.Ref.Kind(), missing.Ref.Position(), missing.Ref.Starts())
+		_, err = tx.Exec(t.Context(), `delete from step_starts where `+runKey, missing.Ref.keyArgs()...)
 		must(t, err)
 		err = store.KeepStartTotals(t.Context(), tx, missing.Ref, kept)
 		if err == nil || !strings.Contains(err.Error(), "no such run") {

@@ -297,8 +297,6 @@ func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testi
 	issue := func(key, tree, status string, handed bool, ancestry ...string) Issue {
 		issue := issueFixture(key)
 		issue.Tree, issue.Status, issue.HandedOver, issue.Ancestry = tree, status, handed, ancestry
-		// A queued root stands at admitted, where PutIssue writes a new record.
-		issue.Phase = phase.Admitted
 		if len(ancestry) != 0 {
 			issue.Parent = ParentOf(ancestry[0])
 		}
@@ -1285,10 +1283,8 @@ func raiseFoldEntries(t *testing.T, tx pgx.Tx, issue Issue, task string) {
 // highest of the row's own, which a release before this one raised there, and the highest the
 // role's runs among runs raised (RoleEntryRun).
 func foldedEntry(row PhaseRow, runs []Run) int64 {
-	if run, ran := RoleEntryRun(runs, row.Issue, row.Role); ran && run.Entry.Entry > row.Entry {
-		return run.Entry.Entry
-	}
-	return row.Entry
+	run, _ := RoleEntryRun(runs, row.Issue, row.Role)
+	return max(run.Entry.Entry, row.Entry)
 }
 
 // A new generation clears the step each row ran, so the rows of one role's steps would share one

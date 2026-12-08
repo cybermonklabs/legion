@@ -5056,22 +5056,18 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 	if err != nil {
 		return "", err
 	}
-	if entry.Ref.Generation() == s.issue.Generation {
-		if worker, ofProject := entry.ClaimOf(project); ofProject {
-			return worker, nil
+	return record.EntryWorker(project, s.issue.Key, s.issue.Generation, role, entry, func() (record.PlanStep, bool) {
+		w := s.walk
+		var task string
+		if w.Stored {
+			task = w.Task
 		}
-	}
-	w := s.walk
-	var task string
-	if w.Stored {
-		task = w.Task
-	}
-	place, placed := record.RunPlaceAt(role, task, w.Place, w.Steps, w.Merges, w.placePhase())
-	if !placed {
-		return stepClaim(s.issue, s.issue.Key, role)
-	}
-	step, planned := stepOf(w, record.TaskPlace{Kind: place.Kind, Position: place.Place})
-	return record.StepRunClaim(s.issue.Project, s.issue.Key, role, step, planned)
+		place, placed := record.RunPlaceAt(role, task, w.Place, w.Steps, w.Merges, w.placePhase())
+		if !placed {
+			return record.PlanStep{}, false
+		}
+		return stepOf(w, place.TaskPlace())
+	})
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch

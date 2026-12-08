@@ -106,8 +106,8 @@ func (r SlotRule) OrMain() SlotRule {
 // record names no earlier phase for the hold (StandsAt): a hold an earlier release left with no
 // phase, whose origin the step-run upgrade keeps unknown (PlanTask.HoldOriginUnknown), never read
 // as admitted. It also lists accepting, retro and merging, which require a live binding
-// (KeepsSlotAt). Every other phase holds none, including
-// verifying, where a merged issue's close waits for its checks and for the issues beneath it;
+// (KeepsSlotAt). Every other phase holds none, including verifying, where a merged issue's close
+// waits for its checks and for the issues beneath it;
 // done, which has finished; and awaiting_children, a parent waiting on its open children, which
 // work under slots of their own. A step after accepting whose phase keeps a slot waits for one
 // (workflow.StartOrOwe).

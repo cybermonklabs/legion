@@ -222,8 +222,7 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 	if !ok {
 		return ""
 	}
-	step, _ := record.StepAt(w.Steps, place)
-	return record.PlaceRole(place.Kind, step)
+	return record.PlaceRoleAt(w.Steps, place)
 }
 
 // planTask is w's task as its plan row holds it where it stands: its id, state, place, hold reason

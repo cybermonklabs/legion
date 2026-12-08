@@ -92,7 +92,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 				}
 				drawnRead = true
 			}
-			place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
+			place := step.place.TaskPlace()
 			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, place, record.RunStart{Claim: agent,
 				StartedAt: startedAt, Record: func(ref record.StepRef) record.StepRecord {
 					write := stepWrite(view, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())

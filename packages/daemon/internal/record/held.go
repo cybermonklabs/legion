@@ -82,9 +82,9 @@ const (
 	// works that phase (no place of a task's line runs as it) and it keeps no slot
 	// (PhaseKeepsSlot), and the record holds it in the workflow, so a parent's close and a root's
 	// close wait for it. No issue holds it, so heldBy is empty. The close itself ends the hold
-	// (workflow's judgeClose). It stands below every
-	// word that speaks of the issue's tree, a Dispatch link or an ancestor, each of which holds the
-	// issue whatever its own phase, and above at_work and unclassified, which it read before it had
+	// (workflow's judgeClose). It stands below every word that speaks of the issue's tree, a
+	// Dispatch link or an ancestor, each of which holds the issue whatever its own phase, and above
+	// at_work and unclassified, which it read before it had
 	// a word of its own: at_work's sentence, that the issue's workers run, is false of a merged
 	// issue no role works. `why` serves its close's sentence (projection's closeWaitReason), which
 	// names the first thing the close waits for.

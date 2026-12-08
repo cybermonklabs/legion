@@ -92,12 +92,11 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		checker, place := claim.Token("legion-legion-legion-6-checker"), task.Place.StepPlace(task.Task)
-		if _, err := records.StartRun(ctx, tx, taskID, task.Place, record.RunStart{Claim: checker, StartedAt: now,
-			Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Role: "checker", Agent: string(checker),
-					Generation: 1, StartedAt: &now}
-			}}); err != nil {
+		checker, err := claim.AgentToken("legion", stepping, "checker")
+		if err != nil {
+			return err
+		}
+		if _, err := startTestRun(ctx, tx, taskID, task.Place, checker, "checker", record.RunEntry{}, now); err != nil {
 			return err
 		}
 		seedAt(t, tx, issue(stepping, root, root, phase.Step, "in_progress"), phase.Step)

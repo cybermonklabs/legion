@@ -136,9 +136,9 @@ func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string
 // whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
 // running task holds no unknown origin, so the hold of one is from its place. The table refuses a
 // hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
-// that hold stands at the place of the task's retro or merge, never at no act. The reason
-// of a stop is StopTask's, and any other reason, a task that is not running or held, and a task the
-// plan does not hold are refused, naming it.
+// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
+// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
+// does not hold are refused, naming it.
 func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
 	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
 	if task.zero() {

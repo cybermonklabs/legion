@@ -39,6 +39,23 @@ func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
+// putStandingPlan writes the plan in the requested state, pre-holding a held task before SeedAt.
+// That pre-hold keeps SeedAt on its same-standing path, which opens no extra runs.
+func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, place TaskPlace,
+	build func(string, uint64, TaskState, TaskPlace) (PlanVersion, []PlanTask, []PlanStep),
+) {
+	t.Helper()
+	written := state
+	if written == TaskHeld {
+		written = TaskRunning
+	}
+	v, tasks, steps := build(issue.Key, issue.Generation, written, place)
+	putPlan(t, tx, v, tasks, steps)
+	if state == TaskHeld {
+		must(t, NewStore().HoldTask(context.Background(), tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, issue.Hold.Reason))
+	}
+}
+
 // oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
 // held by hold where it is held, its one task in state at place, and the running steps the issue
 // reads (want). A held issue's task is held for the hold's reason (TaskHeld), or stopped for a
@@ -128,15 +145,7 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 			case phase.AwaitingChildren:
 				issue.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "Finish the widget.", Reason: "a child of it is open", Since: since}
 			}
-			state := standing.state
-			if state == TaskHeld {
-				state = TaskRunning
-			}
-			v, tasks, steps := oneTaskPlan(issue.Key, issue.Generation, state, standing.place)
-			putPlan(t, tx, v, tasks, steps)
-			if standing.state == TaskHeld {
-				must(t, records.HoldTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, standing.hold.Reason))
-			}
+			putStandingPlan(t, tx, issue, standing.state, standing.place, oneTaskPlan)
 			seedAt(t, tx, issue, standing.phase)
 		}
 	})
@@ -402,15 +411,7 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 			{working, TaskRunning, atChecker},
 			{early, TaskStopped, TaskPlace{}},
 		} {
-			state := standing.state
-			if state == TaskHeld {
-				state = TaskRunning
-			}
-			v, tasks, steps := oneTaskPlan(standing.issue.Key, standing.issue.Generation, state, standing.place)
-			putPlan(t, tx, v, tasks, steps)
-			if standing.state == TaskHeld {
-				must(t, records.HoldTask(ctx, tx, taskOf(t, tx, standing.issue.Key, standing.issue.Generation, "a").ID, standing.issue.Hold.Reason))
-			}
+			putStandingPlan(t, tx, standing.issue, standing.state, standing.place, oneTaskPlan)
 			seedAt(t, tx, standing.issue, standing.issue.Phase)
 		}
 	})
@@ -502,15 +503,7 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 		for i, standing := range standings {
 			issue := issueFixture(key(i))
 			issue.Hold = standing.hold
-			state := standing.state
-			if state == TaskHeld {
-				state = TaskRunning
-			}
-			v, tasks, steps := builtTask(issue.Key, issue.Generation, state, standing.place)
-			putPlan(t, tx, v, tasks, steps)
-			if standing.state == TaskHeld {
-				must(t, records.HoldTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, standing.hold.Reason))
-			}
+			putStandingPlan(t, tx, issue, standing.state, standing.place, builtTask)
 			seedAt(t, tx, issue, standing.phase)
 		}
 	})

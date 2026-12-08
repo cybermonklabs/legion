@@ -114,17 +114,12 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 // (record.RunPlaceAt). An earlier generation's entry supplies the number to raise, not the claim.
 // So a step's worker is the same claim before its run starts and after. p holds an issue.
 func (p completionPosition) stepWorker(project string, role claim.Role) (claim.Token, error) {
-	if entry := p.roleEntry(role); entry.Ref.Generation() == p.issue.Generation {
-		if worker, ours := entry.ClaimOf(project); ours {
-			return worker, nil
+	return record.EntryWorker(project, p.issue.Key, p.issue.Generation, role, p.roleEntry(role), func() (record.PlanStep, bool) {
+		if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
+			return record.StepOfPlace(p.steps, place.TaskPlace())
 		}
-	}
-	var step record.PlanStep
-	var planned bool
-	if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
-		step, planned = record.StepOfPlace(p.steps, record.TaskPlace{Kind: place.Kind, Position: place.Place})
-	}
-	return record.StepRunClaim(project, p.issue.Key, role, step, planned)
+		return record.PlanStep{}, false
+	})
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the claim of

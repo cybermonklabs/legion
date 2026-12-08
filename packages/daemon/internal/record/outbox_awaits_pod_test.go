@@ -206,7 +206,7 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		}
 		end(t, tx, current.Ref)
 		_, err = records.StartRun(ctx, tx, current.Ref.Task(),
-			TaskPlace{Kind: current.Ref.Kind(), Position: current.Ref.Position()}, runStart(current.Ref.Place(), second, at))
+			current.Ref.Place().TaskPlace(), runStart(current.Ref.Place(), second, at))
 		must(t, err)
 		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
 		must(t, err)
