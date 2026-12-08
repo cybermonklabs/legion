@@ -31,32 +31,32 @@ module plans_sim12 {
     steps: Map(
       0 -> { task: 0, role: Other, agent: 6, pos: 0 }, // #t0 other
       1 -> { task: 1, role: Other, agent: 7, pos: 0 }, // #t1 other
-      2 -> { task: 2, role: Test, agent: 8, pos: 0 }, // #t2 tester
+      2 -> { task: 2, role: Tester, agent: 8, pos: 0 }, // #t2 tester
       3 -> { task: 3, role: Other, agent: 9, pos: 0 }, // #t3 other
-      4 -> { task: 3, role: Test, agent: 10, pos: 1 }, // #t3 tester
+      4 -> { task: 3, role: Tester, agent: 10, pos: 1 }, // #t3 tester
       5 -> { task: 4, role: Other, agent: 11, pos: 0 }, // #t4 other
       6 -> { task: 5, role: Impl, agent: 12, pos: 0 }, // #t5 implementer
       7 -> { task: 5, role: Impl, agent: 13, pos: 1 }, // #t5 implementer
-      8 -> { task: 5, role: Test, agent: 14, pos: 2 }, // #t5 tester
+      8 -> { task: 5, role: Tester, agent: 14, pos: 2 }, // #t5 tester
       9 -> { task: 5, role: Review, agent: 12, pos: 3 }, // #t5 reviewer
       10 -> { task: 5, role: Review, agent: 15, pos: 3 }, // #t5 reviewer
       11 -> { task: 6, role: Impl, agent: 16, pos: 0 }, // #t6 implementer
       12 -> { task: 6, role: Review, agent: 17, pos: 1 }, // #t6 reviewer
-      13 -> { task: 6, role: Test, agent: 18, pos: 1 }, // #t6 tester
+      13 -> { task: 6, role: Tester, agent: 18, pos: 1 }, // #t6 tester
       14 -> { task: 6, role: Other, agent: 19, pos: 2 }, // #t6 other
       15 -> { task: 8, role: Other, agent: 20, pos: 0 }, // #t8 other
       16 -> { task: 9, role: Impl, agent: 21, pos: 0 }, // #t9 implementer
       17 -> { task: 9, role: Other, agent: 22, pos: 1 }, // #t9 other
-      18 -> { task: 9, role: Test, agent: 23, pos: 2 }, // #t9 tester
+      18 -> { task: 9, role: Tester, agent: 23, pos: 2 }, // #t9 tester
       19 -> { task: 10, role: Impl, agent: 24, pos: 0 }, // #t10 implementer
       20 -> { task: 10, role: Review, agent: 25, pos: 1 }, // #t10 reviewer
       21 -> { task: 10, role: Other, agent: 26, pos: 1 }, // #t10 other
       22 -> { task: 13, role: Impl, agent: 27, pos: 0 }, // #t13 implementer
-      23 -> { task: 14, role: Test, agent: 28, pos: 0 }, // #t14 tester
+      23 -> { task: 14, role: Tester, agent: 28, pos: 0 }, // #t14 tester
       24 -> { task: 17, role: Impl, agent: 29, pos: 0 }, // #t15+added1 implementer
-      25 -> { task: 17, role: Test, agent: 30, pos: 1 }, // #t15+added1 tester
+      25 -> { task: 17, role: Tester, agent: 30, pos: 1 }, // #t15+added1 tester
       26 -> { task: 18, role: Impl, agent: 31, pos: 0 }, // #t16+added1 implementer
-      27 -> { task: 18, role: Test, agent: 32, pos: 1 } // #t16+added1 tester
+      27 -> { task: 18, role: Tester, agent: 32, pos: 1 } // #t16+added1 tester
     )
   }
   pure val p1: Plan = {
@@ -81,7 +81,7 @@ module plans_sim12 {
       16 -> { parent: 9, sub: false, subAgent: -1, needs: Set(10, 11, 12, 13, 14), merges: false, attests: Set(), hasAttests: false, added: true } // added part of #t9
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 4, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 4, pos: 0 }, // #t0 tester
       1 -> { task: 2, role: Other, agent: 5, pos: 0 }, // #t2 other
       2 -> { task: 2, role: Other, agent: 6, pos: 1 }, // #t2 other
       3 -> { task: 3, role: Other, agent: 7, pos: 0 }, // #t3 other
@@ -89,26 +89,26 @@ module plans_sim12 {
       5 -> { task: 5, role: Other, agent: 9, pos: 0 }, // #t5 other
       6 -> { task: 5, role: Impl, agent: 10, pos: 1 }, // #t5 implementer
       7 -> { task: 5, role: Impl, agent: 11, pos: 2 }, // #t5 implementer
-      8 -> { task: 6, role: Test, agent: 12, pos: 0 }, // #t6 tester
+      8 -> { task: 6, role: Tester, agent: 12, pos: 0 }, // #t6 tester
       9 -> { task: 6, role: Impl, agent: 13, pos: 1 }, // #t6 implementer
-      10 -> { task: 7, role: Test, agent: 14, pos: 0 }, // #t7 tester
+      10 -> { task: 7, role: Tester, agent: 14, pos: 0 }, // #t7 tester
       11 -> { task: 7, role: Review, agent: 15, pos: 0 }, // #t7 reviewer
       12 -> { task: 8, role: Other, agent: 16, pos: 0 }, // #t8 other
       13 -> { task: 10, role: Review, agent: 15, pos: 0 }, // #t10 reviewer
       14 -> { task: 10, role: Other, agent: 17, pos: 0 }, // #t10 other
       15 -> { task: 11, role: Review, agent: 18, pos: 0 }, // #t11 reviewer
-      16 -> { task: 12, role: Test, agent: 19, pos: 0 }, // #t12 tester
-      17 -> { task: 12, role: Test, agent: 20, pos: 0 }, // #t12 tester
-      18 -> { task: 13, role: Test, agent: 21, pos: 0 }, // #t13 tester
+      16 -> { task: 12, role: Tester, agent: 19, pos: 0 }, // #t12 tester
+      17 -> { task: 12, role: Tester, agent: 20, pos: 0 }, // #t12 tester
+      18 -> { task: 13, role: Tester, agent: 21, pos: 0 }, // #t13 tester
       19 -> { task: 13, role: Review, agent: 22, pos: 0 }, // #t13 reviewer
       20 -> { task: 13, role: Other, agent: 23, pos: 0 }, // #t13 other
       21 -> { task: 13, role: Review, agent: 24, pos: 0 }, // #t13 reviewer
       22 -> { task: 13, role: Other, agent: 25, pos: 1 }, // #t13 other
-      23 -> { task: 14, role: Test, agent: 26, pos: 0 }, // #t14 tester
+      23 -> { task: 14, role: Tester, agent: 26, pos: 0 }, // #t14 tester
       24 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t1+added1 implementer
-      25 -> { task: 15, role: Test, agent: 28, pos: 1 }, // #t1+added1 tester
+      25 -> { task: 15, role: Tester, agent: 28, pos: 1 }, // #t1+added1 tester
       26 -> { task: 16, role: Impl, agent: 29, pos: 0 }, // #t9+added1 implementer
-      27 -> { task: 16, role: Test, agent: 30, pos: 1 } // #t9+added1 tester
+      27 -> { task: 16, role: Tester, agent: 30, pos: 1 } // #t9+added1 tester
     )
   }
   pure val p2: Plan = {
@@ -133,24 +133,24 @@ module plans_sim12 {
       16 -> { parent: 4, sub: false, subAgent: -1, needs: Set(5, 6, 7, 8), merges: false, attests: Set(), hasAttests: false, added: true } // added part of #t4
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 5, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 5, pos: 0 }, // #t0 tester
       1 -> { task: 0, role: Other, agent: 6, pos: 1 }, // #t0 other
       2 -> { task: 1, role: Review, agent: 7, pos: 0 }, // #t1 reviewer
-      3 -> { task: 1, role: Test, agent: 8, pos: 1 }, // #t1 tester
-      4 -> { task: 1, role: Test, agent: 9, pos: 1 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 8, pos: 1 }, // #t1 tester
+      4 -> { task: 1, role: Tester, agent: 9, pos: 1 }, // #t1 tester
       5 -> { task: 2, role: Other, agent: 10, pos: 0 }, // #t2 other
       6 -> { task: 2, role: Other, agent: 11, pos: 1 }, // #t2 other
-      7 -> { task: 3, role: Test, agent: 12, pos: 0 }, // #t3 tester
+      7 -> { task: 3, role: Tester, agent: 12, pos: 0 }, // #t3 tester
       8 -> { task: 3, role: Impl, agent: 13, pos: 1 }, // #t3 implementer
       9 -> { task: 3, role: Review, agent: 14, pos: 2 }, // #t3 reviewer
-      10 -> { task: 5, role: Test, agent: 15, pos: 0 }, // #t5 tester
+      10 -> { task: 5, role: Tester, agent: 15, pos: 0 }, // #t5 tester
       11 -> { task: 5, role: Other, agent: 16, pos: 0 }, // #t5 other
       12 -> { task: 6, role: Impl, agent: 17, pos: 0 }, // #t6 implementer
       13 -> { task: 6, role: Impl, agent: 18, pos: 1 }, // #t6 implementer
       14 -> { task: 9, role: Impl, agent: 19, pos: 0 }, // #t9 implementer
-      15 -> { task: 10, role: Test, agent: 20, pos: 0 }, // #t10 tester
+      15 -> { task: 10, role: Tester, agent: 20, pos: 0 }, // #t10 tester
       16 -> { task: 10, role: Other, agent: 21, pos: 0 }, // #t10 other
-      17 -> { task: 10, role: Test, agent: 22, pos: 0 }, // #t10 tester
+      17 -> { task: 10, role: Tester, agent: 22, pos: 0 }, // #t10 tester
       18 -> { task: 12, role: Impl, agent: 13, pos: 0 }, // #t12 implementer
       19 -> { task: 13, role: Other, agent: 23, pos: 0 }, // #t13 other
       20 -> { task: 13, role: Review, agent: 24, pos: 1 }, // #t13 reviewer
@@ -158,7 +158,7 @@ module plans_sim12 {
       22 -> { task: 14, role: Other, agent: 26, pos: 0 }, // #t14 other
       23 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t15 implementer
       24 -> { task: 16, role: Impl, agent: 28, pos: 0 }, // #t4+added1 implementer
-      25 -> { task: 16, role: Test, agent: 29, pos: 1 } // #t4+added1 tester
+      25 -> { task: 16, role: Tester, agent: 29, pos: 1 } // #t4+added1 tester
     )
   }
   pure val p3: Plan = {
@@ -184,19 +184,19 @@ module plans_sim12 {
     steps: Map(
       0 -> { task: 0, role: Other, agent: 4, pos: 0 }, // #t0 other
       1 -> { task: 0, role: Other, agent: 5, pos: 1 }, // #t0 other
-      2 -> { task: 1, role: Test, agent: 6, pos: 0 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 6, pos: 0 }, // #t1 tester
       3 -> { task: 1, role: Review, agent: 7, pos: 0 }, // #t1 reviewer
-      4 -> { task: 1, role: Test, agent: 8, pos: 1 }, // #t1 tester
+      4 -> { task: 1, role: Tester, agent: 8, pos: 1 }, // #t1 tester
       5 -> { task: 2, role: Review, agent: 9, pos: 0 }, // #t2 reviewer
       6 -> { task: 2, role: Review, agent: 10, pos: 1 }, // #t2 reviewer
       7 -> { task: 4, role: Review, agent: 11, pos: 0 }, // #t4 reviewer
       8 -> { task: 5, role: Review, agent: 7, pos: 0 }, // #t5 reviewer
       9 -> { task: 5, role: Impl, agent: 12, pos: 1 }, // #t5 implementer
-      10 -> { task: 5, role: Test, agent: 13, pos: 2 }, // #t5 tester
+      10 -> { task: 5, role: Tester, agent: 13, pos: 2 }, // #t5 tester
       11 -> { task: 6, role: Other, agent: 14, pos: 0 }, // #t6 other
-      12 -> { task: 6, role: Test, agent: 15, pos: 1 }, // #t6 tester
-      13 -> { task: 8, role: Test, agent: 16, pos: 0 }, // #t8 tester
-      14 -> { task: 10, role: Test, agent: 17, pos: 0 }, // #t10 tester
+      12 -> { task: 6, role: Tester, agent: 15, pos: 1 }, // #t6 tester
+      13 -> { task: 8, role: Tester, agent: 16, pos: 0 }, // #t8 tester
+      14 -> { task: 10, role: Tester, agent: 17, pos: 0 }, // #t10 tester
       15 -> { task: 10, role: Other, agent: 18, pos: 1 }, // #t10 other
       16 -> { task: 11, role: Review, agent: 19, pos: 0 }, // #t11 reviewer
       17 -> { task: 11, role: Other, agent: 20, pos: 0 }, // #t11 other
@@ -204,10 +204,10 @@ module plans_sim12 {
       19 -> { task: 12, role: Other, agent: 22, pos: 0 }, // #t12 other
       20 -> { task: 13, role: Review, agent: 23, pos: 0 }, // #t13 reviewer
       21 -> { task: 14, role: Impl, agent: 24, pos: 0 }, // #t14 implementer
-      22 -> { task: 14, role: Test, agent: 25, pos: 1 }, // #t14 tester
+      22 -> { task: 14, role: Tester, agent: 25, pos: 1 }, // #t14 tester
       23 -> { task: 14, role: Impl, agent: 26, pos: 2 }, // #t14 implementer
       24 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t3+added1 implementer
-      25 -> { task: 15, role: Test, agent: 28, pos: 1 } // #t3+added1 tester
+      25 -> { task: 15, role: Tester, agent: 28, pos: 1 } // #t3+added1 tester
     )
   }
   pure val p4: Plan = {
@@ -234,8 +234,8 @@ module plans_sim12 {
       18 -> { parent: 3, sub: false, subAgent: -1, needs: Set(5, 6), merges: false, attests: Set(), hasAttests: false, added: true } // added part of #t3
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 7, pos: 0 }, // #t0 tester
-      1 -> { task: 0, role: Test, agent: 8, pos: 1 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 7, pos: 0 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 8, pos: 1 }, // #t0 tester
       2 -> { task: 0, role: Review, agent: 9, pos: 1 }, // #t0 reviewer
       3 -> { task: 0, role: Review, agent: 10, pos: 2 }, // #t0 reviewer
       4 -> { task: 1, role: Review, agent: 11, pos: 0 }, // #t1 reviewer
@@ -244,7 +244,7 @@ module plans_sim12 {
       7 -> { task: 5, role: Impl, agent: 14, pos: 1 }, // #t5 implementer
       8 -> { task: 6, role: Other, agent: 15, pos: 0 }, // #t6 other
       9 -> { task: 6, role: Review, agent: 16, pos: 1 }, // #t6 reviewer
-      10 -> { task: 6, role: Test, agent: 17, pos: 1 }, // #t6 tester
+      10 -> { task: 6, role: Tester, agent: 17, pos: 1 }, // #t6 tester
       11 -> { task: 9, role: Review, agent: 18, pos: 0 }, // #t9 reviewer
       12 -> { task: 9, role: Impl, agent: 19, pos: 1 }, // #t9 implementer
       13 -> { task: 9, role: Review, agent: 20, pos: 2 }, // #t9 reviewer
@@ -256,10 +256,10 @@ module plans_sim12 {
       19 -> { task: 15, role: Other, agent: 25, pos: 0 }, // #t15 other
       20 -> { task: 15, role: Impl, agent: 26, pos: 1 }, // #t15 implementer
       21 -> { task: 16, role: Impl, agent: 27, pos: 0 }, // #t16 implementer
-      22 -> { task: 16, role: Test, agent: 28, pos: 1 }, // #t16 tester
+      22 -> { task: 16, role: Tester, agent: 28, pos: 1 }, // #t16 tester
       23 -> { task: 17, role: Review, agent: 29, pos: 0 }, // #t17 reviewer
       24 -> { task: 18, role: Impl, agent: 30, pos: 0 }, // #t3+added1 implementer
-      25 -> { task: 18, role: Test, agent: 31, pos: 1 } // #t3+added1 tester
+      25 -> { task: 18, role: Tester, agent: 31, pos: 1 } // #t3+added1 tester
     )
   }
   pure val p5: Plan = {
@@ -291,28 +291,28 @@ module plans_sim12 {
       3 -> { task: 1, role: Other, agent: 8, pos: 0 }, // #t1 other
       4 -> { task: 1, role: Impl, agent: 9, pos: 1 }, // #t1 implementer
       5 -> { task: 2, role: Other, agent: 10, pos: 0 }, // #t2 other
-      6 -> { task: 4, role: Test, agent: 11, pos: 0 }, // #t4 tester
+      6 -> { task: 4, role: Tester, agent: 11, pos: 0 }, // #t4 tester
       7 -> { task: 4, role: Other, agent: 12, pos: 0 }, // #t4 other
       8 -> { task: 4, role: Review, agent: 13, pos: 1 }, // #t4 reviewer
       9 -> { task: 5, role: Review, agent: 14, pos: 0 }, // #t5 reviewer
       10 -> { task: 5, role: Review, agent: 15, pos: 1 }, // #t5 reviewer
       11 -> { task: 5, role: Impl, agent: 16, pos: 2 }, // #t5 implementer
       12 -> { task: 5, role: Impl, agent: 17, pos: 3 }, // #t5 implementer
-      13 -> { task: 6, role: Test, agent: 18, pos: 0 }, // #t6 tester
+      13 -> { task: 6, role: Tester, agent: 18, pos: 0 }, // #t6 tester
       14 -> { task: 7, role: Other, agent: 19, pos: 0 }, // #t7 other
       15 -> { task: 10, role: Impl, agent: 20, pos: 0 }, // #t10 implementer
       16 -> { task: 10, role: Impl, agent: 21, pos: 1 }, // #t10 implementer
-      17 -> { task: 10, role: Test, agent: 22, pos: 2 }, // #t10 tester
-      18 -> { task: 11, role: Test, agent: 23, pos: 0 }, // #t11 tester
-      19 -> { task: 12, role: Test, agent: 24, pos: 0 }, // #t12 tester
+      17 -> { task: 10, role: Tester, agent: 22, pos: 2 }, // #t10 tester
+      18 -> { task: 11, role: Tester, agent: 23, pos: 0 }, // #t11 tester
+      19 -> { task: 12, role: Tester, agent: 24, pos: 0 }, // #t12 tester
       20 -> { task: 12, role: Impl, agent: 25, pos: 1 }, // #t12 implementer
       21 -> { task: 14, role: Impl, agent: 26, pos: 0 }, // #t14 implementer
       22 -> { task: 14, role: Review, agent: 14, pos: 1 }, // #t14 reviewer
       23 -> { task: 15, role: Other, agent: 27, pos: 0 }, // #t15 other
       24 -> { task: 16, role: Impl, agent: 28, pos: 0 }, // #t3+added1 implementer
-      25 -> { task: 16, role: Test, agent: 29, pos: 1 }, // #t3+added1 tester
+      25 -> { task: 16, role: Tester, agent: 29, pos: 1 }, // #t3+added1 tester
       26 -> { task: 17, role: Impl, agent: 30, pos: 0 }, // #t9+added1 implementer
-      27 -> { task: 17, role: Test, agent: 31, pos: 1 } // #t9+added1 tester
+      27 -> { task: 17, role: Tester, agent: 31, pos: 1 } // #t9+added1 tester
     )
   }
   pure val p6: Plan = {
@@ -343,12 +343,12 @@ module plans_sim12 {
       4 -> { task: 2, role: Other, agent: 8, pos: 2 }, // #t2 other
       5 -> { task: 3, role: Other, agent: 9, pos: 0 }, // #t3 other
       6 -> { task: 4, role: Review, agent: 10, pos: 0 }, // #t4 reviewer
-      7 -> { task: 4, role: Test, agent: 11, pos: 1 }, // #t4 tester
+      7 -> { task: 4, role: Tester, agent: 11, pos: 1 }, // #t4 tester
       8 -> { task: 4, role: Other, agent: 12, pos: 1 }, // #t4 other
       9 -> { task: 5, role: Other, agent: 13, pos: 0 }, // #t5 other
-      10 -> { task: 7, role: Test, agent: 14, pos: 0 }, // #t7 tester
+      10 -> { task: 7, role: Tester, agent: 14, pos: 0 }, // #t7 tester
       11 -> { task: 7, role: Review, agent: 15, pos: 0 }, // #t7 reviewer
-      12 -> { task: 7, role: Test, agent: 16, pos: 0 }, // #t7 tester
+      12 -> { task: 7, role: Tester, agent: 16, pos: 0 }, // #t7 tester
       13 -> { task: 8, role: Other, agent: 17, pos: 0 }, // #t8 other
       14 -> { task: 9, role: Review, agent: 18, pos: 0 }, // #t9 reviewer
       15 -> { task: 10, role: Impl, agent: 19, pos: 0 }, // #t10 implementer
@@ -357,11 +357,11 @@ module plans_sim12 {
       18 -> { task: 12, role: Impl, agent: 22, pos: 0 }, // #t12 implementer
       19 -> { task: 12, role: Review, agent: 18, pos: 1 }, // #t12 reviewer
       20 -> { task: 12, role: Review, agent: 23, pos: 2 }, // #t12 reviewer
-      21 -> { task: 13, role: Test, agent: 24, pos: 0 }, // #t13 tester
-      22 -> { task: 13, role: Test, agent: 25, pos: 0 }, // #t13 tester
+      21 -> { task: 13, role: Tester, agent: 24, pos: 0 }, // #t13 tester
+      22 -> { task: 13, role: Tester, agent: 25, pos: 0 }, // #t13 tester
       23 -> { task: 14, role: Impl, agent: 26, pos: 0 }, // #t14 implementer
       24 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t1+added1 implementer
-      25 -> { task: 15, role: Test, agent: 28, pos: 1 } // #t1+added1 tester
+      25 -> { task: 15, role: Tester, agent: 28, pos: 1 } // #t1+added1 tester
     )
   }
   pure val p7: Plan = {
@@ -388,32 +388,32 @@ module plans_sim12 {
       18 -> { parent: 1, sub: false, subAgent: -1, needs: Set(2, 3, 4, 5), merges: false, attests: Set(), hasAttests: false, added: true } // added part of #t1
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 7, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 7, pos: 0 }, // #t0 tester
       1 -> { task: 2, role: Other, agent: 8, pos: 0 }, // #t2 other
       2 -> { task: 2, role: Other, agent: 9, pos: 1 }, // #t2 other
       3 -> { task: 2, role: Other, agent: 10, pos: 2 }, // #t2 other
       4 -> { task: 6, role: Impl, agent: 11, pos: 0 }, // #t6 implementer
       5 -> { task: 6, role: Review, agent: 12, pos: 1 }, // #t6 reviewer
-      6 -> { task: 7, role: Test, agent: 13, pos: 0 }, // #t7 tester
-      7 -> { task: 7, role: Test, agent: 14, pos: 0 }, // #t7 tester
-      8 -> { task: 8, role: Test, agent: 15, pos: 0 }, // #t8 tester
+      6 -> { task: 7, role: Tester, agent: 13, pos: 0 }, // #t7 tester
+      7 -> { task: 7, role: Tester, agent: 14, pos: 0 }, // #t7 tester
+      8 -> { task: 8, role: Tester, agent: 15, pos: 0 }, // #t8 tester
       9 -> { task: 8, role: Other, agent: 16, pos: 1 }, // #t8 other
       10 -> { task: 9, role: Impl, agent: 17, pos: 0 }, // #t9 implementer
-      11 -> { task: 12, role: Test, agent: 18, pos: 0 }, // #t12 tester
+      11 -> { task: 12, role: Tester, agent: 18, pos: 0 }, // #t12 tester
       12 -> { task: 12, role: Impl, agent: 19, pos: 1 }, // #t12 implementer
-      13 -> { task: 13, role: Test, agent: 20, pos: 0 }, // #t13 tester
+      13 -> { task: 13, role: Tester, agent: 20, pos: 0 }, // #t13 tester
       14 -> { task: 13, role: Review, agent: 21, pos: 0 }, // #t13 reviewer
       15 -> { task: 14, role: Review, agent: 22, pos: 0 }, // #t14 reviewer
       16 -> { task: 15, role: Review, agent: 23, pos: 0 }, // #t15 reviewer
       17 -> { task: 15, role: Impl, agent: 24, pos: 1 }, // #t15 implementer
       18 -> { task: 15, role: Impl, agent: 25, pos: 2 }, // #t15 implementer
       19 -> { task: 16, role: Other, agent: 26, pos: 0 }, // #t16 other
-      20 -> { task: 16, role: Test, agent: 27, pos: 1 }, // #t16 tester
-      21 -> { task: 17, role: Test, agent: 28, pos: 0 }, // #t17 tester
+      20 -> { task: 16, role: Tester, agent: 27, pos: 1 }, // #t16 tester
+      21 -> { task: 17, role: Tester, agent: 28, pos: 0 }, // #t17 tester
       22 -> { task: 17, role: Review, agent: 25, pos: 1 }, // #t17 reviewer
-      23 -> { task: 17, role: Test, agent: 29, pos: 2 }, // #t17 tester
+      23 -> { task: 17, role: Tester, agent: 29, pos: 2 }, // #t17 tester
       24 -> { task: 18, role: Impl, agent: 30, pos: 0 }, // #t1+added1 implementer
-      25 -> { task: 18, role: Test, agent: 31, pos: 1 } // #t1+added1 tester
+      25 -> { task: 18, role: Tester, agent: 31, pos: 1 } // #t1+added1 tester
     )
   }
   pure val p8: Plan = {
@@ -444,20 +444,20 @@ module plans_sim12 {
     steps: Map(
       0 -> { task: 0, role: Other, agent: 6, pos: 0 }, // #t0 other
       1 -> { task: 1, role: Impl, agent: 7, pos: 0 }, // #t1 implementer
-      2 -> { task: 1, role: Test, agent: 8, pos: 1 }, // #t1 tester
-      3 -> { task: 1, role: Test, agent: 9, pos: 1 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 8, pos: 1 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 9, pos: 1 }, // #t1 tester
       4 -> { task: 1, role: Other, agent: 10, pos: 2 }, // #t1 other
       5 -> { task: 2, role: Impl, agent: 11, pos: 0 }, // #t2 implementer
-      6 -> { task: 2, role: Test, agent: 12, pos: 1 }, // #t2 tester
+      6 -> { task: 2, role: Tester, agent: 12, pos: 1 }, // #t2 tester
       7 -> { task: 2, role: Review, agent: 13, pos: 1 }, // #t2 reviewer
       8 -> { task: 2, role: Impl, agent: 12, pos: 2 }, // #t2 implementer
       9 -> { task: 3, role: Impl, agent: 14, pos: 0 }, // #t3 implementer
-      10 -> { task: 4, role: Test, agent: 15, pos: 0 }, // #t4 tester
+      10 -> { task: 4, role: Tester, agent: 15, pos: 0 }, // #t4 tester
       11 -> { task: 4, role: Impl, agent: 16, pos: 1 }, // #t4 implementer
-      12 -> { task: 5, role: Test, agent: 17, pos: 0 }, // #t5 tester
+      12 -> { task: 5, role: Tester, agent: 17, pos: 0 }, // #t5 tester
       13 -> { task: 6, role: Review, agent: 18, pos: 0 }, // #t6 reviewer
-      14 -> { task: 6, role: Test, agent: 19, pos: 1 }, // #t6 tester
-      15 -> { task: 6, role: Test, agent: 20, pos: 2 }, // #t6 tester
+      14 -> { task: 6, role: Tester, agent: 19, pos: 1 }, // #t6 tester
+      15 -> { task: 6, role: Tester, agent: 20, pos: 2 }, // #t6 tester
       16 -> { task: 9, role: Impl, agent: 21, pos: 0 }, // #t9 implementer
       17 -> { task: 9, role: Other, agent: 22, pos: 1 }, // #t9 other
       18 -> { task: 10, role: Review, agent: 23, pos: 0 }, // #t10 reviewer
@@ -467,13 +467,13 @@ module plans_sim12 {
       22 -> { task: 14, role: Review, agent: 27, pos: 1 }, // #t14 reviewer
       23 -> { task: 14, role: Impl, agent: 28, pos: 2 }, // #t14 implementer
       24 -> { task: 17, role: Impl, agent: 29, pos: 0 }, // #t7+added1 implementer
-      25 -> { task: 17, role: Test, agent: 30, pos: 1 }, // #t7+added1 tester
+      25 -> { task: 17, role: Tester, agent: 30, pos: 1 }, // #t7+added1 tester
       26 -> { task: 18, role: Impl, agent: 31, pos: 0 }, // #t8+added1 implementer
-      27 -> { task: 18, role: Test, agent: 32, pos: 1 }, // #t8+added1 tester
+      27 -> { task: 18, role: Tester, agent: 32, pos: 1 }, // #t8+added1 tester
       28 -> { task: 19, role: Impl, agent: 33, pos: 0 }, // #t12+added1 implementer
-      29 -> { task: 19, role: Test, agent: 34, pos: 1 }, // #t12+added1 tester
+      29 -> { task: 19, role: Tester, agent: 34, pos: 1 }, // #t12+added1 tester
       30 -> { task: 20, role: Impl, agent: 35, pos: 0 }, // #t16+added1 implementer
-      31 -> { task: 20, role: Test, agent: 36, pos: 1 } // #t16+added1 tester
+      31 -> { task: 20, role: Tester, agent: 36, pos: 1 } // #t16+added1 tester
     )
   }
   pure val p9: Plan = {
@@ -502,14 +502,14 @@ module plans_sim12 {
       2 -> { task: 0, role: Review, agent: 6, pos: 0 }, // #t0 reviewer
       3 -> { task: 1, role: Other, agent: 7, pos: 0 }, // #t1 other
       4 -> { task: 2, role: Other, agent: 8, pos: 0 }, // #t2 other
-      5 -> { task: 3, role: Test, agent: 9, pos: 0 }, // #t3 tester
+      5 -> { task: 3, role: Tester, agent: 9, pos: 0 }, // #t3 tester
       6 -> { task: 3, role: Impl, agent: 10, pos: 1 }, // #t3 implementer
       7 -> { task: 5, role: Impl, agent: 11, pos: 0 }, // #t5 implementer
-      8 -> { task: 5, role: Test, agent: 12, pos: 1 }, // #t5 tester
+      8 -> { task: 5, role: Tester, agent: 12, pos: 1 }, // #t5 tester
       9 -> { task: 6, role: Impl, agent: 13, pos: 0 }, // #t6 implementer
       10 -> { task: 8, role: Impl, agent: 14, pos: 0 }, // #t8 implementer
       11 -> { task: 8, role: Impl, agent: 15, pos: 1 }, // #t8 implementer
-      12 -> { task: 9, role: Test, agent: 16, pos: 0 }, // #t9 tester
+      12 -> { task: 9, role: Tester, agent: 16, pos: 0 }, // #t9 tester
       13 -> { task: 9, role: Other, agent: 17, pos: 1 }, // #t9 other
       14 -> { task: 9, role: Other, agent: 18, pos: 2 }, // #t9 other
       15 -> { task: 10, role: Review, agent: 19, pos: 0 }, // #t10 reviewer
@@ -518,11 +518,11 @@ module plans_sim12 {
       18 -> { task: 12, role: Review, agent: 21, pos: 0 }, // #t12 reviewer
       19 -> { task: 12, role: Other, agent: 22, pos: 1 }, // #t12 other
       20 -> { task: 13, role: Impl, agent: 23, pos: 0 }, // #t13 implementer
-      21 -> { task: 13, role: Test, agent: 24, pos: 1 }, // #t13 tester
+      21 -> { task: 13, role: Tester, agent: 24, pos: 1 }, // #t13 tester
       22 -> { task: 14, role: Other, agent: 25, pos: 0 }, // #t14 other
       23 -> { task: 14, role: Review, agent: 26, pos: 1 }, // #t14 reviewer
       24 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t4+added1 implementer
-      25 -> { task: 15, role: Test, agent: 28, pos: 1 } // #t4+added1 tester
+      25 -> { task: 15, role: Tester, agent: 28, pos: 1 } // #t4+added1 tester
     )
   }
   pure val p10: Plan = {
@@ -550,27 +550,27 @@ module plans_sim12 {
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 7, pos: 0 }, // #t0 implementer
       1 -> { task: 0, role: Impl, agent: 8, pos: 1 }, // #t0 implementer
-      2 -> { task: 0, role: Test, agent: 9, pos: 2 }, // #t0 tester
-      3 -> { task: 2, role: Test, agent: 10, pos: 0 }, // #t2 tester
+      2 -> { task: 0, role: Tester, agent: 9, pos: 2 }, // #t0 tester
+      3 -> { task: 2, role: Tester, agent: 10, pos: 0 }, // #t2 tester
       4 -> { task: 2, role: Other, agent: 11, pos: 1 }, // #t2 other
       5 -> { task: 3, role: Review, agent: 12, pos: 0 }, // #t3 reviewer
-      6 -> { task: 3, role: Test, agent: 13, pos: 0 }, // #t3 tester
+      6 -> { task: 3, role: Tester, agent: 13, pos: 0 }, // #t3 tester
       7 -> { task: 6, role: Other, agent: 14, pos: 0 }, // #t6 other
       8 -> { task: 10, role: Impl, agent: 15, pos: 0 }, // #t10 implementer
       9 -> { task: 10, role: Other, agent: 16, pos: 1 }, // #t10 other
       10 -> { task: 11, role: Review, agent: 17, pos: 0 }, // #t11 reviewer
       11 -> { task: 11, role: Impl, agent: 18, pos: 1 }, // #t11 implementer
       12 -> { task: 12, role: Other, agent: 19, pos: 0 }, // #t12 other
-      13 -> { task: 13, role: Test, agent: 20, pos: 0 }, // #t13 tester
+      13 -> { task: 13, role: Tester, agent: 20, pos: 0 }, // #t13 tester
       14 -> { task: 13, role: Impl, agent: 21, pos: 1 }, // #t13 implementer
       15 -> { task: 14, role: Review, agent: 22, pos: 0 }, // #t14 reviewer
       16 -> { task: 14, role: Impl, agent: 23, pos: 1 }, // #t14 implementer
       17 -> { task: 14, role: Other, agent: 24, pos: 2 }, // #t14 other
-      18 -> { task: 15, role: Test, agent: 25, pos: 0 }, // #t15 tester
+      18 -> { task: 15, role: Tester, agent: 25, pos: 0 }, // #t15 tester
       19 -> { task: 15, role: Other, agent: 26, pos: 1 }, // #t15 other
       20 -> { task: 15, role: Impl, agent: 8, pos: 2 }, // #t15 implementer
-      21 -> { task: 15, role: Test, agent: 27, pos: 3 }, // #t15 tester
-      22 -> { task: 16, role: Test, agent: 28, pos: 0 }, // #t16 tester
+      21 -> { task: 15, role: Tester, agent: 27, pos: 3 }, // #t15 tester
+      22 -> { task: 16, role: Tester, agent: 28, pos: 0 }, // #t16 tester
       23 -> { task: 17, role: Other, agent: 29, pos: 0 } // #t17 other
     )
   }
@@ -598,7 +598,7 @@ module plans_sim12 {
       18 -> { parent: 12, sub: false, subAgent: -1, needs: Set(15, 16), merges: false, attests: Set(), hasAttests: false, added: true } // added part of #t12
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 6, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 6, pos: 0 }, // #t0 tester
       1 -> { task: 1, role: Other, agent: 7, pos: 0 }, // #t1 other
       2 -> { task: 1, role: Impl, agent: 8, pos: 1 }, // #t1 implementer
       3 -> { task: 2, role: Impl, agent: 9, pos: 0 }, // #t2 implementer
@@ -610,12 +610,12 @@ module plans_sim12 {
       9 -> { task: 6, role: Review, agent: 15, pos: 3 }, // #t6 reviewer
       10 -> { task: 7, role: Review, agent: 16, pos: 0 }, // #t7 reviewer
       11 -> { task: 8, role: Impl, agent: 17, pos: 0 }, // #t8 implementer
-      12 -> { task: 10, role: Test, agent: 18, pos: 0 }, // #t10 tester
-      13 -> { task: 10, role: Test, agent: 19, pos: 0 }, // #t10 tester
-      14 -> { task: 13, role: Test, agent: 20, pos: 0 }, // #t13 tester
+      12 -> { task: 10, role: Tester, agent: 18, pos: 0 }, // #t10 tester
+      13 -> { task: 10, role: Tester, agent: 19, pos: 0 }, // #t10 tester
+      14 -> { task: 13, role: Tester, agent: 20, pos: 0 }, // #t13 tester
       15 -> { task: 13, role: Impl, agent: 21, pos: 1 }, // #t13 implementer
       16 -> { task: 14, role: Review, agent: 22, pos: 0 }, // #t14 reviewer
-      17 -> { task: 14, role: Test, agent: 23, pos: 1 }, // #t14 tester
+      17 -> { task: 14, role: Tester, agent: 23, pos: 1 }, // #t14 tester
       18 -> { task: 14, role: Review, agent: 24, pos: 2 }, // #t14 reviewer
       19 -> { task: 15, role: Other, agent: 25, pos: 0 }, // #t15 other
       20 -> { task: 15, role: Impl, agent: 26, pos: 1 }, // #t15 implementer
@@ -623,9 +623,9 @@ module plans_sim12 {
       22 -> { task: 15, role: Impl, agent: 27, pos: 3 }, // #t15 implementer
       23 -> { task: 16, role: Other, agent: 28, pos: 0 }, // #t16 other
       24 -> { task: 17, role: Impl, agent: 29, pos: 0 }, // #t5+added1 implementer
-      25 -> { task: 17, role: Test, agent: 30, pos: 1 }, // #t5+added1 tester
+      25 -> { task: 17, role: Tester, agent: 30, pos: 1 }, // #t5+added1 tester
       26 -> { task: 18, role: Impl, agent: 31, pos: 0 }, // #t12+added1 implementer
-      27 -> { task: 18, role: Test, agent: 32, pos: 1 } // #t12+added1 tester
+      27 -> { task: 18, role: Tester, agent: 32, pos: 1 } // #t12+added1 tester
     )
   }
   pure val p12: Plan = {
@@ -655,30 +655,30 @@ module plans_sim12 {
       1 -> { task: 1, role: Review, agent: 6, pos: 0 }, // #t1 reviewer
       2 -> { task: 2, role: Impl, agent: 7, pos: 0 }, // #t2 implementer
       3 -> { task: 2, role: Review, agent: 8, pos: 1 }, // #t2 reviewer
-      4 -> { task: 3, role: Test, agent: 9, pos: 0 }, // #t3 tester
+      4 -> { task: 3, role: Tester, agent: 9, pos: 0 }, // #t3 tester
       5 -> { task: 3, role: Impl, agent: 10, pos: 1 }, // #t3 implementer
-      6 -> { task: 3, role: Test, agent: 11, pos: 2 }, // #t3 tester
-      7 -> { task: 5, role: Test, agent: 12, pos: 0 }, // #t5 tester
+      6 -> { task: 3, role: Tester, agent: 11, pos: 2 }, // #t3 tester
+      7 -> { task: 5, role: Tester, agent: 12, pos: 0 }, // #t5 tester
       8 -> { task: 5, role: Other, agent: 13, pos: 1 }, // #t5 other
       9 -> { task: 5, role: Impl, agent: 14, pos: 2 }, // #t5 implementer
       10 -> { task: 5, role: Other, agent: 15, pos: 3 }, // #t5 other
-      11 -> { task: 6, role: Test, agent: 16, pos: 0 }, // #t6 tester
+      11 -> { task: 6, role: Tester, agent: 16, pos: 0 }, // #t6 tester
       12 -> { task: 6, role: Review, agent: 17, pos: 1 }, // #t6 reviewer
       13 -> { task: 7, role: Other, agent: 18, pos: 0 }, // #t7 other
-      14 -> { task: 7, role: Test, agent: 19, pos: 1 }, // #t7 tester
-      15 -> { task: 9, role: Test, agent: 20, pos: 0 }, // #t9 tester
+      14 -> { task: 7, role: Tester, agent: 19, pos: 1 }, // #t7 tester
+      15 -> { task: 9, role: Tester, agent: 20, pos: 0 }, // #t9 tester
       16 -> { task: 9, role: Impl, agent: 21, pos: 1 }, // #t9 implementer
-      17 -> { task: 12, role: Test, agent: 22, pos: 0 }, // #t12 tester
+      17 -> { task: 12, role: Tester, agent: 22, pos: 0 }, // #t12 tester
       18 -> { task: 12, role: Other, agent: 23, pos: 1 }, // #t12 other
       19 -> { task: 13, role: Review, agent: 24, pos: 0 }, // #t13 reviewer
       20 -> { task: 14, role: Review, agent: 25, pos: 0 }, // #t14 reviewer
       21 -> { task: 15, role: Other, agent: 26, pos: 0 }, // #t15 other
-      22 -> { task: 15, role: Test, agent: 27, pos: 1 }, // #t15 tester
+      22 -> { task: 15, role: Tester, agent: 27, pos: 1 }, // #t15 tester
       23 -> { task: 15, role: Review, agent: 8, pos: 2 }, // #t15 reviewer
       24 -> { task: 16, role: Impl, agent: 28, pos: 0 }, // #t8+added1 implementer
-      25 -> { task: 16, role: Test, agent: 29, pos: 1 }, // #t8+added1 tester
+      25 -> { task: 16, role: Tester, agent: 29, pos: 1 }, // #t8+added1 tester
       26 -> { task: 17, role: Impl, agent: 30, pos: 0 }, // #t11+added1 implementer
-      27 -> { task: 17, role: Test, agent: 31, pos: 1 } // #t11+added1 tester
+      27 -> { task: 17, role: Tester, agent: 31, pos: 1 } // #t11+added1 tester
     )
   }
   pure val p13: Plan = {
@@ -710,16 +710,16 @@ module plans_sim12 {
       4 -> { task: 4, role: Review, agent: 9, pos: 1 }, // #t4 reviewer
       5 -> { task: 7, role: Impl, agent: 10, pos: 0 }, // #t7 implementer
       6 -> { task: 7, role: Impl, agent: 11, pos: 1 }, // #t7 implementer
-      7 -> { task: 8, role: Test, agent: 12, pos: 0 }, // #t8 tester
-      8 -> { task: 8, role: Test, agent: 13, pos: 0 }, // #t8 tester
-      9 -> { task: 8, role: Test, agent: 14, pos: 1 }, // #t8 tester
-      10 -> { task: 9, role: Test, agent: 15, pos: 0 }, // #t9 tester
-      11 -> { task: 10, role: Test, agent: 16, pos: 0 }, // #t10 tester
+      7 -> { task: 8, role: Tester, agent: 12, pos: 0 }, // #t8 tester
+      8 -> { task: 8, role: Tester, agent: 13, pos: 0 }, // #t8 tester
+      9 -> { task: 8, role: Tester, agent: 14, pos: 1 }, // #t8 tester
+      10 -> { task: 9, role: Tester, agent: 15, pos: 0 }, // #t9 tester
+      11 -> { task: 10, role: Tester, agent: 16, pos: 0 }, // #t10 tester
       12 -> { task: 11, role: Review, agent: 17, pos: 0 }, // #t11 reviewer
       13 -> { task: 11, role: Other, agent: 18, pos: 0 }, // #t11 other
       14 -> { task: 11, role: Review, agent: 19, pos: 1 }, // #t11 reviewer
       15 -> { task: 11, role: Other, agent: 3, pos: 2 }, // #t11 other
-      16 -> { task: 11, role: Test, agent: 20, pos: 3 }, // #t11 tester
+      16 -> { task: 11, role: Tester, agent: 20, pos: 3 }, // #t11 tester
       17 -> { task: 12, role: Review, agent: 21, pos: 0 }, // #t12 reviewer
       18 -> { task: 13, role: Other, agent: 22, pos: 0 }, // #t13 other
       19 -> { task: 13, role: Review, agent: 23, pos: 1 }, // #t13 reviewer
@@ -728,7 +728,7 @@ module plans_sim12 {
       22 -> { task: 15, role: Other, agent: 26, pos: 0 }, // #t15 other
       23 -> { task: 15, role: Impl, agent: 27, pos: 1 }, // #t15 implementer
       24 -> { task: 16, role: Impl, agent: 28, pos: 0 }, // #t0+added1 implementer
-      25 -> { task: 16, role: Test, agent: 29, pos: 1 } // #t0+added1 tester
+      25 -> { task: 16, role: Tester, agent: 29, pos: 1 } // #t0+added1 tester
     )
   }
   pure val p14: Plan = {
@@ -755,29 +755,29 @@ module plans_sim12 {
       0 -> { task: 0, role: Impl, agent: 4, pos: 0 }, // #t0 implementer
       1 -> { task: 0, role: Review, agent: 5, pos: 1 }, // #t0 reviewer
       2 -> { task: 0, role: Other, agent: 6, pos: 1 }, // #t0 other
-      3 -> { task: 1, role: Test, agent: 7, pos: 0 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 7, pos: 0 }, // #t1 tester
       4 -> { task: 2, role: Review, agent: 8, pos: 0 }, // #t2 reviewer
       5 -> { task: 2, role: Impl, agent: 9, pos: 1 }, // #t2 implementer
-      6 -> { task: 2, role: Test, agent: 10, pos: 2 }, // #t2 tester
+      6 -> { task: 2, role: Tester, agent: 10, pos: 2 }, // #t2 tester
       7 -> { task: 4, role: Impl, agent: 11, pos: 0 }, // #t4 implementer
       8 -> { task: 4, role: Other, agent: 12, pos: 1 }, // #t4 other
       9 -> { task: 4, role: Impl, agent: 13, pos: 2 }, // #t4 implementer
       10 -> { task: 5, role: Impl, agent: 14, pos: 0 }, // #t5 implementer
       11 -> { task: 5, role: Impl, agent: 15, pos: 1 }, // #t5 implementer
       12 -> { task: 6, role: Other, agent: 16, pos: 0 }, // #t6 other
-      13 -> { task: 7, role: Test, agent: 17, pos: 0 }, // #t7 tester
+      13 -> { task: 7, role: Tester, agent: 17, pos: 0 }, // #t7 tester
       14 -> { task: 7, role: Review, agent: 18, pos: 1 }, // #t7 reviewer
-      15 -> { task: 9, role: Test, agent: 19, pos: 0 }, // #t9 tester
+      15 -> { task: 9, role: Tester, agent: 19, pos: 0 }, // #t9 tester
       16 -> { task: 11, role: Other, agent: 20, pos: 0 }, // #t11 other
       17 -> { task: 11, role: Impl, agent: 21, pos: 1 }, // #t11 implementer
       18 -> { task: 12, role: Impl, agent: 22, pos: 0 }, // #t12 implementer
-      19 -> { task: 12, role: Test, agent: 23, pos: 1 }, // #t12 tester
+      19 -> { task: 12, role: Tester, agent: 23, pos: 1 }, // #t12 tester
       20 -> { task: 12, role: Review, agent: 24, pos: 1 }, // #t12 reviewer
       21 -> { task: 13, role: Review, agent: 24, pos: 0 }, // #t13 reviewer
-      22 -> { task: 13, role: Test, agent: 25, pos: 0 }, // #t13 tester
+      22 -> { task: 13, role: Tester, agent: 25, pos: 0 }, // #t13 tester
       23 -> { task: 14, role: Review, agent: 26, pos: 0 }, // #t14 reviewer
       24 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t3+added1 implementer
-      25 -> { task: 15, role: Test, agent: 28, pos: 1 } // #t3+added1 tester
+      25 -> { task: 15, role: Tester, agent: 28, pos: 1 } // #t3+added1 tester
     )
   }
   pure val p15: Plan = {
@@ -806,14 +806,14 @@ module plans_sim12 {
     steps: Map(
       0 -> { task: 0, role: Other, agent: 6, pos: 0 }, // #t0 other
       1 -> { task: 1, role: Impl, agent: 7, pos: 0 }, // #t1 implementer
-      2 -> { task: 1, role: Test, agent: 8, pos: 1 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 8, pos: 1 }, // #t1 tester
       3 -> { task: 2, role: Impl, agent: 9, pos: 0 }, // #t2 implementer
-      4 -> { task: 3, role: Test, agent: 10, pos: 0 }, // #t3 tester
+      4 -> { task: 3, role: Tester, agent: 10, pos: 0 }, // #t3 tester
       5 -> { task: 3, role: Impl, agent: 11, pos: 1 }, // #t3 implementer
-      6 -> { task: 3, role: Test, agent: 12, pos: 2 }, // #t3 tester
+      6 -> { task: 3, role: Tester, agent: 12, pos: 2 }, // #t3 tester
       7 -> { task: 4, role: Impl, agent: 13, pos: 0 }, // #t4 implementer
-      8 -> { task: 4, role: Test, agent: 14, pos: 1 }, // #t4 tester
-      9 -> { task: 5, role: Test, agent: 15, pos: 0 }, // #t5 tester
+      8 -> { task: 4, role: Tester, agent: 14, pos: 1 }, // #t4 tester
+      9 -> { task: 5, role: Tester, agent: 15, pos: 0 }, // #t5 tester
       10 -> { task: 5, role: Impl, agent: 16, pos: 1 }, // #t5 implementer
       11 -> { task: 6, role: Other, agent: 17, pos: 0 }, // #t6 other
       12 -> { task: 6, role: Review, agent: 18, pos: 1 }, // #t6 reviewer
@@ -826,12 +826,12 @@ module plans_sim12 {
       19 -> { task: 15, role: Review, agent: 24, pos: 1 }, // #t15 reviewer
       20 -> { task: 15, role: Impl, agent: 25, pos: 2 }, // #t15 implementer
       21 -> { task: 16, role: Review, agent: 26, pos: 0 }, // #t16 reviewer
-      22 -> { task: 16, role: Test, agent: 27, pos: 0 }, // #t16 tester
+      22 -> { task: 16, role: Tester, agent: 27, pos: 0 }, // #t16 tester
       23 -> { task: 16, role: Review, agent: 28, pos: 0 }, // #t16 reviewer
       24 -> { task: 17, role: Impl, agent: 29, pos: 0 }, // #t7+added1 implementer
-      25 -> { task: 17, role: Test, agent: 30, pos: 1 }, // #t7+added1 tester
+      25 -> { task: 17, role: Tester, agent: 30, pos: 1 }, // #t7+added1 tester
       26 -> { task: 18, role: Impl, agent: 31, pos: 0 }, // #t8+added1 implementer
-      27 -> { task: 18, role: Test, agent: 32, pos: 1 } // #t8+added1 tester
+      27 -> { task: 18, role: Tester, agent: 32, pos: 1 } // #t8+added1 tester
     )
   }
   pure val p16: Plan = {
@@ -857,19 +857,19 @@ module plans_sim12 {
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 4, pos: 0 }, // #t0 implementer
       1 -> { task: 0, role: Review, agent: 5, pos: 1 }, // #t0 reviewer
-      2 -> { task: 0, role: Test, agent: 6, pos: 2 }, // #t0 tester
+      2 -> { task: 0, role: Tester, agent: 6, pos: 2 }, // #t0 tester
       3 -> { task: 1, role: Other, agent: 7, pos: 0 }, // #t1 other
-      4 -> { task: 1, role: Test, agent: 8, pos: 1 }, // #t1 tester
+      4 -> { task: 1, role: Tester, agent: 8, pos: 1 }, // #t1 tester
       5 -> { task: 1, role: Review, agent: 9, pos: 2 }, // #t1 reviewer
       6 -> { task: 2, role: Review, agent: 10, pos: 0 }, // #t2 reviewer
-      7 -> { task: 4, role: Test, agent: 11, pos: 0 }, // #t4 tester
+      7 -> { task: 4, role: Tester, agent: 11, pos: 0 }, // #t4 tester
       8 -> { task: 5, role: Review, agent: 12, pos: 0 }, // #t5 reviewer
       9 -> { task: 5, role: Review, agent: 10, pos: 1 }, // #t5 reviewer
       10 -> { task: 6, role: Impl, agent: 13, pos: 0 }, // #t6 implementer
       11 -> { task: 6, role: Impl, agent: 14, pos: 1 }, // #t6 implementer
       12 -> { task: 7, role: Other, agent: 15, pos: 0 }, // #t7 other
       13 -> { task: 8, role: Impl, agent: 16, pos: 0 }, // #t8 implementer
-      14 -> { task: 8, role: Test, agent: 17, pos: 1 }, // #t8 tester
+      14 -> { task: 8, role: Tester, agent: 17, pos: 1 }, // #t8 tester
       15 -> { task: 10, role: Other, agent: 18, pos: 0 }, // #t10 other
       16 -> { task: 10, role: Impl, agent: 19, pos: 1 }, // #t10 implementer
       17 -> { task: 12, role: Impl, agent: 20, pos: 0 }, // #t12 implementer
@@ -880,7 +880,7 @@ module plans_sim12 {
       22 -> { task: 14, role: Review, agent: 25, pos: 2 }, // #t14 reviewer
       23 -> { task: 14, role: Review, agent: 26, pos: 3 }, // #t14 reviewer
       24 -> { task: 15, role: Impl, agent: 27, pos: 0 }, // #t3+added1 implementer
-      25 -> { task: 15, role: Test, agent: 28, pos: 1 } // #t3+added1 tester
+      25 -> { task: 15, role: Tester, agent: 28, pos: 1 } // #t3+added1 tester
     )
   }
   pure val p17: Plan = {
@@ -913,17 +913,17 @@ module plans_sim12 {
       4 -> { task: 3, role: Review, agent: 9, pos: 0 }, // #t3 reviewer
       5 -> { task: 3, role: Review, agent: 10, pos: 1 }, // #t3 reviewer
       6 -> { task: 4, role: Review, agent: 11, pos: 0 }, // #t4 reviewer
-      7 -> { task: 4, role: Test, agent: 12, pos: 0 }, // #t4 tester
+      7 -> { task: 4, role: Tester, agent: 12, pos: 0 }, // #t4 tester
       8 -> { task: 4, role: Review, agent: 9, pos: 1 }, // #t4 reviewer
       9 -> { task: 5, role: Impl, agent: 13, pos: 0 }, // #t5 implementer
       10 -> { task: 6, role: Impl, agent: 14, pos: 0 }, // #t6 implementer
-      11 -> { task: 6, role: Test, agent: 15, pos: 1 }, // #t6 tester
+      11 -> { task: 6, role: Tester, agent: 15, pos: 1 }, // #t6 tester
       12 -> { task: 7, role: Other, agent: 16, pos: 0 }, // #t7 other
       13 -> { task: 7, role: Review, agent: 17, pos: 1 }, // #t7 reviewer
       14 -> { task: 8, role: Other, agent: 18, pos: 0 }, // #t8 other
-      15 -> { task: 10, role: Test, agent: 19, pos: 0 }, // #t10 tester
+      15 -> { task: 10, role: Tester, agent: 19, pos: 0 }, // #t10 tester
       16 -> { task: 12, role: Impl, agent: 20, pos: 0 }, // #t12 implementer
-      17 -> { task: 12, role: Test, agent: 21, pos: 1 }, // #t12 tester
+      17 -> { task: 12, role: Tester, agent: 21, pos: 1 }, // #t12 tester
       18 -> { task: 13, role: Impl, agent: 22, pos: 0 }, // #t13 implementer
       19 -> { task: 13, role: Other, agent: 23, pos: 1 }, // #t13 other
       20 -> { task: 14, role: Review, agent: 24, pos: 0 }, // #t14 reviewer
@@ -931,9 +931,9 @@ module plans_sim12 {
       22 -> { task: 15, role: Other, agent: 26, pos: 0 }, // #t15 other
       23 -> { task: 15, role: Impl, agent: 27, pos: 1 }, // #t15 implementer
       24 -> { task: 16, role: Impl, agent: 28, pos: 0 }, // #t1+added1 implementer
-      25 -> { task: 16, role: Test, agent: 29, pos: 1 }, // #t1+added1 tester
+      25 -> { task: 16, role: Tester, agent: 29, pos: 1 }, // #t1+added1 tester
       26 -> { task: 17, role: Impl, agent: 30, pos: 0 }, // #t2+added1 implementer
-      27 -> { task: 17, role: Test, agent: 31, pos: 1 } // #t2+added1 tester
+      27 -> { task: 17, role: Tester, agent: 31, pos: 1 } // #t2+added1 tester
     )
   }
   pure val p18: Plan = {
@@ -960,24 +960,24 @@ module plans_sim12 {
       18 -> { parent: 10, sub: false, subAgent: -1, needs: Set(11, 12, 13, 14, 15), merges: false, attests: Set(), hasAttests: false, added: true } // added part of #t10
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 5, pos: 0 }, // #t0 tester
-      1 -> { task: 0, role: Test, agent: 6, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 5, pos: 0 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 6, pos: 0 }, // #t0 tester
       2 -> { task: 0, role: Impl, agent: 7, pos: 1 }, // #t0 implementer
       3 -> { task: 0, role: Other, agent: 8, pos: 2 }, // #t0 other
       4 -> { task: 1, role: Other, agent: 9, pos: 0 }, // #t1 other
       5 -> { task: 1, role: Impl, agent: 10, pos: 1 }, // #t1 implementer
-      6 -> { task: 4, role: Test, agent: 11, pos: 0 }, // #t4 tester
+      6 -> { task: 4, role: Tester, agent: 11, pos: 0 }, // #t4 tester
       7 -> { task: 4, role: Other, agent: 12, pos: 0 }, // #t4 other
       8 -> { task: 5, role: Review, agent: 13, pos: 0 }, // #t5 reviewer
       9 -> { task: 5, role: Other, agent: 14, pos: 1 }, // #t5 other
       10 -> { task: 6, role: Impl, agent: 15, pos: 0 }, // #t6 implementer
       11 -> { task: 6, role: Review, agent: 16, pos: 1 }, // #t6 reviewer
-      12 -> { task: 8, role: Test, agent: 17, pos: 0 }, // #t8 tester
+      12 -> { task: 8, role: Tester, agent: 17, pos: 0 }, // #t8 tester
       13 -> { task: 8, role: Review, agent: 18, pos: 0 }, // #t8 reviewer
-      14 -> { task: 8, role: Test, agent: 19, pos: 0 }, // #t8 tester
+      14 -> { task: 8, role: Tester, agent: 19, pos: 0 }, // #t8 tester
       15 -> { task: 9, role: Review, agent: 20, pos: 0 }, // #t9 reviewer
       16 -> { task: 11, role: Impl, agent: 10, pos: 0 }, // #t11 implementer
-      17 -> { task: 11, role: Test, agent: 21, pos: 1 }, // #t11 tester
+      17 -> { task: 11, role: Tester, agent: 21, pos: 1 }, // #t11 tester
       18 -> { task: 12, role: Review, agent: 22, pos: 0 }, // #t12 reviewer
       19 -> { task: 13, role: Impl, agent: 23, pos: 0 }, // #t13 implementer
       20 -> { task: 13, role: Review, agent: 24, pos: 1 }, // #t13 reviewer
@@ -985,11 +985,11 @@ module plans_sim12 {
       22 -> { task: 14, role: Other, agent: 26, pos: 0 }, // #t14 other
       23 -> { task: 15, role: Other, agent: 27, pos: 0 }, // #t15 other
       24 -> { task: 16, role: Impl, agent: 28, pos: 0 }, // #t2+added1 implementer
-      25 -> { task: 16, role: Test, agent: 29, pos: 1 }, // #t2+added1 tester
+      25 -> { task: 16, role: Tester, agent: 29, pos: 1 }, // #t2+added1 tester
       26 -> { task: 17, role: Impl, agent: 30, pos: 0 }, // #t3+added1 implementer
-      27 -> { task: 17, role: Test, agent: 31, pos: 1 }, // #t3+added1 tester
+      27 -> { task: 17, role: Tester, agent: 31, pos: 1 }, // #t3+added1 tester
       28 -> { task: 18, role: Impl, agent: 32, pos: 0 }, // #t10+added1 implementer
-      29 -> { task: 18, role: Test, agent: 33, pos: 1 } // #t10+added1 tester
+      29 -> { task: 18, role: Tester, agent: 33, pos: 1 } // #t10+added1 tester
     )
   }
   pure val p19: Plan = {
@@ -1024,24 +1024,24 @@ module plans_sim12 {
       5 -> { task: 4, role: Impl, agent: 12, pos: 1 }, // #t4 implementer
       6 -> { task: 5, role: Impl, agent: 13, pos: 0 }, // #t5 implementer
       7 -> { task: 6, role: Review, agent: 14, pos: 0 }, // #t6 reviewer
-      8 -> { task: 7, role: Test, agent: 15, pos: 0 }, // #t7 tester
+      8 -> { task: 7, role: Tester, agent: 15, pos: 0 }, // #t7 tester
       9 -> { task: 7, role: Review, agent: 16, pos: 1 }, // #t7 reviewer
       10 -> { task: 8, role: Other, agent: 17, pos: 0 }, // #t8 other
       11 -> { task: 9, role: Impl, agent: 18, pos: 0 }, // #t9 implementer
       12 -> { task: 9, role: Impl, agent: 19, pos: 1 }, // #t9 implementer
-      13 -> { task: 9, role: Test, agent: 20, pos: 2 }, // #t9 tester
-      14 -> { task: 12, role: Test, agent: 21, pos: 0 }, // #t12 tester
+      13 -> { task: 9, role: Tester, agent: 20, pos: 2 }, // #t9 tester
+      14 -> { task: 12, role: Tester, agent: 21, pos: 0 }, // #t12 tester
       15 -> { task: 13, role: Review, agent: 16, pos: 0 }, // #t13 reviewer
       16 -> { task: 13, role: Review, agent: 22, pos: 0 }, // #t13 reviewer
       17 -> { task: 14, role: Other, agent: 23, pos: 0 }, // #t14 other
       18 -> { task: 14, role: Impl, agent: 24, pos: 1 }, // #t14 implementer
-      19 -> { task: 14, role: Test, agent: 25, pos: 2 }, // #t14 tester
+      19 -> { task: 14, role: Tester, agent: 25, pos: 2 }, // #t14 tester
       20 -> { task: 14, role: Impl, agent: 26, pos: 3 }, // #t14 implementer
       21 -> { task: 15, role: Other, agent: 27, pos: 0 }, // #t15 other
       22 -> { task: 15, role: Other, agent: 28, pos: 1 }, // #t15 other
       23 -> { task: 15, role: Review, agent: 29, pos: 2 }, // #t15 reviewer
       24 -> { task: 18, role: Impl, agent: 30, pos: 0 }, // #t11+added1 implementer
-      25 -> { task: 18, role: Test, agent: 31, pos: 1 } // #t11+added1 tester
+      25 -> { task: 18, role: Tester, agent: 31, pos: 1 } // #t11+added1 tester
     )
   }
 

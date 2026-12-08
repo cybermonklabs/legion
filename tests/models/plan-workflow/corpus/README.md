@@ -13,8 +13,8 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
   dispatch://INFRA-6542/artifact/plan-corpus-md at version 1 that its row below cites.
 - `<issue>-<variant>.qnt`: the module `corpus_<issue>_<variant>` with `pure val PLAN`, the plan as a
   value of the type `Plan` of `../plan_form.qnt`, and the `quint test` `shapeTest`: the plan's shape
-  by `shape(p)` of `../plan_form.qnt` is the number in the Model column below. The file names the
-  role `Test` by `Tester`, because `quint test` runs each definition whose name ends in `Test`.
+  by `shape(p)` of `../plan_form.qnt` is the number in the Model column below.
+  The testing-role constructor is `Tester`, because `quint test` runs definitions whose names end in `Test`.
 - `all.qnt`: the module `corpus` with `pure val CORPUS`, every plan in file order.
 
 ## Where each plan came from
@@ -165,7 +165,7 @@ The script reads the `:::plan_task{...}` lines of a plan file and their attribut
   script takes the block id after `#b-`. `attests` present sets `hasAttests`. `merges="true"` sets
   `merges`.
 - `steps` holds positions, separated by spaces; `+` joins steps into one position, which they share
-  (`pos`). A step is `role` or `role:key`. `implementer` is `Impl`, `tester` is `Test`, `reviewer`
+  (`pos`). A step is `role` or `role:key`. `implementer` is `Impl`, `tester` is `Tester`, `reviewer`
   is `Review`, and each other role (`planner`, `acceptance`, `architect`, …) is `Other`. A block with
   neither `steps` nor `owner` gets R5's default steps, `planner implementer tester+reviewer
   acceptance:owner` (no corpus plan has one).

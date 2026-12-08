@@ -451,30 +451,24 @@ const alias = (name: string) => name.replaceAll("-", "_");
 
 const set = (xs: number[]) => `Set(${[...new Set(xs)].sort((a, b) => a - b).join(", ")})`;
 
-/** The name of each role in plan_form.qnt. */
+/** Map the generator's semantic roles to the constructors in plan_form.qnt. */
 const ROLE_NAMES: Record<Role, string> = {
   Impl: "Impl",
-  Test: "Test",
+  Test: "Tester",
   Review: "Review",
   Other: "Other",
 };
 
 /**
- * The role names of a corpus file. `quint test` runs every definition whose name ends in `Test` as a
- * test, so a corpus file, which is a test file, names the role `Test` by plan_form.qnt's `Tester`.
- */
-const CORPUS_ROLES: Record<Role, string> = { ...ROLE_NAMES, Test: "Tester" };
-
-/**
  * One `Plan` value of plan_form.qnt, as Quint lines from `{` to `}`, indented as the value of a
  * `pure val` of a module.
  */
-export function renderPlanValue(p: Plan, roles = ROLE_NAMES): string {
+export function renderPlanValue(p: Plan): string {
   const task = (d: TaskDef) =>
     `{ parent: ${d.parent}, sub: ${d.sub}, subAgent: ${d.subAgent}, needs: ${set(d.needs)}, ` +
     `merges: ${d.merges}, attests: ${set(d.attests)}, hasAttests: ${d.hasAttests}, added: ${d.added} }`;
   const step = (s: StepDef) =>
-    `{ task: ${s.task}, role: ${roles[s.role]}, agent: ${s.agent}, pos: ${s.pos} }`;
+    `{ task: ${s.task}, role: ${ROLE_NAMES[s.role]}, agent: ${s.agent}, pos: ${s.pos} }`;
   const entries = <T>(xs: T[], render: (x: T) => string, note: (x: T) => string) =>
     xs.map(
       (x, i) =>
@@ -509,7 +503,7 @@ function renderPlan(p: Plan): string {
     `// ${GENERATED}`,
     `// From corpus/${p.name}.md.`,
     `module corpus_${alias(p.name)} {`,
-    ...["Plan", ...Object.values(CORPUS_ROLES), "shape"].map(
+    ...["Plan", ...Object.values(ROLE_NAMES), "shape"].map(
       (name) => `  import plan_form.${name} from "../plan_form"`
     ),
     "",
@@ -521,7 +515,7 @@ function renderPlan(p: Plan): string {
           "  // model brings one in when its sub-owner gets a return (workflow.qnt, `resetTarget`).",
           ...added,
         ]),
-    `  pure val PLAN: Plan = ${renderPlanValue(p, CORPUS_ROLES)}`,
+    `  pure val PLAN: Plan = ${renderPlanValue(p)}`,
     "",
     "  // The plan's shape by plan_form.qnt `shape`: the Model column of corpus/README.md.",
     "  run shapeTest = assert(shape(PLAN) == {",

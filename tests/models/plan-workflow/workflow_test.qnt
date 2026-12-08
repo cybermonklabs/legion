@@ -1,5 +1,4 @@
 module workflow_test {
-  // Do not import the Role constructor Test into the CLI's test discovery scope.
   import plan_form.refusals from "./plan_form"
   import plan_form.targets from "./plan_form"
   import plan_form.attestersOf from "./plan_form"

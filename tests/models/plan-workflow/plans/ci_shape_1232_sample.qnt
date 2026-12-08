@@ -29,7 +29,7 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Other, agent: 1, pos: 0 }, // #t0 other
-      1 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      1 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       2 -> { task: 1, role: Other, agent: 0, pos: 0 }, // #t1 other
       3 -> { task: 1, role: Other, agent: 3, pos: 0 }, // #t1 other
       4 -> { task: 2, role: Other, agent: 4, pos: 0 } // #t2 other
@@ -43,9 +43,9 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
-      1 -> { task: 0, role: Test, agent: 2, pos: 1 }, // #t0 tester
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 2, pos: 1 }, // #t0 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       3 -> { task: 2, role: Other, agent: 4, pos: 0 }, // #t2 other
       4 -> { task: 2, role: Review, agent: 5, pos: 1 } // #t2 reviewer
     )
@@ -58,11 +58,11 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
-      1 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
+      1 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       2 -> { task: 1, role: Impl, agent: 3, pos: 1 }, // #t1 implementer
       3 -> { task: 1, role: Impl, agent: 4, pos: 2 }, // #t1 implementer
-      4 -> { task: 2, role: Test, agent: 5, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 5, pos: 0 } // #t2 tester
     )
   }
   pure val p4: Plan = {
@@ -76,7 +76,7 @@ module plans_ci_shape_1232_sample {
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
       1 -> { task: 0, role: Other, agent: 2, pos: 0 }, // #t0 other
       2 -> { task: 1, role: Impl, agent: 3, pos: 0 }, // #t1 implementer
-      3 -> { task: 1, role: Test, agent: 3, pos: 1 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 3, pos: 1 }, // #t1 tester
       4 -> { task: 2, role: Other, agent: 4, pos: 0 } // #t2 other
     )
   }
@@ -89,7 +89,7 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
-      1 -> { task: 0, role: Test, agent: 2, pos: 0 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 2, pos: 0 }, // #t0 tester
       2 -> { task: 1, role: Review, agent: 3, pos: 0 }, // #t1 reviewer
       3 -> { task: 1, role: Review, agent: 4, pos: 1 }, // #t1 reviewer
       4 -> { task: 2, role: Review, agent: 5, pos: 0 } // #t2 reviewer
@@ -106,8 +106,8 @@ module plans_ci_shape_1232_sample {
       0 -> { task: 0, role: Other, agent: 1, pos: 0 }, // #t0 other
       1 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
       2 -> { task: 1, role: Impl, agent: 3, pos: 1 }, // #t1 implementer
-      3 -> { task: 1, role: Test, agent: 3, pos: 2 }, // #t1 tester
-      4 -> { task: 2, role: Test, agent: 4, pos: 0 } // #t2 tester
+      3 -> { task: 1, role: Tester, agent: 3, pos: 2 }, // #t1 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 0 } // #t2 tester
     )
   }
   pure val p7: Plan = {
@@ -120,7 +120,7 @@ module plans_ci_shape_1232_sample {
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 1, pos: 0 }, // #t0 implementer
       1 -> { task: 0, role: Review, agent: 1, pos: 1 }, // #t0 reviewer
-      2 -> { task: 0, role: Test, agent: 2, pos: 2 }, // #t0 tester
+      2 -> { task: 0, role: Tester, agent: 2, pos: 2 }, // #t0 tester
       3 -> { task: 1, role: Review, agent: 3, pos: 0 }, // #t1 reviewer
       4 -> { task: 2, role: Other, agent: 4, pos: 0 } // #t2 other
     )
@@ -133,11 +133,11 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 0, role: Impl, agent: 2, pos: 1 }, // #t0 implementer
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       3 -> { task: 2, role: Other, agent: 0, pos: 0 }, // #t2 other
-      4 -> { task: 2, role: Test, agent: 4, pos: 1 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 1 } // #t2 tester
     )
   }
   pure val p9: Plan = {
@@ -163,8 +163,8 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
-      1 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
+      1 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       2 -> { task: 1, role: Review, agent: 3, pos: 1 }, // #t1 reviewer
       3 -> { task: 1, role: Impl, agent: 4, pos: 2 }, // #t1 implementer
       4 -> { task: 2, role: Other, agent: 5, pos: 0 } // #t2 other
@@ -179,9 +179,9 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Other, agent: 1, pos: 0 }, // #t0 other
-      1 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      1 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       2 -> { task: 2, role: Review, agent: 3, pos: 0 }, // #t2 reviewer
-      3 -> { task: 2, role: Test, agent: 4, pos: 1 }, // #t2 tester
+      3 -> { task: 2, role: Tester, agent: 4, pos: 1 }, // #t2 tester
       4 -> { task: 2, role: Review, agent: 5, pos: 2 } // #t2 reviewer
     )
   }
@@ -208,11 +208,11 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
-      2 -> { task: 1, role: Test, agent: 2, pos: 1 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 2, pos: 1 }, // #t1 tester
       3 -> { task: 1, role: Other, agent: 3, pos: 1 }, // #t1 other
-      4 -> { task: 2, role: Test, agent: 4, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 0 } // #t2 tester
     )
   }
   pure val p14: Plan = {
@@ -225,9 +225,9 @@ module plans_ci_shape_1232_sample {
     steps: Map(
       0 -> { task: 0, role: Other, agent: 1, pos: 0 }, // #t0 other
       1 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
-      2 -> { task: 1, role: Test, agent: 2, pos: 1 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 2, pos: 1 }, // #t1 tester
       3 -> { task: 2, role: Other, agent: 3, pos: 0 }, // #t2 other
-      4 -> { task: 2, role: Test, agent: 4, pos: 1 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 1 } // #t2 tester
     )
   }
   pure val p15: Plan = {
@@ -240,7 +240,7 @@ module plans_ci_shape_1232_sample {
     steps: Map(
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
       1 -> { task: 1, role: Review, agent: 2, pos: 0 }, // #t1 reviewer
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       3 -> { task: 2, role: Review, agent: 4, pos: 0 }, // #t2 reviewer
       4 -> { task: 2, role: Other, agent: 5, pos: 0 } // #t2 other
     )
@@ -254,7 +254,7 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 1, pos: 0 }, // #t0 implementer
-      1 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      1 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       2 -> { task: 1, role: Other, agent: 0, pos: 1 }, // #t1 other
       3 -> { task: 1, role: Other, agent: 3, pos: 2 }, // #t1 other
       4 -> { task: 2, role: Other, agent: 4, pos: 0 } // #t2 other
@@ -268,9 +268,9 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 0, role: Review, agent: 2, pos: 1 }, // #t0 reviewer
-      2 -> { task: 0, role: Test, agent: 3, pos: 2 }, // #t0 tester
+      2 -> { task: 0, role: Tester, agent: 3, pos: 2 }, // #t0 tester
       3 -> { task: 1, role: Review, agent: 4, pos: 0 }, // #t1 reviewer
       4 -> { task: 2, role: Other, agent: 5, pos: 0 } // #t2 other
     )
@@ -284,10 +284,10 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Other, agent: 0, pos: 0 }, // #t0 other
-      1 -> { task: 1, role: Test, agent: 1, pos: 0 }, // #t1 tester
+      1 -> { task: 1, role: Tester, agent: 1, pos: 0 }, // #t1 tester
       2 -> { task: 1, role: Review, agent: 2, pos: 0 }, // #t1 reviewer
       3 -> { task: 1, role: Impl, agent: 3, pos: 1 }, // #t1 implementer
-      4 -> { task: 2, role: Test, agent: 4, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 0 } // #t2 tester
     )
   }
   pure val p19: Plan = {
@@ -301,7 +301,7 @@ module plans_ci_shape_1232_sample {
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
       1 -> { task: 0, role: Review, agent: 2, pos: 0 }, // #t0 reviewer
       2 -> { task: 0, role: Impl, agent: 3, pos: 1 }, // #t0 implementer
-      3 -> { task: 1, role: Test, agent: 4, pos: 0 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 4, pos: 0 }, // #t1 tester
       4 -> { task: 2, role: Review, agent: 5, pos: 0 } // #t2 reviewer
     )
   }
@@ -316,7 +316,7 @@ module plans_ci_shape_1232_sample {
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
       1 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
       2 -> { task: 1, role: Impl, agent: 3, pos: 1 }, // #t1 implementer
-      3 -> { task: 1, role: Test, agent: 4, pos: 2 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 4, pos: 2 }, // #t1 tester
       4 -> { task: 2, role: Other, agent: 0, pos: 0 } // #t2 other
     )
   }
@@ -329,10 +329,10 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
-      1 -> { task: 0, role: Test, agent: 2, pos: 0 }, // #t0 tester
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      1 -> { task: 0, role: Tester, agent: 2, pos: 0 }, // #t0 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       3 -> { task: 1, role: Other, agent: 4, pos: 0 }, // #t1 other
-      4 -> { task: 2, role: Test, agent: 5, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 5, pos: 0 } // #t2 tester
     )
   }
   pure val p22: Plan = {
@@ -346,7 +346,7 @@ module plans_ci_shape_1232_sample {
       0 -> { task: 0, role: Other, agent: 0, pos: 0 }, // #t0 other
       1 -> { task: 0, role: Other, agent: 1, pos: 1 }, // #t0 other
       2 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
-      3 -> { task: 1, role: Test, agent: 3, pos: 1 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 3, pos: 1 }, // #t1 tester
       4 -> { task: 2, role: Review, agent: 4, pos: 0 } // #t2 reviewer
     )
   }
@@ -361,8 +361,8 @@ module plans_ci_shape_1232_sample {
       0 -> { task: 0, role: Other, agent: 0, pos: 0 }, // #t0 other
       1 -> { task: 1, role: Impl, agent: 1, pos: 0 }, // #t1 implementer
       2 -> { task: 1, role: Review, agent: 2, pos: 1 }, // #t1 reviewer
-      3 -> { task: 1, role: Test, agent: 3, pos: 1 }, // #t1 tester
-      4 -> { task: 2, role: Test, agent: 4, pos: 0 } // #t2 tester
+      3 -> { task: 1, role: Tester, agent: 3, pos: 1 }, // #t1 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 0 } // #t2 tester
     )
   }
   pure val p24: Plan = {
@@ -374,7 +374,7 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 1, pos: 0 }, // #t0 implementer
-      1 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      1 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       2 -> { task: 1, role: Other, agent: 3, pos: 0 }, // #t1 other
       3 -> { task: 1, role: Impl, agent: 4, pos: 1 }, // #t1 implementer
       4 -> { task: 2, role: Other, agent: 0, pos: 0 } // #t2 other
@@ -388,11 +388,11 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
-      2 -> { task: 1, role: Test, agent: 3, pos: 1 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 1 }, // #t1 tester
       3 -> { task: 2, role: Other, agent: 4, pos: 0 }, // #t2 other
-      4 -> { task: 2, role: Test, agent: 5, pos: 1 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 5, pos: 1 } // #t2 tester
     )
   }
   pure val p26: Plan = {
@@ -418,11 +418,11 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
-      2 -> { task: 2, role: Test, agent: 3, pos: 0 }, // #t2 tester
+      2 -> { task: 2, role: Tester, agent: 3, pos: 0 }, // #t2 tester
       3 -> { task: 2, role: Review, agent: 4, pos: 0 }, // #t2 reviewer
-      4 -> { task: 2, role: Test, agent: 5, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 5, pos: 0 } // #t2 tester
     )
   }
   pure val p28: Plan = {
@@ -434,8 +434,8 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Other, agent: 0, pos: 0 }, // #t0 other
-      1 -> { task: 1, role: Test, agent: 1, pos: 0 }, // #t1 tester
-      2 -> { task: 1, role: Test, agent: 2, pos: 0 }, // #t1 tester
+      1 -> { task: 1, role: Tester, agent: 1, pos: 0 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 2, pos: 0 }, // #t1 tester
       3 -> { task: 2, role: Review, agent: 3, pos: 0 }, // #t2 reviewer
       4 -> { task: 2, role: Review, agent: 4, pos: 0 } // #t2 reviewer
     )
@@ -450,7 +450,7 @@ module plans_ci_shape_1232_sample {
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 1, pos: 0 }, // #t0 implementer
       1 -> { task: 0, role: Impl, agent: 2, pos: 1 }, // #t0 implementer
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       3 -> { task: 2, role: Review, agent: 4, pos: 0 }, // #t2 reviewer
       4 -> { task: 2, role: Review, agent: 5, pos: 0 } // #t2 reviewer
     )
@@ -478,10 +478,10 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 1, role: Review, agent: 2, pos: 0 }, // #t1 reviewer
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
-      3 -> { task: 1, role: Test, agent: 4, pos: 1 }, // #t1 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 4, pos: 1 }, // #t1 tester
       4 -> { task: 2, role: Other, agent: 5, pos: 0 } // #t2 other
     )
   }
@@ -497,7 +497,7 @@ module plans_ci_shape_1232_sample {
       1 -> { task: 0, role: Other, agent: 0, pos: 1 }, // #t0 other
       2 -> { task: 1, role: Impl, agent: 2, pos: 0 }, // #t1 implementer
       3 -> { task: 1, role: Other, agent: 3, pos: 1 }, // #t1 other
-      4 -> { task: 2, role: Test, agent: 4, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 0 } // #t2 tester
     )
   }
   pure val p33: Plan = {
@@ -509,7 +509,7 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Impl, agent: 1, pos: 0 }, // #t0 implementer
-      1 -> { task: 0, role: Test, agent: 1, pos: 1 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 1, pos: 1 }, // #t0 tester
       2 -> { task: 0, role: Review, agent: 2, pos: 2 }, // #t0 reviewer
       3 -> { task: 1, role: Review, agent: 3, pos: 0 }, // #t1 reviewer
       4 -> { task: 2, role: Other, agent: 4, pos: 0 } // #t2 other
@@ -524,7 +524,7 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Other, agent: 0, pos: 0 }, // #t0 other
-      1 -> { task: 0, role: Test, agent: 1, pos: 1 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 1, pos: 1 }, // #t0 tester
       2 -> { task: 0, role: Other, agent: 2, pos: 1 }, // #t0 other
       3 -> { task: 1, role: Impl, agent: 3, pos: 0 }, // #t1 implementer
       4 -> { task: 2, role: Review, agent: 4, pos: 0 } // #t2 reviewer
@@ -539,9 +539,9 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
-      1 -> { task: 0, role: Test, agent: 2, pos: 1 }, // #t0 tester
+      1 -> { task: 0, role: Tester, agent: 2, pos: 1 }, // #t0 tester
       2 -> { task: 0, role: Other, agent: 0, pos: 1 }, // #t0 other
-      3 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      3 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       4 -> { task: 2, role: Review, agent: 4, pos: 0 } // #t2 reviewer
     )
   }
@@ -553,7 +553,7 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 0, role: Other, agent: 0, pos: 0 }, // #t0 other
       2 -> { task: 0, role: Other, agent: 2, pos: 1 }, // #t0 other
       3 -> { task: 1, role: Impl, agent: 3, pos: 0 }, // #t1 implementer
@@ -569,10 +569,10 @@ module plans_ci_shape_1232_sample {
     ),
     steps: Map(
       0 -> { task: 0, role: Review, agent: 1, pos: 0 }, // #t0 reviewer
-      1 -> { task: 0, role: Test, agent: 2, pos: 0 }, // #t0 tester
-      2 -> { task: 1, role: Test, agent: 3, pos: 0 }, // #t1 tester
+      1 -> { task: 0, role: Tester, agent: 2, pos: 0 }, // #t0 tester
+      2 -> { task: 1, role: Tester, agent: 3, pos: 0 }, // #t1 tester
       3 -> { task: 1, role: Impl, agent: 4, pos: 1 }, // #t1 implementer
-      4 -> { task: 2, role: Test, agent: 5, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 5, pos: 0 } // #t2 tester
     )
   }
   pure val p38: Plan = {
@@ -598,11 +598,11 @@ module plans_ci_shape_1232_sample {
       2 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false } // #t2
     ),
     steps: Map(
-      0 -> { task: 0, role: Test, agent: 1, pos: 0 }, // #t0 tester
+      0 -> { task: 0, role: Tester, agent: 1, pos: 0 }, // #t0 tester
       1 -> { task: 0, role: Impl, agent: 2, pos: 1 }, // #t0 implementer
       2 -> { task: 1, role: Impl, agent: 3, pos: 0 }, // #t1 implementer
       3 -> { task: 1, role: Review, agent: 3, pos: 1 }, // #t1 reviewer
-      4 -> { task: 2, role: Test, agent: 4, pos: 0 } // #t2 tester
+      4 -> { task: 2, role: Tester, agent: 4, pos: 0 } // #t2 tester
     )
   }
 

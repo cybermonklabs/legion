@@ -15,19 +15,19 @@ module examples {
     Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set(1)), 3 -> td(Set(0, 2)), 4 -> td(Set(3))),
     Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2), 2 -> sd(1, 0, Impl, 3),
         3 -> sd(1, 1, Review, 4), 4 -> sd(2, 0, Impl, 5), 5 -> sd(2, 1, Review, 6),
-        6 -> sd(3, 0, Impl, 5), 7 -> sd(3, 1, Review, 6), 8 -> sd(4, 0, Test, 7)))
+        6 -> sd(3, 0, Impl, 5), 7 -> sd(3, 1, Review, 6), 8 -> sd(4, 0, Tester, 7)))
   pure val fiveTasksSeparate = fiveTasks.with("name", "five-tasks-B-merges")
     .with("tasks", fiveTasks.tasks.setBy(1, t => t.with("merges", true)))
 
   // Root Design, "An example of attestation": A, B, T, R, C.
   pure val attestation = example("attestation",
     Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set(0, 1)), 3 -> td(Set(0, 1)), 4 -> td(Set(2, 3))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Test, 3),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Tester, 3),
         3 -> sd(3, 0, Review, 4), 4 -> sd(4, 0, Impl, 5), 5 -> sd(4, 1, Review, 6)))
 
   // R5 default; also first/cases/default{,0}.json (the bound is not a plan field).
   pure val defaultPlan = example("default", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(0, 1, Impl, 2), 2 -> sd(0, 2, Test, 3),
+    Map(0 -> sd(0, 0, Other, 1), 1 -> sd(0, 1, Impl, 2), 2 -> sd(0, 2, Tester, 3),
         3 -> sd(0, 2, Review, 4), 4 -> sd(0, 3, Other, 0)))
 
   // Root Design F and F1; F2 depends on F1. F2's review is by its owner.
@@ -45,33 +45,33 @@ module examples {
 
   // Small plans from first/cases. Bound-only duplicates share a value.
   pure val afterAttester = example("after-attester", Map(0 -> td(Set()), 1 -> td(Set(0)), 2 -> td(Set(1))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Other, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Tester, 2), 2 -> sd(2, 0, Other, 3)))
   pure val bothAuthor = example("both-author", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 1)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Tester, 1)))
   pure val earlyMergeCycle = example("early-merge-cycle",
     Map(0 -> td(Set()), 1 -> td(Set(0)).with("merges", true),
         2 -> td(Set(0, 1)).with("attests", Set(0)).with("hasAttests", true)),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Other, 2), 2 -> sd(2, 0, Test, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Other, 2), 2 -> sd(2, 0, Tester, 3)))
   pure val earlyPlan = example("early", Map(0 -> td(Set()), 1 -> td(Set(0)), 2 -> td(Set(0))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Other, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Tester, 2), 2 -> sd(2, 0, Other, 3)))
   pure val independent = example("independent", Map(0 -> td(Set())),
     Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2))) // also sole-review.json
   pure val ineligible = example("ineligible", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 1), 2 -> sd(0, 1, Review, 2)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Tester, 1), 2 -> sd(0, 1, Review, 2)))
   pure val joinedWrite = example("joined-write", Map(0 -> td(Set()), 1 -> td(Set(0))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 0, Other, 2), 2 -> sd(1, 0, Test, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 0, Other, 2), 2 -> sd(1, 0, Tester, 3)))
   pure val lateReturn = example("late-return", Map(0 -> td(Set()).with("merges", true), 1 -> td(Set(0))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(1, 1, Other, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Tester, 2), 2 -> sd(1, 1, Other, 3)))
   pure val mergeCycle = example("merge-cycle",
     Map(0 -> td(Set()).with("merges", true), 1 -> td(Set()).with("merges", true),
         2 -> td(Set(0, 1)).with("attests", Set(0)).with("hasAttests", true),
         3 -> td(Set(0, 1)).with("attests", Set(1)).with("hasAttests", true)),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Test, 3), 3 -> sd(3, 0, Review, 4)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Tester, 3), 3 -> sd(3, 0, Review, 4)))
   pure val multitarget = example("multitarget", Map(0 -> td(Set()), 1 -> td(Set()), 2 -> td(Set(0, 1))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Test, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(2, 0, Tester, 3)))
   pure val noAttester = example("no-attester", Map(0 -> td(Set())), Map(0 -> sd(0, 0, Impl, 1)))
   pure val oldinput = example("oldinput", Map(0 -> td(Set()), 1 -> td(Set(0))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(1, 0, Impl, 3), 3 -> sd(1, 1, Review, 1)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Tester, 2), 2 -> sd(1, 0, Impl, 3), 3 -> sd(1, 1, Review, 1)))
   pure val plainCycle = example("plain-cycle", Map(0 -> td(Set(1)), 1 -> td(Set(0))),
     Map(0 -> sd(0, 0, Other, 1), 1 -> sd(1, 0, Other, 2)))
   pure val refusedMerge = earlyMergeCycle.with("name", "refused-merge").with("tasks", earlyMergeCycle.tasks
@@ -79,12 +79,12 @@ module examples {
   pure val serialClean = example("serial-clean", Map(0 -> td(Set())),
     Map(0 -> sd(0, 0, Other, 1), 1 -> sd(0, 0, Other, 1)))
   pure val serial = example("serial", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(0, 0, Review, 1)))
+    Map(0 -> sd(0, 0, Tester, 1), 1 -> sd(0, 0, Review, 1)))
   pure val stale = example("stale", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(0, 1, Impl, 2))) // also forward-ret.json
-  pure val stopped = example("stopped", Map(0 -> td(Set())), Map(0 -> sd(0, 0, Test, 1)))
+    Map(0 -> sd(0, 0, Tester, 1), 1 -> sd(0, 1, Impl, 2))) // also forward-ret.json
+  pure val stopped = example("stopped", Map(0 -> td(Set())), Map(0 -> sd(0, 0, Tester, 1)))
   pure val twowatch = example("twowatch", Map(0 -> td(Set()), 1 -> td(Set(0)), 2 -> td(Set(0))),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Review, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Tester, 2), 2 -> sd(2, 0, Review, 3)))
 
   // Small controls for parent/step validation and session occupancy.
   pure val needsPart = nested.with("name", "needs-part").with("tasks", nested.tasks.setBy(0, t => t.with("needs", Set(1))))
@@ -109,12 +109,12 @@ module examples {
   // waiting until Legion acts on that end, which in the reduction's scope `chains+uncoded` Legion
   // does first anyway (README.md, "Reductions").
   pure val reviewByImplementer = example("review-by-implementer", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Review, 1)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Tester, 2), 2 -> sd(0, 2, Review, 1)))
   // A second implementation step, by another agent, after a test: a failed CI result once the first
   // passed starts its fix while the test runs, and the second waits while the fix waits or runs
   // (fault fix-step-order, in both scopes of the reduction).
   pure val laterImplementation = example("later-implementation", Map(0 -> td(Set())),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Impl, 3), 3 -> sd(0, 3, Review, 4)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Tester, 2), 2 -> sd(0, 2, Impl, 3), 3 -> sd(0, 3, Review, 4)))
   // One implementer for two tasks: one task's fix waits while the other is implemented
   // (fault no-open-fix).
   pure val sharedImplementer = example("shared-implementer", Map(0 -> td(Set()), 1 -> td(Set())),
@@ -136,7 +136,7 @@ module examples {
   // every bound 1.
   pure val returnsTogether = example("returns-together",
     Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
-    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Test, 3), 3 -> sd(1, 2, Impl, 4),
+    Map(0 -> sd(0, 0, Tester, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Tester, 3), 3 -> sd(1, 2, Impl, 4),
         4 -> sd(2, 0, Other, 0)))
   // A tester before any implementation, then an intermediate step and the last implementer: the replayed
   // tester's failure advances to the intermediate step while an external failure returns to the last implementer.
@@ -144,7 +144,7 @@ module examples {
   // latter the intermediate step is Impl and its first pass pushes commit 21. Neither joins examplePlans.
   pure val replayForward = example("replay-forward",
     Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
-    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(1, 1, Other, 3), 3 -> sd(1, 2, Impl, 4),
+    Map(0 -> sd(0, 0, Tester, 1), 1 -> sd(1, 0, Tester, 2), 2 -> sd(1, 1, Other, 3), 3 -> sd(1, 2, Impl, 4),
         4 -> sd(2, 0, Other, 5)))
   pure val replayForwardImpl = replayForward.with("name", "replay-forward-impl")
     .with("steps", replayForward.steps.setBy(2, s => s.with("role", Impl)))
@@ -159,7 +159,7 @@ module examples {
         5 -> td(Set(3, 4)).with("parent", 2).with("attests", Set(3)).with("hasAttests", true),
         6 -> td(Set(3, 4)).with("parent", 2).with("attests", Set(4)).with("hasAttests", true)),
     Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(3, 0, Impl, 3), 3 -> sd(4, 0, Impl, 4),
-        4 -> sd(5, 0, Test, 5), 5 -> sd(6, 0, Review, 6)))
+        4 -> sd(5, 0, Tester, 5), 5 -> sd(6, 0, Review, 6)))
 
   // R14/R16: two independent implementations and their separate attesters. The first later version makes tester 2
   // wait for task 1's merge, still acyclic. The next makes reviewer 3 wait for task 0's merge too: mergeCycle's
@@ -194,7 +194,7 @@ module examples {
   // implementation without updating the attester's explicit reference must be refused, not silently trimmed.
   pure val versionReferenceBase = example("version-reference",
     Map(0 -> td(Set(2)), 1 -> td(Set(2)).with("attests", Set(0)).with("hasAttests", true), 2 -> td(Set())),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(2, 0, Other, 3)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Tester, 2), 2 -> sd(2, 0, Other, 3)))
   pure val versionDangling = restrict(versionReferenceBase, Set(1, 2))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
@@ -365,7 +365,7 @@ module examples {
     Map(0 -> td(Set()), 1 -> td(Set(0)),
         2 -> td(Set(0, 3)).with("sub", true).with("subAgent", 4),
         3 -> td(Set(0)).with("sub", true).with("subAgent", 3)),
-    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2)))
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Tester, 2)))
   // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
   // reach, and that the simulator's runs on plan_workflow.qnt (its witnesses and its properties)
   // reach no other way. Each `witness` setup runs every interleaving; the last, written with

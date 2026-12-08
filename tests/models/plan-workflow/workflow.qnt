@@ -184,7 +184,7 @@ module workflow {
     pure def roles(g) = group(p, t, g).map(s => p.steps.get(s).role)
     and {
       groups(p, t) == 4, taskSteps(p, t).size() == 5, roles(0) == Set(Other), roles(1) == Set(Impl),
-      roles(2) == Set(Test, Review),
+      roles(2) == Set(Tester, Review),
       group(p, t, 3).forall(s => p.steps.get(s).role == Other and p.steps.get(s).agent == owner(p, t))
     }
   }
@@ -603,7 +603,7 @@ module workflow {
   pure def externalFailures(w, t) = failedIn(w, t).map(s => w.rep.get(s).failed).flatten().exclude(Set(t))
   pure def reportedGroup(w, t) = current(w, t).forall(s => w.sst.get(s) == Reported)
   pure def defaultBarrier(w, t) = w.info.defaultShape.contains(t) and w.pos.get(t) == 2 and
-    current(w, t).map(s => roleOf(w, s)) == Set(Test, Review)
+    current(w, t).map(s => roleOf(w, s)) == Set(Tester, Review)
   // R24/R25: concurrently open attesting groups at the same head share a return.
   pure def reportBatch(w, t) = {
     val ts = w.info.tasks
