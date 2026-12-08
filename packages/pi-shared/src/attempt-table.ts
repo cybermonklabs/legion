@@ -175,7 +175,7 @@ export const ATTEMPT_EVENTS = {
   reply:
     "Dispatch commits one individually named reply or write-receipt request, leaving its answer held.",
   restart:
-    "The process dies and a new process restores the same directory; redelivery and each recovery pass are separate events.",
+    "The process dies and a new process restores the same directory; Oh My Pi's new process then runs its startup recovery at once, and redelivery and each recovery pass are separate events.",
   redeliver:
     "The relay delivers a second frame of the same attempt, in the live or restored process.",
   "command-start":
@@ -796,7 +796,7 @@ const sourceRows = [
     "withdrawn-stop-answer-recorded",
     "frame-or-recovery-after-restart",
     ["claude", "pi"],
-    "no reply, nothing written: the frame or pass asks /recover, whose answer shows the recorded withdrawal; the row keeps Not run",
+    "no reply, nothing written: the frame or pass, or Oh My Pi's startup recovery, asks /recover, whose answer shows the recorded withdrawal; the row keeps Not run",
     ["finishWithdrawal (Dispatch's answer settled or withdrawn)"],
     [
       `a Send a Stop withdrew whose answer reached Dispatch before the process died gets no reply from \${…} after a restart, and is never written`,
@@ -1269,6 +1269,23 @@ function addRequest(
   if (route === "reply") state.replyPosts++;
   state.owner = true;
 }
+/**
+ * What an Oh My Pi recovery pass walks, as its heartbeat and its startup recovery do
+ * (`flushReceipts`, `recoverInterruptedCommands`): a withdrawal whose Stop answer is owed and not
+ * yet finished, a saved native write not yet confirmed, and a restored command with no answer. A
+ * clean accepted or reserved receipt, and a withdrawal whose answer is not owed yet, are not
+ * walked.
+ */
+function piPassWalks(state: OrderModelState): boolean {
+  return (
+    (state.withdrawn && state.stopDue && !state.confirmed) ||
+    (state.written && !state.confirmed) ||
+    (state.restoredCommand &&
+      state.command !== "none" &&
+      !state.withdrawn &&
+      !state.commandAnswered)
+  );
+}
 /** Drain owner work only to a real external boundary; queued passes remain separate entries. */
 function pump(state: OrderModelState, variant: OrderVariant): void {
   while (!state.owner && state.queue.length > 0) {
@@ -1299,6 +1316,20 @@ function pump(state: OrderModelState, variant: OrderVariant): void {
     // answer, which went out on the agent stream, is not host knowledge, so a frame or pass of a
     // withdrawn attempt asks Dispatch.
     if (state.frameHolds || state.commandAnswered || state.confirmed) continue;
+    if (variant.host === "pi") {
+      // Oh My Pi's frame reads its saved withdrawal before it asks anything: while the Stop's
+      // answer is not owed, the frame settles with no request.
+      if (entry === "frame" && state.withdrawn && !state.stopDue) continue;
+      // Its pass reads the receipt when its turn comes: a saved write is confirmed directly, with
+      // no recovery read, and only a withdrawal whose answer is owed is asked of Dispatch.
+      if (entry === "pass") {
+        if (state.written) {
+          addRequest(state, "written", "receipt", "written");
+          return;
+        }
+        if (!(state.withdrawn && state.stopDue)) continue;
+      }
+    }
     if (
       variant.kind === "command" &&
       state.command !== "none" &&
@@ -1357,6 +1388,20 @@ function acceptAnswer(state: OrderModelState, request: ModelRequest, variant: Or
     // A recovery handoff owns the attempt until its queue call returns.
     if (request.entry === "pass") state.owner = true;
   }
+}
+/**
+ * One call of the host's public recovery entry. It is coalesced while an earlier pass still runs
+ * the step it started at once, and `recoverOnAttempt` queues no second step while one waits for
+ * the owner. A frame's recovery is the frame's own action and never coalesces with a pass. An
+ * Oh My Pi pass adds nothing when its heartbeat would walk nothing (`piPassWalks`).
+ */
+function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
+  if (state.passHolds || state.queue.includes("pass")) return;
+  if (variant.host === "pi" && !piPassWalks(state)) return;
+  const atOnce = !state.owner;
+  state.queue.push("pass");
+  pump(state, variant);
+  if (atOnce && state.owner) state.passHolds = true;
 }
 
 /**
@@ -1556,6 +1601,10 @@ export function advanceOrderState(
       state.hostHandoffComplete = true;
     }
     pump(state, variant);
+    // Oh My Pi does not await its typed input: a frame's claim on a plain Send's handoff ends when
+    // its handoff work returns, within this step, with the Send left in the host's queue. A frame
+    // that waited behind that work found the claim and asked nothing.
+    if (variant.host === "pi" && variant.kind === "plain") state.frameHolds = false;
     return state;
   }
   switch (step.event) {
@@ -1567,18 +1616,10 @@ export function advanceOrderState(
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
       break;
-    case "pass": {
+    case "pass":
       state.passes[state.generation]++;
-      // The pass is coalesced while an earlier pass still runs the step it started at once,
-      // and `recoverOnAttempt` queues no second step while one waits for the owner. A frame's
-      // recovery is the frame's own action and never coalesces with a pass.
-      if (state.passHolds || state.queue.includes("pass")) break;
-      const atOnce = !state.owner;
-      state.queue.push("pass");
-      pump(state, variant);
-      if (atOnce && state.owner) state.passHolds = true;
+      recoveryPass(state, variant);
       break;
-    }
     case "restart":
       state.generation = 1;
       state.queue = [];
@@ -1598,6 +1639,9 @@ export function advanceOrderState(
       )
         state.command = "unknown";
       state.restoredCommand = state.command !== "none" && !state.commandAnswered;
+      // Oh My Pi's `session_start` restores, then at once runs the work its heartbeat runs: one
+      // pass's walk that is the restart's own effect, not one of the bounded passes.
+      if (variant.host === "pi") recoveryPass(state, variant);
       break;
     case "stop": {
       state.used |= gateBits.stop;
@@ -1941,17 +1985,17 @@ const modelStateEvents = {
 const effects: Record<OrderEvent, string> = {
   frame: "Reserve the initial frame before asking Dispatch for acceptance; show no card.",
   redeliver:
-    "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal.",
-  pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued.",
+    "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal. Oh My Pi's frame of a withdrawal whose answer is not owed asks nothing.",
+  pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer.",
   restart:
-    "Start a new process from saved state without running a pass yet; abandon dead owners and host gates while retaining arrived HTTP requests.",
+    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
   "stop-answer":
     "Record only the actual stopped agent-stream answer's named withdrawals, preserving Not run.",
   write:
     "Attempt native progress even after Stop; never write a withdrawn Send, and write every other plain Send once.",
   "handoff-complete":
-    "Finish the actual host handoff separately from native transcript evidence; the bridge's taken answer follows its write and confirmation.",
+    "Finish the actual host handoff separately from native transcript evidence; the bridge's taken answer follows its write and confirmation. Oh My Pi's frame claim ended already, when its handoff work returned.",
   "command-start":
     "Attempt the real command API gate without inferring execution from acceptance; saved withdrawals and spent commands never execute.",
   "command-result":

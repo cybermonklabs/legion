@@ -785,8 +785,10 @@ export class FakeDispatch {
  * Feed actual stopped stream answers to dispatch.holdStopAnswer with their captured
  * generation. `restart` abandons old continuations and timers, resets the shared
  * process-wide attempt owner (`resetUserTurnAcceptsForTests`) and host singletons,
- * and restores only. It must neither redeliver nor run a pass. Those are separate
- * controls, allowing Stop before the first new pass and overlapping new passes.
+ * and starts the new process as the host starts it: Oh My Pi's start runs its startup
+ * recovery, and the other hosts restore only. It must neither redeliver nor call the public
+ * recovery entry. Those are separate controls, allowing Stop before the first new pass and
+ * overlapping new passes.
  * Delay only broker-observed relay ACK delivery through the prefix. Never delay the
  * plugin's done/started callbacks or handoffEnds lifetime: those must run at their
  * actual points. `hostHandoffComplete` and `relayAckCommitted` are distinct seams.
