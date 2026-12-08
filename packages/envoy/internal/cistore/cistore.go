@@ -743,6 +743,8 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
 // (recordRuns), and reports whether that changed it: runs the record already holds, or ones its own
 // rules refuse as older, change nothing and are no news for a caller counting what a pass did.
+// Restoring only a dropped AppID writes the record and reports a change without re-arming the
+// head or changing its quiet period.
 // The runs land together or none of them does, so a write that fails never leaves the record
 // holding some of a head's finished runs without the rest.
 func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
@@ -1340,6 +1342,7 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // commit status in the same state does (recordStatus): the snapshot (Hash) leaves that fact out,
 // and a listener of the release before writes the record without it, so a Dispatch writing it
 // back after each such write must not re-arm a head that listener has claimed or settled.
+// Every other change re-arms the head, clears SettledHash and restarts the quiet period.
 //
 // A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
 // written with the status waiting (approvalWaitStatus), its conclusion action_required and
@@ -1390,12 +1393,12 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // recordStatus folds one commit status into the head's record and reports whether that changed
 // it. The record keeps the newest status of each context by GitHub's created_at (statusMayReplace),
 // so an older status than the kept one changes nothing. A new context, or a newer status in
-// another state, re-arms a settled head and restarts its quiet period, as a late check run does,
-// so the head settles again and that settlement names it. A newer status in the same state is
-// recorded, its time, link and description replacing the kept ones, and moves neither the
-// snapshot (Hash) nor the quiet period, so no settlement follows it. At the record's bounds a
-// status gives way and is not recorded (write). A status with no context, or in a state the record
-// does not keep (contracts.TerminalStatusState), is refused before anything is read.
+// another state, re-arms a settled head, clears SettledHash and restarts its quiet period, as a
+// late check run does, so the head settles again and that settlement names it. A newer status in
+// the same state is recorded, its time, link and description replacing the kept ones, and moves
+// neither the snapshot (Hash) nor the quiet period, so no settlement follows it. At the record's
+// bounds a status gives way and is not recorded (write). A status with no context, or in a state
+// the record does not keep (contracts.TerminalStatusState), is refused before anything is read.
 func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	if observation.Context == "" || !contracts.TerminalStatusState(observation.State) {
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
