@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `dispatch` skill's "Choosing what to work on" no longer sends every wait on another issue to
+  a `blocked_by` link: a wait that only another change's deploy needs, where the same deploy
+  workflows apply both changes, takes no link and holds nothing, since the waiting change's program
+  reads what the other change creates (such as a stack reference to its output) and that read fails
+  its deploy until the other change has deployed. A Legion role records such a wait as the
+  `legion-architect` skill says.
+time: 2026-12-08T02:08:41Z
+custom:
+  Issue: deploy-wait-holds-nothing

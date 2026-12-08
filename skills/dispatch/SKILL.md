@@ -42,7 +42,12 @@ The question and one recommendation (`skill://dispatch-writing-specs`).
 - Work on three issues at most, fewer when each needs your attention. Change no status, priority or board rank to make room.
 - Move an issue to `backlog`, `icebox` or `triage` only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cite that reason in a comment on the issue. An agent's directive citing no person's request is no reason.
 - When you stop work on an issue before it is done, release your claim and say why in a comment. Set its status to the one it had when you took it (`todo` for an issue from the queue). Change no priority or board rank.
-- Record each wait in that comment. A wait on any project's issue also goes in a `blocked_by` link.
+- Record each wait in that comment.
+  A wait on any project's issue also goes in a `blocked_by` link, except a wait that only another change's deploy needs, where the same deploy workflows apply both changes.
+  Such a wait takes no link and holds nothing.
+  The waiting change's program reads what the other change creates, for example through a stack reference to its output.
+  That read fails the waiting change's deploy until the other change has deployed, and so orders the deploys.
+  A Legion role records such a wait as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
 - `dispatch issue-update --blocked-by` replaces the issue's whole list, so read that list first. A one-project credential links another project's issue too, but an issue of a private project it does not name answers as one that does not exist.
 - Never reorder the board: one agent keeps each project's order (`issue-update --before`/`--after`). If the top looks wrong, tell `notifications.role.legion-<project>-controller`.
 - Name an issue's priority: `--advance <id>`; the priorities page (`/priorities?tab=none`) and `dispatch priorities` list what advances no priority.

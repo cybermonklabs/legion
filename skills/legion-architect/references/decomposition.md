@@ -16,40 +16,7 @@ A refused release is answered as `skill://legion-architect/references/release-re
 
 ## Creating children
 
-1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block, with its `verification.md`: its workers read only these.
-   Cite no item number of another document and copy no text that does not apply to the child.
-   Weigh each separate pull request against combining its work: each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy.
-   A repeated change is one child, and deleting what this tree replaced is this tree's work.
-
-2. File each child:
-
-   ```bash
-   dispatch issue --project <project> --parent "$LEGION_ISSUE" --title '<child outcome>' --spec-file - <<'EOF'
-   <the child's spec>
-   EOF
-   ```
-
-3. Review the version you filed ("Reviewing a child's spec") before `release_children`.
-
-- `--project` is the key's prefix (`ACME-3` → `ACME`).
-  `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
-
-- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
-
-- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
-  The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
-  Send it even when you also stop the task or give a later plan: that agent keeps its session and what it read of the whole issue.
-
-- Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
-  building a missing path is this tree's work.
-
-- Where the project has architecture components, give each child a `check` for the update of `.dispatch/architecture/<id>.md` of each component its pull request changes.
-
-- Your `Production check` line says whether this project checks production after a merge.
-  When it names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open, because a closed issue refuses every new document.
-  Under `Production check: off`, write none.
-
-- A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.
+Read `skill://legion-architect/references/creating-children.md` before you create a child issue.
 
 ## Reviewing a child's spec
 
@@ -84,8 +51,52 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 ## Recording a wait on other work
 
 When an issue must wait on a sibling, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
-A blocker's close is its Dispatch issue reaching `done`, not a merge or a deploy: pick a blocker whose close is the fact the issue needs.
+A blocker's close is its Dispatch issue reaching `done`, which comes after its merge, its deploy and its production check.
+That link fits code waits, never a wait on the blocker's deploy alone.
 Legion starts the issue once its blockers close.
+
+A code wait takes a `blocked_by` link to the sibling.
+Where the deployment's instructions allow it, a branch stacked on the sibling's unmerged branch takes the place of that link.
+Such a branch waits on the sibling's merge, never on its deploy.
+
+A wait that only another change's deploy needs, where the deploy workflows of one deployment apply both changes, takes no `blocked_by` link and holds no start, merge or acceptance.
+The dependent's work starts at once and merges when its own work is done.
+
+The order comes from a data dependency, the standard Pulumi pattern:
+
+1. The producer's change creates the resource the dependent needs, or adds the output the dependent reads.
+   The producer computes an output it adds from the resource's own output properties, such as an instance's machine type.
+   Never use a literal or a code marker: Pulumi keeps a new output even when the update that registered it failed.
+
+2. The dependent program reads the value through a stack reference to the producer's stack.
+   It reads it with a getter that refuses a missing value, such as `GetStringOutput`.
+   It checks that the value is the one it needs.
+   Refuse a wrong value only when `ctx.DryRun()`, the SDK's preview test, is false.
+
+The dependent's preview passes before the producer deploys: a missing output is unknown at preview and refused at update.
+The dependent's update fails until the producer has deployed, and a later deploy run applies it.
+Nothing else holds it.
+
+For a new producer program, code waits keep their rules.
+
+- The deployment creates the new program's empty stack before every dependent pull-request preview those rules permit.
+  This includes a preview on a branch stacked on the producer's unmerged code.
+  It creates that stack with an authorized identity and the producer's declared secrets provider.
+  The dependent's preview identity gets only the reads it needs, and no stack write.
+
+- The dependent declares every resource at the preview, and reads the absent output as unknown.
+  It refuses the missing output at the update until the producer applies.
+  It never omits a resource from the preview, supplies a fake value, or adds a hold for the deploy.
+
+- Where the deployment did not create that empty stack, the dependent's preview fails on the missing stack.
+  Report the missing initialization as a defect of the deploy workflow, as `skill://legion-worker/references/findings.md` says.
+  Add no hold for the deploy: the red preview is that defect's symptom, not a hold you add.
+
+Two changes of one program need no stack reference where one update can order them.
+The second builds on the first's code by the rules for code.
+Pulumi orders the update by its dependencies: an input, or `dependsOn` where no input shows the order.
+Where the second needs the first applied in an earlier, successful update, that order belongs to the deploy workflow alone.
+Report it as a defect of the deploy workflow, as `skill://legion-worker/references/findings.md` says, and add no hold for the deploy.
 
 ## A root with no code of its own
 

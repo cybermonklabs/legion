@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The skills this plugin ships no longer hold work for a wait that only another change's deploy
+  needs, where the same deploy workflows apply both changes. The `dispatch` skill's "Choosing what
+  to work on" puts such a wait in no `blocked_by` link, since the waiting change's program reads
+  what the other change creates (such as a stack reference to its output) and that read fails its
+  deploy until the other change has deployed. The generated `legion-architect` skill's "Recording
+  a wait on other work" says such a wait holds no start, merge or acceptance, how the dependent
+  program reads the producer's output and refuses a missing or wrong value only at an update, how
+  the dependent of a new producer program previews, and which orders to report as defects of the
+  deploy workflow; a wait on another issue's code keeps its rules. The generated
+  `legion-controller` skill no longer asks to park a tree for such a deploy; a deploy those
+  workflows do not make, such as a vendor's, is still an event it asks about.
+time: 2026-12-08T02:08:41Z
+custom:
+  Issue: deploy-wait-holds-nothing
