@@ -4,9 +4,12 @@ body: |-
   at most 100 matches stay one complete answer, now in page order and with no next_after, and
   more than 100 are refused 409 PENDING_PAGING_REQUIRED, naming none of them, rather than
   answered in part. Its read stops after the 101st visible request and keeps
-  PendingForApprover's member-kind and per-row visibility rules. One member-kind verdict and
-  set of visibility clocks cover the unmarked call across candidate batches, so a project
+  `PendingForApprover`'s member-kind and per-row visibility rules. One member-kind verdict
+  and set of visibility clocks cover the unmarked call across candidate batches, starting
+  after the first SQL batch closes and continuing through later SQL batches, so a project
   Dispatch cannot answer for costs one question and leaves out only its unanswered rows.
+  Only a successful probe logs the total rows its fallback clock left unread, including
+  successful overflow detection. A failed probe leaves the reader's warning slot available.
   A failed visibility read still fails an explicit page. Dispatch, which sends limit and
   follows every next_after, declares the new refusal and still relays its complete list.
 time: 2026-12-08T11:00:10Z

@@ -5,7 +5,7 @@
 # must pass: corpus-seeded
 --- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
 +++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -78,6 +78,15 @@
+@@ -79,6 +79,15 @@
  		next = &after
  	} else {
  		rows, beyond, err = s.deps.Machine.PendingProbeForApprover(r.Context(), approver, states)

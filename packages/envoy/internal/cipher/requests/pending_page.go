@@ -42,7 +42,8 @@ type pendingScan struct {
 
 // pendingVisibility belongs to one unmarked probe, not to a candidate batch.
 // When first needed, the member kind is read before that batch's row work.
-// The clocks and their memo start only after SQL rows close and last until exit.
+// The clocks and their memo start after the first batch's SQL rows close and
+// continue through later SQL batches and row reads until exit.
 type pendingVisibility struct {
 	own, fallback             context.Context
 	cancelOwn, cancelFallback context.CancelFunc
@@ -50,12 +51,9 @@ type pendingVisibility struct {
 	cut                       int
 }
 
-func (v *pendingVisibility) close(m *Machine, ctx context.Context, login string) {
+func (v *pendingVisibility) close() {
 	if v.own == nil {
 		return
-	}
-	if v.cut > 0 && !errors.Is(ctx.Err(), context.Canceled) {
-		m.logFallbackCut(login, v.cut, v.fallback.Err())
 	}
 	v.cancelFallback()
 	v.cancelOwn()
@@ -145,10 +143,12 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 	}
 	groups := m.groupApprovers(login, true)
 	visible := make([]PendingSummary, 0, limit+1)
-	var visibility pendingVisibility
+	var visibility *pendingVisibility
 	if !strict {
-		defer visibility.close(m, ctx, login)
+		visibility = &pendingVisibility{}
+		defer visibility.close()
 	}
+	var next string
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
@@ -157,9 +157,7 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 		query, args := pendingPageStatement(login, groups, states, key, batchSize)
 		scan := &pendingScan{}
 		scan.strict = strict
-		if !strict {
-			scan.visibility = &visibility
-		}
+		scan.visibility = visibility
 		rows, err := m.pendingRows(ctx, login, states, query, args, scan)
 		if err != nil {
 			return nil, "", err
@@ -167,11 +165,17 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 		visible = append(visible, rows...)
 		if len(visible) > limit {
 			last := visible[limit-1]
-			return visible[:limit], encodePendingCursor(pendingKey{CreatedAt: last.RequestedAt, ID: last.RecordID, Expired: last.State == "expired"}, login, states), nil
+			next = encodePendingCursor(pendingKey{CreatedAt: last.RequestedAt, ID: last.RecordID, Expired: last.State == "expired"}, login, states)
+			visible = visible[:limit]
+			break
 		}
 		if scan.count < batchSize {
-			return visible, "", nil
+			break
 		}
 		key = scan.last
 	}
+	if visibility != nil && visibility.cut > 0 && !errors.Is(ctx.Err(), context.Canceled) {
+		m.logFallbackCut(login, visibility.cut, visibility.fallback.Err())
+	}
+	return visible, next, nil
 }

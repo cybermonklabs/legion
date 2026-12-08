@@ -2221,8 +2221,8 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 
 // pendingRows shares record decoding and visibility with bounded pages. A scan
 // tracks every SQL candidate, even one whose signed body cannot be verified.
-// Strict scans fail a visibility read rather than turn it into a false page end;
-// other scans follow the complete list's member-kind, per-row and context rules.
+// Strict scans fail a visibility read rather than turn it into a false page end.
+// Probe scans share the member-kind verdict and per-row visibility budgets across batches.
 func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
 	approver := login
 	byState := states != (PendingStates{})
@@ -2293,21 +2293,20 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 	// nothing.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		if !strict {
-			if visibility == nil {
-				approves = m.listApprovesSecrets(ctx, login, "pending")
-			} else {
-				if !visibility.kindRead {
-					visibility.approves = m.listApprovesSecrets(ctx, login, "pending")
-					visibility.kindRead = true
-				}
-				approves = visibility.approves
-			}
-		} else {
+		switch {
+		case strict:
 			approves, err = m.approvesSecrets(ctx, login)
 			if err != nil {
 				return nil, err
 			}
+		case visibility == nil:
+			approves = m.listApprovesSecrets(ctx, login, "pending")
+		default:
+			if !visibility.kindRead {
+				visibility.approves = m.listApprovesSecrets(ctx, login, "pending")
+				visibility.kindRead = true
+			}
+			approves = visibility.approves
 		}
 	}
 	// Each agent-secret row is listed for the person responsible for it, and for everyone where it
@@ -2335,6 +2334,8 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 	// name, an issue key a stored reason names among them, costs the list one read. The list reads
 	// at most listRowsAtOnce rows at once, and a row whose read panics is left off and logged as
 	// one Dispatch did not answer for (readRow).
+	// An unmarked probe starts these clocks and their memo after its first SQL batch
+	// closes and keeps them running through later SQL batches and row reads.
 	var own, fallback context.Context
 	if visibility != nil {
 		own, fallback = visibility.own, visibility.fallback
