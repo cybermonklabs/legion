@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Define's side question that a process stopped before sending no longer reads `waiting` and
+  then `unanswered` for a question no session received. The definition's row now records the side
+  question as owed in the transaction that commits it (migration
+  `20261208152428_definition_question_owed`), and the delivery sweep takes over what a stopped
+  process left: within the side question's 60-second wait it sends the side question once, under
+  the definition's key, so the listener drops a frame that already landed; once the wait has
+  passed it clears the side question, and the definition reads `none`.
+time: 2026-12-08T15:24:28Z
+custom:
+    Issue: define-side-question-recovery
