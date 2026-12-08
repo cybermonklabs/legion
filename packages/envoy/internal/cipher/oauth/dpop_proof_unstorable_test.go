@@ -14,7 +14,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // A token request whose DPoP proof's jti holds U+0000 is the caller's fault: the replay store

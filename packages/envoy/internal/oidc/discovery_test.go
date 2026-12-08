@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 )
 
 // testClock is a clock a test moves by hand, for the spacing between failed discovery attempts.

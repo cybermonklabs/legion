@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 )
 
 // Open refuses a BROKER_DATABASE_URL whose password leaves part of itself past its user part, by

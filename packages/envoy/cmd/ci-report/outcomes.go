@@ -5,8 +5,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/internal/dispatch/specreport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specreport"
 )
 
 // listedOutcome is one line of an outcomes file, `<check id>=<step outcome>`: the check's id, the

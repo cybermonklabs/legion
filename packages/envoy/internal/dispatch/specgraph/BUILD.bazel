@@ -34,7 +34,7 @@ go_library(
         "workflowjobs.go",
     ],
     embedsrcs = ["schema/spec-node.schema.json"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/specgraph",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",

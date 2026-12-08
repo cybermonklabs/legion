@@ -708,7 +708,7 @@ go_library(
         "write_advice.go",
         "write_queue.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",

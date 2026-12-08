@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // afterGetKeyValue reads the real bucket, then runs after once before it returns the answer it

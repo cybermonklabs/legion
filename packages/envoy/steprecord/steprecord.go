@@ -22,7 +22,7 @@ package steprecord
 import (
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // The kinds of a run: a step a plan names, at its place from 1, and the retro and the merge, which
