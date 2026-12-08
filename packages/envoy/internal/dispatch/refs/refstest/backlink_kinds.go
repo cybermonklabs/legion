@@ -4,7 +4,7 @@
 // sends (Main16d6d3e2BacklinkCountSQL), the oracle and the slow control of the count's tests; the
 // whole-view count a release before refs.BacklinkCounts read graph_edges arm by arm ran, which
 // the arms of the count must add up to (ViewBacklinkCountSQL, ViewBacklinkCounts); the issue's own
-// count as it wrote it at 5bab0fb40448 (Base5bab0fb4BacklinkCountSQL), the oracle of the count
+// count as it wrote it at 605c67fb7612 (Base605c67fbBacklinkCountSQL), the oracle of the count
 // kept in the background; and the checks that hold that count's stored counts to it
 // (RequireBacklinkCountsAreQ), which each package whose writers write what the count reads runs.
 // It is an ordinary package rather than a _test.go file because Go cannot share test-only code

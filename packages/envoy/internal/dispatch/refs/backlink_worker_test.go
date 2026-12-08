@@ -26,7 +26,7 @@ import (
 
 // The worker's checks hold every stored count to the oracle, Q(a), with refstest's checks of the
 // count kept in the background (refstest.RequireBacklinkCountsAreQ): the base's statement of an
-// issue's own count (refstest.Base5bab0fb4BacklinkCountSQL), with $1 the issue's key, $2
+// issue's own count (refstest.Base605c67fbBacklinkCountSQL), with $1 the issue's key, $2
 // refstest.BacklinkKinds and $3 the reader's credential (VisibilityArg), never this build's
 // statement. Each check writes, lets the worker settle and then holds what is stored
 // (requireBacklinkCountsAreQ): the first part is Q(NULL), each author's part Q(a) − Q(NULL), and

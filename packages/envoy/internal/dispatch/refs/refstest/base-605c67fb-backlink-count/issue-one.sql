@@ -35,8 +35,7 @@ select to_id, count(*)::int from (select r.to_id from (select r.to_id, r.from_ki
 	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = 'block' and visible_node.id = r.from_node), true) and true) union all select r.to_id from (select distinct on (t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C") t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted
 			from graph_tuples t
-			where t.to_kind = 'issue' and t.to_id = $1 and t.from_kind = 'block'
-			and t.kind <> 'in_document' and t.kind <> 'part_of'
+			where t.to_kind = 'issue' and t.to_id = $1 and t.from_kind = 'block' collate "C" and t.kind <> 'in_document' and t.kind <> 'part_of'
 			order by t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C", t.seq desc) r where r.asserted and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
 		and exists (select 1 from block_refs projected
 		where projected.node_kind = 'block' and projected.node_address = r.from_id
@@ -53,7 +52,8 @@ select to_id, count(*)::int from (select r.to_id from (select r.to_id, r.from_ki
 			then jsonb_build_object('kind', coalesce(live.made_by->>'kind', ''), 'id', case when coalesce(live.made_by->>'kind', '') = 'person' then user_threads_login(live.made_by->>'id') else live.made_by->>'id' end)
 		when coalesce(live.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(live.made_by->>'service') else live.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)) and true)) union all select r.to_id from comment_block_refs r join comment_blocks b on b.comment_id = r.comment_id and b.block_id = r.block_id
+	end = jsonb_build_object('kind', ($3::jsonb -> 'author')->>'kind', 'id', case when ($3::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($3::jsonb -> 'author')->>'id') else ($3::jsonb -> 'author')->>'id' end), false)) and true)
+		offset 0) union all select r.to_id from comment_block_refs r join comment_blocks b on b.comment_id = r.comment_id and b.block_id = r.block_id
 			where r.to_kind = 'issue' and r.to_id = $1 and b.position is not null and /* visibility predicate: comment_block */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -168,4 +168,5 @@ select to_id, count(*)::int from (select r.to_id from (select r.to_id, r.from_ki
 		where (case when stale_foot.kind = 'block' and (stale_foot.id like 'lens/%') then 'lens_block' else stale_foot.kind end) not in ('constraint', 'lens', 'lens_block', 'risk')
 		  and stale_lens.recorded is not null
 		  and (select stale_row.id::text from artifacts stale_row
-		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded) else false end)))) edge (to_id) group by to_id
+		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded) else false end))
+		offset 0)) edge (to_id) group by to_id

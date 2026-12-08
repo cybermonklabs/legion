@@ -26,7 +26,7 @@ import (
 // It seeds the small shape, one copy for each project the check seeds, drains the queues, and
 // then, in one REPEATABLE READ snapshot of each copy - the snapshot the settle step of the
 // corpus's Job reads it in - holds each arm's rows to what the shape implies and reads the base
-// statement's Q(NULL) of the issue (refstest.Base5bab0fb4BacklinkCountSQL, bound as the oracle
+// statement's Q(NULL) of the issue (refstest.Base605c67fbBacklinkCountSQL, bound as the oracle
 // binds it), which it logs: the plan fixes no count of the seeded issues, and what that read
 // answers in the settled template is the baseline of the corpus.
 //

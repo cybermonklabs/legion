@@ -13,7 +13,7 @@ import (
 )
 
 // The checks of the count kept in the background hold what a definition stores to the oracle,
-// Q(a): the base's statement of an issue's own count (Base5bab0fb4BacklinkCountSQL), with $1 the
+// Q(a): the base's statement of an issue's own count (Base605c67fbBacklinkCountSQL), with $1 the
 // issue's key, $2 BacklinkKinds and $3 the reader's credential (refs.VisibilityArg). A check
 // writes, lets the worker settle (SettleBacklinks) and then holds what is stored
 // (RequireBacklinkCountsAreQ): the first part is Q(NULL), each author's part Q(a) − Q(NULL), and
@@ -33,7 +33,7 @@ type storedQueryer interface {
 // oracle binds it, 0 for an issue it counts nothing of.
 func BacklinkCount(t testing.TB, q Queryer, key string, credential any) int {
 	t.Helper()
-	rows, err := q.Query(context.Background(), Base5bab0fb4BacklinkCountSQL(), key, BacklinkKinds(), credential)
+	rows, err := q.Query(context.Background(), Base605c67fbBacklinkCountSQL(), key, BacklinkKinds(), credential)
 	if err != nil {
 		t.Fatalf("count %s with the base's statement: %v", key, err)
 	}
