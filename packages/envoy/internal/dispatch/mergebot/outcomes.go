@@ -191,8 +191,9 @@ func (s *outcomeState) walk(next QueueRead) {
 	s.ended = slices.DeleteFunc(s.ended, func(h endedHead) bool { return held[headKey{h.entry.Number, h.entry.Head}] })
 	cumulative := CumulativeMembers(s.read.Groups)
 	for i, g := range s.read.Groups {
+		// Unknown entries cannot get their own outcome, but their unread changes
+		// remain part of every named head's tested group and prevent false blame.
 		ahead := slices.Clone(cumulative[i])
-		ahead = slices.DeleteFunc(ahead, func(entry QueueEntry) bool { return entry.Number == 0 || entry.Head == "" })
 		for _, e := range g.Entries {
 			key := headKey{e.Number, e.Head}
 			if e.Number == 0 || e.Head == "" || held[key] {
@@ -206,8 +207,6 @@ func (s *outcomeState) walk(next QueueRead) {
 	}
 }
 
-// endVerdict is what decideEnd decided of an ended head: record its outcome, wait for its merge
-// group's run, or record none.
 type endVerdict int
 
 const (
