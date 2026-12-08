@@ -59,7 +59,7 @@ Where its section gives it a place among the ways back, the entry beside that pl
 
 The list holds an entry for each migration whose way back a rollback across releases runs.
 It holds each migration for which `migrations.WayBack(version)` returns a way back.
-It also holds each migration whose way back stands in a fenced block of `docs/kubernetes.md` or of a page in this directory, or in a header block that is not the header's last paragraph.
+It also holds each migration whose way back stands in a fenced block of `docs/kubernetes.md` or of a page in this directory, or in header text that `migrations.WayBack` does not return.
 A migration that the docs say carries no way back has no entry.
 A way back that the docs offer as optional has an entry, with a line that opens `Optional:` and gives the condition its section states.
 
@@ -92,7 +92,8 @@ An entry or a group that stands above an entry of higher version carries a line 
 For a place that a migration's own header or rollback section, or a section of the guide, stated at the base of this list, that line names the text that stated it.
 An entry or a group that stands above no entry of higher version carries no such line.
 
-Where one way back reads a table or a column that another way back drops, the reader runs first, and its line says so.
+Where one way back reads a table or a column that another way back drops, the reader runs first.
+Where that puts it above a higher version, its order mark names the prerequisite.
 
 A new migration's entry goes at the place of its version.
 Where its way back must run before the way back of a higher version, its author puts its entry there, with the line that says why.
@@ -183,7 +184,7 @@ Versions identify migration files, not the releases that carry them, so the orde
 34. [`20261130141611_observed_step_role`](../../packages/daemon/internal/store/migrations/20261130141611_observed_step_role.up.sql)
 
 35. [`20261130141605_deployment_roles`](../../packages/daemon/internal/store/migrations/20261130141605_deployment_roles.up.sql)
-    Not returned by `migrations.WayBack`: the block of its header, which is not the header's last paragraph.
+    Not returned by `migrations.WayBack`: the `psql` block of its header, whose last line closes the shell heredoc.
     [Rolling back the release whose deployment defines roles](../kubernetes.md#rolling-back-the-release-whose-deployment-defines-roles) says which issues and rows to clear before it runs.
 
 36. [`20261130114611_claim_start_work`](../../packages/daemon/internal/store/migrations/20261130114611_claim_start_work.up.sql)
@@ -229,9 +230,13 @@ Versions identify migration files, not the releases that carry them, so the orde
     Its section runs the block where the rollback crosses all four members, in one transaction.
     Otherwise run the header way back of each selected member, in this order.
     Finish the section's drain and its copies of saved work first, while a daemon still runs.
+
     - [`20261129151407_pod_replacement_pause_hold`](../../packages/daemon/internal/store/migrations/20261129151407_pod_replacement_pause_hold.up.sql)
+
     - [`20261125023100_pod_replacements`](../../packages/daemon/internal/store/migrations/20261125023100_pod_replacements.up.sql)
+
     - [`20261125023041_idle_release_declines_told_pod`](../../packages/daemon/internal/store/migrations/20261125023041_idle_release_declines_told_pod.up.sql)
+
     - [`20261123050533_idle_release_keeps_no_workspace`](../../packages/daemon/internal/store/migrations/20261123050533_idle_release_keeps_no_workspace.up.sql)
 
 48. [`20261129140936_pull_request_conflict_notice`](../../packages/daemon/internal/store/migrations/20261129140936_pull_request_conflict_notice.up.sql)
@@ -258,7 +263,8 @@ Versions identify migration files, not the releases that carry them, so the orde
 55. [`20261124033010_plan_earlier_givers`](../../packages/daemon/internal/store/migrations/20261124033010_plan_earlier_givers.up.sql)
 
 56. [`20261117064152_step_starts_roll_forward`](../kubernetes.md#rolling-back-the-release-that-records-each-step)
-    Out of version order: its section runs its block before the block of any older release below it, and the issue-plans group below holds the block of `20261117034837_issue_plans`.
+    Out of version order: at the base, [Rolling back the release that records each step](../kubernetes.md#rolling-back-the-release-that-records-each-step) runs this block "before the block of any older release below".
+    The issue-plans group holds the block of the older `20261117034837_issue_plans`.
 
 57. [`20261114232555_awaiting_children`](../kubernetes.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)
     Not returned by `migrations.WayBack`: the blocks of its section, each under the condition that the section gives, but for the delete of the `pending_basis_seed` and `reparent_seed` rows, which belongs to `20261122154643_outbox_kinds_with_the_basis_seeds`.
@@ -267,7 +273,9 @@ Versions identify migration files, not the releases that carry them, so the orde
 58. Group: [the issue-plans block](../kubernetes.md#rolling-back-the-release-whose-owners-plan-picks-the-steps)
     The block is the way back of `20261117034837_issue_plans`, and it also deletes the version row of `20261124022547_plan_tasks_parent_ref`, whose column goes with `plan_tasks`.
     Run it once for each project, as its section says.
+
     - [`20261117034837_issue_plans`](../../packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql)
+
     - [`20261124022547_plan_tasks_parent_ref`](../kubernetes.md#rolling-back-the-release-whose-owners-plan-picks-the-steps)
       Not returned by `migrations.WayBack`: the group's block deletes its version row.
       It has no way back of its own, so a rollback that keeps `20261117034837_issue_plans` takes no step for it.
@@ -285,7 +293,7 @@ Versions identify migration files, not the releases that carry them, so the orde
 63. [`20261120144241_intake_failures`](../kubernetes.md#rolling-back-the-release-that-gives-up-on-intake-messages)
 
 64. [`20261119232419_pod_backstop_armed_at`](../../packages/daemon/internal/store/migrations/20261119232419_pod_backstop_armed_at.up.sql)
-    Not returned by `migrations.WayBack`: the two statements of its header, which is not the header's last paragraph.
+    Not returned by `migrations.WayBack`: the two optional statements given inline in its header.
     Optional: a rollback needs no statement for it, and its header gives the drop of its column by hand, with the daemon stopped.
 
 65. [`20261119003157_conflict_reads_and_merge_forward`](../kubernetes.md#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase)
@@ -307,12 +315,16 @@ Versions identify migration files, not the releases that carry them, so the orde
 
 71. Group: [the contract 146 block](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
     The four migrations came in one commit, so a rollback crosses all of them or none, and runs the block once.
+
     - [`20261114061900_phase_entry_verbatim`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
       Not returned by `migrations.WayBack`: the group's block.
+
     - [`20261114020537_claim_entry_handshake`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
       Not returned by `migrations.WayBack`: the group's block.
+
     - [`20261113182000_architect_entry_upgrade`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
       Not returned by `migrations.WayBack`: the group's block.
+
     - [`20261113181500_architect_stalled_notices`](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)
       Not returned by `migrations.WayBack`: the group's block.
 

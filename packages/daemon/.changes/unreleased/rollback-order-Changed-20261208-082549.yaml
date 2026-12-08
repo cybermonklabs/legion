@@ -1,5 +1,0 @@
-kind: Changed
-body: Rollback instructions use one order list in docs/rollbacks/README.md, which holds every migration with a documented way back, those that migrations.WayBack does not return among them, and keeps each block that undoes several migrations in one transaction as one group. Each other rollback text links to that list. A text check holds the list to the embedded migrations and to the `Way back of` line above each linked block, and refuses a missing entry, a wrong mark, a link to another migration's way back and an entry out of version order with no reason.
-time: 2026-12-08T08:25:49Z
-custom:
-    Issue: rollback-order

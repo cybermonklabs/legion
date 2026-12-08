@@ -1,0 +1,5 @@
+kind: Changed
+body: Rollback instructions use one order list in docs/rollbacks/README.md, including documented ways back outside the embedded reader. A text check rejects a missing entry that the reader returns, invalid source links or marks, and unexplained departures from version order. Grouped rollbacks keep their transaction and partial-selection rules.
+time: 2026-12-08T08:25:49Z
+custom:
+    Issue: pr8037

@@ -5175,7 +5175,8 @@ The trimmer itself needs no statement either — `runtime.kubernetes.volume_trim
 #### Deleting the pending controller publications
 
 **Rolling back or recovering controller publication**, in [Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses), gives the steps of a rollback past `20261201022639_project_controller_publish`.
-One of them deletes all pending `project_controller_publish` rows, with publishers stopped, before a way back restores an older `outbox_kind_check` that excludes this kind.
+One step deletes all pending `project_controller_publish` rows, with publishers stopped.
+An older `outbox_kind_check` can exclude this kind.
 The [rollback order](rollbacks/README.md#rollback-order) gives the place of that delete among the ways back.
 
 Way back of `20261201022639_project_controller_publish`:
@@ -5999,7 +6000,6 @@ To return to a release before the column, run this migration's way back using th
 It drops the column and deletes the version row, and deletes no row: a start that waited for its pod is then a start on its retry backoff, as the release before reads every start.
 
 20261201223437_done_by_checks adds `verifying`, the merge snapshot, close-wait columns and branch-start mark of `issues`, two `production_checks` columns, one `pending_task_deliveries` column, `defects`, `close_reads` and two outbox kinds, and writes none of the six, so the block holds over it; a rollback past it runs the applicable blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) using the [rollback order](rollbacks/README.md#rollback-order), which drop what the migration adds and delete its version row where block B applies.
-Those blocks need `phases.entry`.
 20261201223438_merged_new_work adds `request` to `defects`, the outbox kind `merge_read` and `issues.never_merged_confirmed`, and writes none of the six, so the block holds over it; a rollback past it runs the block of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) using the [rollback order](rollbacks/README.md#rollback-order).
 20261202072600_task_copies, of dispatch://INFRA-4113, adds `plan_tasks.branch` and `plan_tasks.join_conflicts` at their defaults, no branch and no conflicted join, and `plan_branches`, with one row for each issue and generation whose plan holds a task, giving `legion/<KEY>` to that generation as for one task (`one_task`).
 It writes the outbox kind check after 20261201223438_merged_new_work with `task_branch` added to its forty kinds, `merge_read`, `close_read`, `close_wait_publish`, `project_controller_publish`, `retro_bound` and the three state kinds among them, and not `merge_holds_changed`.
