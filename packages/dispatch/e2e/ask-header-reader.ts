@@ -746,13 +746,30 @@ async function readHeader(
     };
   };
 
-  // Two rendering frames, waited as `nextFrames` (`frames.ts`) waits them: the first runs a
-  // card's `ResizeObserver` and the render it asks for, and the second follows them. That helper
-  // runs in Node, and `evaluate` sends this function to the page as its source alone, so the
-  // page cannot call it: the same wait is written here.
+  // Two native frames span the card's `ResizeObserver` and its synchronous render.
+  // `nextFrames` (`frames.ts`) follows page-clock callbacks when installed, which need not
+  // span browser rendering. Playwright 1.64.1 keeps its bound native rAF in
+  // `__pwClock.builtins.requestAnimationFrame`.
+  // `evaluate` sends this function alone, so the native-frame wait stays inside it.
+  let frame = requestAnimationFrame;
+  if (card) {
+    const clock = Reflect.get(window, "__pwClock") as
+      | { builtins?: { requestAnimationFrame?: typeof requestAnimationFrame } }
+      | undefined;
+    const nativeFrame = clock?.builtins?.requestAnimationFrame;
+    if (
+      (clock !== undefined || Reflect.get(Date, "isFake") === true) &&
+      typeof nativeFrame !== "function"
+    ) {
+      throw new Error(
+        "readHeader: installed page clock lacks a bound native requestAnimationFrame"
+      );
+    }
+    frame = nativeFrame ?? requestAnimationFrame.bind(window);
+  }
   const twoFrames = (): Promise<void> => {
     const frames = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    frame(() => frame(() => frames.resolve()));
     return frames.promise;
   };
 
