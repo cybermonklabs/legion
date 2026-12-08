@@ -114,7 +114,7 @@
 #   FORK_ROUTE_S8_EXPIRED_FIXTURE
 #                               optional manifest of real captured API, HTML annotation and PR
 #                               census files, with source digests, for the separate GitHub-expired
-#                               failure case. README.md defines its fields. HTML is data only.
+#                               failure case. docs/fork-route.md defines its fields. HTML is data only.
 #                               Neither case enters the GitHub write scope. Missing fixtures WAIT.
 #   FORK_ROUTE_EVIDENCE_DIR     the evidence directory, kept and printed (default a fresh one
 #                               under TMPDIR).

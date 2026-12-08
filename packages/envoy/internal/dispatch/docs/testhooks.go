@@ -58,14 +58,16 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 // the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
 // route.
 func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
-	list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+	item := pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(false), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}
+	tight := pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}
+	list := &pmdoc.Node{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
 		Type:  "list_item",
-		Attrs: pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+		Attrs: item,
 		Children: []*pmdoc.Node{
 			{Type: "paragraph"},
-			{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+			{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
 				Type:     "list_item",
-				Attrs:    pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+				Attrs:    item,
 				Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "B"}}}},
 			}}},
 		},
@@ -235,7 +237,7 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	fragment := doc.GetXmlFragment(fragmentName)
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type:     "callout",
-		Attrs:    pmdoc.Attrs{"kind": "note"},
+		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
 	}}}
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -444,6 +446,17 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 		return 0, err
 	}
 	return read.weight, nil
+}
+
+// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
+// including builds that reuse a rendering or refuse the tree.
+func (s *Service) ResidentReadBuildsForTest() int64 {
+	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+// ResidentReadJoinsForTest counts resident reads that waited for a build of their generation.
+func (s *Service) ResidentReadJoinsForTest() int64 {
+	return int64(s.renderPaths.residentReadJoins.Load())
 }
 
 // documentRenders is the record a test installs over every rendering of a document tree this
