@@ -4997,10 +4997,10 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       // What can hang here is this row's dry runs, real `dispatch` subprocesses the gate spawns
       // through bash, or the model call the harness answers.
     });
-    // Oh My Pi at its pin takes a leading `cd X &&` into the
-    // call's directory with no CDPATH (`extractLeadingCdTarget`, then `resolveToCwd`), and its
-    // shell's `cd` builtin reads no CDPATH either. So the probe must not use a CDPATH in the
-    // session's environment, which would make it read another file than the one that posts.
+    // Oh My Pi at its pin takes a leading `cd X &&` of a call with no `cwd` into the command's
+    // directory with no CDPATH (`resolveShellDirectory`), and its shell's `cd` builtin reads no
+    // CDPATH either. So the probe must not use a CDPATH in the session's environment, which would
+    // make it read another file than the one that posts.
     test("(c2) a CDPATH in the session's environment does not move a leading cd's directory", async () => {
       enterRow();
       const elsewhere = path.join(work, "cdpath-root");
@@ -5023,35 +5023,99 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
       // subprocess the gate spawns through bash, or the model call the harness answers.
     });
-    // At the pin, `resolveToCwd` takes a cwd of only slashes for the session's own directory, so a
-    // leading `cd / &&` runs the rest of the call there, not in `/`. A call that names its own
-    // directory leaves the `cd` to the shell, which goes to `/`.
-    test("(c3) a leading cd / with no cwd of its own reads from the session's directory, as Oh My Pi runs it", async () => {
+    // A `cd /` reaches the filesystem root: in a call with no `cwd`, Oh My Pi's bash tool takes it
+    // as the command's directory (`resolveShellDirectory`, which keeps `/` the root), and in a call
+    // with one, the shell's own `cd` goes there. These rows upload a source by its absolute path
+    // without the leading slash, a path only `/` resolves to it, and put a decoy of other text at
+    // that same relative path under the directory the call starts in.
+    const rootRows = temporaryDirectories("cd-root", { root: SUITE_TMP });
+    const ROOT_SOURCE = `${BRIEF}(the copy the filesystem root reaches)\n`;
+    /**
+     * A session directory of the row's own, and a source outside it named by its path from `/`
+     * (`relative`), with the decoy at that path under `under`, a directory of the session's.
+     */
+    const stageRootSource = (under = "") => {
+      const session = rootRows("session");
+      const source = path.join(rootRows("source"), "brief.md");
+      fs.writeFileSync(source, ROOT_SOURCE);
+      const relative = source.slice(1);
+      const decoy = path.join(session, under, relative);
+      fs.mkdirSync(path.dirname(decoy), { recursive: true });
+      fs.writeFileSync(decoy, `${BRIEF}(the decoy under the call's own directory)\n`);
+      return { session, relative };
+    };
+    /** The review read the source's bytes, and the one marker binds `relative` to their digest. */
+    const expectRootSourceRead = (g: BoundGate, relative: string) => {
+      expect(g.calls).toHaveLength(1);
+      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(ROOT_SOURCE)}`);
+      expect(g.calls[0].user).not.toContain("(the decoy under the call's own directory)");
+      const markers = markersIn(g.store);
+      expect(markers).toHaveLength(1);
+      expect(markers[0]?.files).toEqual([
+        {
+          flag: "--path",
+          operand: relative,
+          sha256: createHash("sha256").update(ROOT_SOURCE).digest("hex"),
+        },
+      ]);
+    };
+    for (const cd of ["cd /", "cd //", "cd ///"])
+      test(`(c3) ${cd} with no tool cwd reviews and binds a relative --path from the filesystem root, not the session decoy`, async () => {
+        enterRow();
+        const { session, relative } = stageRootSource();
+        const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
+        const result = await g.bash(
+          "u3-root",
+          `${cd} && dispatch artifact --issue DSP-1 --name brief.md --path ${relative}`
+        );
+        expect(result?.block).toBeUndefined();
+        expectRootSourceRead(g, relative);
+        // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
+        // subprocess the gate spawns through bash, or the model call the harness answers.
+      });
+    test("(c4) cd / with an explicit tool cwd reviews and binds a relative --path from the filesystem root, not the tool-directory decoy", async () => {
       enterRow();
-      const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const { session, relative } = stageRootSource("tool");
+      const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
       const result = await g.bash(
-        "u3-root",
-        "cd / && dispatch artifact --issue DSP-1 --name brief.md --path brief.md"
+        "u3-root-cwd",
+        `cd / && dispatch artifact --issue DSP-1 --name brief.md --path ${relative}`,
+        { cwd: "tool" }
       );
       expect(result?.block).toBeUndefined();
-      expect(g.calls).toHaveLength(1);
-      expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
-      const named = bind({
-        env: { ...STUB, OMP_ASKGATE: "block" },
-        cwd: work,
-        dryRun: dryRunToGuard,
-        now: clockHeldNow(),
-      });
-      const refused = await named.bash(
-        "u3-root-cwd",
-        "cd / && dispatch artifact --issue DSP-1 --name brief.md --path brief.md",
-        { cwd: "docs" }
-      );
-      expect(refused?.block).toBe(true);
-      expect(refused?.reason).toContain("does not exist");
-      // What can hang is a gate call's dry runs, each a subprocess the gate spawns through bash,
-      // or the model call the harness answers.
+      expectRootSourceRead(g, relative);
+      // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
+      // subprocess the gate spawns through bash, or the model call the harness answers.
     });
+    // The bash tool reads a `cwd` of only slashes as the session's own directory, so a call that
+    // names one and no `cd` runs there.
+    for (const cwd of ["/", "//"])
+      test(`(c5) tool cwd ${cwd} without a shell cd reviews and binds relative --path from the session directory`, async () => {
+        enterRow();
+        const session = rootRows("session");
+        const own = `${BRIEF}(the copy in the session's directory)\n`;
+        fs.writeFileSync(path.join(session, "brief.md"), own);
+        const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
+        const result = await g.bash(
+          "u3-slashes-cwd",
+          "dispatch artifact --issue DSP-1 --name brief.md --path brief.md",
+          { cwd }
+        );
+        expect(result?.block).toBeUndefined();
+        expect(g.calls).toHaveLength(1);
+        expect(g.calls[0].user).toContain(`"content": ${JSON.stringify(own)}`);
+        const markers = markersIn(g.store);
+        expect(markers).toHaveLength(1);
+        expect(markers[0]?.files).toEqual([
+          {
+            flag: "--path",
+            operand: "brief.md",
+            sha256: createHash("sha256").update(own).digest("hex"),
+          },
+        ]);
+        // What can hang is this row's dry run, a subprocess the gate spawns through bash, or the
+        // model call the harness answers.
+      });
     // The CLI resolves --path against its process.cwd(), the physical directory, so `..` from a
     // symlinked directory leaves the link's target, not the link.
     const real = path.join(work, "real");

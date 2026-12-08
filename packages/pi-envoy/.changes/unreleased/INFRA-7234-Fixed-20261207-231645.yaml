@@ -20,6 +20,10 @@ body: |-
     Once the `--name` word and each file operand resolve, a mapped non-Markdown upload is classified before AskGate checks its source file.
     This lets a mapped `.txt` name over `/dev/null` pass without source-file checks or a model role.
     A missing, unavailable, or failed mapping of the `--name` word or a file operand remains refused.
+
+    After a leading shell `cd /`, with any number of slashes, AskGate reads a relative file operand from the filesystem root, where the command reads it.
+    The review reads that source and the marker binds its sha256, whether or not the bash call supplies a `cwd`.
+    An explicit bash-tool `cwd` containing only slashes selects the session's directory before the command's own `cd` runs.
 time: 2026-12-07T23:16:45Z
 custom:
     Issue: INFRA-7234

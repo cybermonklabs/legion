@@ -123,9 +123,10 @@
 //     it. A relative path resolves where the CLI resolves it, against its
 //     `process.cwd()`, the physical directory the command runs in after its own `cd`: bash names
 //     it (the `cd`, then `pwd -P`, run as the dry run runs, with no CDPATH, since Oh My Pi reads
-//     none), except a leading `cd /` in a call that names no directory, which Oh My Pi runs in
-//     the session's own directory. A `--<field>-file` operand is joined
-//     to that directory and given to the kernel as written, as the CLI's own `readFileSync`
+//     none). A shell `cd /` reaches the filesystem root; an explicit tool `cwd` of only
+//     slashes selects the session's directory, the bash tool's input rule for that parameter. A
+//     `--<field>-file` operand is joined to the command's directory and given to the kernel as
+//     written, as the CLI's own `readFileSync`
 //     gives it (so a `..` after a symbolic link leaves the link's target, which a lexical
 //     `path.resolve` would collapse first and name another file); an upload's `--path`, relative
 //     or absolute, keeps the CLI's own `resolve`, which removes a `..` first. The gate then walks
@@ -1266,9 +1267,7 @@ function scanWord(text: string, from: number): { end: number; value: string; unr
  * with where each starts and ends in the call, where the first starts and the last ends, where a
  * leading `cd` path ends (to silence `cd` in the dry-run), and the spans the dry-run leaves out:
  * a `2>&1` and a `| head` or `| tail` stage, each with the blanks before it, since the dry-run's
- * stdout must be the CLI's JSON alone. `leadingCd` is that `cd`'s path when the `cd` opens the
- * whole call, which is where Oh My Pi's bash tool looks for one to take as the call's directory
- * (`extractLeadingCdTarget` at the pin). `lineEnd` is where the command's own line ends as bash
+ * stdout must be the CLI's JSON alone. `lineEnd` is where the command's own line ends as bash
  * reads it: after its last word and after any `2>&1`, here-document opener and `| head` or
  * `| tail` stage. It is the end of the line bash reads, not of the line of text: a newline inside
  * a quoted value is part of a word, and a line continuation between two tokens is removed before
@@ -1286,7 +1285,6 @@ interface DispatchHead {
   end: number;
   lineEnd: number;
   cdEnd?: number;
-  leadingCd?: string;
   drop: Array<[number, number]>;
   heredoc?: true;
   comment?: { span: [number, number]; words: Word[] };
@@ -1327,7 +1325,6 @@ function dispatchCommandHead(command: string): DispatchHead | undefined {
   // The blank lines before the call, which bash runs as no command.
   while (isOp(tokens[index], "\n")) index++;
   let cdEnd: number | undefined;
-  let leadingCd: string | undefined;
   const cd = tokens[index];
   if (isWord(cd) && cd.raw === "cd") {
     const path = tokens[index + 1];
@@ -1340,7 +1337,6 @@ function dispatchCommandHead(command: string): DispatchHead | undefined {
     )
       return undefined;
     cdEnd = path.end;
-    if (cd.start === 0) leadingCd = path.value;
     index += 3;
   }
   // One `dispatch` command, called by name, by a literal path ending in it or by `bun` and the
@@ -1410,7 +1406,6 @@ function dispatchCommandHead(command: string): DispatchHead | undefined {
     end: last.end,
     lineEnd,
     ...(cdEnd === undefined ? {} : { cdEnd }),
-    ...(leadingCd === undefined ? {} : { leadingCd }),
     drop,
     ...(heredoc === undefined ? {} : { heredoc: true as const }),
     ...(comment === undefined ? {} : { comment }),
@@ -1547,12 +1542,6 @@ export interface ScopedCommand {
   /** A leading `cd` changes where relative file operands resolve. */
   changesDirectory?: true;
   /**
-   * The call opens with `cd /` (any number of slashes). Oh My Pi's bash tool takes that `cd` as
-   * the call's directory when the call names none, and `resolveToCwd` reads a directory of only
-   * slashes as the session's own, so the command runs there and not in `/`.
-   */
-  cdToSessionDirectory?: true;
-  /**
    * The command's own leading `cd`, if any, then `pwd -P`: run where the dry run runs, it prints
    * the physical directory the command reaches, the CLI's `process.cwd()`, against which an
    * upload's relative `path` resolves.
@@ -1652,7 +1641,7 @@ export function scopedCommand(command: unknown, fileBacked: FileBacked): ScopedC
   if (typeof command !== "string") return undefined;
   const found = dispatchCommandHead(command);
   if (found === undefined) return undefined;
-  const { words: all, at, cdEnd, leadingCd, end, heredoc, drop, comment } = found;
+  const { words: all, at, cdEnd, end, heredoc, drop, comment } = found;
   // Every position `found` names lies before the comment, so it holds in the text without it.
   const text =
     comment === undefined
@@ -1721,9 +1710,6 @@ export function scopedCommand(command: unknown, fileBacked: FileBacked): ScopedC
     ...(upload ? { upload: true as const } : {}),
     ...(uploadName === undefined ? {} : { uploadName }),
     ...(cdEnd === undefined ? {} : { changesDirectory: true as const }),
-    ...(leadingCd !== undefined && /^\/+$/.test(leadingCd)
-      ? { cdToSessionDirectory: true as const }
-      : {}),
     dirScript: cdEnd === undefined ? "pwd -P" : `${text.slice(0, cdEnd)} >/dev/null && pwd -P`,
   };
 }
@@ -3090,7 +3076,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
      * came from, when the handler took it, what its entry already holds, its breaker key, the
      * rebuttal it carries, the surface an override is written on and whether this call's override
      * stayed on the command the agent reads back (`keepOverrideVisible`; a device's field never
-     * does), the one stop everything the call waits on is raced against, the directory its command
+     * does), the one stop its asynchronous waits are raced against, the directory its command
      * runs in, and whether its dry run showed an upload (which the charter request names).
      */
     type GatedCall = {
@@ -3364,9 +3350,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     /**
      * A scoped command's arguments as the CLI's own --dry-run prints them (`args`), what the model
      * reviews (`review`: those arguments, and an upload's `--path` text as `content`), each file
-     * the argv names with the digest of the bytes the gate read, and the physical directory the
-     * command runs in (`directory`, read once, when a read first needs it, and undefined when it
-     * cannot be told); or why there are none; or `unscoped`: an upload whose resolved name and
+     * the argv names with the digest of the bytes the gate read, and a callback for the physical
+     * directory the command runs in (`directory`, queried when needed, and undefined when it
+     * cannot be determined); or why there are none; or `unscoped`: an upload whose resolved name and
      * path make no markdown document. The dry run and the reads take the words the CLI receives
      * (`given`), not the words as written.
      */
@@ -3389,17 +3375,16 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       readsEnd: number,
       given: GivenWords
     ): Promise<DryRun> => {
-      // The bash tool's own resolution: `~` is home, a bare `/` is the session's directory, and a
-      // relative path resolves against it.
+      // The bash tool resolves the call's explicit `cwd`: `~` is home, only slashes selects the
+      // session's directory, and a relative `cwd` resolves against that directory.
       const raw =
         typeof input.cwd === "string" && input.cwd !== ""
           ? input.cwd.replace(/^~(?=$|\/)/, deps.home)
           : undefined;
       const cwd = raw === undefined || /^\/+$/.test(raw) ? ctx.cwd : path.resolve(ctx.cwd, raw);
-      // Oh My Pi reads no CDPATH where a call's `cd` goes: its bash tool takes a leading
-      // `cd X &&` into the call's directory (`resolveToCwd`), and its shell's `cd` builtin has no
-      // CDPATH search. So the dry run runs without it, and its `cd` reaches the directory the
-      // command reaches.
+      // Oh My Pi resolves a hoisted leading `cd X &&` through `resolveShellDirectory`, which keeps
+      // filesystem root and uses no CDPATH. Its shell's `cd` builtin has no CDPATH search either.
+      // The dry run drops CDPATH so its own `cd` reaches the command's directory.
       const { CDPATH: _cdpath, ...env } = deps.env;
       /**
        * Why this call was given up, as a read here can see it: its tool's end or the session's
@@ -3467,12 +3452,13 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       };
       // Where the command runs is the CLI's process.cwd(): the physical directory after the
       // command's own `cd`, which bash names (the `cd`, then `pwd -P`, run as the dry run runs), so
-      // the gate asks bash for it rather than guessing. A relative file operand resolves there, and
-      // the rules check reads a document as that directory's Dispatch configuration names it; the
-      // script runs once, and only for a read that needs it. A call with no `cd`, or with a leading
-      // `cd /` and no directory of its own (`cdToSessionDirectory`), runs in the tool's directory.
-      const hostDirectory = scoped.cdToSessionDirectory === true && raw === undefined;
-      const probes = scoped.changesDirectory === true && !hostDirectory;
+      // the gate asks bash for it rather than guessing. A `cd /` reaches the filesystem root,
+      // whether or not the call names a `cwd` of its own. A relative file operand resolves there,
+      // and the rules check reads a document as that directory's Dispatch configuration names it.
+      // The probe starts only for a read that needs it, and every read shares its one result,
+      // which may come from a second run when the first is cut at its limit (`stdoutOf`). A call
+      // with no `cd` runs in the tool's directory.
+      const probes = scoped.changesDirectory === true;
       let reached: Promise<Ran> | undefined;
       const reach = () => {
         reached ??= stdoutOf(scoped.dirScript, `${scoped.label}'s directory`);
@@ -3505,9 +3491,11 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           },
         };
 
-      // Each file the argv names, read here in place, as the CLI will open it: the model reviews
-      // these bytes, and the marker binds their digests, which the CLI checks before it posts. The
-      // operands are the ones the CLI receives (`GivenWords`), so an internal URL is read at the
+      // Each file the argv names, read here in place from the command's physical directory, as the
+      // CLI will open it: the model reviews these bytes, and the marker binds their digests, which
+      // the CLI checks before it posts: a file changed since then is refused in block mode and
+      // posts with a warning in warn mode. The operands are the ones the CLI receives
+      // (`GivenWords`), so an internal URL is read at the
       // host path the bash tool gives the command. `scoped.fileInputs` holds the same operands as
       // written, index by index, since the bash tool renames no flag: a refusal names the operand
       // as written, and the path the bash tool gives where that differs.
@@ -3610,9 +3598,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           );
         }
       }
-      // A leading `cd /` in a call that names no directory runs in the session's own directory
-      // (`cdToSessionDirectory`), which `base` already is; any other `cd` is the probe's, which
-      // `commandDirectory` reads again without running it twice.
+      // After a leading `cd`, `cd /` included, the directory is the probe's, which
+      // `commandDirectory` reads again without starting the probe a second time.
       if (probes && relativeAt !== -1) {
         const reached = await reach();
         if ("cause" in reached) return reached;

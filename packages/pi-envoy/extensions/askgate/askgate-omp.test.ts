@@ -686,6 +686,74 @@ test.skipIf(omp === undefined && !onActions)(
   }
 );
 
+// A leading `cd /` in a real session, with the real CLI and a fake Dispatch: in a call with no
+// `cwd` of its own the bash tool takes that `cd` as the command's directory, the filesystem root,
+// and in a call with one the shell's own `cd` goes there. The upload names its source by the
+// source's absolute path without the leading slash, a path only `/` resolves to the source, and a
+// decoy of other Markdown sits at that same path under the directory the call starts in.
+
+/** Where a row keeps the source it uploads by its path from the filesystem root. */
+const rootSources = temporaryDirectories("askgate-root-source-");
+
+for (const row of [
+  { mode: "block", cwd: undefined, where: "without a tool cwd" },
+  { mode: "warn", cwd: undefined, where: "without a tool cwd" },
+  { mode: "block", cwd: "tool-dir", where: "with an explicit tool cwd" },
+] as const)
+  test.skipIf(omp === undefined && !onActions)(
+    `the real CLI in ${row.mode} mode: cd / ${row.where} reviews, binds and uploads the root-relative source, not the tool-directory decoy`,
+    async () => {
+      const brief = "# Brief\n\nShip the source the filesystem root reaches.\n";
+      const decoyLine = "The copy under the directory the call starts in.";
+      const source = path.join(rootSources(), "brief.md");
+      await writeFile(source, brief);
+      const relative = source.slice(1);
+      const fake = uploadFake();
+      const capture = markerCaptures();
+      const { requests, sessions } = await runSession({
+        cli: "real",
+        mode: row.mode,
+        captureMarkers: capture,
+        gateAnswer: '{"decision":"allow"}',
+        dispatchUrl: fake.url,
+        firstTurn: () => call("bash", { command: "pwd -P" }),
+        laterTurns: [
+          async (dispatch, request) => {
+            // The session's workspace, inside the root this case's session owns.
+            const workspace = previousResult(request).trim();
+            const decoy = path.join(workspace, row.cwd ?? "", relative);
+            await mkdir(path.dirname(decoy), { recursive: true });
+            await writeFile(decoy, `# Decoy\n\n${decoyLine}\n`);
+            return call("bash", {
+              command: `cd / && ${dispatch} artifact --issue DSP-1 --name brief.md --path ${relative}`,
+              ...(row.cwd === undefined ? {} : { cwd: row.cwd }),
+            });
+          },
+        ],
+      });
+      const reviews = requests.filter(isGateRequest);
+      expect(reviews).toHaveLength(1);
+      const reviewed = newestMessage(reviews[0]?.body ?? {})
+        .split("### Gate request")
+        .at(-1);
+      expect(reviewed).toContain(
+        JSON.stringify(`"content": ${JSON.stringify(brief)}`).slice(1, -1)
+      );
+      expect(reviewed).not.toContain(decoyLine);
+      expect(await capturedMarkerFiles(capture)).toEqual([
+        { flag: "--path", operand: relative, sha256: await fileSha256(source) },
+      ]);
+      expect(fake.uploads).toEqual([brief]);
+      expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
+      expect(lastTurn(requests)).not.toContain("was not called");
+      const entries = await gateEntries(sessions);
+      expect(entries).toHaveLength(1);
+      expect(entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+      ]);
+    }
+  );
+
 // The file tool refuses a name that ends in a read selector (`:1-2`), so the test process writes
 // both files into the session's local root. The bash tool peels no selector off a URL argument:
 // `local://notes.md:1-2` is the file of that name, not lines 1-2 of `notes.md`.

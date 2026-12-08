@@ -859,6 +859,11 @@ scheme's resources files (`https://`, a scheme the session does not serve), is r
 and so is one whose lookup fails or gives no answer within 20 s (or the rest of the reads' half,
 if less).
 
+A relative file operand is read where the CLI reads it: in the physical directory the command runs in after its own leading `cd`, which that `cd` followed by `pwd -P` names.
+So after `cd / &&` the gate reads it from the filesystem root, whether or not the bash call names a `cwd` of its own.
+An explicit bash-tool `cwd` containing only slashes selects the session's directory before the command's own `cd` runs.
+Without a leading `cd`, a relative file operand resolves in the bash call's directory: its own `cwd`, else the session's directory.
+
 For a `--path` upload, a mapped `--name` extension decides the type.
 Without that extension, the mapped `--path` decides.
 The URL spelling does not decide the type when the bash tool maps it.
