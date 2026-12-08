@@ -19,9 +19,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const forkLaneSecret = "fork-lane-fanout-secret"
@@ -66,11 +64,11 @@ func TestAForkPullRequestReachesItsForkLaneAndNothingElseDoes(t *testing.T) {
 	// Each delivery reaches the stream whole before the next is posted, so the stream's order is
 	// one delivery at a time.
 	postForkLaneWebhook(t, listener, "d-fork-lane-same-repository", forkLaneFixture(t, "pull-request-opened"))
-	awaitForkLaneStream(t, client, 1)
+	awaitGitHubStream(t, client, 1)
 	postForkLaneWebhook(t, listener, "d-fork-lane-fork", forkLaneFixture(t, "pull-request-fork-opened"))
-	awaitForkLaneStream(t, client, 3)
+	awaitGitHubStream(t, client, 3)
 	postForkLaneWebhook(t, listener, "d-fork-lane-deleted-fork", forkLaneFixture(t, "pull-request-fork-deleted"))
-	frames := awaitForkLaneStream(t, client, 5)
+	frames := awaitGitHubStream(t, client, 5)
 
 	assertRenameSubjects(t, listener, "the stream", renameStoredSubjects(frames), []string{
 		forkLaneSameRepoPR,
@@ -143,17 +141,4 @@ func postForkLaneWebhook(t *testing.T, listener *listenerProcess, delivery strin
 	if status, answer := do(t, request); status != http.StatusOK {
 		t.Fatalf("the delivery %s: status %d %q, want 200\n%s", delivery, status, answer, listener.Output.String())
 	}
-}
-
-// awaitForkLaneStream waits for the stream to hold count messages on notifications.github.> and
-// returns them in stream order.
-func awaitForkLaneStream(t *testing.T, client *bus.Client, count int) []bus.StoredMessage {
-	t.Helper()
-	ctx := testwait.Context(t)
-	var frames []bus.StoredMessage
-	testwait.Until(t, "the stream to hold "+strconv.Itoa(count)+" messages on notifications.github.>", func() ([]string, bool) {
-		frames = renameStreamFrames(t, ctx, client)
-		return renameStoredSubjects(frames), len(frames) >= count
-	})
-	return frames
 }

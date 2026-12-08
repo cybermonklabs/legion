@@ -15,6 +15,7 @@ go_library(
         "rdsauth.go",
         "result_entry.go",
         "revoke_dispatch_signins.go",
+        "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],

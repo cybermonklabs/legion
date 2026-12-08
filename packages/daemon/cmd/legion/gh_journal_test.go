@@ -263,6 +263,10 @@ func TestGhJournalOpenRegistersTheUnit(t *testing.T) {
 	if event := ghJournalRead(t, env, "event-7520-1"); event[0]["subject"] != "cybermonklabs/legion#7520" || event[0]["trigger"] != "event" || event[0]["reconcile_unit"] != nil {
 		t.Errorf("the event unit's registration names subject %v, trigger %v and reconcile %v", event[0]["subject"], event[0]["trigger"], event[0]["reconcile_unit"])
 	}
+	ghJournalOpenUnit(t, env, "event-managed-1", "--trigger", "event", "--subject", "mona-cat_octo/legion#7520")
+	if managed := ghJournalRead(t, env, "event-managed-1"); len(managed) != 1 || managed[0]["kind"] != "unit_open" || managed[0]["subject"] != "mona-cat_octo/legion#7520" || managed[0]["trigger"] != "event" {
+		t.Errorf("the managed owner's durable registration = %v, want one event unit_open for mona-cat_octo/legion#7520", managed)
+	}
 	ghJournalOpenUnit(t, env, "reconcile-20261207T040000Z-7520", "--subject", "cybermonklabs/legion#7520", "--reconcile", "reconcile-20261207T040000Z")
 	if worked := ghJournalRead(t, env, "reconcile-20261207T040000Z-7520"); worked[0]["subject"] != "cybermonklabs/legion#7520" || worked[0]["reconcile_unit"] != "reconcile-20261207T040000Z" || worked[0]["trigger"] != "tick" {
 		t.Errorf("the reconcile's unit of one pull request names subject %v, reconcile %v and trigger %v", worked[0]["subject"], worked[0]["reconcile_unit"], worked[0]["trigger"])
@@ -292,6 +296,9 @@ func TestGhJournalOpenRegistersTheUnit(t *testing.T) {
 		{"another trigger", map[string]string{"--trigger": "cron"}, "none of startup, tick and event"},
 		{"a subject with no number", map[string]string{"--subject": "cybermonklabs/legion"}, "no pull request"},
 		{"a subject numbered 0", map[string]string{"--subject": "cybermonklabs/legion#0"}, "no pull request"},
+		{"a subject whose owner starts with an underscore", map[string]string{"--subject": "_octo/legion#7520"}, "no pull request"},
+		{"a subject whose owner starts with a hyphen", map[string]string{"--subject": "-octo/legion#7520"}, "no pull request"},
+		{"a subject whose owner exceeds 39 characters", map[string]string{"--subject": strings.Repeat("a", 40) + "/legion#7520"}, "no pull request"},
 		{"no session", map[string]string{"--session": ""}, "--session needs"},
 		{"a producer with a control character", map[string]string{"--producer": "rev\n2"}, "--producer needs"},
 		{"a reconcile with no subject", map[string]string{"--reconcile": "reconcile-20261207T040000Z"}, "--reconcile needs --subject"},
@@ -321,8 +328,8 @@ func TestGhJournalOpenRegistersTheUnit(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if !slices.Equal(names, []string{"event-7520-1", "reconcile-20261207T040000Z", "reconcile-20261207T040000Z-7520"}) {
-		t.Errorf("the journal directory holds %q after the refusals, want the three registered units alone", names)
+	if !slices.Equal(names, []string{"event-7520-1", "event-managed-1", "reconcile-20261207T040000Z", "reconcile-20261207T040000Z-7520"}) {
+		t.Errorf("the journal directory holds %q after the refusals, want the four registered units alone", names)
 	}
 	if code, _, stderr := legionIn(t, t.TempDir(), map[string]string{}, "", "gh-journal", "open", "--unit", "u", "--session", "s", "--trigger", "tick", "--producer", "p"); code != 1 || !strings.Contains(stderr, "no state directory") {
 		t.Errorf("open with neither XDG_STATE_HOME nor HOME = exit %d, stderr %q; want exit 1 naming no state directory", code, stderr)
@@ -640,8 +647,8 @@ func ghJournalSeedOracle(t *testing.T, env map[string]string, journal []byte, un
 }
 
 // JR7: `close` records the requests numbered, the responses, the last sequence number, the digest
-// and the unacknowledged IDs. The recorder's RFC 8785 array of the prior observations, deduplicated
-// and in observation_id's UTF-8 byte order, and its digest are byte for byte what the independent
+// and the unacknowledged IDs. The recorder's digest of the RFC 8785 array of prior observations,
+// deduplicated and in observation_id's UTF-8 byte order, is byte for byte what the independent
 // oracle computed (testdata/gh-journal/README.md). A lost start stays listed, so the unit stays
 // incomplete, whether the unacknowledged file names it or only the sequence's gap shows it. A
 // changed record under one ID is refused, a mutated prior array no longer matches the close, and
@@ -652,19 +659,12 @@ func TestGhJournalCloseMatchesTheIndependentOracle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oracle, err := os.ReadFile(filepath.Join("testdata", "gh-journal", "oracle-canonical.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	observations, err := ghJournalObservations("jr7-oracle", journal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(observations) != ghJournalOracleCount {
 		t.Errorf("the fixture's %d lines read as %d observations, want the oracle's %d", strings.Count(string(journal), "\n"), len(observations), ghJournalOracleCount)
-	}
-	if array := ghJournalArray(observations); string(array) != string(oracle) {
-		t.Errorf("the recorder's canonical array differs from the oracle's:\n got %s\nwant %s", array, oracle)
 	}
 	if digest := ghJournalDigest(observations); digest != ghJournalOracleDigest {
 		t.Errorf("the recorder's digest = %s, want the oracle's %s", digest, ghJournalOracleDigest)
@@ -923,7 +923,11 @@ func TestGhJournalLostRecordsLeaveTheCallAsItWas(t *testing.T) {
 
 // gh-journal curl reads the method and the one URL its curl arguments make the request to, and
 // refuses arguments that make more requests than one, or none, or whose route their URL does not
-// name (JR5's runs make one request each).
+// name (JR5's runs make one request each): the last of -g and --no-globoff decides whether curl
+// globs the URL, an authentication probe (--anyauth, --digest, --ntlm, --negotiate, and each
+// --proxy- form) and an upload file curl globs each add a request, an upload to a URL whose path
+// is empty or ends in / goes to that path with the file's name added, and options that ask for
+// two kinds of request, -I and --no-head among them, make curl refuse to make any.
 func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 	t.Parallel()
 	const at = "https://api.github.com/repos/acme/widgets/issues/1/comments"
@@ -941,6 +945,12 @@ func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 		{[]string{"-H", "https://a.header.value.example", "-o", "-", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
 		{[]string{"-g", "https://api.github.com/a[1]"}, "GET", "/a[1]"},
 		{[]string{"--", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"--no-head", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"-I", "--head", at}, "HEAD", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"-X", "GET", "-sSI", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"-F", "a=b", "--form-string", "c=d", at}, "POST", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"--no-globoff", "-g", "https://api.github.com/a[1]"}, "GET", "/a[1]"},
+		{[]string{"--basic", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
 	} {
 		method, target, err := ghJournalCurlRequest(tc.args)
 		if err != nil || method != tc.method || ghJournalRoute(target) != tc.route {
@@ -952,6 +962,14 @@ func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 		{"-K", "config", at}, {"-G", "-d", "a=b", at}, {"-:", at}, {"--next", at}, {"--expand-url", "{{u}}"},
 		{"https://api.github.com/{a,b}"}, {"ftp://api.github.com/a"}, {"api.github.com/a"}, {"-X"},
 		{"--request-target", "*", at}, {"--url-query", "a=b", at}, {"-V"}, {"--parallel", at, at},
+		{"-g", "--no-globoff", "https://api.github.com/a[1]"}, {"--globoff", "--no-globoff", "https://api.github.com/{a,b}"},
+		{"--anyauth", at}, {"--digest", at}, {"--ntlm", at}, {"--negotiate", at},
+		{"--proxy-anyauth", at}, {"--proxy-digest", at}, {"--proxy-ntlm", at}, {"--proxy-negotiate", at},
+		{"-T", "file", "https://api.github.com/repos/acme/widgets/contents/"},
+		{"https://api.github.com/repos/acme/widgets/contents/", "--upload-file", "file"}, {"-T", "file", "https://api.github.com"},
+		{"-T", "{a,b}", at}, {"--upload-file", "part[1-3]", at}, {"-gT", "a]", at},
+		{"-I", "--no-head", at}, {"--no-head", "-I", at}, {"-sSI", "-d", "x", at}, {"--no-head", "--json", "{}", at},
+		{"-d", "x", "-F", "a=b", at}, {"-T", "file", "-d", "x", at}, {"-F", "a=b", "-T", "file", at},
 	} {
 		if method, target, err := ghJournalCurlRequest(args); err == nil {
 			t.Errorf("curl %q reads as %s %v, want a refusal", args, method, target)

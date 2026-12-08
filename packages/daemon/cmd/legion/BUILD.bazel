@@ -10,6 +10,8 @@ go_library(
         "controller.go",
         "controller_credential.go",
         "controller_dispatch_token.go",
+        "fork_runs.go",
+        "fork_runs_stub_e2e.go",
         "gh.go",
         "gh_budget.go",
         "gh_calls.go",
@@ -17,6 +19,7 @@ go_library(
         "gh_deadline.go",
         "gh_gitconfig.go",
         "gh_help_keep.go",
+        "gh_journal.go",
         "gh_reads.go",
         "gh_relay.go",
         "gh_relay_cache.go",
@@ -151,6 +154,8 @@ go_test(
         "controller_test.go",
         "daemon_tls_timeout_test.go",
         "environment_test.go",
+        "fork_runs_stub_e2e_test.go",
+        "fork_runs_test.go",
         "gh_budget_state_test.go",
         "gh_budget_test.go",
         "gh_calls_linux_test.go",
@@ -163,6 +168,7 @@ go_test(
         "gh_guard_read_test.go",
         "gh_help_keep_test.go",
         "gh_help_timeout_test.go",
+        "gh_journal_test.go",
         "gh_notfound_test.go",
         "gh_pinned_check_test.go",
         "gh_printed_test.go",
@@ -376,6 +382,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/leakguard:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/gh-journal/oracle-canonical.json",
+        "testdata/gh-journal/oracle-journal.jsonl",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 

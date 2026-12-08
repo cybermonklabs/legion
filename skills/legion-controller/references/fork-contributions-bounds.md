@@ -21,13 +21,13 @@ Read this for the GitHub reads of `skill://legion-controller/references/fork-con
 
 A reconcile is one list unit, with no subject, and one unit with `--subject` and `--reconcile` for each pull request it works.
 An event is one unit with `--subject`.
-Publish each unit's registration before its first request, and its journal after its close.
+Publish each unit's registration before its first request, and its journal after its close, with the commands of `skill://legion-controller/references/fork-contributions-journal.md`.
 An event turn skips an event whose unit the journal holds: the next reconcile covers it.
 
 The list unit holds the lists and the reads of route work.
 Register each unit of work on one due pull request, from an event or a reconcile, with `--subject` before its first request.
 A pull request whose unit was registered less than half the tick interval earlier, complete or not, waits for the first turn past that spacing.
-Each reconcile works the owed first decisions first, earliest R2 deadline first, before any follow-up work.
+Each reconcile works the owed first decisions first, earliest first-decision deadline first, before any follow-up work.
 A pull request outside the due population gets no GitHub request.
 Each turn, tick or start, skips its reconcile while the published journal holds a list unit registered less than half the tick interval earlier, complete or not.
 The first turn past that spacing reconciles, and recovers missed work.
@@ -63,7 +63,7 @@ gh api graphql -f query='{ repository(owner: "<owner>", name: "<name>") { pullRe
 
 - The base's rules: one read a change, and one each turn for each owner-approved head that waits.
 
-- Step 14's query: at most twice a change, its read and its reread.
+- Step 14's query: at most twice a change, its read and its reread just before a submission, and one each turn for each owner-approved head that waits.
 
 - One approval for each held run, and at most 3 comments or reviews a change: a closed-state comment, the review, and the comment for a refused review.
 

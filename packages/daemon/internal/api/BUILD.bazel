@@ -54,6 +54,7 @@ go_library(
         "contract_20261205161145_production-checks.go",
         "contract_20261206024004_workspace-merged-heads.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
+        "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contracts.go",
         "controller.go",
         "credentials.go",

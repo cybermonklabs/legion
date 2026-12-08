@@ -712,7 +712,7 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
+        "dispatch-modules reads each non-test Go file, regardless of build constraints. packages/envoy's go_tree holds this file by its globs. Gazelle includes cipher_test_time_unit (//:BUILD.bazel), so cipherd's go_library also holds it in srcs",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",

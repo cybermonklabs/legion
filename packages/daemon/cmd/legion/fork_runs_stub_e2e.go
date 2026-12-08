@@ -39,7 +39,7 @@ func forkRunsStubClient(call *ghCallRecord, repo ghrepo.Repository, head string)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" || target.User != nil {
 		return forkRunsClient{}, false, errors.New(forkRunsStubVar + " is no http or https URL of a stub server")
 	}
-	call.repository = repo.Owner() + "/" + repo.Name()
+	call.repository = repo.String()
 	transport := ghJournalTransport{journal: call.journal, next: &http.Transport{}}
 	return forkRunsClient{http: &http.Client{Transport: transport}, base: strings.TrimSuffix(base, "/"), repo: repo, head: head}, true, nil
 }

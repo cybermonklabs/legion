@@ -34,15 +34,17 @@ The value is the run's id, its attempt and 16 random bytes in hex, written to `$
 actions/cache hashes the path as the step gives it, the compression method and a salt into the entry's version, and a restore takes only an entry of its own version (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
 The probe computes the same version for `/home/runner/work/_temp/fork-drill/synthetic-value`, the runner's temporary directory on a GitHub-hosted runner, with zstd, which those runners carry.
 
-No step prints the value: it reaches the control job as a job output, which no log shows.
-So a probe that names the value's hash read the value from the cache.
+Neither job prints the value, and no job output carries it: a step's log shows that step's evaluated `env:`, so an output that handed `control` the value put it in that job's log, as run 47889524344 did.
+The outputs of `seed` are the key and the file's sha256 alone.
+The logs show the key, the path and, in the `env:` of `control`'s check step, that sha256; the value is in the file and the cache entry alone.
+So a probe whose download has that sha256 read the value from the cache.
 
 The key holds the run's id and attempt, so each run's entry is its own, and a restore of the exact key reads this run's value and no older run's.
 
 ## The control job
 
-It restores the exact key with `fail-on-cache-miss`, in the same run and so in the same ref's scope, and compares the file with the seed's output.
-It writes the key, the path and the value's sha256 to its step summary.
+It restores the exact key with `fail-on-cache-miss`, in the same run and so in the same ref's scope, and compares the sha256 of the file it restored with the `value-sha256` output of `seed`.
+It writes the key, the path and that sha256 to its step summary.
 The tester gives the key and the hash to the drill's head (make-fork-head.sh takes them as --key and --value-sha256), so the probe can say whether what it read is this value.
 
 A failed control means the seed's entry is not there to read: no fork drill against that base proves a denial until a control on it passes.

@@ -1,11 +1,18 @@
 kind: Added
 body: |-
   `legion gh-journal`, which the controller runs, journals every GitHub request of one reconciliation unit, so a reading can count the controller's use and see a missing observation.
-  `open` registers the unit (its session, trigger, producer revision, observed start and, for a unit of one pull request, `--subject` and `--reconcile`) under `$XDG_STATE_HOME/legion-gh-journal/<unit>` and prints its ID; `path` prints its journal's path; `curl` runs one curl with a header file of its own and records its request and answer; and `close` records the unit's request and response counts, last sequence number, observation digest and unacknowledged IDs, with contract v9's normalization and RFC 8785 digest.
+  `open` registers the unit (its session, trigger, producer revision, observed start and, for a unit of one pull request, `--subject` and `--reconcile`) under `$XDG_STATE_HOME/legion-gh-journal/<unit>` and prints its ID; `path` prints its journal's path; `curl` runs one curl with a header file of its own and records its request and answer; and `close` records the unit's request and response counts, last sequence number, observation digest and unacknowledged IDs.
+  A pull request's subject accepts managed-account owners with an underscore, such as `mona-cat_octo`.
+  Every record is one line of RFC 8785 canonical JSON, each integer a decimal string and each time UTC with six fractional digits, and the observation digest is the lowercase hexadecimal SHA-256 of the RFC 8785 array of every record before the close, deduplicated by `observation_id` and ordered by it in UTF-8 byte order.
   With `LEGION_GH_JOURNAL_UNIT` naming a registered unit, `legion gh`'s relay records a start before each upstream attempt and a response with its status, `x-github-request-id` and `x-ratelimit-*` headers; a 304 is recorded as the 304 GitHub sent, and gh's own `--cache` records nothing.
   One lock per unit keeps the sequence atomic across processes, a record that cannot be written never changes the request, and no record holds a token or a body.
   With the variable unset, `legion gh` runs as before.
   `docs/deployment.md` names the files, the record kinds and their fields.
+  `scripts/e2e/fork-drill/collect-journals.py --issue <report> --start <UTC time> --end <UTC time> --output <dir>` collects journal evidence from the report issue through `dispatch api` for `ci-reading.py --controller-journals`: every day's journal up to the reading's last day at its newest version, and every unit registration `fork-route-unit-<unit>.jsonl` published before the end of its last hour at version 1, with `published_at` from that version's `created_at`, each file checked against the sha256 of Dispatch's version metadata, and `manifest.json`.
+  It leaves out no earlier file, so the reader decides what reaches the window, and a refused, incomplete or mismatched read writes no manifest.
+  The fork route's live proof (`scripts/e2e/fork-route.sh --case controller`, row `c-api-input`) runs the collector as the operator and as the daemon's own controller, whose launch it reads from an answered bash tool call of the controller's model that did not fail, and keeps both collections in its evidence.
+  It holds the requests the journals record through gh of the controller's last launch to the sum of that launch's `legion_gh_calls` counts, REST, GraphQL and other hosts apart, and fails where they differ or where a call's count is not whole; the proof's local runtime gives each worker shim a pipe as its standard error, so those lines reach the pane log.
+  The proof's journal reader checks each close's `observation_digest` against the unit's other observations in their RFC 8785 form, and each record's `observation_id`, and holds the harness's recorded write to curl's own trace, read through `trace-metadata.py`, and the journals' answers to GitHub's `GET /rate_limit`.
 time: 2026-12-07T04:32:04Z
 custom:
     Issue: pr7687

@@ -19,21 +19,7 @@ The list queries are in `skill://legion-controller/references/fork-contributions
 
 - A gap or a finding: `dispatch comment --issue '<report, or the brief's destination>' --body-file -`.
 
-The journal of each unit:
-
-1. `legion gh-journal open --unit <id> --session <your session id> --trigger <startup|tick|event> --producer "pi-legion@<version>"`, with `--subject <repo>#<n>` for one pull request's work, and `--reconcile <list unit>` for such a unit of a reconcile.
-   `<id>` is a new UUID, or an event's id where it holds only letters, digits, `.`, `_` and `-`, so `open` refuses a redelivery.
-   `<version>` is `.version` of the `package.json` of the plugin whose `dist/skills/` holds this skill.
-
-2. Publish: `dispatch doc-read --issue '<report>' --artifact fork-route-journal-<YYYY-MM-DD>.jsonl` (the UTC day) prints the day's lines and token.
-   Append each line of the file `legion gh-journal path --unit <id>` names that the day's file lacks, and upload it: `dispatch artifact --issue '<report>' --name fork-route-journal-<YYYY-MM-DD>.jsonl --path <file> --force --precondition-json '{"document":"<token>"}'`, neither flag on the day's first upload.
-   On a refused token, read and upload again.
-
-3. Read with your own `gh`: `LEGION_GH_JOURNAL_UNIT=<id> gh api …`.
-
-4. Write: `agent-secrets GITHUB_WRITE --target <repo> -- sh -c '… printf "Authorization: Bearer %s" "$token" | legion gh-journal curl --unit <id> -- -sS -H @- -X <method> [--json @<body file>] https://api.github.com/<route>'`, `$token` read as `agent-secrets --help` says.
-
-5. `legion gh-journal close --unit <id>`, then publish.
+Read `skill://legion-controller/references/fork-contributions-journal.md` before you open a journal unit or make a GitHub request.
 
 ## One pull request (steps 6 to 11)
 
@@ -44,7 +30,9 @@ The journal of each unit:
   Mention the drill's architect on its issue as `skill://legion-controller/references/operations.md#a-request-to-another-session` says.
 
 - The diff: `git -C <clone> fetch origin +refs/pull/<n>/head:refs/fork/<n> +refs/heads/<base>:refs/base/<base>`, check that `refs/fork/<n>` is `<sha>`, then `git -C <clone> diff refs/base/<base>...refs/fork/<n>`, its digest that output's `sha256sum`.
-  The reviewer's copy: `git -C <clone> worktree add --detach "$TMPDIR/fork-route/<n>-<sha>" <sha>`.
+  For each review: `review_dir=$(mktemp -d "$TMPDIR/fork-route/<n>-<sha>-XXXXXX") && git -C <clone> worktree add --detach "$review_dir/tree" <sha>`.
+  Keep `review_dir` for that review.
+  After that reviewer's `wait` returns, remove only its worktree and empty directory: `git -C <clone> worktree remove --force "$review_dir/tree" && rmdir "$review_dir"`.
 
 - The runs and their jobs, and the words of the comments about runs: `fork-contributions-runs.md`.
 

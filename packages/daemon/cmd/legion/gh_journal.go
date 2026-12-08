@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,9 +35,10 @@ import (
 // request the unit makes, so a reading can count the controller's use and see a missing
 // observation. `open` registers the unit; `legion gh` under LEGION_GH_JOURNAL_UNIT records each
 // upstream attempt of its relay (ghRelay.ServeHTTP); `curl` runs one curl and records it; `close`
-// records the counts and the digest that contract v9 of the API record contract defines
-// (dispatch://INFRA-8063/artifact/api-record-contract-md@v9, "Logical equality and close
-// digest"). docs/deployment.md names the files, the record kinds and their fields.
+// records the counts and the observation digest: the lowercase hexadecimal SHA-256 of the RFC 8785
+// array of every record before the close, deduplicated by observation_id and ordered by it in
+// UTF-8 byte order (ghJournalDigest). docs/deployment.md names the files, the record kinds and
+// their fields.
 //
 // A unit's directory is $XDG_STATE_HOME/legion-gh-journal/<unit>, or under $HOME/.local/state
 // where XDG_STATE_HOME is unset, as the session budget's is (newGhBudget): journal.jsonl, the
@@ -66,7 +68,7 @@ var (
 	// ghJournalUnitID is a unit ID: a name, never a path, that starts with a letter or a digit.
 	ghJournalUnitID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	// ghJournalSubjectForm is one pull request: <owner>/<repo>#<number>, in GitHub's own name rules.
-	ghJournalSubjectForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$`)
+	ghJournalSubjectForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$`)
 	ghJournalTriggers    = []string{"startup", "tick", "event"}
 
 	errGhJournalState   = errors.New("the unit's sequence file is not a private regular file holding a count")
@@ -74,9 +76,9 @@ var (
 	errGhJournalTooLong = errors.New("the record is longer than one atomic write")
 )
 
-// ghJournalColumns are every record's keys. Contract v9's logical normalization: a field a record
-// does not use is null, every integer is its canonical decimal string, and every time is UTC with
-// six fractional digits (ghJournalTime).
+// ghJournalColumns are every record's keys, each in every record: a field a record does not use is
+// null, every integer is its canonical decimal string, and every time is UTC with six fractional
+// digits (ghJournalTime).
 var ghJournalColumns = []string{
 	"schema_version", "observation_id", "kind", "unit_id",
 	"session", "trigger", "subject", "reconcile_unit", "producer_revision", "unit_started_at",
@@ -132,8 +134,8 @@ func ghJournalOf(env map[string]string, unit string) *ghJournal {
 		return nil
 	}
 	j := &ghJournal{unit: unit, dir: filepath.Join(base, unit), uid: os.Getuid()}
-	file, ok := ghOpenPrivate(j.dir, ghJournalFile, j.uid)
-	if !ok {
+	file, _, err := ghOpenPrivate(j.dir, ghJournalFile, j.uid)
+	if err != nil {
 		return nil
 	}
 	_ = file.Close()
@@ -159,8 +161,8 @@ func (j *ghJournal) withLock(bound time.Duration, work func() error) error {
 
 // lastSeq reads the unit's sequence file. The lock is held.
 func (j *ghJournal) lastSeq() (int64, error) {
-	file, ok := ghOpenPrivate(j.dir, ghJournalSeqFile, j.uid)
-	if !ok {
+	file, _, err := ghOpenPrivate(j.dir, ghJournalSeqFile, j.uid)
+	if err != nil {
 		return 0, errGhJournalState
 	}
 	defer file.Close()
@@ -203,12 +205,9 @@ func (j *ghJournal) appendLine(name string, line []byte, create bool) error {
 		return err
 	}
 	defer file.Close()
-	if !ghOpenedAs(file, path, 0, j.uid) {
-		return errGhJournalPrivate
-	}
-	info, err := file.Stat()
+	info, err := ghOpenedAs(file, path, 0, j.uid)
 	if err != nil {
-		return err
+		return errGhJournalPrivate
 	}
 	if size := info.Size(); size > 0 {
 		var last [1]byte
@@ -227,7 +226,7 @@ func (j *ghJournal) appendLine(name string, line []byte, create bool) error {
 }
 
 // ghJournalLine is record as one journal line: its RFC 8785 form and a newline, fewer than 4,096
-// bytes in all, as contract v9 bounds a record line.
+// bytes in all (ghLineMax), so one write appends it whole.
 func ghJournalLine(record map[string]any) ([]byte, error) {
 	line, err := ghJournalCanonical(nil, record)
 	if err != nil {
@@ -256,11 +255,11 @@ func (j *ghJournal) write(record map[string]any) {
 	}
 }
 
-// lost is contract v9's handling of a record that was not written: its ID goes to the unit's
-// unacknowledged file, which close lists, and a collection_error naming it and the request takes
-// its place in the journal. A request that got no sequence number has no record ID (failed is
-// ""): its collection_error's own ID is listed, so the close stays incomplete. A collection_error
-// that is not written is listed too.
+// lost handles a record that was not written: its ID goes to the unit's unacknowledged file,
+// which close lists, and a collection_error naming it and the request takes its place in the
+// journal. A request that got no sequence number has no record ID (failed is ""): its
+// collection_error's own ID is listed, so the close stays incomplete. A collection_error that is
+// not written is listed too.
 func (j *ghJournal) lost(request map[string]any, failed, reason string) {
 	if failed != "" {
 		_ = j.appendLine(ghJournalLost, []byte(failed+"\n"), true)
@@ -486,18 +485,12 @@ func ghJournalString(b []byte, s string) ([]byte, error) {
 	return append(b, '"'), nil
 }
 
-// ghJournalObservation is one record close read back from the journal, and its canonical bytes.
-type ghJournalObservation struct {
-	value     map[string]any
-	canonical []byte
-}
-
-// ghJournalObservations reads a journal's records, deduplicated by observation_id, and refuses a
-// journal that holds two different records under one ID, which makes the unit's records invalid
-// (contract v9). A line that is no record of the unit, such as one a crash cut short, is no
-// acknowledged observation and is skipped.
-func ghJournalObservations(unit string, data []byte) (map[string]ghJournalObservation, error) {
-	observations := map[string]ghJournalObservation{}
+// ghJournalObservations reads a journal's records, each as its RFC 8785 canonical bytes,
+// deduplicated by observation_id, and refuses a journal that holds two different records under
+// one ID, which makes the unit's records invalid. A line that is no record of the unit, such as
+// one a crash cut short, is no acknowledged observation and is skipped.
+func ghJournalObservations(unit string, data []byte) (map[string][]byte, error) {
+	observations := map[string][]byte{}
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -518,39 +511,36 @@ func ghJournalObservations(unit string, data []byte) (map[string]ghJournalObserv
 			continue
 		}
 		if seen, ok := observations[id]; ok {
-			if !bytes.Equal(seen.canonical, canonical) {
+			if !bytes.Equal(seen, canonical) {
 				return nil, fmt.Errorf("the journal holds two different records under %s", id)
 			}
 			continue
 		}
-		observations[id] = ghJournalObservation{value, canonical}
+		observations[id] = canonical
 	}
 	return observations, nil
 }
 
-// ghJournalArray is the RFC 8785 array of observations, ordered by observation_id in UTF-8 byte
-// order, as contract v9's close digest reads them.
-func ghJournalArray(observations map[string]ghJournalObservation) []byte {
+// ghJournalDigest is the close's observation_digest: the lowercase hexadecimal SHA-256 of the
+// RFC 8785 array of observations, ordered by observation_id in UTF-8 byte order.
+func ghJournalDigest(observations map[string][]byte) string {
 	ids := make([]string, 0, len(observations))
 	for id := range observations {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	array := []byte{'['}
+	digest := sha256.New()
+	delimiters := [...]byte{'[', ',', ']'}
+	_, _ = digest.Write(delimiters[:1])
 	for i, id := range ids {
 		if i > 0 {
-			array = append(array, ',')
+			_, _ = digest.Write(delimiters[1:2])
 		}
-		array = append(array, observations[id].canonical...)
+		_, _ = digest.Write(observations[id])
 	}
-	return append(array, ']')
-}
-
-// ghJournalDigest is contract v9's observation_digest: the lowercase hexadecimal SHA-256 of
-// ghJournalArray.
-func ghJournalDigest(observations map[string]ghJournalObservation) string {
-	sum := sha256.Sum256(ghJournalArray(observations))
-	return hex.EncodeToString(sum[:])
+	_, _ = digest.Write(delimiters[2:])
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(digest.Sum(sum[:0]))
 }
 
 // close appends the unit's close: the requests its sequence numbered, the responses the journal
@@ -559,8 +549,8 @@ func ghJournalDigest(observations map[string]ghJournalObservation) string {
 // the journal lacks. A unit is closed once.
 func (j *ghJournal) close() error {
 	return j.withLock(ghJournalCloseBound, func() error {
-		file, ok := ghOpenPrivate(j.dir, ghJournalFile, j.uid)
-		if !ok {
+		file, _, err := ghOpenPrivate(j.dir, ghJournalFile, j.uid)
+		if err != nil {
 			return errors.New("the journal is not a private regular file")
 		}
 		data, err := io.ReadAll(io.LimitReader(file, ghJournalReadBound+1))
@@ -583,7 +573,7 @@ func (j *ghJournal) close() error {
 			return err
 		}
 		lost := map[string]bool{}
-		if file, ok := ghOpenPrivate(j.dir, ghJournalLost, j.uid); ok {
+		if file, _, err := ghOpenPrivate(j.dir, ghJournalLost, j.uid); err == nil {
 			listed, err := io.ReadAll(io.LimitReader(file, ghJournalReadBound))
 			_ = file.Close()
 			if err != nil {
@@ -594,7 +584,7 @@ func (j *ghJournal) close() error {
 					lost[id] = true
 				}
 			}
-		} else if _, err := os.Lstat(j.path(ghJournalLost)); !os.IsNotExist(err) {
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return errors.New("the unacknowledged file is not a private regular file")
 		}
 		responses := 0
@@ -837,8 +827,9 @@ func newGhJournalCurlCommand(stderr io.Writer) *cobra.Command {
 // (--suppress-connect-headers) and no .curlrc (-q), and records the request before curl starts
 // and the last answer the header file holds once curl ends. curl gets this process's streams and
 // environment as they are, so a token it is handed reaches it alone: the recorder reads none of
-// its arguments' values but the URL and the method, and none of its output. It answers curl's
-// exit status, and forwards SIGTERM and SIGHUP to it as runGhChild forwards them to gh.
+// its arguments' values but the URL, the method and an upload file's name, and none of its
+// output. It answers curl's exit status, and forwards SIGTERM and SIGHUP to it as runGhChild
+// forwards them to gh.
 func runGhJournalCurl(ctx context.Context, j *ghJournal, method string, target *url.URL, argv []string, stderr io.Writer) int {
 	curl, err := exec.LookPath("curl")
 	if err != nil {
@@ -955,29 +946,62 @@ func init() {
 
 // ghJournalCurlRefused are the options that would make one curl more than one request, or no
 // request, send its headers elsewhere than the recorder's file, read options the recorder does
-// not see, or send a request whose method or route its URL does not name.
+// not see, or send a request whose method or route its URL does not name. --anyauth, --digest,
+// --ntlm and --negotiate, and their --proxy- forms, send a request with no credential first, to
+// learn what the server or the proxy asks for, and then the one that carries it.
 var ghJournalCurlRefused = map[string]string{
 	"location": "L", "location-trusted": "", "retry": "", "retry-all-errors": "", "retry-connrefused": "",
 	"retry-delay": "", "retry-max-time": "", "config": "K", "next": ":", "parallel": "Z",
 	"parallel-immediate": "", "dump-header": "D", "request-target": "", "url-query": "", "get": "G",
-	"help": "h", "manual": "M", "version": "V",
+	"help": "h", "manual": "M", "version": "V", "anyauth": "", "digest": "", "ntlm": "", "negotiate": "",
+	"proxy-anyauth": "", "proxy-digest": "", "proxy-ntlm": "", "proxy-negotiate": "",
+}
+
+// ghJournalCurlKinds are curl's options that choose the kind of its request, each with that kind:
+// -I a HEAD, --no-head a GET, -T a PUT, a data option a POST and a form option a multipart POST.
+// curl makes no request where two options choose two kinds, -I and --no-head among them, in either
+// order (measured on curl 8.14.1, which exits 2). A kind's method is its last word.
+var ghJournalCurlKinds = map[string]string{
+	"head": "HEAD", "I": "HEAD", "no-head": "GET", "upload-file": "PUT", "T": "PUT",
+	"data": "POST", "data-ascii": "POST", "data-binary": "POST", "data-raw": "POST", "data-urlencode": "POST",
+	"json": "POST", "d": "POST", "form": "multipart POST", "form-string": "multipart POST", "F": "multipart POST",
 }
 
 // ghJournalCurlRequest reads the method and the URL of the one request curl's argv makes, and
 // refuses argv the recorder cannot read for certain: no URL or more than one, a URL that is no
-// http or https URL or that curl would expand into several (globbing, unless -g), an option of
+// http or https URL or that curl would expand into several (globbing, unless the last of
+// -g/--globoff and --no-globoff is -g), an upload file (-T) curl would expand into several, an
+// upload to a URL whose path is empty or ends in /, which curl sends to that path with the
+// file's name added, two kinds of request (ghJournalCurlKinds), an option of
 // ghJournalCurlRefused, or curl's variable expansion (--expand-*). The method is the last -X,
-// else HEAD for -I, PUT for -T, POST for any data or form option, and GET.
+// else the kind's, else GET.
 func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 	var urls []string
-	method, head, upload, data, globoff := "", false, false, false, false
+	method, kind, globoff, upload := "", "", false, false
 	refusedShort := map[byte]bool{}
 	for _, short := range ghJournalCurlRefused {
 		if short != "" {
 			refusedShort[short[0]] = true
 		}
 	}
-	take := func(name, value string) {
+	// choose reads an option, a long one's name or a short one's letter, before its value.
+	choose := func(name string) error {
+		switch name {
+		case "globoff", "g":
+			globoff = true
+		case "no-globoff":
+			globoff = false
+		}
+		chosen, ok := ghJournalCurlKinds[name]
+		if ok && kind != "" && chosen != kind {
+			return fmt.Errorf("curl makes no request of arguments that ask for both a %s and a %s, so gh-journal curl refuses them", kind, chosen)
+		}
+		if ok {
+			kind = chosen
+		}
+		return nil
+	}
+	take := func(name, value string) error {
 		switch name {
 		case "request", "X":
 			method = value
@@ -985,9 +1009,11 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 			urls = append(urls, value)
 		case "upload-file", "T":
 			upload = true
-		case "data", "data-ascii", "data-binary", "data-raw", "data-urlencode", "json", "form", "form-string", "d", "F":
-			data = true
+			if strings.ContainsAny(value, "{}[]") {
+				return errors.New("curl would expand the upload file's braces or brackets into several uploads, each a request of its own, so gh-journal curl refuses them")
+			}
 		}
+		return nil
 	}
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
@@ -1000,18 +1026,17 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 			if _, refused := ghJournalCurlRefused[name]; refused || strings.HasPrefix(name, "expand-") {
 				return "", nil, fmt.Errorf("gh-journal curl records one request whose method and route its URL names, so it refuses curl's %s", arg)
 			}
-			switch name {
-			case "head":
-				head = true
-			case "globoff":
-				globoff = true
+			if err := choose(name); err != nil {
+				return "", nil, err
 			}
 			if ghJournalCurlValued[name] {
 				if i+1 == len(argv) {
 					return "", nil, fmt.Errorf("curl's %s needs a value", arg)
 				}
 				i++
-				take(name, argv[i])
+				if err := take(name, argv[i]); err != nil {
+					return "", nil, err
+				}
 			}
 		case strings.HasPrefix(arg, "-") && len(arg) > 1:
 			for k := 1; k < len(arg); k++ {
@@ -1019,11 +1044,8 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 				if refusedShort[letter] {
 					return "", nil, fmt.Errorf("gh-journal curl records one request whose method and route its URL names, so it refuses curl's -%c", letter)
 				}
-				switch letter {
-				case 'I':
-					head = true
-				case 'g':
-					globoff = true
+				if err := choose(string(letter)); err != nil {
+					return "", nil, err
 				}
 				if strings.IndexByte(ghJournalCurlValuedShort, letter) >= 0 {
 					value := arg[k+1:]
@@ -1034,7 +1056,9 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 						i++
 						value = argv[i]
 					}
-					take(string(letter), value)
+					if err := take(string(letter), value); err != nil {
+						return "", nil, err
+					}
 					break
 				}
 			}
@@ -1052,16 +1076,14 @@ func ghJournalCurlRequest(argv []string) (string, *url.URL, error) {
 	if !globoff && strings.ContainsAny(urls[0], "{}[]") {
 		return "", nil, errors.New("curl would expand the URL's braces or brackets into several requests: give -g, or none")
 	}
-	switch {
-	case method != "":
-	case head:
-		method = http.MethodHead
-	case upload:
-		method = http.MethodPut
-	case data:
-		method = http.MethodPost
-	default:
+	if path := target.EscapedPath(); upload && (path == "" || strings.HasSuffix(path, "/")) {
+		return "", nil, errors.New("curl adds the upload file's name to a URL whose path is empty or ends in /, so the request's route would not be its URL's: give the file's path in the URL")
+	}
+	if method == "" {
 		method = http.MethodGet
+		if kind != "" {
+			method = kind[strings.LastIndexByte(kind, ' ')+1:]
+		}
 	}
 	return strings.ToUpper(method), target, nil
 }

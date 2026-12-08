@@ -530,7 +530,7 @@
     },
     {
       "script": "fork-route.sh",
-      "needs": "a Legion issue pod run by hand: the model gateway's key (the controller follows a procedure, which no stand-in can), a candidate listener a build Job built from a commit carrying the fork lane (LEGION_E2E_LISTENER_BIN), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), go, git, jj 0.38 or later, bun with this repository's node_modules, jq, curl and agent-secrets, started inside two GITHUB_READ runs narrowed to cybermonklabs/legion and theorem-labs/legion; it writes on GitHub through GITHUB_WRITE (drill heads, drill pull requests, comments), which no runner may"
+      "needs": "a Legion issue pod run by hand: the model gateway's key (the controller follows a procedure, which no stand-in can), a candidate listener a build Job built from a commit carrying the fork lane (LEGION_E2E_LISTENER_BIN), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), go, git, jj 0.38 or later, bun with this repository's node_modules, jq, curl and agent-secrets; required FORK_ROUTE_FORK_REPO names the drill fork as owner/name (<fork owner>/legion), FORK_ROUTE_BASE the drill base branch and FORK_ROUTE_PR the drill pull request number; started inside two GITHUB_READ runs narrowed to cybermonklabs/legion and FORK_ROUTE_FORK_REPO; FORK_ROUTE_ROWS optionally selects row ids for a run shorter than the grants' lives; it writes on GitHub through GITHUB_WRITE (drill heads, drill pull requests, comments), which no runner may"
     },
     {
       "script": "leak-guard-image-job.sh",

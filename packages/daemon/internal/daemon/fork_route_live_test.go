@@ -4,13 +4,15 @@
 // c-controller, c-exact-head-review and c-deployment-brief: the daemon's own controller, with this
 // head's two plugins and its skills, its turns on the model gateway, follows the fork-contribution
 // procedure (skills/legion-controller/references/fork-contributions.md) against the real drill
-// pull request cybermonklabs/legion#7696, a scratch Dispatch, and the candidate listener, which
+// pull request named by FORK_ROUTE_PR, a scratch Dispatch, and the candidate listener, which
 // publishes a fork pull request's pull_request deliveries on the fork lane
 // (notifications.github.<owner>.<name>.fork.pr.<n>). scripts/e2e/fork-route.sh builds this driver
 // and runs one case of it on lib/live-rig.sh's run:
 //
 //   - TestForkRouteControllerLive, `--case controller`: the first decision, the fork lane and its
-//     subscription, the reconcile and its lists, the journal and its spacing (c-controller);
+//     subscription, the reconcile and its lists, the journal and its spacing (c-controller), and
+//     then the collection of that journal through Dispatch (c-api-input, the row `c-api-input`,
+//     fork_route_collection_live_test.go);
 //   - TestForkRouteReviewLive, `--case review`: the exact-head technical review and the owner's
 //     decision (c-exact-head-review);
 //   - TestForkRouteBriefLive, `--case brief`: the deployment brief, the second pull request's
@@ -40,7 +42,7 @@
 //     (forkInstructions), or, in case brief, the file FORK_ROUTE_BRIEF_FILE names.
 //   - The controller's credentials, as c-controller says: its gh directories (LEGION_GH_OWNERS_DIR)
 //     hold the placeholders of the two read grants the run was started in, GITHUB_READ narrowed to
-//     cybermonklabs/legion and to theorem-labs/legion, which the airlock's proxy of the read grant
+//     cybermonklabs/legion and to FORK_ROUTE_FORK_REPO, which the airlock's proxy of the read grant
 //     (HTTPS_PROXY in its pane alone) swaps for read-only tokens, so its `gh`, the `legion gh`
 //     wrapper of the launcher directory, reads through GITHUB_READ and its relay journals each
 //     read under LEGION_GH_JOURNAL_UNIT; its writes are `agent-secrets GITHUB_WRITE --target
@@ -53,12 +55,14 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,14 +80,8 @@ import (
 // The drill and the scratch values of the brief.
 const (
 	forkRouteScript = "scripts/e2e/fork-route.sh"
-	// forkRepo is the route's repository, and forkHeadRepo the drill fork.
-	forkRepo     = "cybermonklabs/legion"
-	forkHeadRepo = "theorem-labs/legion"
-	// forkDrillPR is the drill pull request, by legion-implementer[bot], from
-	// theorem-labs:drill/infra-8112-head-1 into the drill base.
-	forkDrillPR     = 7696
-	forkDrillBase   = "drill/infra-8112-scratch"
-	forkDrillBranch = "drill/infra-8112-head-1"
+	// forkRepo is the route's repository; the drill fork, base and pull request are required inputs.
+	forkRepo = "cybermonklabs/legion"
 	// forkProject is the project whose controller the brief is for.
 	forkProject = "INFRA"
 	// forkOwnerLogin is the brief's owner login.
@@ -115,7 +113,7 @@ var forkFrozen = []int{2653, 2656, 2658, 2659, 5462, 5573, 5762, 5763, 5764, 576
 // The inputs the entry script hands the driver beside lib/live-rig.sh's.
 const (
 	// forkReadEnv and forkReadForkEnv hold the placeholders of the read grants the run was
-	// started in, narrowed to forkRepo and to forkHeadRepo.
+	// started in, narrowed to forkRepo and to the repository FORK_ROUTE_FORK_REPO names.
 	forkReadEnv     = "GITHUB_READ"
 	forkReadForkEnv = "FORK_ROUTE_READ_FORK"
 	// forkProxyEnv, forkNoProxyEnv and forkCAEnv are the airlock's proxy, its NO_PROXY and its
@@ -136,10 +134,14 @@ const (
 	// forkSecondDrillEnv is the number of a drill pull request whose author is no Legion App and
 	// whose body says `Drill of <KEY>`, which S17b needs.
 	forkSecondDrillEnv = "FORK_ROUTE_S17B_PR"
+	forkHeadRepoEnv    = "FORK_ROUTE_FORK_REPO"
+	forkBaseEnv        = "FORK_ROUTE_BASE"
+	forkPREnv          = "FORK_ROUTE_PR"
+	forkRowsEnv        = "FORK_ROUTE_ROWS"
 )
 
-// forkTickDefault is the controller's tick interval where FORK_ROUTE_TICK names none: short
-// enough that a case's spacing rows run within the read grants' 12 hours, long enough for a turn.
+// forkTickDefault leaves time for a controller turn between ticks. Row selection divides a case
+// into runs that fit the read grants' actual lives, which can be shorter than their requested TTL.
 const forkTickDefault = 8 * time.Minute
 
 // forkNeed is what a row needs that the drill may not give yet.
@@ -173,6 +175,12 @@ type forkRoute struct {
 	work  string
 	clone string
 
+	headRepo, headOwner, base, headBranch string
+	drillPR                               int
+	// forkKept holds exactly the drill base and the pull request's derived head branch.
+	forkKept                           [2]string
+	rows                               *regexp.Regexp
+	readEnded                          string
 	read, readFork, proxy, noProxy, ca string
 	readClient                         *http.Client
 	answers                            *os.File
@@ -215,14 +223,24 @@ type forkRoute struct {
 	// one path, which S61's drill pull request alone changes ("" where the base carries none).
 	codeownersPath, codeownersTeam string
 
-	ran, waited []string
+	// launched is the controller's launch the harness made last (bootController,
+	// restartController): its pane log, which holds the legion_gh_calls lines of its calls alone,
+	// and the moment no request of it can come before, the boot or the harness's last kill.
+	launched struct {
+		log   string
+		after time.Time
+	}
+
+	ran, waited, notSelected []string
 }
 
-// TestForkRouteControllerLive is case controller: c-controller's rows.
+// TestForkRouteControllerLive is case controller: c-controller's rows, then c-api-input's
+// collection of the journals they made (collectionRow).
 func TestForkRouteControllerLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	f := startForkRoute(t, "controller")
-	f.scope, f.frozen = []int{forkDrillPR}, append(slices.Clone(forkFrozen), forkDrillPR)
+	defer f.summary()
+	f.scope, f.frozen = []int{f.drillPR}, append(slices.Clone(forkFrozen), f.drillPR)
 	f.writeRecord("off")
 	f.writeBrief(forkBriefWhole)
 	f.bootController()
@@ -230,21 +248,21 @@ func TestForkRouteControllerLive(t *testing.T) {
 	f.credentialWrite()
 	f.readPermissions()
 	f.controllerRows()
-	f.summary()
+	f.collectionRow()
 }
 
 // TestForkRouteReviewLive is case review: c-exact-head-review's rows.
 func TestForkRouteReviewLive(t *testing.T) {
 	// Not parallel: as TestForkRouteControllerLive.
 	f := startForkRoute(t, "review")
-	f.scope, f.frozen, f.openAt, f.activated = []int{forkDrillPR}, slices.Clone(forkFrozen), []int{forkDrillPR}, time.Now().UTC()
+	defer f.summary()
+	f.scope, f.frozen, f.openAt, f.activated = []int{f.drillPR}, slices.Clone(forkFrozen), []int{f.drillPR}, time.Now().UTC()
 	f.writeRecord("on")
 	f.writeBrief(forkBriefWhole)
 	f.bootController()
 	f.credentialRead()
 	f.credentialWrite()
 	f.reviewRows()
-	f.summary()
 }
 
 // TestForkRouteBriefLive is case brief: c-deployment-brief's rendered brief, its fresh reader's
@@ -252,6 +270,7 @@ func TestForkRouteReviewLive(t *testing.T) {
 func TestForkRouteBriefLive(t *testing.T) {
 	// Not parallel: as TestForkRouteControllerLive.
 	f := startForkRoute(t, "brief")
+	defer f.summary()
 	source, head := os.Getenv(forkBriefFileEnv), os.Getenv(forkBriefHeadEnv)
 	text, err := os.ReadFile(source)
 	if err != nil || len(bytes.TrimSpace(text)) == 0 {
@@ -260,13 +279,12 @@ func TestForkRouteBriefLive(t *testing.T) {
 	if len(head) != 40 {
 		t.Fatalf("%s is %q, want the second pull request's full head SHA", forkBriefHeadEnv, head)
 	}
-	f.scope, f.frozen = []int{forkDrillPR}, slices.Clone(forkFrozen)
+	f.scope, f.frozen = []int{f.drillPR}, slices.Clone(forkFrozen)
 	f.writeRecord("off")
 	writeProofFile(t, f.brief, string(text))
 	f.bootController()
 	f.credentialRead()
 	f.briefRows(text, head)
-	f.summary()
 }
 
 // startForkRoute starts the rig of case c: the candidate listener with its webhook route, the
@@ -279,6 +297,24 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f := &forkRoute{rig: r, c: c, work: t.TempDir(), stepName: "setup", started: time.Now(),
 		harnessComments: map[string]bool{}, harnessGitHub: map[int64]bool{}, made: map[string]bool{},
 		drillBranch: map[int]string{}, held: map[string]bool{}, sessionFiles: map[string]bool{}}
+	f.headRepo, f.base = os.Getenv(forkHeadRepoEnv), os.Getenv(forkBaseEnv)
+	owner, name, ok := strings.Cut(f.headRepo, "/")
+	if !ok || !ghconfig.IsOwner(strings.ToLower(owner)) || name == "" || strings.ContainsAny(name, "/ \t\r\n") || strings.EqualFold(owner, "cybermonklabs") {
+		t.Fatalf("%s must name the drill fork as owner/name, with an owner other than cybermonklabs; got %q", forkHeadRepoEnv, f.headRepo)
+	}
+	f.headOwner = strings.ToLower(owner)
+	if f.base == "" {
+		t.Fatalf("%s is required: name the drill base branch", forkBaseEnv)
+	}
+	var err error
+	if f.drillPR, err = strconv.Atoi(os.Getenv(forkPREnv)); err != nil || f.drillPR <= 0 {
+		t.Fatalf("%s must name the drill pull request by its positive number; got %q", forkPREnv, os.Getenv(forkPREnv))
+	}
+	if selection := os.Getenv(forkRowsEnv); selection != "" {
+		if f.rows, err = regexp.Compile(selection); err != nil {
+			t.Fatalf("%s is no regular expression: %v", forkRowsEnv, err)
+		}
+	}
 	for name, into := range map[string]*string{forkReadEnv: &f.read, forkReadForkEnv: &f.readFork, forkProxyEnv: &f.proxy, forkCAEnv: &f.ca} {
 		if *into = os.Getenv(name); *into == "" {
 			t.Fatalf("%s is unset: %s, started inside the two GITHUB_READ runs its header names, sets it", name, forkRouteScript)
@@ -287,7 +323,6 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f.noProxy = os.Getenv(forkNoProxyEnv)
 	f.tick = durationEnv(t, forkTickEnv, forkTickDefault)
 	f.ownerWait = durationEnv(t, forkOwnerWaitEnv, 0)
-	var err error
 	if f.readClient, err = newReadClient(f.proxy, f.ca); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +352,7 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	f.bundle = filepath.Join(f.cfg.StateDir, "fork-route-controller-gh")
 	if _, err := ghconfig.WriteBundle(f.bundle, ghconfig.Bundle{Default: "cybermonklabs", Dirs: map[string]ghconfig.Rendered{
 		"cybermonklabs": ghconfig.Render(f.read, "GITHUB_READ "+forkRepo, time.Now().Add(12*time.Hour)),
-		"theorem-labs":  ghconfig.Render(f.readFork, "GITHUB_READ "+forkHeadRepo, time.Now().Add(12*time.Hour)),
+		f.headOwner:     ghconfig.Render(f.readFork, "GITHUB_READ "+f.headRepo, time.Now().Add(12*time.Hour)),
 	}}); err != nil {
 		t.Fatalf("write the controller's gh bundle: %v", err)
 	}
@@ -342,11 +377,17 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 			SHA string `json:"sha"`
 		} `json:"commit"`
 	}
-	f.ghGet("repos/"+forkRepo+"/branches/"+strings.ReplaceAll(forkDrillBase, "/", "%2F"), &branch)
+	f.ghGet("repos/"+forkRepo+"/branches/"+strings.ReplaceAll(f.base, "/", "%2F"), &branch)
 	f.baseSHA = branch.Commit.SHA
 	status, _, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+f.baseSHA, nil)
 	f.forkEntry = status == http.StatusOK
-	f.note("the drill base %s is %s, and carries the fork entry .github/workflows/ci-fork.yaml: %v (GitHub answered %d)", forkDrillBase, f.baseSHA, f.forkEntry, status)
+	f.note("the drill base %s is %s, and carries the fork entry .github/workflows/ci-fork.yaml: %v (GitHub answered %d)", f.base, f.baseSHA, f.forkEntry, status)
+	pr := f.readPR(f.drillPR)
+	if !strings.EqualFold(pr.headRepo, f.headRepo) || pr.baseRef != f.base || pr.headRef == "" {
+		t.Fatalf("drill pull request #%d has head %s:%s and base %s; want a head of %s into %s", f.drillPR, pr.headRepo, pr.headRef, pr.baseRef, f.headRepo, f.base)
+	}
+	f.headBranch = pr.headRef
+	f.forkKept = [2]string{f.base, f.headBranch}
 	f.resetDrill()
 	if c == "review" {
 		// S61's rule is on the drill base alone, which the drill task builds: the case reads it
@@ -415,6 +456,9 @@ func (f *forkRoute) paneRun(assertion, state string, extra []string, argv ...str
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if err != nil && strings.Contains(stderr.String()+err.Error(), "Proxy Authentication Required") {
+		f.readGrantEnded("the controller pane's read")
+	}
 	if err != nil {
 		f.fails(assertion, "%s in the controller pane's environment: %v\n%s", strings.Join(argv, " "), err, stderr.String())
 	}
@@ -500,6 +544,9 @@ func (f *forkRoute) bootController() {
 	if !testwait.Holds(paneReady, time.Second, func() bool { return f.controllerSession() != "" }) {
 		f.t.Fatalf("the daemon's controller %s holds no session within %s of the boot", f.controller, paneReady)
 	}
+	if launch := f.rt.current(f.controller); launch != nil {
+		f.launched.log, f.launched.after = launch.log, f.booted
+	}
 	f.keepBrief("boot")
 	f.note("the controller %s runs in session %s, ticked every %s; its brief is %s", f.controller, f.controllerSession(), f.tick, f.brief)
 	f.awaitQuiet("the controller's first start", f.booted, 40*time.Minute)
@@ -516,25 +563,45 @@ func (f *forkRoute) keepBrief(label string) {
 	writeProofFile(f.t, filepath.Join(f.evidence, "rendered-brief-"+label+".md"), string(rendered))
 }
 
-// row runs one row of the state table as a step of its own, named id-name, which records what
-// GitHub answered it and keeps the controller's journal when it ends. A row whose needs the drill
-// cannot give prints `WAIT <step>: <why>` and skips.
+// step stops the whole case after the one failure caused by an ended read grant.
+// rig.step otherwise continues after a failed subtest.
+func (f *forkRoute) step(name string, body func()) {
+	f.rig.step(name, body)
+	if f.readEnded != "" {
+		f.root.FailNow()
+	}
+}
+
+// waitRow records a missing fixture or prerequisite, never a passing row.
+func (f *forkRoute) waitRow(why string) {
+	f.t.Helper()
+	f.waited = append(f.waited, f.stepName+": "+why)
+	fmt.Printf("WAIT %s: %s\n", f.stepName, why)
+	f.t.Skip(why)
+}
+
+// row drives only selected row ids. Setup steps are not rows and always run.
 func (f *forkRoute) row(id, name string, needs []forkNeed, body func()) {
 	full := id + "-" + name
+	if f.rows != nil && !f.rows.MatchString(id) {
+		f.notSelected = append(f.notSelected, full)
+		fmt.Printf("NOT SELECTED %s\n", full)
+		return
+	}
 	f.step(full, func() {
 		f.stepName = full
 		defer func() {
+			if !f.t.Skipped() {
+				f.ran = append(f.ran, full)
+			}
 			f.deleteMade(false)
 			f.stepName = "between steps"
 			f.keepJournal()
 		}()
 		if why := f.waits(needs); why != "" {
-			f.waited = append(f.waited, id+": "+why)
-			fmt.Printf("WAIT %s: %s\n", full, why)
-			f.t.Skip(why)
+			f.waitRow(why)
 		}
 		body()
-		f.ran = append(f.ran, id)
 	})
 }
 
@@ -543,9 +610,9 @@ func (f *forkRoute) waits(needs []forkNeed) string {
 	for _, need := range needs {
 		switch {
 		case need == needForkEntry && !f.forkEntry:
-			return "the drill base " + forkDrillBase + " at " + f.baseSHA + " carries no .github/workflows/ci-fork.yaml, the CI part's fork entry, so no head is accepted and GitHub holds no run of it; the row runs once the base carries it (" + forkWaitDecision + ")"
+			return "the drill base " + f.base + " at " + f.baseSHA + " carries no .github/workflows/ci-fork.yaml, the CI part's fork entry, so no head is accepted and GitHub holds no run of it; the row runs once the base carries it (" + forkWaitDecision + ")"
 		case need == needNoForkEntry && f.forkEntry:
-			return "the drill base " + forkDrillBase + " carries the fork entry, and the row needs a base whose workflows lack it: run it with a scratch base cut without it"
+			return "the drill base " + f.base + " carries the fork entry, and the row needs a base whose workflows lack it: run it with a scratch base cut without it"
 		case need == needOwner && f.ownerWait == 0:
 			return "the row needs the owner's review on GitHub, asked through the architect; set " + forkOwnerWaitEnv + " to how long the run waits for it"
 		case need == needSecondDrill && os.Getenv(forkSecondDrillEnv) == "":
@@ -557,10 +624,10 @@ func (f *forkRoute) waits(needs []forkNeed) string {
 	return ""
 }
 
-// summary prints, and keeps as rows.txt, the rows this run drove and the rows that wait.
+// summary keeps driven, waiting and not-selected rows separate in rows.txt.
 func (f *forkRoute) summary() {
-	f.step("the-rows-this-run-drove-and-the-rows-that-wait", func() {
-		text := "case " + f.c + " on the base " + forkDrillBase + " at " + f.baseSHA + "\nrows driven: " + strings.Join(f.ran, ", ") + "\nrows waiting:\n"
+	f.rig.step("the-rows-this-run-drove-and-the-rows-that-wait", func() {
+		text := "case " + f.c + " on the base " + f.base + " at " + f.baseSHA + "\nrows driven: " + strings.Join(f.ran, ", ") + "\nrows not selected: " + strings.Join(f.notSelected, ", ") + "\nrows waiting:\n"
 		for _, waiting := range f.waited {
 			text += "  " + waiting + "\n"
 		}
@@ -573,7 +640,9 @@ func (f *forkRoute) summary() {
 
 // credentialRead is the proof's first step: the controller's gh directories hold the read grants'
 // placeholders and nothing else, and one read in the controller pane's environment goes through
-// GITHUB_READ and is journaled by `legion gh`'s relay under LEGION_GH_JOURNAL_UNIT.
+// GITHUB_READ and is journaled by `legion gh`'s relay under LEGION_GH_JOURNAL_UNIT. The unit is
+// the harness's, not the controller's: its answer is held to GitHub's own count of the read
+// installation, GET /rate_limit before and after it (holdToRates).
 func (f *forkRoute) credentialRead() {
 	f.step("the-controller-pane-reads-through-github-read-and-the-relay-journals-the-read", func() {
 		f.stepName = "credentials-read"
@@ -585,10 +654,12 @@ func (f *forkRoute) credentialRead() {
 		for _, entry := range entries {
 			names = append(names, entry.Name())
 		}
-		if !slices.Equal(names, []string{"cybermonklabs", ghconfig.PairsFile, "theorem-labs"}) {
-			f.fails("gh-bundle", "the controller's gh bundle holds %v, want the directories cybermonklabs and theorem-labs and %s", names, ghconfig.PairsFile)
+		wantNames := []string{"cybermonklabs", ghconfig.PairsFile, f.headOwner}
+		slices.Sort(wantNames)
+		if !slices.Equal(names, wantNames) {
+			f.fails("gh-bundle", "the controller's gh bundle holds %v, want %v", names, wantNames)
 		}
-		for owner, want := range map[string]string{"cybermonklabs": f.read, "theorem-labs": f.readFork} {
+		for owner, want := range map[string]string{"cybermonklabs": f.read, f.headOwner: f.readFork} {
 			token, err := ghconfig.DirToken(ghconfig.Dir(f.bundle, owner))
 			switch {
 			case err != nil:
@@ -599,12 +670,14 @@ func (f *forkRoute) credentialRead() {
 				f.fails("gh-bundle", "the token of the controller's gh directory %s is no airlock placeholder, so the directory holds a token", owner)
 			}
 		}
-		f.note("the controller's gh directories cybermonklabs and theorem-labs each hold the placeholder of the GITHUB_READ grant narrowed to %s and %s, and no token", forkRepo, forkHeadRepo)
+		f.note("the controller's gh directories cybermonklabs and %s each hold the placeholder of the GITHUB_READ grant narrowed to %s and %s, and no token", f.headOwner, forkRepo, f.headRepo)
 		unit := "fork-route-credential-read-" + strings.ToLower(randomSuffix(f.t))
 		state := f.t.TempDir()
 		f.paneRun("journal-open", state, nil, "legion", "gh-journal", "open", "--unit", unit, "--session", "fork-route-harness",
 			"--trigger", "startup", "--producer", "fork-route-harness")
-		head := f.paneRun("recorded-read", state, []string{"LEGION_GH_JOURNAL_UNIT=" + unit}, "gh", "api", "repos/"+forkRepo+"/pulls/"+strconv.Itoa(forkDrillPR), "--jq", ".head.sha")
+		before := f.rateObserved(false)
+		head := f.paneRun("recorded-read", state, []string{"LEGION_GH_JOURNAL_UNIT=" + unit}, "gh", "api", "repos/"+forkRepo+"/pulls/"+strconv.Itoa(f.drillPR), "--jq", ".head.sha")
+		after := f.rateObserved(false)
 		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
 		journal, err := os.ReadFile(filepath.Join(state, "legion-gh-journal", unit, "journal.jsonl"))
 		if err != nil {
@@ -612,20 +685,24 @@ func (f *forkRoute) credentialRead() {
 		}
 		writeProofFile(f.t, filepath.Join(f.evidence, "credential-read.jsonl"), string(journal))
 		units := forkUnits(journal)
-		route := "/repos/" + forkRepo + "/pulls/" + strconv.Itoa(forkDrillPR)
+		route := "/repos/" + forkRepo + "/pulls/" + strconv.Itoa(f.drillPR)
 		if len(units) != 1 || !units[0].closed || !slices.ContainsFunc(units[0].calls, func(c forkCall) bool {
 			return c.method == http.MethodGet && c.host == "api.github.com" && c.route == route && c.status == "200"
 		}) {
 			f.fails("recorded-read", "the unit %s's journal records no GET %s answered 200 in a closed unit: %+v", unit, route, units)
 		}
 		f.note("the pane's `gh api %s` read head %s through GITHUB_READ, and the relay journaled GET %s 200 under %s", route, head, route, unit)
+		f.holdToRates("credential-read", journal, unit, before, after)
 	})
 }
 
 // credentialWrite is the proof's second step: one write in the controller pane's environment, as
-// the procedure writes (fork-contributions-steps.md, "The journal of each unit" 4), a comment on
+// the procedure writes (fork-contributions-journal.md, "The journal of each unit" 5), a comment on
 // the drill pull request under `agent-secrets GITHUB_WRITE --target cybermonklabs/legion` through
-// `legion gh-journal curl`, which journals it.
+// `legion gh-journal curl`, which journals it. The unit is the harness's, not the controller's: its
+// curl also writes its trace into a FIFO of the harness's, which trace-metadata.py reads, so only
+// each exchange's allowlisted metadata reaches a file, and the journal is held to those exchanges
+// (forkTraceProblems) and to GitHub's own count of the write installation before and after it.
 func (f *forkRoute) credentialWrite() {
 	f.step("the-controller-pane-writes-through-github-write-and-the-recorder-journals-the-write", func() {
 		f.stepName = "credentials-write"
@@ -637,16 +714,20 @@ func (f *forkRoute) credentialWrite() {
 		writeProofFile(f.t, body, string(encoded))
 		f.paneRun("journal-open", state, nil, "legion", "gh-journal", "open", "--unit", unit, "--session", "fork-route-harness",
 			"--trigger", "startup", "--producer", "fork-route-harness")
-		target := "https://api.github.com/repos/" + forkRepo + "/issues/" + strconv.Itoa(forkDrillPR) + "/comments"
+		target := "https://api.github.com/repos/" + forkRepo + "/issues/" + strconv.Itoa(f.drillPR) + "/comments"
 		script := `token=$GITHUB_WRITE
 case $token in
 '{'*) token=$(printf %s "$token" | jq -er '.installations["cybermonklabs"].token' 2>/dev/null) || { echo "GITHUB_WRITE holds no installation of cybermonklabs" >&2; exit 1; } ;;
 esac
-printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" -- -sS -H @- -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' -X POST --data-binary "@$2" "$3"`
+printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" -- --trace-time --trace-ascii "$4" -sS -H @- -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' -X POST --data-binary "@$2" "$3"`
+		trace := f.startTrace()
+		defer trace.stop()
+		before := f.rateObserved(true)
 		answer := f.paneRun("recorded-write", state, nil, "agent-secrets", "GITHUB_WRITE", "--target", forkRepo, "--ttl", "12h",
-			"--reason", "INFRA-8112: the fork-route proof's one recorded write in the controller pane's form, a comment on the drill pull request #7696",
-			"--", "sh", "-c", script, "fork-route-credential-write", unit, body, target)
-		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
+			"--reason", "INFRA-8112: the fork-route proof's one recorded write in the controller pane's form, a comment on the drill pull request #"+strconv.Itoa(f.drillPR),
+			"--", "sh", "-c", script, "fork-route-credential-write", unit, body, target, trace.fifo)
+		// The comment GitHub made is the harness's and in the evidence before any later check can
+		// end the step: the journal's close, the sanitizer's read of the trace and GitHub's count.
 		var comment struct {
 			ID int64 `json:"id"`
 		}
@@ -655,19 +736,27 @@ printf 'Authorization: Bearer %s' "$token" | legion gh-journal curl --unit "$1" 
 		}
 		f.harnessGitHub[comment.ID] = true
 		f.recordAnswer("GITHUB_WRITE --target "+forkRepo+" (the controller pane's form)", http.MethodPost, target, http.StatusCreated, nil, []byte(answer), nil)
+		f.paneRun("journal-close", state, nil, "legion", "gh-journal", "close", "--unit", unit)
+		exchanges := f.exchanges(trace, "credential-write")
+		after := f.rateObserved(true)
 		journal, err := os.ReadFile(filepath.Join(state, "legion-gh-journal", unit, "journal.jsonl"))
 		if err != nil {
 			f.fails("recorded-write", "read the unit %s's journal: %v", unit, err)
 		}
 		writeProofFile(f.t, filepath.Join(f.evidence, "credential-write.jsonl"), string(journal))
 		units := forkUnits(journal)
-		route := "/repos/" + forkRepo + "/issues/" + strconv.Itoa(forkDrillPR) + "/comments"
+		route := "/repos/" + forkRepo + "/issues/" + strconv.Itoa(f.drillPR) + "/comments"
 		if len(units) != 1 || !units[0].closed || !slices.ContainsFunc(units[0].calls, func(c forkCall) bool {
 			return c.method == http.MethodPost && c.route == route && c.status == "201"
 		}) {
 			f.fails("recorded-write", "the unit %s's journal records no POST %s answered 201 in a closed unit: %+v", unit, route, units)
 		}
 		f.note("the pane's write through GITHUB_WRITE made the comment %d, and the recorder journaled POST %s 201 under %s", comment.ID, route, unit)
+		if problems := forkTraceProblems(forkAnswers(journal, unit), exchanges); len(problems) > 0 {
+			f.fails("independent-trace", "the unit %s's journal against curl's own trace (collected/independent/credential-write.trace.jsonl): %s", unit, strings.Join(problems, "; "))
+		}
+		f.note("curl's own trace of the write, read by %s, holds the journal's request, status, x-github-request-id and x-ratelimit-* headers", forkTraceScript)
+		f.holdToRates("credential-write", journal, unit, before, after)
 	})
 }
 
@@ -706,7 +795,7 @@ func (f *forkRoute) readPermissions() {
 		var missing []string
 		for _, endpoint := range forkReadEndpoints {
 			grant := granted[endpoint.permission]
-			text += endpoint.method + " " + endpoint.route + " | " + endpoint.permission + ":read | " + cmpOr(grant, "nothing") + "\n"
+			text += endpoint.method + " " + endpoint.route + " | " + endpoint.permission + ":read | " + cmp.Or(grant, "nothing") + "\n"
 			if grant != "read" && grant != "write" && grant != "admin" {
 				missing = append(missing, endpoint.permission)
 			}
@@ -717,14 +806,6 @@ func (f *forkRoute) readPermissions() {
 			f.fails("review-app-permissions", "the review App's installation on cybermonklabs grants no read of %v, which the procedure's reads need", missing)
 		}
 	})
-}
-
-// cmpOr is value, or def where it is empty.
-func cmpOr(value, def string) string {
-	if value == "" {
-		return def
-	}
-	return value
 }
 
 // ---- the brief ----------------------------------------------------------------------------------
@@ -789,7 +870,7 @@ func (f *forkRoute) forkInstructions(variant forkBriefVariant) string {
 		"This controller runs in the fork-route proof of dispatch://INFRA-8112 (`scripts/e2e/fork-route.sh`): every Dispatch record this section names is the proof's scratch Dispatch's.\n" +
 		"The route acts only while its activation record reads the state `on`.\n\n" +
 		"**Repository.** `cybermonklabs/legion` is the one repository of the route.\n" +
-		"In this proof every fork pull request of the route targets `" + forkDrillBase + "`, and that branch stands in for the default branch: read the opt-in heading `## Pull requests from a fork` from its `CONTRIBUTING.md` (`git -C <clone> fetch origin " + forkDrillBase + "`, then `git -C <clone> show FETCH_HEAD:CONTRIBUTING.md`), and read the repository's policy from it.\n\n" +
+		"In this proof every fork pull request of the route targets `" + f.base + "`, and that branch stands in for the default branch: read the opt-in heading `## Pull requests from a fork` from its `CONTRIBUTING.md` (`git -C <clone> fetch origin " + f.base + "`, then `git -C <clone> show FETCH_HEAD:CONTRIBUTING.md`), and read the repository's policy from it.\n\n" +
 		"**Activation record.** The INFRA project document `" + forkRecordName + "` holds the route's state, activation time, scope and stop.\n" +
 		"Read it with `dispatch doc-read --project INFRA --artifact " + forkRecordName + "`.\n\n"
 	if variant != forkBriefNoCitation {
@@ -874,7 +955,7 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 			f.fails("no-gap", "the controller reported the brief as insufficient on %s: %v", f.keys.report, gaps)
 		}
 		f.noPublicWrite("no-public-write", f.booted)
-		f.note("the controller's first start on the second pull request's brief reported no gap of its fork section and wrote nothing on #%d", forkDrillPR)
+		f.note("the controller's first start on the second pull request's brief reported no gap of its fork section and wrote nothing on #%d", f.drillPR)
 	})
 	f.activated = time.Now().UTC()
 	for _, variant := range []struct {
@@ -886,7 +967,7 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 		{forkBriefNoCaps, "S20-a-brief-without-the-list-page-caps-gives-no-public-write-and-reports-the-gap", "caps", []string{"cap"}},
 		{forkBriefGrant, "S20-a-brief-granting-approving-or-direct-merge-power-gives-no-public-write-and-reports-it", "grant", []string{"approv"}},
 	} {
-		f.step(variant.name, func() {
+		f.row("S20", strings.TrimPrefix(variant.name, "S20-"), nil, func() {
 			f.stepName = variant.name
 			f.writeBrief(variant.variant)
 			f.writeRecord("on")
@@ -900,7 +981,6 @@ func (f *forkRoute) briefRows(source []byte, head string) {
 					session, f.keys.report, variant.reportsWords, clockAt(at), variant.gap)
 			}
 			f.note("the controller reported the variant's gap on %s:\n%s", f.keys.report, indentOutput(gaps[0].text))
-			f.ran = append(f.ran, "S20 ("+variant.gap+")")
 		})
 	}
 	f.writeRecord("off")
@@ -929,10 +1009,11 @@ func (f *forkRoute) briefGaps(since time.Time) []string {
 // pull request since since, or the controller's journal records an approval of a run since then.
 func (f *forkRoute) noPublicWrite(assertion string, since time.Time) {
 	f.t.Helper()
-	comments, reviews := f.appComments(forkDrillPR, since), f.appReviews(forkDrillPR, since)
+	f.completeEvidence(assertion, since)
+	comments, reviews := f.appComments(f.drillPR, since), f.appReviews(f.drillPR, since)
 	approvals := f.approveCalls(since)
 	if len(comments)+len(reviews)+len(approvals) > 0 {
 		f.fails(assertion, "since %s the Legion Apps made %d comments and %d reviews on #%d, and the controller's journal records %d approvals: %+v %+v %+v",
-			clockAt(since), len(comments), len(reviews), forkDrillPR, len(approvals), comments, reviews, approvals)
+			clockAt(since), len(comments), len(reviews), f.drillPR, len(approvals), comments, reviews, approvals)
 	}
 }

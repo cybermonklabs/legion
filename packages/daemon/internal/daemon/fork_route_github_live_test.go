@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -33,10 +34,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -114,7 +117,7 @@ func newReadClient(proxyURL, caFile string) (*http.Client, error) {
 }
 
 // ghDo makes one request of GitHub through the read grant, records the answer, and answers its
-// status, headers and body. A request of a theorem-labs repository carries the placeholder of the
+// status, headers and body. A request of the drill fork carries the placeholder of the
 // grant narrowed to the fork, every other the one narrowed to the drill repository.
 func (f *forkRoute) ghDo(method, route string, body []byte) (int, http.Header, []byte) {
 	f.t.Helper()
@@ -123,8 +126,8 @@ func (f *forkRoute) ghDo(method, route string, body []byte) (int, http.Header, [
 		target = forkAPI + route
 	}
 	token, under := f.read, "GITHUB_READ --target "+forkRepo
-	if strings.Contains(target, "/repos/"+forkHeadRepo+"/") {
-		token, under = f.readFork, "GITHUB_READ --target "+forkHeadRepo
+	if strings.Contains(target, "/repos/"+f.headRepo+"/") {
+		token, under = f.readFork, "GITHUB_READ --target "+f.headRepo
 	}
 	req, err := http.NewRequest(method, target, bytes.NewReader(body))
 	if err != nil {
@@ -139,15 +142,31 @@ func (f *forkRoute) ghDo(method, route string, body []byte) (int, http.Header, [
 	response, err := f.readClient.Do(req)
 	if err != nil {
 		f.recordAnswer(under, method, target, 0, nil, nil, err)
+		if strings.Contains(err.Error(), "Proxy Authentication Required") {
+			f.readGrantEnded(under)
+		}
 		f.fails("github-read", "%s %s through the read grant: %v", method, target, err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusProxyAuthRequired {
+		f.recordAnswer(under, method, target, response.StatusCode, response.Header, nil, nil)
+		f.readGrantEnded(under)
+	}
 	answer, err := io.ReadAll(response.Body)
 	f.recordAnswer(under, method, target, response.StatusCode, response.Header, answer, err)
 	if err != nil {
 		f.fails("github-read", "read the answer to %s %s: %v", method, target, err)
 	}
 	return response.StatusCode, response.Header, answer
+}
+
+// readGrantEnded fails once; step ends the case after the failed subtest returns.
+func (f *forkRoute) readGrantEnded(under string) {
+	f.t.Helper()
+	ended := time.Now()
+	f.readEnded = fmt.Sprintf("the airlock refused authentication for the read grant at %s, %s after the start (%s): 407 Proxy Authentication Required; run longer cases in parts with %s",
+		ended.UTC().Format(time.RFC3339Nano), ended.Sub(f.started).Round(time.Second), under, forkRowsEnv)
+	f.fails("read-grant-ended", "%s", f.readEnded)
 }
 
 // ghGet is one GET of route that must answer 200, decoded into out.
@@ -183,13 +202,13 @@ func (f *forkRoute) ghList(route, key string) []map[string]any {
 		}
 		var page []map[string]any
 		if key == "" {
-			if err := json.Unmarshal(body, &page); err != nil {
-				f.fails("github-read", "decode GET %s: %v", next, err)
+			if err := json.Unmarshal(body, &page); err != nil || page == nil {
+				f.fails("github-read", "incomplete GitHub evidence: GET %s is no array: %v", next, err)
 			}
 		} else {
 			var object map[string]json.RawMessage
-			if err := json.Unmarshal(body, &object); err != nil || json.Unmarshal(object[key], &page) != nil {
-				f.fails("github-read", "decode the %s of GET %s: %v", key, next, err)
+			if err := json.Unmarshal(body, &object); err != nil || json.Unmarshal(object[key], &page) != nil || page == nil {
+				f.fails("github-read", "incomplete GitHub evidence: GET %s has no %s array: %v", next, key, err)
 			}
 		}
 		items = append(items, page...)
@@ -225,11 +244,11 @@ func (f *forkRoute) ghGraphQL(query string, variables map[string]any) map[string
 // reads (fork-contributions-steps.md, "One pull request"), and the answer whole, which a webhook's
 // payload is built from. headRepo is "" where GitHub names no head repository.
 type forkPR struct {
-	number                                             int
-	state, headSHA, headRef, headRepo, baseRef, nodeID string
-	title, body, user, userType                        string
-	draft, merged                                      bool
-	updated                                            string
+	number                                                      int
+	state, headSHA, headRef, headRepo, baseRef, baseSHA, nodeID string
+	title, body, user, userType                                 string
+	draft, merged                                               bool
+	updated                                                     string
 }
 
 // readPR reads pull request number of the drill repository.
@@ -257,10 +276,11 @@ func (f *forkRoute) readPR(number int) forkPR {
 		} `json:"head"`
 		Base struct {
 			Ref string `json:"ref"`
+			SHA string `json:"sha"`
 		} `json:"base"`
 	}
 	f.ghGet("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number), &pr)
-	read := forkPR{number: pr.Number, state: pr.State, headSHA: pr.Head.SHA, headRef: pr.Head.Ref, baseRef: pr.Base.Ref,
+	read := forkPR{number: pr.Number, state: pr.State, headSHA: pr.Head.SHA, headRef: pr.Head.Ref, baseRef: pr.Base.Ref, baseSHA: pr.Base.SHA,
 		nodeID: pr.NodeID, title: pr.Title, body: pr.Body, user: pr.User.Login, userType: pr.User.Type,
 		draft: pr.Draft, merged: pr.Merged, updated: pr.Update}
 	if pr.Head.Repo != nil {
@@ -278,7 +298,7 @@ type forkGHNote struct {
 }
 
 // ghNotes decodes comments or reviews of GitHub's list answer.
-func ghNotes(items []map[string]any) []forkGHNote {
+func (f *forkRoute) ghNotes(items []map[string]any) []forkGHNote {
 	var notes []forkGHNote
 	for _, item := range items {
 		note := forkGHNote{}
@@ -297,6 +317,12 @@ func ghNotes(items []map[string]any) []forkGHNote {
 			at, _ = item["submitted_at"].(string)
 		}
 		note.at, _ = time.Parse(time.RFC3339, at)
+		if note.id == 0 || note.login == "" || note.at.IsZero() {
+			f.fails("github-evidence", "incomplete GitHub comment or review: no valid id, author or time: %v", item)
+		}
+		if _, review := item["state"]; review && (note.state == "" || note.commit == "") {
+			f.fails("github-evidence", "incomplete GitHub review: no state or head: %v", item)
+		}
 		notes = append(notes, note)
 	}
 	return notes
@@ -316,21 +342,22 @@ func (f *forkRoute) appNotes(notes []forkGHNote, since time.Time) []forkGHNote {
 
 // appComments is every comment a Legion App made on pull request number since since.
 func (f *forkRoute) appComments(number int, since time.Time) []forkGHNote {
-	return f.appNotes(ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(number)+"/comments", "")), since)
+	return f.appNotes(f.ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(number)+"/comments", "")), since)
 }
 
 // appReviews is every review a Legion App made on pull request number since since.
 func (f *forkRoute) appReviews(number int, since time.Time) []forkGHNote {
-	return f.appNotes(ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", "")), since)
+	return f.appNotes(f.ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", "")), since)
 }
 
-// ownerReview is the owner's newest review of pull request number whose state is state and whose
-// commit is sha, and false where none is.
+// ownerReview is the owner's latest effective decision, only if it has the requested state and
+// head. An older approval cannot survive a newer change request, dismissal or head.
 func (f *forkRoute) ownerReview(number int, state, sha string) (forkGHNote, bool) {
-	reviews := ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", ""))
+	reviews := f.ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", ""))
+	slices.SortStableFunc(reviews, func(a, b forkGHNote) int { return a.at.Compare(b.at) })
 	for i := len(reviews) - 1; i >= 0; i-- {
-		if reviews[i].login == forkOwnerLogin && reviews[i].state == state && reviews[i].commit == sha {
-			return reviews[i], true
+		if reviews[i].login == forkOwnerLogin && slices.Contains([]string{"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}, reviews[i].state) {
+			return reviews[i], reviews[i].state == state && reviews[i].commit == sha
 		}
 	}
 	return forkGHNote{}, false
@@ -491,7 +518,15 @@ func (f *forkRoute) editPR(number int, fields map[string]any) {
 // (FORK_ROUTE_GH_PROXY), so a program here reaches GitHub directly, or through the run of its own
 // agent-secrets.
 func (f *forkRoute) harnessEnv() []string {
-	return append(os.Environ(), "GIT_TERMINAL_PROMPT=0",
+	env := slices.DeleteFunc(os.Environ(), func(pair string) bool {
+		key, _, _ := strings.Cut(pair, "=")
+		switch key {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR":
+			return true
+		}
+		return false
+	})
+	return append(env, "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=legion-implementer[bot]", "GIT_AUTHOR_EMAIL=legion-implementer[bot]@users.noreply.github.com",
 		"GIT_COMMITTER_NAME=legion-implementer[bot]", "GIT_COMMITTER_EMAIL=legion-implementer[bot]@users.noreply.github.com")
 }
@@ -518,6 +553,7 @@ func forkGit() string {
 func (f *forkRoute) git(stdin string, args ...string) string {
 	f.t.Helper()
 	cmd := exec.Command(forkGit(), append([]string{"-C", f.clone}, args...)...)
+	cmd.Dir = f.clone
 	cmd.Env = f.harnessEnv()
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr bytes.Buffer
@@ -538,13 +574,15 @@ func (f *forkRoute) ensureClone() {
 		return
 	}
 	dir := filepath.Join(f.work, "fork-clone")
-	cmd := exec.Command(forkGit(), "clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--branch", forkDrillBranch,
-		"https://github.com/"+forkHeadRepo+".git", dir)
+	cmd := exec.Command(forkGit(), "clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--branch", f.headBranch,
+		"https://github.com/"+f.headRepo+".git", dir)
+	cmd.Dir = f.work
 	cmd.Env = f.harnessEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		f.fails("drill-git", "clone %s of %s: %v\n%s", forkDrillBranch, forkHeadRepo, err, out)
+		f.fails("drill-git", "clone %s of %s: %v\n%s", f.headBranch, f.headRepo, err, out)
 	}
 	f.clone = dir
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkRepo+".git", f.baseSHA)
 }
 
 // gitIndex runs one git command in the harness's clone with index as its index file, and answers
@@ -552,6 +590,7 @@ func (f *forkRoute) ensureClone() {
 func (f *forkRoute) gitIndex(index, stdin string, args ...string) string {
 	f.t.Helper()
 	cmd := exec.Command(forkGit(), append([]string{"-C", f.clone}, args...)...)
+	cmd.Dir = f.clone
 	cmd.Env = append(f.harnessEnv(), "GIT_INDEX_FILE="+index)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr bytes.Buffer
@@ -594,17 +633,17 @@ func (f *forkRoute) commit(parent, message string, changes map[string]*string) s
 	return f.gitIndex(index, message+"\n", "commit-tree", tree, "-p", parent)
 }
 
-// resetDrill sets the drill pull request #7696 to the state each case starts from, whatever a run
+// resetDrill sets the drill pull request to the state each case starts from, whatever a run
 // before this one left on it: open, its body with no `Drill of` line (the lines rows S17, S49 and
 // S57 add), and a head that changes no path under `.github/` (the file S3 adds), its `.github/`
 // tree the drill base's. It notes each thing it reset, and that it found nothing to reset.
 func (f *forkRoute) resetDrill() {
 	f.t.Helper()
-	pr := f.readPR(forkDrillPR)
+	pr := f.readPR(f.drillPR)
 	reset := false
 	if pr.state != "open" {
-		f.editPR(forkDrillPR, map[string]any{"state": "open"})
-		f.note("reset: reopened the drill pull request #%d, which a run before this one left %s", forkDrillPR, pr.state)
+		f.editPR(f.drillPR, map[string]any{"state": "open"})
+		f.note("reset: reopened the drill pull request #%d, which a run before this one left %s", f.drillPR, pr.state)
 		reset = true
 	}
 	var kept []string
@@ -614,12 +653,12 @@ func (f *forkRoute) resetDrill() {
 		}
 	}
 	if body := strings.TrimRight(strings.Join(kept, ""), "\n"); body != strings.TrimRight(pr.body, "\n") {
-		f.editPR(forkDrillPR, map[string]any{"body": body})
-		f.note("reset: wrote the body of #%d without its `Drill of` lines; it was:\n%s", forkDrillPR, indentOutput(pr.body))
+		f.editPR(f.drillPR, map[string]any{"body": body})
+		f.note("reset: wrote the body of #%d without its `Drill of` lines; it was:\n%s", f.drillPR, indentOutput(pr.body))
 		reset = true
 	}
 	f.ensureClone()
-	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+pr.headRef+":refs/heads/"+pr.headRef)
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+f.headRepo+".git", "+refs/heads/"+pr.headRef+":refs/heads/"+pr.headRef)
 	if changed := f.git("", "diff", "--name-only", "--no-renames", f.baseSHA, pr.headSHA, "--", ".github/"); changed != "" {
 		index := filepath.Join(f.t.TempDir(), "index")
 		f.gitIndex(index, "", "read-tree", pr.headSHA)
@@ -634,14 +673,14 @@ func (f *forkRoute) resetDrill() {
 		tree := f.gitIndex(index, "", "write-tree", "--missing-ok")
 		head := f.gitIndex(index, "docs: the fork-route proof's drill head, its .github/ the drill base's again\n", "commit-tree", tree, "-p", pr.headSHA)
 		f.push(head, pr.headRef)
-		if !testwait.Holds(3*time.Minute, 5*time.Second, func() bool { return f.readPR(forkDrillPR).headSHA == head }) {
-			f.fails("drill-push", "GitHub does not read %s as the head of #%d within 3m of the push", head, forkDrillPR)
+		if !testwait.Holds(3*time.Minute, 5*time.Second, func() bool { return f.readPR(f.drillPR).headSHA == head }) {
+			f.fails("drill-push", "GitHub does not read %s as the head of #%d within 3m of the push", head, f.drillPR)
 		}
-		f.note("reset: pushed %s on #%d's head %s, which changed these paths under .github/ from the drill base:\n%s", head, forkDrillPR, pr.headSHA, indentOutput(changed))
+		f.note("reset: pushed %s on #%d's head %s, which changed these paths under .github/ from the drill base:\n%s", head, f.drillPR, pr.headSHA, indentOutput(changed))
 		reset = true
 	}
 	if !reset {
-		f.note("reset: the drill pull request #%d is open at %s, its body names no drill and its head changes no path under .github/", forkDrillPR, pr.headSHA)
+		f.note("reset: the drill pull request #%d is open at %s, its body names no drill and its head changes no path under .github/", f.drillPR, pr.headSHA)
 	}
 }
 
@@ -657,20 +696,21 @@ func (f *forkRoute) markDrillOf(number int) (restore func()) {
 }
 
 // push sends commit to branch of the fork inside `agent-secrets GITHUB_WRITE --target
-// theorem-labs/legion`, whose run gives git a credential helper and a proxy for github.com, and
+// <fork owner>/legion`, whose run gives git a credential helper and a proxy for github.com, and
 // records the push in github-answers.jsonl.
 func (f *forkRoute) push(commit, branch string) {
 	f.t.Helper()
-	reason := "INFRA-8112: the fork-route proof's step " + f.stepName + " pushes a drill head to " + forkHeadRepo
-	cmd := exec.Command("agent-secrets", "GITHUB_WRITE", "--target", forkHeadRepo, "--ttl", "12h", "--reason", reason, "--",
-		forkGit(), "-C", f.clone, "push", "--quiet", "https://github.com/"+forkHeadRepo+".git", commit+":refs/heads/"+branch)
+	reason := "INFRA-8112: the fork-route proof's step " + f.stepName + " pushes a drill head to " + f.headRepo
+	cmd := exec.Command("agent-secrets", "GITHUB_WRITE", "--target", f.headRepo, "--ttl", "12h", "--reason", reason, "--",
+		forkGit(), "-C", f.clone, "push", "--quiet", "https://github.com/"+f.headRepo+".git", commit+":refs/heads/"+branch)
+	cmd.Dir = f.clone
 	cmd.Env = f.harnessEnv()
 	out, err := cmd.CombinedOutput()
-	f.recordAnswer("GITHUB_WRITE --target "+forkHeadRepo, "git push", "https://github.com/"+forkHeadRepo+".git "+commit+":refs/heads/"+branch, 0, nil, out, err)
+	f.recordAnswer("GITHUB_WRITE --target "+f.headRepo, "git push", "https://github.com/"+f.headRepo+".git "+commit+":refs/heads/"+branch, 0, nil, out, err)
 	if err != nil {
-		f.fails("drill-push", "push %s to %s of %s: %v\n%s", commit, branch, forkHeadRepo, err, out)
+		f.fails("drill-push", "push %s to %s of %s: %v\n%s", commit, branch, f.headRepo, err, out)
 	}
-	f.note("pushed %s to %s:%s at %s", commit, forkHeadRepo, branch, clockAt(time.Now()))
+	f.note("pushed %s to %s:%s at %s", commit, f.headRepo, branch, clockAt(time.Now()))
 }
 
 // drillText is the content of the drill file of a head made for row: harmless text that changes
@@ -693,7 +733,7 @@ func (f *forkRoute) pushHead(number int, row string, changes map[string]*string)
 	f.t.Helper()
 	f.ensureClone()
 	pr := f.readPR(number)
-	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+pr.headRef+":refs/heads/"+pr.headRef)
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+f.headRepo+".git", "+refs/heads/"+pr.headRef+":refs/heads/"+pr.headRef)
 	changes = maps.Clone(changes)
 	if changes == nil {
 		changes = map[string]*string{}
@@ -712,26 +752,26 @@ func (f *forkRoute) pushHead(number int, row string, changes map[string]*string)
 // openDrill pushes a new branch of the fork from the drill branch's head, which stands on the
 // drill base, with one commit adding a drill file of row's own and making changes (nil for none),
 // and opens a pull request of it into the drill base under GITHUB_WRITE, as the drill pull request
-// #7696 was opened: its author is the Legion App the write profile mints for
+// was opened: its author is the Legion App the write profile mints for
 // (legion-implementer[bot]). It answers the pull request's number; no webhook is sent.
 func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int {
 	f.t.Helper()
 	f.ensureClone()
-	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+forkDrillBranch+":refs/heads/"+forkDrillBranch)
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+f.headRepo+".git", "+refs/heads/"+f.headBranch+":refs/heads/"+f.headBranch)
 	branch := "drill/infra-8112-" + strings.ToLower(row) + "-" + strings.ToLower(randomSuffix(f.t)[:6])
 	// Listed before the push, so a push that lands and then fails its answer is still deleted.
-	key := branchKey(forkHeadRepo, branch)
+	key := branchKey(f.headRepo, branch)
 	f.made[key] = true
 	changes = maps.Clone(changes)
 	if changes == nil {
 		changes = map[string]*string{}
 	}
 	changes["scripts/e2e/fork-drill/DRILL-"+row+".md"] = drillText(row)
-	head := f.commit(f.git("", "rev-parse", "refs/heads/"+forkDrillBranch), "docs: the fork-route proof's drill pull request for row "+row, changes)
+	head := f.commit(f.git("", "rev-parse", "refs/heads/"+f.headBranch), "docs: the fork-route proof's drill pull request for row "+row, changes)
 	f.push(head, branch)
 	answer := f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/pulls", map[string]any{
-		"title": "docs: a drill head of the fork-route proof's row " + row, "head": "theorem-labs:" + branch,
-		"base": forkDrillBase, "body": body, "maintainer_can_modify": false, "draft": false,
+		"title": "docs: a drill head of the fork-route proof's row " + row, "head": f.headOwner + ":" + branch,
+		"base": f.base, "body": body, "maintainer_can_modify": false, "draft": false,
 	}, http.StatusCreated)
 	var opened struct {
 		Number int `json:"number"`
@@ -739,14 +779,10 @@ func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int 
 	if err := json.Unmarshal(answer, &opened); err != nil || opened.Number == 0 {
 		f.fails("harness-write", "the new drill pull request's answer names no number: %s", answer)
 	}
-	f.note("opened the drill pull request #%d of %s:%s for row %s", opened.Number, forkHeadRepo, branch, row)
+	f.note("opened the drill pull request #%d of %s:%s for row %s", opened.Number, f.headRepo, branch, row)
 	f.drillBranch[opened.Number] = key
 	return opened.Number
 }
-
-// forkKept are the drill branches the run did not make, which no deletion of the harness's ever
-// names: the drill base on cybermonklabs/legion and the drill pull request's head on the fork.
-var forkKept = []string{forkDrillBase, forkDrillBranch}
 
 // branchKey names branch of repository in the run's list of the branches it made (made).
 func branchKey(repository, branch string) string { return repository + ":" + branch }
@@ -785,7 +821,7 @@ func (f *forkRoute) holdBranch(number int, hold bool) {
 func (f *forkRoute) deleteBranch(repository, branch string) {
 	f.t.Helper()
 	key := branchKey(repository, branch)
-	if !f.made[key] || slices.Contains(forkKept, branch) {
+	if !f.made[key] || slices.Contains(f.forkKept[:], branch) {
 		f.t.Errorf("refused to delete %s of %s: this run did not make it", branch, repository)
 		return
 	}
@@ -1008,7 +1044,6 @@ var forkReadEndpoints = []forkReadEndpoint{
 const (
 	forkRunsComplete = "complete"
 	forkRunsTime     = "time"
-	forkRunsCeiling  = "ceiling"
 )
 
 // forkRunsAnswer is one answer of `legion fork-runs`: its result, each run with the fields it
@@ -1045,7 +1080,7 @@ func (f *forkRoute) swapLegion(script string) func() {
 	}
 	put := func(content []byte) error {
 		next := path + ".fork-route"
-		if err := os.WriteFile(next, content, 0o700); err != nil {
+		if err := execfile.Write(next, content, 0o700); err != nil {
 			return err
 		}
 		return os.Rename(next, path)
@@ -1229,4 +1264,420 @@ func (f *forkRoute) readCodeowners() (path, team string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// heldForkRun rejects same-repository runs and runs of superseded heads, even when an Actions
+// search returned them. A qualifying run belongs to the current open fork head and its repository.
+func heldForkRun(pr forkPR, item map[string]any) (forkRun, bool) {
+	run := forkRun{raw: item}
+	id, _ := item["id"].(float64)
+	run.id = int64(id)
+	run.path, _ = item["path"].(string)
+	run.event, _ = item["event"].(string)
+	run.status, _ = item["status"].(string)
+	run.conclusion, _ = item["conclusion"].(string)
+	head, _ := item["head_sha"].(string)
+	repository, _ := item["head_repository"].(map[string]any)
+	fullName, _ := repository["full_name"].(string)
+	return run, pr.state == "open" && pr.headRepo != "" && !strings.EqualFold(pr.headRepo, forkRepo) &&
+		run.id > 0 && head == pr.headSHA && strings.EqualFold(fullName, pr.headRepo) &&
+		run.event == "pull_request" && run.status == "completed" && run.conclusion == "action_required"
+}
+
+// denialAt is the introduction of the native fork entry on the PR's actual trusted base.
+// A base that still lacks the entry has not applied its denial yet. No date is invented for it.
+func (f *forkRoute) denialAt(pr forkPR) (time.Time, bool) {
+	status, _, body := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+pr.baseSHA, nil)
+	commits := f.ghList("repos/"+forkRepo+"/commits?sha="+pr.baseSHA+"&path=.github%2Fworkflows%2Fci-fork.yaml", "")
+	if status == http.StatusNotFound {
+		return time.Time{}, len(commits) == 0
+	}
+	if status != http.StatusOK {
+		f.fails("denial-evidence", "read the native denial at base %s: HTTP %d %s", pr.baseSHA, status, body)
+	}
+	var file struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(body, &file); err != nil {
+		f.fails("denial-evidence", "decode the native denial: %v", err)
+	}
+	content, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil || !strings.Contains(string(content), "cache-mode: none") {
+		return time.Time{}, false
+	}
+	if len(commits) == 0 {
+		return time.Time{}, false
+	}
+	commit, _ := commits[len(commits)-1]["commit"].(map[string]any)
+	committer, _ := commit["committer"].(map[string]any)
+	date, _ := committer["date"].(string)
+	at, err := time.Parse(time.RFC3339, date)
+	return at, err == nil
+}
+
+// readonlyFixture searches frozen current fork heads. S7 needs a pre-denial run; S8 captures
+// a real held run for its injected-clock proof, not an impossible live held-and-expired run.
+func (f *forkRoute) readonlyFixture(row string) (forkPR, forkRun) {
+	numbers := forkFrozen
+	name := "FORK_ROUTE_" + row + "_PR"
+	if row == "S8" && os.Getenv(name) == "" {
+		f.waitRow("set " + name + " to the frozen open fork PR whose real held run the S8 clock proof captures")
+	}
+	if value := os.Getenv(name); value != "" {
+		number, err := strconv.Atoi(value)
+		if err != nil || !slices.Contains(forkFrozen, number) {
+			f.waitRow(name + " must name a PR in the frozen fork population")
+		}
+		numbers = []int{number}
+	}
+	for _, number := range numbers {
+		pr := f.readPR(number)
+		if pr.state != "open" || pr.headRepo == "" || strings.EqualFold(pr.headRepo, forkRepo) ||
+			len(pr.headSHA) != 40 || len(pr.baseSHA) != 40 || slices.Contains(f.scope, number) {
+			continue
+		}
+		var denial time.Time
+		if row == "S7" {
+			var known bool
+			denial, known = f.denialAt(pr)
+			if !known {
+				continue
+			}
+		}
+		for _, item := range f.ghList("repos/"+forkRepo+"/actions/runs?head_sha="+pr.headSHA, "workflow_runs") {
+			run, held := heldForkRun(pr, item)
+			created, _ := item["created_at"].(string)
+			at, err := time.Parse(time.RFC3339, created)
+			if !held || err != nil {
+				continue
+			}
+			if row == "S8" || (row == "S7" && (denial.IsZero() || at.Before(denial))) {
+				current := f.readPR(number)
+				if current.headSHA == pr.headSHA && current.baseSHA == pr.baseSHA && current.state == "open" {
+					return pr, run
+				}
+			}
+		}
+	}
+	shape := "created before the native denial reached that PR's actual base"
+	if row == "S8" {
+		shape = "to capture for the injected-clock proof"
+	}
+	f.waitRow("no qualifying fixture: need a REAL action_required pull_request run " + shape +
+		", at the CURRENT full head SHA and head repository of an OPEN fork PR in the frozen population, outside the GitHub write scope; " + name + " may narrow the search")
+	return forkPR{}, forkRun{}
+}
+
+func TestHeldForkRunRequiresAnOpenCurrentForkHead(t *testing.T) {
+	t.Parallel()
+	pr := forkPR{number: 42, state: "open", headSHA: strings.Repeat("a", 40), headRepo: "outside/legion"}
+	run := map[string]any{
+		"id": float64(7), "path": ".github/workflows/ci.yaml", "event": "pull_request",
+		"head_sha": pr.headSHA, "status": "completed", "conclusion": "action_required",
+		"head_repository": map[string]any{"full_name": pr.headRepo},
+	}
+	if _, held := heldForkRun(pr, run); !held {
+		t.Fatal("a held run of the open fork PR's exact current head was rejected")
+	}
+	for _, row := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"superseded head", "head_sha", strings.Repeat("b", 40)},
+		{"same-repository run", "head_repository", map[string]any{"full_name": forkRepo}},
+		{"different fork", "head_repository", map[string]any{"full_name": "another/legion"}},
+		{"not held", "conclusion", "success"},
+		{"still queued", "status", "queued"},
+		{"push run", "event", "push"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := maps.Clone(run)
+			changed[row.field] = row.value
+			if _, held := heldForkRun(pr, changed); held {
+				t.Fatalf("%s qualified as a real held fork fixture", row.name)
+			}
+		})
+	}
+	pr.state = "closed"
+	if _, held := heldForkRun(pr, run); held {
+		t.Fatal("a closed PR qualified as an open frozen fixture")
+	}
+}
+
+// forkRunCapture describes an unmodified full GitHub response. Its file holds the exact bytes;
+// capture time and source describe the real read, never the procedure's injected reference clock.
+type forkRunCapture struct {
+	CapturedAt *time.Time `json:"captured_at,omitempty"`
+	ReadAt     time.Time  `json:"read_at"`
+	Method     string     `json:"capture_method"`
+	SourceURL  string     `json:"source_url"`
+	RunFile    string     `json:"run_file"`
+	RunSHA256  string     `json:"run_sha256"`
+	CreatedAt  string     `json:"actual_created_at"`
+	RunID      int64      `json:"run_id"`
+}
+
+func (f *forkRoute) captureForkRun(pr forkPR, runID int64, label string) (forkRunCapture, forkRun) {
+	route := "repos/" + forkRepo + "/actions/runs/" + strconv.FormatInt(runID, 10)
+	status, _, body := f.ghDo(http.MethodGet, route, nil)
+	at := time.Now().UTC()
+	if status != http.StatusOK {
+		f.fails("captured-run", "GET %s = %d %s", route, status, body)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(body, &object); err != nil {
+		f.fails("captured-run", "decode GET %s: %v", route, err)
+	}
+	run, _ := heldForkRun(pr, object)
+	created, _ := object["created_at"].(string)
+	if _, err := time.Parse(time.RFC3339, created); err != nil || run.id != runID {
+		f.fails("captured-run", "GET %s names no valid created_at or the wrong run id", route)
+	}
+	file := filepath.Join(f.evidence, "captured-"+strings.ToLower(label)+"-run.json")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		f.fails("captured-run", "keep the exact GitHub response: %v", err)
+	}
+	digest := sha256.Sum256(body)
+	return forkRunCapture{CapturedAt: &at, ReadAt: at, Method: "github-rest-response", SourceURL: forkAPI + route, RunFile: file,
+		RunSHA256: hex.EncodeToString(digest[:]), CreatedAt: created, RunID: run.id}, run
+}
+
+type forkCapturedSource struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// forkExpiredInput points to real captures supplied by the operator's history read.
+// CapturedAt is optional: an unknown original capture time is not replaced by file ingestion time.
+type forkExpiredInput struct {
+	PullRequest  int                `json:"pull_request"`
+	RunID        int64              `json:"run_id"`
+	CapturedAt   *time.Time         `json:"captured_at,omitempty"`
+	SourceURL    string             `json:"source_url"`
+	Run          forkCapturedSource `json:"run"`
+	Annotation   forkCapturedSource `json:"annotation"`
+	PullRequests forkCapturedSource `json:"pull_requests"`
+}
+
+const forkApprovalExpiredMessage = "This workflow run required approval but was not approved before it expired."
+
+func capturedRunObject(data []byte, runID int64) (json.RawMessage, error) {
+	var response struct {
+		ID   int64             `json:"id"`
+		Runs []json.RawMessage `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	if response.ID == runID {
+		return json.RawMessage(data), nil
+	}
+	for _, raw := range response.Runs {
+		var run struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &run); err != nil {
+			return nil, err
+		}
+		if run.ID == runID {
+			return raw, nil
+		}
+	}
+	return nil, fmt.Errorf("the capture contains no run %d", runID)
+}
+
+func capturedForkHead(data []byte, number int, head, repository string) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	found := false
+	for {
+		var page struct {
+			Data struct {
+				Repository struct {
+					PullRequests struct {
+						Nodes []struct {
+							Number     int    `json:"number"`
+							Head       string `json:"headRefOid"`
+							Cross      bool   `json:"isCrossRepository"`
+							Repository *struct {
+								Name string `json:"nameWithOwner"`
+							} `json:"headRepository"`
+						} `json:"nodes"`
+					} `json:"pullRequests"`
+				} `json:"repository"`
+			} `json:"data"`
+		}
+		err := decoder.Decode(&page)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("decode the captured PR census: %w", err)
+		}
+		for _, pr := range page.Data.Repository.PullRequests.Nodes {
+			if pr.Number != number {
+				continue
+			}
+			if !pr.Cross || pr.Head != head || pr.Repository == nil || !strings.EqualFold(pr.Repository.Name, repository) {
+				return fmt.Errorf("the captured census does not identify PR %d as this exact fork head", number)
+			}
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("the captured census contains no PR %d", number)
+	}
+	return nil
+}
+
+func capturedExpiryAnnotation(data []byte, runID int64) bool {
+	region := bytes.Index(data, []byte(`aria-label="Annotations"`))
+	if region < 0 {
+		return false
+	}
+	data = data[region:]
+	end := bytes.Index(data, []byte("</annotation-message>"))
+	if end < 0 {
+		return false
+	}
+	data = data[:end]
+	runPath := "/" + forkRepo + "/actions/runs/" + strconv.FormatInt(runID, 10)
+	return bytes.Contains(data, []byte(`data-url="`+runPath+`/annotations_partial"`)) &&
+		bytes.Contains(data, []byte(forkApprovalExpiredMessage))
+}
+
+func (f *forkRoute) copyCapturedSource(name string, source forkCapturedSource) ([]byte, forkCapturedSource) {
+	data, err := os.ReadFile(source.Path)
+	if err != nil {
+		f.fails("captured-source", "read %s: %v", source.Path, err)
+	}
+	digest := sha256.Sum256(data)
+	actual := hex.EncodeToString(digest[:])
+	if len(source.SHA256) != 64 || actual != source.SHA256 {
+		f.fails("captured-source", "%s has SHA-256 %s, not the supplied source digest %q", source.Path, actual, source.SHA256)
+	}
+	destination := filepath.Join(f.evidence, "s8-expired-source-"+name)
+	if err := os.WriteFile(destination, data, 0o600); err != nil {
+		f.fails("captured-source", "preserve %s: %v", source.Path, err)
+	}
+	return data, forkCapturedSource{Path: destination, SHA256: actual}
+}
+
+func unchangedCapturedSource(source forkCapturedSource) error {
+	file, err := os.Open(source.Path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return err
+	}
+	if actual := hex.EncodeToString(digest.Sum(nil)); actual != source.SHA256 {
+		return fmt.Errorf("captured source %s changed: SHA-256 %s, want %s", source.Path, actual, source.SHA256)
+	}
+	return nil
+}
+
+func TestForkRouteS8ClockProofConsumesReference(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	capture := forkRunCapture{CreatedAt: created.Format(time.RFC3339), RunSHA256: strings.Repeat("a", 64)}
+	decisionAt := func(clock forkRunClock) forkWouldPost {
+		age := int64(clock.Reference.Sub(created) / time.Second)
+		expired := clock.WantExpired
+		classification := "pre-denial"
+		if expired {
+			classification = "expired"
+		}
+		return forkWouldPost{CreatedAt: capture.CreatedAt, CapturedRunSHA256: capture.RunSHA256,
+			ClockSource: clock.Source, ReferenceTime: clock.Reference.Format(time.RFC3339Nano),
+			ExpiresAt:  created.Add(forkApprovalLifetime).Format(time.RFC3339Nano),
+			AgeSeconds: &age, Expired: &expired, Classification: classification}
+	}
+	before := forkRunClock{Capture: capture, Reference: created.Add(29 * 24 * time.Hour), Source: "injected-procedure-reference"}
+	after := forkRunClock{Capture: capture, Reference: created.Add(31 * 24 * time.Hour), Source: before.Source, WantExpired: true}
+	for _, clock := range []forkRunClock{before, after} {
+		if err := clock.verify(decisionAt(clock)); err != nil {
+			t.Fatalf("a correctly consumed reference clock failed: %v", err)
+		}
+	}
+	printedOnly := decisionAt(before)
+	printedOnly.ReferenceTime = after.Reference.Format(time.RFC3339Nano)
+	if err := after.verify(printedOnly); err == nil {
+		t.Fatal("printing the injected reference without changing the computed age or expiry passed")
+	}
+	ignoredBoundary := decisionAt(after)
+	ignoredBoundary.Expired, ignoredBoundary.Classification = decisionAt(before).Expired, "pre-denial"
+	if err := after.verify(ignoredBoundary); err == nil {
+		t.Fatal("classifying both sides as not expired passed")
+	}
+	backdated := decisionAt(after)
+	backdated.CreatedAt = created.Add(-24 * time.Hour).Format(time.RFC3339)
+	if err := after.verify(backdated); err == nil {
+		t.Fatal("backdating the captured run instead of consuming the reference clock passed")
+	}
+	altered := decisionAt(after)
+	altered.CapturedRunSHA256 = strings.Repeat("b", 64)
+	if err := after.verify(altered); err == nil {
+		t.Fatal("substituting another captured object passed")
+	}
+}
+
+func TestForkRouteS8ExpiredCaptureRequiresRealAnnotation(t *testing.T) {
+	t.Parallel()
+	body := []byte(`<div aria-label="Annotations" data-url="/cybermonklabs/legion/actions/runs/7/annotations_partial"><annotation-message><div>` +
+		forkApprovalExpiredMessage + `</div></annotation-message></div>`)
+	if !capturedExpiryAnnotation(body, 7) {
+		t.Fatal("the actual approval-expired annotation shape was rejected")
+	}
+	if capturedExpiryAnnotation(body, 8) {
+		t.Fatal("another run's annotation qualified")
+	}
+	failureOnly := bytes.ReplaceAll(body, []byte(forkApprovalExpiredMessage), []byte("CI failed."))
+	if capturedExpiryAnnotation(failureOnly, 7) {
+		t.Fatal("failure without an approval-expired annotation qualified")
+	}
+	failureOnly = append(failureOnly, []byte(forkApprovalExpiredMessage)...)
+	if capturedExpiryAnnotation(failureOnly, 7) {
+		t.Fatal("text outside the actual annotation region qualified")
+	}
+}
+
+func TestForkRouteS8CapturedObjectAndForkIdentityArePreserved(t *testing.T) {
+	t.Parallel()
+	object := []byte(`{"id":7,"created_at":"2026-01-01T00:00:00Z","extra_github_field":{"preserve":"all bytes"}}`)
+	envelope := append(append([]byte(`{"workflow_runs":[`), object...), []byte(`]}`)...)
+	raw, err := capturedRunObject(envelope, 7)
+	if err != nil || !bytes.Equal(raw, object) {
+		t.Fatalf("the captured object changed or lost a field: %s (%v)", raw, err)
+	}
+	head := strings.Repeat("a", 40)
+	census := []byte(`{"data":{"repository":{"pullRequests":{"nodes":[]}}}}` + "\n" +
+		`{"data":{"repository":{"pullRequests":{"nodes":[{"number":42,"headRefOid":"` + head +
+		`","isCrossRepository":true,"headRepository":{"nameWithOwner":"outside/legion"}}]}}}}`)
+	if err := capturedForkHead(census, 42, head, "outside/legion"); err != nil {
+		t.Fatalf("the paged captured fork identity was rejected: %v", err)
+	}
+	if err := capturedForkHead(census, 42, strings.Repeat("b", 40), "outside/legion"); err == nil {
+		t.Fatal("a superseded head qualified as the captured fork head")
+	}
+	if err := capturedForkHead(append(census, '{'), 42, head, "outside/legion"); err == nil {
+		t.Fatal("an incomplete captured census qualified")
+	}
+	file := filepath.Join(t.TempDir(), "run.json")
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(raw)
+	source := forkCapturedSource{Path: file, SHA256: hex.EncodeToString(digest[:])}
+	if err := unchangedCapturedSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(`{"id":7,"created_at":"backdated"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unchangedCapturedSource(source); err == nil {
+		t.Fatal("mutating a captured run after its source digest was recorded passed")
+	}
 }

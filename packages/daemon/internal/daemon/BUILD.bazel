@@ -309,6 +309,7 @@ go_test(
         "decision_senders_test.go",
         "defaultbranch_test.go",
         "delivery_rank_base_live_test.go",
+        "delivery_rank_fallback_test.go",
         "delivery_rank_helpers_test.go",
         "delivery_rank_invalidation_live_test.go",
         "delivery_rank_live_test.go",
@@ -355,6 +356,11 @@ go_test(
         "fleet_alerts_test.go",
         "foreground_test.go",
         "forget_wait_test.go",
+        "fork_route_collection_live_test.go",
+        "fork_route_github_live_test.go",
+        "fork_route_live_test.go",
+        "fork_route_reads_live_test.go",
+        "fork_route_rows_live_test.go",
         "fresh_admission_start_task_test.go",
         "fresh_session_test.go",
         "gated_steps_test.go",
@@ -811,6 +817,8 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
+        "//packages/daemon/cmd/legion:testdata/gh-journal/oracle-canonical.json",  # keep
+        "//packages/daemon/cmd/legion:testdata/gh-journal/oracle-journal.jsonl",  # keep
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep

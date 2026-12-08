@@ -10,7 +10,7 @@ on:
 # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
 concurrency:
   group: ci-fork-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'edited' || 'head' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event.action != 'edited' }}
 
 # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
 permissions: {}

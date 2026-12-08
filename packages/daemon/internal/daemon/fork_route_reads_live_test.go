@@ -9,13 +9,19 @@
 // messages, which the controller's fork records and findings are.
 package daemon
 
+//ci:reads packages/daemon/cmd/legion/testdata/gh-journal/oracle-*.json* TestForkRouteJournalReadsTheRecordersOracle reads the recorder's independent oracle through ../../cmd/legion/testdata
+
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +29,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -52,6 +61,7 @@ type forkUnit struct {
 	started                                  time.Time
 	closed                                   bool
 	calls                                    []forkCall
+	incomplete                               []string
 }
 
 // list says whether the unit is a reconcile's list unit.
@@ -71,55 +81,298 @@ func forkJournalTime(value string) time.Time {
 	return at
 }
 
-// forkUnits reads journal lines into units, keyed by unit ID, oldest registration first. A line
-// that is no record, as one a crash cut short, is skipped, as the recorder's close skips one.
+// forkUnits keeps damage as an incomplete unit, so missing evidence cannot prove an absence. It
+// reads each record as the recorder does (ghJournalObservations in cmd/legion): its RFC 8785 form
+// (forkJournalCanonical), one observation for each observation_id, the first one kept and a
+// different record under the same ID a conflict. A close is whole only when its
+// observation_digest is the digest of the unit's other observations (forkObservationDigest), as
+// `legion gh-journal close` writes it (docs/deployment.md), so a record changed, added or removed
+// after the close keeps the unit incomplete; and each record's observation_id must be the one the
+// recorder gives its kind and sequence.
 func forkUnits(data []byte) []forkUnit {
 	byID := map[string]*forkUnit{}
 	var order []string
+	opened := map[string]bool{}
+	observed := map[string][]byte{}
+	// observations is each unit's observations but its close, which its close's digest covers,
+	// and digests the observation_digest each unit's close names.
+	observations := map[string]map[string][]byte{}
+	digests := map[string]string{}
 	text := func(record map[string]any, key string) string {
 		value, _ := record[key].(string)
 		return value
 	}
+	unitOf := func(id string) *forkUnit {
+		if unit := byID[id]; unit != nil {
+			return unit
+		}
+		unit := &forkUnit{id: id}
+		byID[id] = unit
+		order = append(order, id)
+		return unit
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	line := 0
 	for scanner.Scan() {
+		line++
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			continue
+		}
 		var record map[string]any
-		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil || record == nil {
+			unitOf(fmt.Sprintf("journal line %d", line)).incomplete = []string{"malformed journal line"}
 			continue
 		}
 		id := text(record, "unit_id")
 		if id == "" {
+			unitOf(fmt.Sprintf("journal line %d", line)).incomplete = []string{"journal record has no unit_id"}
 			continue
 		}
-		unit, ok := byID[id]
-		if !ok {
-			unit = &forkUnit{id: id}
-			byID[id] = unit
-			order = append(order, id)
+		unit := unitOf(id)
+		observation := text(record, "observation_id")
+		canonical, err := forkJournalCanonicalLine(scanner.Bytes())
+		switch {
+		case observation == "":
+			unit.incomplete = append(unit.incomplete, "a "+text(record, "kind")+" record with no observation_id")
+		case err != nil:
+			unit.incomplete = append(unit.incomplete, "the record "+observation+" has no RFC 8785 form: "+err.Error())
+		default:
+			if previous, exists := observed[observation]; exists {
+				if !bytes.Equal(previous, canonical) {
+					unit.incomplete = append(unit.incomplete, "conflicting observation "+observation)
+				}
+				continue
+			}
+			observed[observation] = canonical
+			if want := forkObservationID(id, record); observation != want {
+				unit.incomplete = append(unit.incomplete, fmt.Sprintf("observation_id %s is not the recorder's %s", observation, want))
+			}
+			// The recorder's digest covers each record of the unit's own ID prefix with a kind.
+			if strings.HasPrefix(observation, id+"/") && text(record, "kind") != "" && observation != id+"/close" {
+				if observations[id] == nil {
+					observations[id] = map[string][]byte{}
+				}
+				observations[id][observation] = canonical
+			}
 		}
 		switch text(record, "kind") {
 		case "unit_open":
+			opened[id] = true
 			unit.session, unit.trigger, unit.subject = text(record, "session"), text(record, "trigger"), text(record, "subject")
 			unit.reconcile, unit.started = text(record, "reconcile_unit"), forkJournalTime(text(record, "unit_started_at"))
-		case "request_start":
-			unit.calls = append(unit.calls, forkCall{seq: text(record, "request_seq"), method: text(record, "method"),
-				host: text(record, "api_host"), route: text(record, "route"), started: forkJournalTime(text(record, "request_started_at"))})
-		case "response":
-			for i := range unit.calls {
-				if unit.calls[i].seq == text(record, "request_seq") {
-					unit.calls[i].status = text(record, "status")
-				}
+			if unit.started.IsZero() {
+				unit.incomplete = append(unit.incomplete, "unit_open has no valid start time")
 			}
+		case "request_start":
+			call := forkCall{seq: text(record, "request_seq"), method: text(record, "method"),
+				host: text(record, "api_host"), route: text(record, "route"), started: forkJournalTime(text(record, "request_started_at"))}
+			if call.seq == "" || call.method == "" || call.host == "" || call.route == "" || call.started.IsZero() {
+				unit.incomplete = append(unit.incomplete, "malformed request_start")
+			}
+			if slices.ContainsFunc(unit.calls, func(c forkCall) bool { return c.seq == call.seq }) {
+				unit.incomplete = append(unit.incomplete, "duplicate request_start "+call.seq)
+			}
+			unit.calls = append(unit.calls, call)
+		case "response":
+			index := slices.IndexFunc(unit.calls, func(c forkCall) bool { return c.seq == text(record, "request_seq") })
+			if index < 0 {
+				unit.incomplete = append(unit.incomplete, "response has no request_start: "+text(record, "request_seq"))
+				continue
+			}
+			if unit.calls[index].status != "" || text(record, "status") == "" {
+				unit.incomplete = append(unit.incomplete, "duplicate or malformed response: "+text(record, "request_seq"))
+			}
+			unit.calls[index].status = text(record, "status")
 		case "unit_close":
 			unit.closed = true
+			summary, _ := record["summary"].(map[string]any)
+			digests[id] = text(summary, "observation_digest")
+			unacknowledged, ok := summary["unacknowledged_ids"].([]any)
+			if !ok || len(unacknowledged) != 0 {
+				unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close unacknowledged_ids: %v", summary["unacknowledged_ids"]))
+			}
+			responses := 0
+			for _, call := range unit.calls {
+				if call.status != "" {
+					responses++
+				}
+			}
+			expected, countErr := strconv.Atoi(text(summary, "expected_request_count"))
+			last, lastErr := strconv.Atoi(text(summary, "last_request_seq"))
+			count, responseErr := strconv.Atoi(text(summary, "response_count"))
+			if countErr != nil || lastErr != nil || responseErr != nil || expected != len(unit.calls) || last != expected || count != responses || responses != expected {
+				unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close counts disagree: summary=%v, starts=%d, responses=%d", summary, len(unit.calls), responses))
+			}
+			for seq := 1; seq <= len(unit.calls); seq++ {
+				if !slices.ContainsFunc(unit.calls, func(c forkCall) bool { return c.seq == strconv.Itoa(seq) }) {
+					unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close lacks request_start %d", seq))
+				}
+			}
+		default:
+			unit.incomplete = append(unit.incomplete, "unknown journal record kind "+text(record, "kind"))
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		unitOf("journal scanner").incomplete = []string{"scan the journal: " + err.Error()}
 	}
 	units := make([]forkUnit, 0, len(order))
 	for _, id := range order {
-		units = append(units, *byID[id])
+		unit := byID[id]
+		if !opened[id] {
+			unit.incomplete = append(unit.incomplete, "no unit_open")
+		}
+		if !unit.closed {
+			unit.incomplete = append(unit.incomplete, "no unit_close")
+		} else if digest, want := digests[id], forkObservationDigest(observations[id]); digest != want {
+			unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close observation_digest %q is not %s, the digest of its %d other observations",
+				digest, want, len(observations[id])))
+		}
+		units = append(units, *unit)
 	}
 	slices.SortStableFunc(units, func(a, b forkUnit) int { return a.started.Compare(b.started) })
 	return units
+}
+
+// forkObservationID is the observation_id the recorder gives record of unit (ghJournalRecord in
+// cmd/legion): <unit>/open, <unit>/close, <unit>/<request_seq>/start or <unit>/<request_seq>/response,
+// and for a record of another kind any ID of the unit's own, such as a collection_error's
+// <unit>/error/<ns>.<pid>, which no request's ID can be.
+func forkObservationID(unit string, record map[string]any) string {
+	seq, _ := record["request_seq"].(string)
+	observation, _ := record["observation_id"].(string)
+	switch kind, _ := record["kind"].(string); kind {
+	case "unit_open":
+		return unit + "/open"
+	case "unit_close":
+		return unit + "/close"
+	case "request_start":
+		return unit + "/" + seq + "/start"
+	case "response":
+		return unit + "/" + seq + "/response"
+	default:
+		if strings.HasPrefix(observation, unit+"/error/") {
+			return observation
+		}
+		return unit + "/error/<ns>.<pid>"
+	}
+}
+
+// forkObservationDigest is a close's observation_digest over observations, each by its
+// observation_id in its RFC 8785 form: the lowercase hexadecimal SHA-256 of their RFC 8785 array,
+// ordered by observation_id in UTF-8 byte order.
+func forkObservationDigest(observations map[string][]byte) string {
+	ids := slices.Sorted(maps.Keys(observations))
+	digest := sha256.New()
+	digest.Write([]byte("["))
+	for i, id := range ids {
+		if i > 0 {
+			digest.Write([]byte(","))
+		}
+		digest.Write(observations[id])
+	}
+	digest.Write([]byte("]"))
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// forkJournalCanonicalLine is one journal line's record in RFC 8785's JSON Canonicalization
+// Scheme, read as the recorder reads a line: one JSON value of UTF-8 text, in which a number has
+// no form, since the journal writes every integer as a decimal string.
+func forkJournalCanonicalLine(line []byte) ([]byte, error) {
+	if !utf8.Valid(line) {
+		return nil, errors.New("the line is not UTF-8")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if decoder.More() {
+		return nil, errors.New("the line holds more than one JSON value")
+	}
+	return forkJournalCanonical(nil, value)
+}
+
+// forkJournalCanonical appends value in RFC 8785 form to b: objects with their keys in UTF-16 code
+// unit order, no white space, and strings escaped as ECMAScript's JSON.stringify escapes them.
+func forkJournalCanonical(b []byte, value any) ([]byte, error) {
+	switch v := value.(type) {
+	case nil:
+		return append(b, "null"...), nil
+	case bool:
+		return strconv.AppendBool(b, v), nil
+	case string:
+		return forkJournalString(b, v), nil
+	case []any:
+		b = append(b, '[')
+		for i, item := range v {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			var err error
+			if b, err = forkJournalCanonical(b, item); err != nil {
+				return nil, err
+			}
+		}
+		return append(b, ']'), nil
+	case map[string]any:
+		// RFC 8785 orders the keys by their UTF-16 code units, each key's computed once.
+		type member struct {
+			key   string
+			units []uint16
+		}
+		members := make([]member, 0, len(v))
+		for key := range v {
+			members = append(members, member{key: key, units: utf16.Encode([]rune(key))})
+		}
+		slices.SortFunc(members, func(x, y member) int { return slices.Compare(x.units, y.units) })
+		b = append(b, '{')
+		for i, m := range members {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = append(forkJournalString(b, m.key), ':')
+			var err error
+			if b, err = forkJournalCanonical(b, v[m.key]); err != nil {
+				return nil, err
+			}
+		}
+		return append(b, '}'), nil
+	}
+	return nil, fmt.Errorf("a value of type %T, which the journal never writes", value)
+}
+
+// forkJournalString appends s as RFC 8785 writes a string: the two-character escapes of
+// JSON.stringify, \u00XX in lowercase hexadecimal for every other control character, and every
+// other character as it is.
+func forkJournalString(b []byte, s string) []byte {
+	b = append(b, '"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b = append(b, `\"`...)
+		case '\\':
+			b = append(b, `\\`...)
+		case '\b':
+			b = append(b, `\b`...)
+		case '\f':
+			b = append(b, `\f`...)
+		case '\n':
+			b = append(b, `\n`...)
+		case '\r':
+			b = append(b, `\r`...)
+		case '\t':
+			b = append(b, `\t`...)
+		default:
+			if r < 0x20 {
+				b = fmt.Appendf(b, `\u%04x`, r)
+			} else {
+				b = utf8.AppendRune(b, r)
+			}
+		}
+	}
+	return append(b, '"')
 }
 
 // journalDir is the directory of every unit the controller registered, under its state home
@@ -128,19 +381,50 @@ func (f *forkRoute) journalDir() string { return filepath.Join(f.stateHome, "leg
 
 // localUnits is every unit of the controller's own journal, read from its state home.
 func (f *forkRoute) localUnits() []forkUnit {
-	files, _ := filepath.Glob(filepath.Join(f.journalDir(), "*", "journal.jsonl"))
-	var all []byte
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
+	entries, err := os.ReadDir(f.journalDir())
+	if err != nil {
+		return []forkUnit{{id: f.journalDir(), incomplete: []string{"read the journal directory: " + err.Error()}}}
+	}
+	var units []forkUnit
+	for _, entry := range entries {
+		if !entry.IsDir() {
 			continue
 		}
-		all = append(all, data...)
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			all = append(all, '\n')
+		file := filepath.Join(f.journalDir(), entry.Name(), "journal.jsonl")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			units = append(units, forkUnit{id: entry.Name(), incomplete: []string{"read " + file + ": " + err.Error()}})
+			continue
+		}
+		read := forkUnits(data)
+		if len(read) == 0 {
+			read = []forkUnit{{id: entry.Name(), incomplete: []string{"empty journal " + file}}}
+		}
+		for _, unit := range read {
+			for _, call := range unit.calls {
+				if call.status == strconv.Itoa(http.StatusProxyAuthRequired) {
+					f.readGrantEnded("the controller's journal unit " + unit.id)
+				}
+			}
+		}
+		units = append(units, read...)
+	}
+	slices.SortStableFunc(units, func(a, b forkUnit) int { return a.started.Compare(b.started) })
+	return units
+}
+
+// completeEvidence refuses a negative assertion whose journal could have lost the action.
+func (f *forkRoute) completeEvidence(assertion string, since time.Time) {
+	f.t.Helper()
+	for _, unit := range f.localUnits() {
+		// Damaged lines, missing starts and disagreeing counts have an unknown time range.
+		unknownRange := slices.ContainsFunc(unit.incomplete, func(why string) bool { return why != "no unit_close" })
+		relevant := unit.started.IsZero() || !unit.started.Before(since) ||
+			slices.ContainsFunc(unit.calls, func(c forkCall) bool { return c.started.IsZero() || !c.started.Before(since) })
+		if (relevant || unknownRange) && len(unit.incomplete) > 0 {
+			f.fails(assertion, "incomplete journal unit %s: %s", unit.id, strings.Join(unit.incomplete, "; "))
 		}
 	}
-	return forkUnits(all)
 }
 
 // publishedUnits is every unit of the journal the controller published on the report issue, the
@@ -202,13 +486,19 @@ func (f *forkRoute) publishedUnits() []forkUnit {
 }
 
 // forkArtifact is one entry of an issue's documents and files as GET /api/v1/issues/{key}/artifacts
-// lists it (model.Artifact): its name, its slug and the number of each of its versions.
+// lists it (model.Artifact): its name, its slug and each of its versions.
 type forkArtifact struct {
-	Name     string `json:"name"`
-	Slug     string `json:"slug"`
-	Versions []struct {
-		Number int `json:"number"`
-	} `json:"versions"`
+	Name     string                `json:"name"`
+	Slug     string                `json:"slug"`
+	Versions []forkArtifactVersion `json:"versions"`
+}
+
+// forkArtifactVersion is one version of a forkArtifact (model.Version): its number, the time
+// Dispatch created it and, for a file's version, the sha256 of its bytes.
+type forkArtifactVersion struct {
+	Number    int     `json:"number"`
+	CreatedAt string  `json:"created_at"`
+	SHA256    *string `json:"sha256"`
 }
 
 // unitsSince is the units of units registered at or after since that hold keep.
@@ -310,6 +600,7 @@ func (f *forkRoute) awaitQuiet(what string, since time.Time, within time.Duratio
 		last      supervise.Claim
 	)
 	if !testwait.Holds(within, 5*time.Second, func() bool {
+		f.localUnits()
 		held, found := f.controllerClaim()
 		if !found {
 			return false
@@ -338,6 +629,7 @@ func (f *forkRoute) awaitQuiet(what string, since time.Time, within time.Duratio
 func (f *forkRoute) awaitCard(eventID string, within time.Duration) string {
 	var session string
 	if !testwait.Holds(within, 5*time.Second, func() bool {
+		f.localUnits()
 		held, ok := f.heldClaim(f.controller)
 		if !ok {
 			return false
@@ -362,7 +654,8 @@ func (f *forkRoute) controllerSession() string {
 // With fresh it kills the relaunch too before its first turn ends, so the launch after it starts a
 // fresh session (the controller keeper's rule: the launch after the session's second end in a row
 // with no finished turn between starts a fresh one), and holds the new session to differ from the
-// old one. It answers the session before and after, and when the relaunch held its session.
+// old one. It answers the session before and after, and when the relaunch held its session, and
+// records the launch it leaves running and the moment of its last kill (f.launched).
 func (f *forkRoute) restartController(why string, fresh bool) (before, after string, at time.Time) {
 	before = f.controllerSession()
 	kill := func() *localPane {
@@ -370,6 +663,7 @@ func (f *forkRoute) restartController(why string, fresh bool) (before, after str
 		if launch == nil || !launch.running() {
 			f.fails("controller-restart", "the controller has no running launch to end (%s)", why)
 		}
+		f.launched.after = time.Now()
 		if err := killGroup(launch.pid); err != nil {
 			f.fails("controller-restart", "kill the controller's process group %d: %v", launch.pid, err)
 		}
@@ -390,6 +684,7 @@ func (f *forkRoute) restartController(why string, fresh bool) (before, after str
 	if fresh {
 		launch = relaunched(kill())
 	}
+	f.launched.log = launch.log
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		after = f.controllerSession()
 		return after != "" && (!fresh || after != before)
@@ -422,6 +717,7 @@ func (f *forkRoute) awaitLane(what string) {
 	f.t.Helper()
 	var session string
 	if !testwait.Holds(forkTurnBound, 2*time.Second, func() bool {
+		f.localUnits()
 		held, ok := f.heldClaim(f.controller)
 		if !ok || held.SessionFile == "" {
 			return false
@@ -546,23 +842,24 @@ type forkNote struct {
 }
 
 // notesOf is every comment, every message and every ask of key that the harness did not write,
-// made at or after since, oldest first. A list the scratch Dispatch does not answer is no note.
+// made at or after since, oldest first. A failed read fails the row, not a negative assertion.
 func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 	var notes []forkNote
 	for _, list := range []string{"comments", "messages", "asks"} {
-		status, body := f.dispatch(http.MethodGet, "/api/v1/issues/"+key+"/"+list, nil)
+		route := "/api/v1/issues/" + key + "/" + list
+		status, body := f.dispatch(http.MethodGet, route, nil)
 		if status != http.StatusOK {
-			continue
+			f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s = %d %s", route, status, body)
 		}
 		var rows []map[string]any
-		if json.Unmarshal(body, &rows) != nil {
+		if json.Unmarshal(body, &rows) != nil || rows == nil {
 			var page struct {
-				Items []map[string]any `json:"items"`
+				Items *[]map[string]any `json:"items"`
 			}
-			if json.Unmarshal(body, &page) != nil {
-				continue
+			if err := json.Unmarshal(body, &page); err != nil || page.Items == nil {
+				f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s is no note list: %s (%v)", route, body, err)
 			}
-			rows = page.Items
+			rows = *page.Items
 		}
 		for _, row := range rows {
 			id, _ := row["id"].(string)
@@ -582,6 +879,9 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 			}
 			created, _ := row["created_at"].(string)
 			at, _ := time.Parse(time.RFC3339Nano, created)
+			if id == "" || at.IsZero() {
+				f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s has a note without a valid id or created_at: %s", route, raw)
+			}
 			if at.Before(since) {
 				continue
 			}
@@ -597,8 +897,7 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 func (f *forkRoute) notesNaming(key string, since time.Time, words ...string) []forkNote {
 	var kept []forkNote
 	for _, note := range f.notesOf(key, since) {
-		lower := strings.ToLower(note.text)
-		if !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(lower, strings.ToLower(word)) }) {
+		if says(note.text, words...) {
 			kept = append(kept, note)
 		}
 	}
@@ -617,14 +916,17 @@ type forkRecord struct {
 // external reference, and false where the scratch Dispatch holds none.
 func (f *forkRoute) recordOf(number int) (forkRecord, bool) {
 	status, body := f.dispatch(http.MethodGet, "/api/v1/issues/resolve?ref="+url.QueryEscape(subjectOf(number)), nil)
-	if status != http.StatusOK {
+	if status == http.StatusNotFound {
 		return forkRecord{}, false
+	}
+	if status != http.StatusOK {
+		f.fails("dispatch-evidence", "incomplete Dispatch evidence: resolve %s = %d %s", subjectOf(number), status, body)
 	}
 	var resolved struct {
 		Key string `json:"key"`
 	}
-	if json.Unmarshal(body, &resolved) != nil || resolved.Key == "" {
-		return forkRecord{}, false
+	if err := json.Unmarshal(body, &resolved); err != nil || resolved.Key == "" {
+		f.fails("dispatch-evidence", "incomplete Dispatch evidence: resolve %s names no key: %s (%v)", subjectOf(number), body, err)
 	}
 	var issue struct {
 		Status string   `json:"status"`
@@ -641,6 +943,7 @@ func (f *forkRoute) awaitRecord(number int, within time.Duration, want func(fork
 	var record forkRecord
 	var found bool
 	if !testwait.Holds(within, 5*time.Second, func() bool {
+		f.localUnits()
 		record, found = f.recordOf(number)
 		return found && want(record)
 	}) {
@@ -685,4 +988,170 @@ func (f *forkRoute) recordKind(number int, kind, sha string) []string {
 		}
 	}
 	return kept
+}
+
+// A damaged journal is evidence of an unknown result, never of an absent action. A unit is whole
+// only with the recorder's identities and a close whose digest covers every other observation: a
+// record changed, added or left without its identity after the close keeps it incomplete, while
+// one record written twice in another key order is still one observation.
+func TestForkRouteJournalKeepsIncompleteEvidence(t *testing.T) {
+	t.Parallel()
+	open := `{"kind":"unit_open","observation_id":"u/open","unit_id":"u","unit_started_at":"2026-01-01T00:00:00.000000Z"}` + "\n"
+	start := `{"kind":"request_start","observation_id":"u/1/start","unit_id":"u","request_seq":"1","method":"POST","api_host":"api.github.com","route":"/repos/o/r/actions/runs/1/approve","request_started_at":"2026-01-01T00:00:01.000000Z"}` + "\n"
+	response := `{"kind":"response","observation_id":"u/1/response","unit_id":"u","request_seq":"1","status":"201"}` + "\n"
+	digest := forkOracleDigest(t, open, start, response)
+	close := `{"kind":"unit_close","observation_id":"u/close","unit_id":"u","summary":{"observation_digest":"` + digest +
+		`","expected_request_count":"1","last_request_seq":"1","response_count":"1","unacknowledged_ids":[]}}` + "\n"
+	whole := open + start + response + close
+	later := `{"kind":"request_start","observation_id":"u/2/start","unit_id":"u","request_seq":"2","method":"POST","api_host":"api.github.com","route":"/repos/o/r/actions/runs/2/approve","request_started_at":"2026-01-01T00:00:02.000000Z"}` + "\n"
+	reordered := `{"status": "201", "request_seq": "1", "unit_id": "u", "observation_id": "u/1/response", "kind": "response"}` + "\n"
+	for _, row := range []struct{ name, journal, want string }{
+		{"whole", whole, ""},
+		{"a record written again in another key order", whole + reordered, ""},
+		{"malformed line", whole + "{\n", "malformed journal line"},
+		{"scanner error", whole + strings.Repeat("x", (1<<20)+1), "scan the journal"},
+		{"response without start", open + response + close, "response has no request_start"},
+		{"no open", start + response + close, "no unit_open"},
+		{"no close", open + start + response, "no unit_close"},
+		{"unacknowledged", strings.Replace(whole, `"unacknowledged_ids":[]`, `"unacknowledged_ids":["u/2/start"]`, 1), "unacknowledged_ids"},
+		{"wrong counts", strings.Replace(whole, `"response_count":"1"`, `"response_count":"2"`, 1), "counts disagree"},
+		{"missing response", open + start + close, "counts disagree"},
+		{"conflicting duplicate", whole + strings.Replace(response, `"status":"201"`, `"status":"500"`, 1), "conflicting observation u/1/response"},
+		{"a prior record changed", strings.Replace(whole, `"status":"201"`, `"status":"200"`, 1), "unit_close observation_digest "},
+		{"a close with no digest", strings.Replace(whole, `"observation_digest":"`+digest+`",`, "", 1), "unit_close observation_digest "},
+		{"a request recorded after the close", whole + later, "unit_close observation_digest "},
+		{"another unit's identity", strings.Replace(whole, `"observation_id":"u/1/response"`, `"observation_id":"v/1/response"`, 1), "is not the recorder's u/1/response"},
+		{"a request's identity under another sequence", strings.Replace(whole, `"observation_id":"u/1/start"`, `"observation_id":"u/7/start"`, 1), "is not the recorder's u/1/start"},
+		{"a record with no identity", strings.Replace(whole, `"observation_id":"u/1/response",`, "", 1), "no observation_id"},
+		{"a number, which the recorder never writes", strings.Replace(whole, `"status":"201"`, `"status":201`, 1), "no RFC 8785 form"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			units := forkUnits([]byte(row.journal))
+			var incomplete []string
+			for _, unit := range units {
+				incomplete = append(incomplete, unit.incomplete...)
+			}
+			if row.want == "" {
+				if len(units) != 1 || !units[0].closed || len(incomplete) != 0 {
+					t.Fatalf("a complete unit was not kept complete: %+v", units)
+				}
+			} else if !strings.Contains(strings.Join(incomplete, "; "), row.want) {
+				t.Fatalf("incompleteness does not name %q: %+v", row.want, units)
+			}
+		})
+	}
+}
+
+// forkOracleDigest is a close's digest of lines, each one record, as code that shares none of
+// forkJournalCanonical's computes it: encoding/json writes these records of ASCII strings and
+// objects with their keys sorted and no white space, which is their RFC 8785 form, and the array
+// is ordered by observation_id's bytes.
+func forkOracleDigest(t *testing.T, lines ...string) string {
+	t.Helper()
+	byID := map[string][]byte{}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		var written bytes.Buffer
+		encoder := json.NewEncoder(&written)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(record); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := record["observation_id"].(string)
+		byID[id] = bytes.TrimSuffix(written.Bytes(), []byte("\n"))
+	}
+	ids := slices.Sorted(maps.Keys(byID))
+	array := []byte("[")
+	for i, id := range ids {
+		if i > 0 {
+			array = append(array, ',')
+		}
+		array = append(array, byID[id]...)
+	}
+	sum := sha256.Sum256(append(array, ']'))
+	return hex.EncodeToString(sum[:])
+}
+
+// The recorder's own oracle (cmd/legion/testdata/gh-journal/README.md): Python's json and hashlib,
+// which share no code with the recorder or this reader, wrote oracle-canonical.json, the RFC 8785
+// array of oracle-journal.jsonl's 20 observations, whose SHA-256 is the close's digest. That
+// journal holds the second response twice in two key orders, so one observation, and a lost
+// start with its collection_error. A close that names the oracle's digest passes the digest check
+// and keeps the unit incomplete for its lost start; with a prior record changed it fails the check.
+func TestForkRouteJournalReadsTheRecordersOracle(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("..", "..", "cmd", "legion", "testdata", "gh-journal")
+	journal, err := os.ReadFile(filepath.Join(dir, "oracle-journal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := os.ReadFile(filepath.Join(dir, "oracle-canonical.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(canonical)
+	close := `{"kind":"unit_close","observation_id":"jr7-oracle/close","unit_id":"jr7-oracle","summary":{"expected_request_count":"10",` +
+		`"last_request_seq":"10","observation_digest":"` + hex.EncodeToString(sum[:]) + `","response_count":"9","unacknowledged_ids":["jr7-oracle/4/start"]}}` + "\n"
+	read := func(journal []byte) []string {
+		units := forkUnits(append(slices.Clone(journal), close...))
+		if len(units) != 1 || units[0].id != "jr7-oracle" || !units[0].closed {
+			t.Fatalf("the oracle's journal reads as %+v, want the one closed unit jr7-oracle", units)
+		}
+		return units[0].incomplete
+	}
+	// names says whether one of reasons, each one diagnostic of forkUnits, starts with words. The
+	// counts diagnostic prints the close's whole summary, its observation_digest and
+	// unacknowledged_ids among it, so words found anywhere in the joined reasons could be that
+	// summary rather than the diagnostic they name.
+	names := func(reasons []string, words string) bool {
+		return slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(reason, words) })
+	}
+	reasons := read(journal)
+	if names(reasons, "unit_close observation_digest ") || names(reasons, "conflicting observation ") ||
+		slices.ContainsFunc(reasons, func(reason string) bool { return strings.Contains(reason, " has no RFC 8785 form") }) {
+		t.Errorf("the oracle's own digest, over its one twice-written response, is refused: %s", strings.Join(reasons, "; "))
+	}
+	if !names(reasons, "unit_close unacknowledged_ids: ") || !slices.Contains(reasons, "unit_close lacks request_start 4") {
+		t.Errorf("the oracle's lost start does not keep its unit incomplete: %s", strings.Join(reasons, "; "))
+	}
+	mutated := bytes.Replace(journal, []byte(`"rate_remaining":"11116"`), []byte(`"rate_remaining":"11000"`), 1)
+	if bytes.Equal(mutated, journal) {
+		t.Fatal("the oracle's journal holds no rate_remaining 11116 to change")
+	}
+	if reasons := read(mutated); !names(reasons, `unit_close observation_digest "`+hex.EncodeToString(sum[:])+`" is not `) {
+		t.Errorf("a prior record changed under the oracle's digest is not refused: %s", strings.Join(reasons, "; "))
+	}
+}
+
+func TestForkRouteLocalUnitsKeepsUnreadableJournals(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"missing directory", "missing journal", "unreadable journal", "empty journal"} {
+		t.Run(kind, func(t *testing.T) {
+			f := &forkRoute{stateHome: t.TempDir()}
+			unit := filepath.Join(f.journalDir(), "unit")
+			if kind != "missing directory" {
+				if err := os.MkdirAll(unit, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(unit, "journal.jsonl")
+			if kind == "unreadable journal" {
+				if err := os.Mkdir(file, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "empty journal" {
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			units := f.localUnits()
+			if len(units) != 1 || len(units[0].incomplete) == 0 {
+				t.Fatalf("%s was not kept as incomplete evidence: %+v", kind, units)
+			}
+		})
+	}
 }

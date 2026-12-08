@@ -30,6 +30,11 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
 # pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
+# The same-repository pair: true on a same-repository pull request and on every event that carries
+# no pull request, where both ids are empty, and false on a fork's, a deleted fork's included
+# (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml). ci_workflow_rules.py's PR_TITLE_IF,
+# check-workflow-files.sh's FORK (its negation) and fork_cache_rules.py's rules 20 to 23 read it here.
+SAME_REPOSITORY = "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id"
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
 # check's own id posts it on a pull request's head
 # (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where

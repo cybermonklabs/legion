@@ -4,7 +4,7 @@
 # c-deployment-brief: the daemon's own controller, with this checkout's two plugins and its
 # skills, its turns on the model gateway, follows the fork-contribution procedure
 # (skills/legion-controller/references/fork-contributions.md) against the real drill pull request
-# cybermonklabs/legion#7696, a scratch Dispatch, and a candidate listener that publishes a fork
+# named by FORK_ROUTE_PR, a scratch Dispatch, and a candidate listener that publishes a fork
 # pull request's deliveries on the fork lane (notifications.github.<owner>.<name>.fork.pr.<n>).
 # The driver is packages/daemon/internal/daemon/fork_route_live_test.go, which this script builds
 # with `-tags e2e` and runs on lib/live-rig.sh's run, one case a run:
@@ -18,15 +18,19 @@
 # prints `== <step>`, what it read and `ok <step> (<s>s)`, or `FAIL <step> at <assertion> (<s>s)`;
 # a row that needs what the drill base cannot give yet (the CI part's fork entry, a run GitHub
 # holds, the owner's review, a second drill) prints `WAIT <step>: <why>` and is skipped, and the
-# last step lists the rows driven and the rows waiting (rows.txt in the evidence). Every GitHub
+# last step lists driven, waiting and not-selected rows (rows.txt in the evidence). Every GitHub
 # answer the harness is given is kept with its time in github-answers.jsonl, and the controller's
 # journal in controller-journal/.
+# FORK_ROUTE_ROWS optionally selects row ids with a regular expression, for example
+# '^(S35|S22)$'; other rows print `NOT SELECTED <step>`. Shared setup still runs.
 #
 # The run reads GitHub through two read grants and writes through the broker, so it is started
 # inside the read grants, as c-controller says, each narrowed to one repository (a run of
 # agent-secrets narrows to one account):
 #
-#   agent-secrets GITHUB_READ=FORK_ROUTE_READ_FORK --target theorem-labs/legion --ttl 12h \
+#   export FORK_ROUTE_FORK_REPO='<fork owner>/legion' \
+#     FORK_ROUTE_BASE='drill/infra-8112-base' FORK_ROUTE_PR='<drill PR number>'
+#   agent-secrets GITHUB_READ=FORK_ROUTE_READ_FORK --target "$FORK_ROUTE_FORK_REPO" --ttl 12h \
 #       --reason 'INFRA-8112: the fork-route proof reads the drill fork' -- \
 #     agent-secrets GITHUB_READ --target cybermonklabs/legion --ttl 12h \
 #       --reason 'INFRA-8112: the fork-route proof reads the drill repository' -- \
@@ -49,9 +53,15 @@
 # installations a run of `agent-secrets GITHUB_ADMIN_READ --target cybermonklabs`. Each branch the
 # harness pushes for a drill pull request of its own is deleted by its exact name when its row
 # ends, whatever its end, and any still held at the teardown, through the same GITHUB_WRITE path;
-# it deletes no branch it did not push in the run (drill/infra-8112-scratch and
-# drill/infra-8112-head-1 among them). The read grants last 12 hours, so a case must end within
-# them (LIVE_RIG_TEST_TIMEOUT).
+# it deletes neither the required drill base nor the head branch read from the drill pull request.
+# Asking for --ttl 12h does not start a fresh 12-hour span: the broker can reuse an existing
+# matching grant with its original expiry. Before a long case, inspect the relevant grants'
+# real expires_at in `agent-secrets self --json`. `agent-secrets status <request_id> --json`
+# also gives decided_at and lifetime_seconds, even after expiry.
+# Select a grant whose remaining lifetime covers the run, or split the case with FORK_ROUTE_ROWS.
+# A different signed TTL selects a distinct grant without revoking the old one, but a later
+# request can reuse that grant too: inspect its expiry each time.
+# A 407 from the read grant's airlock stops the run with one failure and its time.
 #
 # Around the steps, lib/live-rig.sh's checks: prerequisites (the model is the gateway's),
 # candidate-listener (the listener a build Job built from a candidate commit, and the grants),
@@ -72,6 +82,11 @@
 #                               that carries the fork lane.
 #   GITHUB_READ, FORK_ROUTE_READ_FORK, HTTPS_PROXY, SSL_CERT_FILE
 #                               the two read grants' runs above give them.
+#   FORK_ROUTE_FORK_REPO        required: the drill fork, owner/name (<fork owner>/legion).
+#   FORK_ROUTE_BASE             required: the drill base branch (for example drill/infra-8112-base).
+#   FORK_ROUTE_PR               required: the drill pull request's positive number; its head
+#                               branch is read from GitHub, not configured separately.
+#   FORK_ROUTE_ROWS             optional regular expression over row ids; shared setup always runs.
 #   FORK_ROUTE_BRIEF_FILE       case brief alone, required: the second pull request's
 #                               legion/instructions/infra.md at its head, a file.
 #   FORK_ROUTE_BRIEF_HEAD       case brief alone, required: that pull request's full head SHA.
@@ -84,9 +99,20 @@
 #                               row waits).
 #   FORK_ROUTE_S17B_PR          S17b's drill pull request, whose author is no Legion App and whose
 #                               body says `Drill of <KEY>` (S17b waits without it).
+#   FORK_ROUTE_S7_PR            optional frozen PR to search for a real held run at its current
+#                               open fork head from before native denial reached its actual base.
+#   FORK_ROUTE_S8_PR            required for S8's clock proof: the frozen open fork PR whose real
+#                               held run is captured unchanged for +29-day and +31-day reference
+#                               clocks in two real controller turns. All request/journal times
+#                               stay real; the LIVE S8 row still reports WAIT, never PASS.
+#   FORK_ROUTE_S8_EXPIRED_FIXTURE
+#                               optional manifest of real captured API, HTML annotation and PR
+#                               census files, with source digests, for the separate GitHub-expired
+#                               failure case. README.md defines its fields. HTML is data only.
+#                               Neither case enters the GitHub write scope. Missing fixtures WAIT.
 #   FORK_ROUTE_EVIDENCE_DIR     the evidence directory, kept and printed (default a fresh one
 #                               under TMPDIR).
-#   LIVE_RIG_TEST_TIMEOUT       the driver's -test.timeout (default 11h30m, within the grants).
+#   LIVE_RIG_TEST_TIMEOUT       the driver's -test.timeout (default 11h30m, not a grant lifetime).
 #   LIVE_RIG_DRIVER, LIVE_RIG_DRIVER_COMMIT
 #                               a driver a build Job built from this checkout's commit, and that
 #                               commit, where the pod's memory holds no compile of the daemon
@@ -103,10 +129,6 @@ export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
 . "$root/scripts/e2e/lib/live-rig.sh"
 
-fork_route_setup() {
-  echo "FAIL setup: $1" >&2
-  exit 2
-}
 
 fork_route_case=''
 while [ $# -gt 0 ]; do
@@ -114,38 +136,44 @@ while [ $# -gt 0 ]; do
     --case)
       case "${2:-}" in
         controller | review | brief) fork_route_case=$2 ;;
-        *) fork_route_setup "--case takes controller, review or brief, not '${2:-}'" ;;
+        *) refuse "--case takes controller, review or brief, not '${2:-}'" ;;
       esac
       shift 2
       ;;
-    *) fork_route_setup "unknown argument '$1': this script takes --case controller, --case review or --case brief" ;;
+    *) refuse "unknown argument '$1': this script takes --case controller, --case review or --case brief" ;;
   esac
 done
-[ -n "$fork_route_case" ] || fork_route_setup "name the case: --case controller, --case review or --case brief"
+[ -n "$fork_route_case" ] || refuse "name the case: --case controller, --case review or --case brief"
+
+[[ ${FORK_ROUTE_FORK_REPO:-} =~ ^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+$ ]] ||
+  refuse "FORK_ROUTE_FORK_REPO is required as owner/name, for example <fork owner>/legion"
+[ -n "${FORK_ROUTE_BASE:-}" ] || refuse "FORK_ROUTE_BASE is required: name the drill base branch"
+[[ ${FORK_ROUTE_PR:-} =~ ^[1-9][0-9]*$ ]] ||
+  refuse "FORK_ROUTE_PR is required: name the drill pull request by its positive number"
 
 [ -n "${LEGION_E2E_LISTENER_BIN:-}" ] ||
-  fork_route_setup "LEGION_E2E_LISTENER_BIN is unset: the proof runs the candidate listener, a build Job's build of a commit that carries the fork lane"
+  refuse "LEGION_E2E_LISTENER_BIN is unset: the proof runs the candidate listener, a build Job's build of a commit that carries the fork lane"
 [ -n "${LEGION_E2E_MODEL_KEY_FILE:-}${LEGION_E2E_MODEL_KEY_COMMAND:-}" ] ||
-  fork_route_setup "name the model gateway's key (LEGION_E2E_MODEL_KEY_FILE, in an issue pod /var/run/model-gateway-key/key): the controller follows a procedure, which no stand-in can"
+  refuse "name the model gateway's key (LEGION_E2E_MODEL_KEY_FILE, in an issue pod /var/run/model-gateway-key/key): the controller follows a procedure, which no stand-in can"
 for program in agent-secrets jq curl; do
-  command -v "$program" >/dev/null || fork_route_setup "$program is not on PATH: the controller's pane and the harness write through it"
+  command -v "$program" >/dev/null || refuse "$program is not on PATH: the controller's pane and the harness write through it"
 done
 for name in GITHUB_READ FORK_ROUTE_READ_FORK; do
   case "${!name:-}" in
     agent-secrets-placeholder-*) ;;
-    *) fork_route_setup "$name holds no airlock placeholder: start this script inside the two GITHUB_READ runs its header names" ;;
+    *) refuse "$name holds no airlock placeholder: start this script inside the two GITHUB_READ runs its header names" ;;
   esac
 done
 fork_route_proxy=${HTTPS_PROXY:-${https_proxy:-}}
 if [ -z "$fork_route_proxy" ] || [ ! -f "${SSL_CERT_FILE:-}" ]; then
-  fork_route_setup "the read grant's run names no airlock proxy and bundle (HTTPS_PROXY, SSL_CERT_FILE): start this script inside the two GITHUB_READ runs its header names"
+  refuse "the read grant's run names no airlock proxy and bundle (HTTPS_PROXY, SSL_CERT_FILE): start this script inside the two GITHUB_READ runs its header names"
 fi
 if [ "$fork_route_case" = brief ]; then
   if [ ! -s "${FORK_ROUTE_BRIEF_FILE:-}" ]; then
-    fork_route_setup "case brief reads FORK_ROUTE_BRIEF_FILE, the second pull request's legion/instructions/infra.md at its head, and '${FORK_ROUTE_BRIEF_FILE:-}' is no such file"
+    refuse "case brief reads FORK_ROUTE_BRIEF_FILE, the second pull request's legion/instructions/infra.md at its head, and '${FORK_ROUTE_BRIEF_FILE:-}' is no such file"
   fi
   [[ ${FORK_ROUTE_BRIEF_HEAD:-} =~ ^[0-9a-f]{40}$ ]] ||
-    fork_route_setup "case brief records FORK_ROUTE_BRIEF_HEAD, the second pull request's full head SHA, and '${FORK_ROUTE_BRIEF_HEAD:-}' is none"
+    refuse "case brief records FORK_ROUTE_BRIEF_HEAD, the second pull request's full head SHA, and '${FORK_ROUTE_BRIEF_HEAD:-}' is none"
 fi
 
 # The read grant's airlock goes to the controller's pane alone, under names of the driver's own,

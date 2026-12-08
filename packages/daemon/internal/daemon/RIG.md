@@ -209,7 +209,7 @@ The smoke prints both pins, in `listener.txt` and in its first step's note, and 
 
 ## The seams the rig carries
 
-The rig carries each seam that two or more of the proofs on it use, and the candidate listener, which dispatch://INFRA-8112's proof of a listener change added.
+The rig carries each seam that two or more proofs use, with one exception: a candidate listener lets a live proof exercise a listener change before the production pin moves.
 A step of the smoke runs each one, but for the listener's `Stop(t)`, which no step runs (below), and the candidate listener, which the smoke, a proof of production's pinned release, does not run: `testenvoy`'s own tests hold it.
 The smoke's steps, in order:
 

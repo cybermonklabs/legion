@@ -34,10 +34,9 @@ import re
 from pathlib import Path
 
 import yaml
-from workflow_paths import events as workflow_events
+from workflow_paths import SAME_REPOSITORY, one_line, events as workflow_events
 
 FORK_EVENTS = {"pull_request", "pull_request_review", "pull_request_review_comment"}
-SAME_REPOSITORY = "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id"
 CACHE_KEY = "cache-mode"
 CACHE_MODES = ("read", "write", "write-only", "none")
 CI_WORKFLOW = ".github/workflows/ci.yaml"
@@ -80,7 +79,7 @@ def triggers_of(documents):
 
 
 def words(condition):
-    text = " ".join(str(condition).split())
+    text = one_line(condition)
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2].strip()
     return text
@@ -290,16 +289,17 @@ def check(documents, root, problem):
     actions, unknown = composite_actions(root)
     for path, message in unknown:
         problem(Path(path), f"rule 22 (plan refusal 7): {message}")
-    restore_steps = [(path, f"job {name} ", step, i) for path, doc in documents.items() if triggers[path] & FORK_EVENTS
+    restore_steps = [(path, f"job {name} ", step, i, restore) for path, doc in documents.items() if triggers[path] & FORK_EVENTS
                      for name, job in jobs_of(doc).items() for i, step in enumerate(job.get("steps") or [])
-                     if isinstance(step, dict) and restores(step)]
-    restore_steps += [(path, "", step, i) for path, steps in actions.items() for i, step in enumerate(steps) if restores(step)]
-    for path, where, step, index in restore_steps:
+                     if isinstance(step, dict) and (restore := restores(step))]
+    restore_steps += [(path, "", step, i, restore) for path, steps in actions.items() for i, step in enumerate(steps)
+                      if (restore := restores(step))]
+    for path, where, step, index, restore in restore_steps:
         gap = restore_gap(step)
         if gap:
             label = step.get("name") or step.get("id") or str(step.get("uses", "run")).split("@")[0]
             problem(Path(path), f"rule 22 (plan refusal 7): {where}step {index + 1} ({label}): restores from the "
-                    f"Actions cache ({restores(step)}), and {gap}")
+                    f"Actions cache ({restore}), and {gap}")
     for path, document in documents.items():
         for name, job in jobs_of(document).items():
             terms = conjuncts(job.get("if", ""))

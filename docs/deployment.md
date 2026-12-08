@@ -426,12 +426,12 @@ An attempt with no answer, such as a refused connection, has a start and no resp
 With the variable unset, or naming no registered unit, the call records nothing and runs as it does without it.
 `legion gh-journal curl --unit <id> -- <curl arguments>` runs one `curl` as `curl -q --suppress-connect-headers -D <file> <curl arguments>`, its header file in a private directory under `/tmp`, removed when curl ends.
 It records the start before curl runs and, from the last status line of that file and the headers after it, the response once curl ends, and exits with curl's status.
-It reads the method and the one URL from curl's arguments, and refuses, with exit 2 and before curl runs, arguments that name no URL or more than one, a URL curl would glob without `-g`, and the options that could make more than one request or none, send the headers elsewhere or change the route: `-L`/`--location`, `--location-trusted`, `--retry`, `--retry-all-errors`, `--retry-connrefused`, `--retry-delay`, `--retry-max-time`, `-K`/`--config`, `-:`/`--next`, `-Z`/`--parallel`, `--parallel-immediate`, `-D`/`--dump-header`, `-G`/`--get`, `--request-target`, `--url-query`, `-h`/`--help`, `-M`/`--manual`, `-V`/`--version` and every `--expand-*`.
-It reads no other argument's value, so a token curl takes from its arguments, its standard input or its environment, as under `agent-secrets GITHUB_WRITE`, reaches curl alone.
+It reads the method and the one URL from curl's arguments, and refuses, with exit 2 and before curl runs, arguments that name no URL or more than one, a URL curl would glob (unless the last of `-g`/`--globoff` and `--no-globoff` is `-g`), an upload file (`-T`/`--upload-file`) whose name holds `{`, `}`, `[` or `]`, which curl would glob, an upload to a URL whose path is empty or ends in `/`, which curl sends to that path with the file's name added, options that ask for two different kinds of request, for which curl makes none (a HEAD with `-I`/`--head`, a GET with `--no-head`, a POST with a data option, a multipart POST with a form option and a PUT with `-T`/`--upload-file`), and the options that could make more than one request or none, send the headers elsewhere or change the route: `-L`/`--location`, `--location-trusted`, `--retry`, `--retry-all-errors`, `--retry-connrefused`, `--retry-delay`, `--retry-max-time`, `-K`/`--config`, `-:`/`--next`, `-Z`/`--parallel`, `--parallel-immediate`, `-D`/`--dump-header`, `-G`/`--get`, `--request-target`, `--url-query`, `-h`/`--help`, `-M`/`--manual`, `-V`/`--version`, every `--expand-*`, and `--anyauth`, `--digest`, `--ntlm`, `--negotiate`, `--proxy-anyauth`, `--proxy-digest`, `--proxy-ntlm` and `--proxy-negotiate`, each of which sends a request with no credential first.
+It reads no other argument's value but an upload file's name, so a token curl takes from its arguments, its standard input or its environment, as under `agent-secrets GITHUB_WRITE`, reaches curl alone.
 `legion gh-journal close --unit <id>` appends the unit's close once.
 
 Every record is one JSON line of fewer than 4,096 bytes, written whole in one write, in RFC 8785 canonical form, and holds every key below, `null` where its kind has no value.
-Each integer is a canonical decimal string, and each time is UTC with exactly six fractional digits, as contract v9 of the API record contract normalizes them.
+Each integer is a canonical decimal string, and each time is UTC with exactly six fractional digits.
 `schema_version` is `"1"`; `observation_id` is `<unit>/open`, `<unit>/<seq>/start`, `<unit>/<seq>/response`, `<unit>/close` or `<unit>/error/<nanoseconds>.<pid>`; `kind` is `unit_open`, `request_start`, `response`, `unit_close` or `collection_error`; and `unit_id` is the unit's ID.
 `unit_open` sets `session`, `trigger`, `producer_revision`, `unit_started_at` and, where given, `subject` and `reconcile_unit`.
 `request_start` sets `client` (`gh` or `curl`), `request_seq`, `method`, `api_host`, `route` and `request_started_at`; `route` is the request's path and its query's keys, never a query value.
@@ -447,11 +447,12 @@ No record holds a token, a cookie, a request body or an answer body.
 
 `legion fork-runs --repo <owner>/<repo> --head <sha> [--until <RFC 3339 time>]`, which the controller runs from bash beside `legion gh-journal`, reads every workflow run at one head: `GET repos/<owner>/<repo>/actions/runs?head_sha=<sha>&per_page=100&page=<n>`, every page it reaches before `--until`, through this process's own `legion gh` relay, so each request is budgeted, counted on the call's `legion_gh_calls` line and, under `LEGION_GH_JOURNAL_UNIT`, journaled as `gh api`'s requests are.
 GitHub lists at most 1,000 results of a run search, so a search that reports 1,000 or more is split by `created` time, from 2019 to its newest run, and each slice that still does is halved, down to one second; runs are deduplicated by id.
-It prints one JSON object, `{"repository", "head_sha", "result", "requests", "runs", "incomplete"}`: each run's `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`, newest first, and each slice left unread or still at 1,000 as `{"from", "to"}`, inclusive RFC 3339 times.
+It prints one JSON object, `{"repository", "head_sha", "result", "requests", "runs", "incomplete"}`: each run's `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`, newest first, and each slice left unread, left short or still at 1,000 as `{"from", "to"}`, inclusive RFC 3339 times.
 `--until` bounds every request, the head search's own pages included: the read reads the clock before each request and starts none at or after `--until`, and a `--until` already past reads nothing.
-`result` is `time` where `--until` stopped a request the read still had to make, whatever else it found; otherwise `ceiling` where a one-second slice still reports 1,000, whose runs past GitHub's first 1,000 no slicing can reach; otherwise `complete`, and `incomplete` is then empty.
+A search that lists no run on one of the pages its `total_count` implies, the last included, listed fewer runs than it counted, so its slice is left short, the whole range for the head's own search, and the read goes on to the next slice.
+`result` is `time` where `--until` stopped a request the read still had to make or a slice was left short, whatever else it found, since a later read can make that request or read that slice again; otherwise `ceiling` where a one-second slice still reports 1,000, whose runs past GitHub's first 1,000 no slicing can reach; otherwise `complete`, and `incomplete` is then empty.
 The result is the output's alone: the journal holds the read's requests and responses, and no record of its result.
-It exits 0 whenever it prints the object, 2 for a malformed flag or a call it cannot route, and 1 with a line on standard error for a refused request.
+It exits 0 whenever it prints the object, 2 for a malformed flag or a call it cannot route, and 1 with a line on standard error for a refused request or a 200 whose answer holds no `total_count` or no `workflow_runs` list.
 A build tagged `e2e_forkruns_stub`, which no release build sets, sends `fork-runs`' requests, with no token, to the stub server `LEGION_FORK_RUNS_STUB_URL` names, for the live proof's row S59, and still journals them; every other subcommand is unchanged, and in any other build the variable does nothing.
 
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
@@ -506,10 +507,11 @@ And where the machine's trust store does hold the airlock's roots, a read with a
 still leaves the airlock out, which would read that token, rather than take the route that works.
 The git gh runs reads no global
 or system configuration file (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), takes of
-the caller's `GIT_CONFIG_*` pairs only those the runtime sets, and gets `http.sslVerify=true` and
-submodule recursion off (`submodule.recurse=false`, `fetch.recurseSubmodules=false`,
-`push.recurseSubmodules=no`): git's default fetch recurses on demand into a submodule whose
-gitlink the fetched commits move, with that submodule's own configuration, which no check reads.
+the caller's `GIT_CONFIG_*` pairs only those the runtime sets for every role or for a reviewer,
+and gets `http.sslVerify=true` and submodule recursion off (`submodule.recurse=false`,
+`fetch.recurseSubmodules=false`, `push.recurseSubmodules=no`): git's default fetch recurses on
+demand into a submodule whose gitlink the fetched commits move, with that submodule's own
+configuration, which no check reads.
 With the global and system files out, a clone of a Git LFS repository through `legion gh` gets no
 `filter.lfs` (git-lfs registers it there) and leaves pointer files; no Legion caller clones one.
 The saved help its tests read is the image's gh's,
@@ -1610,11 +1612,17 @@ the clone lacks goes to GitHub, and none needs a network or a credential. Where 
 daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
 or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
 in the clone is not that head. Every git command the reviewer runs reads no global or system
-configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
-show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
---no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
-`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
-`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+configuration, runs with `core.fsmonitor` off, `core.hooksPath=/dev/null`, `gc.auto=0` and
+`maintenance.auto=false`, and a diff, log, show, format-patch, whatchanged, blame, annotate or
+`reflog show` runs with `--no-ext-diff --no-textconv`; a command that names `--ext-diff` or
+`--textconv`, a `range-diff` and a `format-patch --range-diff` are refused
+(`workspace/reviewgit.go`, the shim at `<state_dir>/review-git/bin/git`). `gc.auto=0` and
+`maintenance.auto=false` hold whatever the clone's own configuration says: the clone is a
+repository of its own, which neither the shared clone's configuration nor the provision's settings
+reach, and each fetch the reviewer's git runs, a first read of a tree or blob among them, would
+otherwise start `git maintenance run --auto`, whose `git gc --auto` repacks the whole clone and
+takes its ref locks while jj exports refs. The clone goes with the issue's workspace when that is
+removed.
 
 A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
 the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it

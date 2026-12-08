@@ -43,12 +43,16 @@ type forkRunsSearch struct {
 // [&created=<from>..<to>] from runs, newest first, as GitHub does. With ceiling set, it answers
 // every search with 1,000 results or more instead, each page full: a head whose every slice keeps
 // the ceiling, down to one second (RE5). at, where set, is the read's clock, which each answer
-// records.
+// records. emptied, where set, picks the pages it answers with no run, their total_count
+// unchanged, as GitHub answers a page whose runs it no longer lists. raw, where set, is the body
+// of every answer, status 200, in place of the page's run list.
 type forkRunsGitHub struct {
 	t       *testing.T
 	runs    []forkRun
 	ceiling bool
 	at      func() time.Time
+	emptied func(created string, page int) bool
+	raw     string
 
 	mu       sync.Mutex
 	searches []forkRunsSearch
@@ -116,6 +120,9 @@ func (g *forkRunsGitHub) answer(w http.ResponseWriter, r *http.Request) bool {
 		visible := matching[:min(len(matching), forkRunsCeiling)]
 		listed = visible[min(len(visible), (page-1)*forkRunsPerPage):min(len(visible), page*forkRunsPerPage)]
 	}
+	if g.emptied != nil && g.emptied(search.created, page) {
+		listed = nil
+	}
 	for _, run := range listed {
 		search.listed = append(search.listed, run.ID)
 	}
@@ -123,6 +130,10 @@ func (g *forkRunsGitHub) answer(w http.ResponseWriter, r *http.Request) bool {
 	g.searches = append(g.searches, search)
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if g.raw != "" {
+		_, _ = w.Write([]byte(g.raw))
+		return true
+	}
 	_ = json.NewEncoder(w).Encode(forkRunsPage{TotalCount: search.total, Runs: append([]forkRun{}, listed...)})
 	return true
 }
@@ -140,9 +151,9 @@ func (g *forkRunsGitHub) taken() []forkRunsSearch {
 	return slices.Clone(g.searches)
 }
 
-// forkRunsServe starts g on a loopback address of this test's own and answers the read of the
-// head against it, with the clock now and the deadline until.
-func forkRunsServe(t *testing.T, g *forkRunsGitHub, now func() time.Time, until time.Time) forkRunsResult {
+// forkRunsClientOf starts g on a loopback address of this test's own and answers a client of the
+// head's run search against it.
+func forkRunsClientOf(t *testing.T, g *forkRunsGitHub) forkRunsClient {
 	t.Helper()
 	listener, err := testnats.ListenLoopback()
 	if err != nil {
@@ -157,7 +168,14 @@ func forkRunsServe(t *testing.T, g *forkRunsGitHub, now func() time.Time, until 
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := forkRunsRead{client: forkRunsClient{http: server.Client(), base: server.URL, repo: repo, head: forkRunsTestHead}, now: now, until: until}
+	return forkRunsClient{http: server.Client(), base: server.URL, repo: repo, head: forkRunsTestHead}
+}
+
+// forkRunsServe answers the read of the head against g, with the clock now and the deadline
+// until.
+func forkRunsServe(t *testing.T, g *forkRunsGitHub, now func() time.Time, until time.Time) forkRunsResult {
+	t.Helper()
+	read := forkRunsRead{client: forkRunsClientOf(t, g), now: now, until: until}
 	result, err := read.run(context.Background())
 	if err != nil {
 		t.Fatalf("the read failed: %v", err)
@@ -481,6 +499,79 @@ func TestForkRunsAnswersTimeOnlyWhereTheDeadlineStoppedARequestStillToMake(t *te
 	})
 }
 
+// A page that lists no run before the last page its search's total_count implies leaves runs of
+// that search unlisted: the read lists the search's slice incomplete, the whole range for the
+// head's own search, and answers time, never complete, since a later read can list them; a created
+// slice left so does not stop the read, which goes on to the slices after it.
+func TestForkRunsLeavesASliceIncompleteWhereAPageComesBackEmpty(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return start }
+	t.Run("the head's own search", func(t *testing.T) {
+		t.Parallel()
+		var times []time.Time
+		for i := range 250 {
+			times = append(times, forkRunsNewest.Add(-time.Duration(i)*14*time.Second))
+		}
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...), emptied: func(_ string, page int) bool { return page == 2 }}
+		result := forkRunsServe(t, g, clock, time.Time{})
+		if whole := []forkRunsSlice{{forkRunsFloor, start.Unix()}}; result.Result != forkRunsTime || result.Requests != 2 || !slices.Equal(result.Incomplete, whole) {
+			t.Errorf("the read = %s, %d requests, incomplete %v; want time after page 2 of 3 came back empty, the whole range left", result.Result, result.Requests, result.Incomplete)
+		}
+		forkRunsListed(t, result, g.runs[:forkRunsPerPage])
+	})
+	t.Run("a created slice", func(t *testing.T) {
+		t.Parallel()
+		// The first halving of [forkRunsFloor, newest] ends its older half at mid: 600 runs in the
+		// hour before mid, and 600 in the last ten hours.
+		mid := forkRunsFloor + (forkRunsNewest.Unix()-forkRunsFloor)/2
+		var times []time.Time
+		for i := range 600 {
+			times = append(times, time.Unix(mid-3600+int64(i), 0), forkRunsNewest.Add(-time.Duration(i)*time.Minute))
+		}
+		older := forkRunsSlice{forkRunsFloor, mid}
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...), emptied: func(created string, page int) bool {
+			return created == forkRunsSecond(older.from)+".."+forkRunsSecond(older.to) && page == 2
+		}}
+		result := forkRunsServe(t, g, clock, time.Time{})
+		if result.Result != forkRunsTime || !slices.Equal(result.Incomplete, []forkRunsSlice{older}) {
+			t.Errorf("the read = %s, incomplete %v; want time, with the older half %v alone left", result.Result, result.Incomplete, older)
+		}
+		var newer, olderRuns []forkRun
+		for _, run := range g.runs {
+			if created, _ := time.Parse(time.RFC3339, run.CreatedAt); created.Unix() > mid {
+				newer = append(newer, run)
+			} else {
+				olderRuns = append(olderRuns, run)
+			}
+		}
+		forkRunsListed(t, result, append(newer, olderRuns[:forkRunsPerPage]...))
+	})
+}
+
+// A 200 whose answer holds no total_count or no workflow_runs list, absent or null, says nothing
+// of the runs the search holds: the read refuses it, with an error naming the endpoint and the
+// field. An answer with both, a count of 0 and an empty list, is a head with no run.
+func TestForkRunsRefusesAnAnswerWithNoCountOrNoList(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ body, missing string }{
+		{`{"workflow_runs":[]}`, "total_count"},
+		{`{"total_count":null,"workflow_runs":[]}`, "total_count"},
+		{`{"total_count":0}`, "workflow_runs"},
+		{`{"total_count":0,"workflow_runs":null}`, "workflow_runs"},
+		{`{"total_count":0,"workflow_runs":[]}`, ""},
+	} {
+		read := forkRunsRead{client: forkRunsClientOf(t, &forkRunsGitHub{t: t, raw: tc.body}), now: time.Now}
+		result, err := read.run(context.Background())
+		switch {
+		case tc.missing == "" && (err != nil || result.Result != forkRunsComplete || len(result.Runs) != 0):
+			t.Errorf("the answer %s reads as %s with %d runs (%v); want complete with no run", tc.body, result.Result, len(result.Runs), err)
+		case tc.missing != "" && (err == nil || !strings.Contains(err.Error(), "GET /repos/acme/widgets/actions/runs") || !strings.Contains(err.Error(), tc.missing)):
+			t.Errorf("the answer %s reads as %s (%v); want a refusal naming the endpoint and %s", tc.body, result.Result, err, tc.missing)
+		}
+	}
+}
+
 // forkRunsRig is the environment of a `legion fork-runs` run as the controller makes it, through
 // ghRelayRig's capture proxy, which answers the head's run searches from g.
 func forkRunsRig(t *testing.T, g *forkRunsGitHub) (map[string]string, *captureProxy) {
@@ -520,7 +611,9 @@ func forkRunsOutput(t *testing.T, code int, stdout, stderr string) forkRunsPrint
 		t.Errorf("the output's result is %q with %d slices left; want complete, time or ceiling, and slices left exactly when not complete", printed.Result, len(printed.Incomplete))
 	}
 	for _, slice := range printed.Incomplete {
-		if _, err := time.Parse(time.RFC3339, slice["from"]); err != nil || len(slice) != 2 {
+		_, fromErr := time.Parse(time.RFC3339, slice["from"])
+		_, toErr := time.Parse(time.RFC3339, slice["to"])
+		if fromErr != nil || toErr != nil || len(slice) != 2 {
 			t.Errorf("the slice left %v is no {from, to} of RFC 3339 times", slice)
 		}
 	}

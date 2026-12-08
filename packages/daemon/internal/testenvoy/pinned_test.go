@@ -2,13 +2,13 @@ package testenvoy_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 )
@@ -133,10 +133,11 @@ func candidateRepository(t *testing.T) (repository string, env []string, commit 
 			t.Fatal(err)
 		}
 	}
-	runIn(t, repository, env, "git", "init", "--quiet")
-	runIn(t, repository, env, "git", "add", "--all")
-	runIn(t, repository, env, "git", "commit", "--quiet", "--message", "candidate")
-	return repository, env, runIn(t, repository, env, "git", "rev-parse", "HEAD")
+	run := fixturegit.Runner{TB: t, Env: env}
+	run.Run(repository, "git", "init", "--quiet")
+	run.Run(repository, "git", "add", "--all")
+	run.Run(repository, "git", "commit", "--quiet", "--message", "candidate")
+	return repository, env, run.Run(repository, "git", "rev-parse", "HEAD")
 }
 
 // buildCandidate builds pkg in repository into a binary of the test's own, as a build Job builds
@@ -145,19 +146,6 @@ func candidateRepository(t *testing.T) (repository string, env []string, commit 
 func buildCandidate(t *testing.T, repository string, env []string, pkg string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "envoy-listener")
-	runIn(t, repository, env, "go", "build", "-buildvcs=true", "-o", binary, pkg)
+	fixturegit.Runner{TB: t, Env: env}.Run(repository, "go", "build", "-buildvcs=true", "-o", binary, pkg)
 	return binary
-}
-
-// runIn runs name with args in dir under env, and answers its output, trimmed; it fails the test,
-// naming the command and its output, where the command fails.
-func runIn(t *testing.T, dir string, env []string, name string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command(name, args...)
-	cmd.Dir, cmd.Env = dir, env
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s %s in %s: %v\n%s", name, strings.Join(args, " "), dir, err, output)
-	}
-	return strings.TrimSpace(string(output))
 }

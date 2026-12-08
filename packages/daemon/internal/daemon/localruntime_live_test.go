@@ -40,6 +40,10 @@
 //     repository on its host; this runtime makes the claim's working directory itself.
 //   - PodDrift, ReplacePod and CleanupTree hold nothing per place or per tree, so each answers
 //     as a process-only runtime answers: no drift, nothing to replace, nothing to delete.
+//   - The shim's standard error is a pipe that this runtime copies into the pane's log, as a
+//     pod's `roles` container log is a pipe, so `legion gh` writes its `legion_gh_calls` lines
+//     there (docs/deployment.md); a tmux pane's terminal is no pipe and gets none. Its standard
+//     output goes to the log file itself.
 //
 // Every child is started in a process group of its own (Setpgid), and every stop signals that
 // group. So the agent and the shim go together. A failed or finished run leaves no child behind:
@@ -55,6 +59,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +91,11 @@ const localStopGrace = 15 * time.Second
 // supervisor's own probe interval is the configuration's (ProbeInterval); this is the stream of
 // unsolicited observations beside it.
 const localObserveInterval = 2 * time.Second
+
+// localStderrGrace is how long a pane's log keeps taking its standard error once its process
+// group has ended and endRoleProcesses has ended what its generation left: a process outside both
+// that still holds the pipe could otherwise hold the pane's end open for as long as it runs.
+const localStderrGrace = 5 * time.Second
 
 // localPane is one running worker: the command, the locator the runtime minted for it, and the
 // channel its Wait goroutine closes when the process group's leader has gone.
@@ -477,18 +487,47 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if stateHome != "" {
 		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
 	}
-	cmd.Stdout, cmd.Stderr = logFile, logFile
+	// The pipe is made here, not by os/exec, whose Wait for a writer it made would also wait for
+	// every descendant that inherited it, before endRoleProcesses could end them.
+	stderr, stderrWriter, err := os.Pipe()
+	if err != nil {
+		logFile.Close()
+		return runtime.Locator{}, fmt.Errorf("spawn %s: make its standard error pipe: %w", spec.Claim, err)
+	}
+	cmd.Stdout, cmd.Stderr = logFile, stderrWriter
 	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
+		stderrWriter.Close()
+		stderr.Close()
 		logFile.Close()
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	stderrWriter.Close()
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		_, _ = io.Copy(logFile, stderr)
+	}()
+	// drain waits for the copy to reach the end of the pipe, which comes once no process holds
+	// it. Where one still does after localStderrGrace, it closes the pipe's read end, which ends
+	// the copy's read at once, and says in the log that the copy stopped there.
+	drain := func() {
+		select {
+		case <-copied:
+			stderr.Close()
+		case <-time.After(localStderrGrace):
+			stderr.Close()
+			<-copied
+			fmt.Fprintf(logFile, "rig: stopped copying the worker's standard error %s after its process group ended, as a process outside it still held the pipe\n", localStderrGrace)
+		}
 	}
 	pid := cmd.Process.Pid
 	ticks, _, err := startTicks(pid)
 	if err != nil {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cmd.Wait()
+		drain()
 		logFile.Close()
 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
 	}
@@ -507,11 +546,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	r.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
+		var ended []int
 		if stateHome != "" {
-			if ended := endRoleProcesses(stateHome, spec.Generation); len(ended) > 0 {
-				fmt.Fprintf(logFile, "rig: the process group ended; ended the %d processes of generation %d left under its state home %s, as the generation's namespace ends them: %v\n",
-					len(ended), spec.Generation, stateHome, ended)
-			}
+			ended = endRoleProcesses(stateHome, spec.Generation)
+		}
+		drain()
+		if len(ended) > 0 {
+			fmt.Fprintf(logFile, "rig: the process group ended; ended the %d processes of generation %d left under its state home %s, as the generation's namespace ends them: %v\n",
+				len(ended), spec.Generation, stateHome, ended)
 		}
 		logFile.Close()
 		close(pane.done)
