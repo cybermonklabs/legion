@@ -108,9 +108,13 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
  *  `takeOverTargetOfInner`): the marked element goes with the target it stands for. */
 const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
-/** Where an open dialog gives the focus back when it closes, and whether it made its own element
- *  focusable to take the focus as it opened. */
+/** Where an open dialog gives the focus back when it closes; whether the hook made its element
+ *  focusable, as it took the focus or for a dialog inside it to give the focus back to it, so that
+ *  its frame or its cleanup takes the `tabindex` off again; and whether its first frame, which
+ *  points every record that gives the focus back to its element at its field (`giveBackToField`),
+ *  is still to run. */
 interface FocusRecord {
+  firstFramePending: boolean;
   giveBackTo: HTMLElement | null;
   madeFocusable: boolean;
 }
@@ -118,10 +122,13 @@ interface FocusRecord {
 // Every open dialog's focus record, by its element. A dialog's layout effect adds its own entry
 // in the commit that opens it, and its layout cleanup deletes it in the commit that closes it;
 // a commit's layout cleanups run before its passive cleanups, so a closing dialog never finds
-// itself here. A record's `giveBackTo` is written as its dialog opens, and by other dialogs only
-// through three functions below, each in one phase: `takeOverTargetOfInner` (layout),
-// `giveBackToField` (frame) and `handOverFocus` (passive cleanup). `ownField` and
-// `dialogOpenWithin` read the map.
+// itself here. A record is written as its dialog opens, and by other dialogs only through four
+// functions below, each in one phase: `takeOverTargetOfInner` (layout) and `giveBackToField`
+// (frame) point another dialog's `giveBackTo` at the caller's element or field,
+// `giveBackToEnclosing` (layout) sets the `madeFocusable` of the dialog around the caller as it
+// makes that dialog's element focusable, and `handOverFocus` (passive cleanup) gives the closing
+// dialog's target to the dialogs that hold the focus. A dialog's own frame clears its
+// `firstFramePending`. `ownField` and `dialogOpenWithin` read the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
 
 /** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
@@ -140,14 +147,17 @@ export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
 /** Layout phase, by a dialog (`container`, its `record`) opening with the focus already its own
  *  (`dialogOwnsFocus`): inside its element, or in a panel of its own portalled outside it. It
  *  runs before the dialog adds its own record to the map, so every record found here is another
- *  dialog's. When the focus is in an open dialog inside `container` whose target is outside
- *  `container` - a dialog in a child component that opened in the same commit, whose layout
- *  effect ran first and took the focus - `record` takes that target over, and that dialog gives
- *  the focus back to `container` instead. Returns whether it did. The first such dialog is
- *  enough: in a chain of dialogs opened in one commit, each has already taken over the target of
- *  the one inside it, so only the outermost of them still has a target outside `container`. A
- *  focus in a panel of the dialog's own, outside `container`, is in no dialog inside it: nothing
- *  is taken over, and it returns false. */
+ *  dialog's. When an open dialog inside `container` owns the focus (`dialogOwnsFocus`), inside its
+ *  element or in a panel of its own portalled outside it, and its target is outside `container` -
+ *  a dialog in a child component that opened in the same commit, whose layout effect ran first -
+ *  `record` takes that target over, and that dialog gives the focus back to `container` instead.
+ *  Returns whether it did. The first such dialog is enough: in a chain of dialogs opened in one
+ *  commit, each has already taken over the target of the one inside it, so only the outermost of
+ *  them still has a target outside `container`. A focus in a panel of `container`'s own that no
+ *  dialog inside `container` owns takes nothing over, and it returns false; the layout effect then
+ *  tries the dialog around `container` (`giveBackToEnclosing`). It runs before that: a dialog
+ *  inside `container` that opened first may already give the focus back to a dialog around
+ *  `container`, and only taking its target over puts `container` between the two. */
 function takeOverTargetOfInner(
   container: HTMLElement,
   active: Element | null,
@@ -156,13 +166,45 @@ function takeOverTargetOfInner(
   for (const [inner, innerRecord] of focusRecords) {
     const target = innerRecord.giveBackTo;
     const targetOutside = target === null || !container.contains(target);
-    if (container.contains(inner) && inner.contains(active) && targetOutside) {
+    if (container.contains(inner) && dialogOwnsFocus(inner, active) && targetOutside) {
       record.giveBackTo = target;
       innerRecord.giveBackTo = container;
       return true;
     }
   }
   return false;
+}
+
+/** Layout phase, by a dialog (`container`, its `record`) opening with the focus in a panel of its
+ *  own portalled outside its element, when no dialog inside it held that focus
+ *  (`takeOverTargetOfInner`): a dialog whose layout effect runs after that of an open dialog
+ *  around it, as two dialogs of one component do, the outer's hook first (`MarginSheet`). That
+ *  outer dialog found the focus its own too, with no record inside it to take over, so it keeps
+ *  the focused control as its target, and the control goes with this dialog's panel. So `record`
+ *  gives the focus back to the nearest open dialog around `container` instead, whose element is
+ *  made focusable for it unless it already is, on that dialog's own record, so that its frame or
+ *  its cleanup takes the `tabindex` off again. Only while that dialog's first frame is still to
+ *  run: that frame points `record` at the dialog's field (`giveBackToField`) and stops its element
+ *  being focusable. After that frame nothing would point `record` at the field, and the element
+ *  would take the focus only through a `tabindex` that nothing takes off again, so nothing changes
+ *  then, and no dialog farther out is tried. A dialog around `container` that opened in an earlier
+ *  commit and whose first frame is still to run is chained to in the same way: `container` then
+ *  gives the focus back to that dialog, and after its frame to its field, rather than to the
+ *  focused control, which goes with the panel. */
+function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void {
+  let nearest: HTMLElement | undefined;
+  for (const outer of focusRecords.keys()) {
+    if (outer === container || !outer.contains(container)) continue;
+    if (nearest === undefined || nearest.contains(outer)) nearest = outer;
+  }
+  if (nearest === undefined) return;
+  const outerRecord = focusRecords.get(nearest);
+  if (outerRecord?.firstFramePending !== true) return;
+  record.giveBackTo = nearest;
+  if (!nearest.hasAttribute("tabindex")) {
+    nearest.tabIndex = -1;
+    outerRecord.madeFocusable = true;
+  }
 }
 
 /** The first control of an open dialog's element that no other open dialog inside it holds: the
@@ -185,23 +227,25 @@ function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   }
 }
 
-/** Passive cleanup phase, by a closing dialog: whether an open dialog outside the closing one's
- *  element `container` holds the focus. That is a dialog that opened in the commit that closes
- *  this one, or any older open dialog whose control the reader pressed to close this one; it
- *  keeps the focus. Every open dialog whose element holds the focus (each of a nested chain)
+/** Passive cleanup phase, by a closing dialog: whether an open dialog holds a focus that the
+ *  closing one's element `container` does not own (`dialogOwnsFocus`). That is a dialog that
+ *  opened in the commit that closes this one, the focus inside its element or in a panel of its
+ *  own portalled outside it, or any older open dialog whose control the reader pressed to close
+ *  this one; it keeps the focus. Every open dialog that owns the focus (each of a nested chain)
  *  takes `giveBackTo`, this dialog's target, when its own is none or is inside `container`: the
  *  commit removed the control that held the focus as it opened, or it was a control of the
- *  closing dialog. A focus still inside `container` has no holder: a dialog that stays mounted
- *  when it closes (the margin sheet's `aside`, the conversation's thread section) still holds the
- *  focus at its cleanup, and an open dialog around it is no holder of that focus. */
+ *  closing dialog. A focus the closing dialog still owns has no holder: a dialog that stays
+ *  mounted when it closes (the margin sheet's `aside`, the conversation's thread section) still
+ *  holds the focus at its cleanup, inside its element or in a panel of its own, and an open dialog
+ *  around it is no holder of that focus, though that panel's anchor is inside it too. */
 function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | null): boolean {
   const active = document.activeElement;
-  if (container?.contains(active) === true) {
+  if (container !== null && dialogOwnsFocus(container, active)) {
     return false;
   }
   let held = false;
   for (const [other, record] of focusRecords) {
-    if (!other.contains(active)) {
+    if (!dialogOwnsFocus(other, active)) {
       continue;
     }
     held = true;
@@ -316,10 +360,13 @@ export function useDialog<T extends HTMLElement>({
   // document). A focus the dialog already owns stays where it is (`dialogOwnsFocus`): inside its
   // element, for example on an element with React's `autoFocus` attribute, which took it as it
   // mounted, or in a panel of its own, portalled outside that element, which opened in the same
-  // commit and whose control took the focus as it mounted. The element is made focusable
-  // (`tabindex="-1"`, out of the Tab order) when it takes the focus here, or when a dialog inside
-  // it is to give the focus back to it (`takeOverTargetOfInner`), unless it already is. A layout
-  // effect, so this holds whatever update opened the dialog.
+  // commit and whose control took the focus as it mounted. Such a focus outside its element that no
+  // dialog inside it holds makes it give the focus back to the nearest open dialog around it, while
+  // that dialog's first frame is still to run (`giveBackToEnclosing`). The element is made
+  // focusable (`tabindex="-1"`, out of the Tab order) when it takes the focus here, or when a
+  // dialog inside it is to give the focus back to it (`takeOverTargetOfInner`,
+  // `giveBackToEnclosing`), unless it already is. A layout effect, so this holds whatever update
+  // opened the dialog.
   useLayoutEffect(() => {
     if (!open) {
       return;
@@ -334,6 +381,7 @@ export function useDialog<T extends HTMLElement>({
     // The focus goes back where it was, unless that was the body: a commit that removed the
     // control that held the focus as it opened this dialog leaves it there.
     const record: FocusRecord = {
+      firstFramePending: true,
       giveBackTo: active instanceof HTMLElement && active !== document.body ? active : null,
       madeFocusable: false,
     };
@@ -364,6 +412,8 @@ export function useDialog<T extends HTMLElement>({
       // points it at this dialog's field, so the element must take the focus until then: a
       // dialog inside that closes before that frame gives the focus to this element.
       makeFocusable();
+    } else if (!container.contains(active)) {
+      giveBackToEnclosing(container, record);
     }
     focusRecords.set(container, record);
     return () => {
@@ -399,6 +449,11 @@ export function useDialog<T extends HTMLElement>({
     // on it, so a press on the dialog's text puts the focus on the page's body, as before this hook
     // took the focus at once.
     const initialFocusFrame = window.requestAnimationFrame(() => {
+      // First, on every path: from now on no frame points a record at this dialog's field, so a
+      // dialog that opens inside it later chains to it no more (`giveBackToEnclosing`).
+      if (record !== null) {
+        record.firstFramePending = false;
+      }
       if (container === null) {
         return;
       }

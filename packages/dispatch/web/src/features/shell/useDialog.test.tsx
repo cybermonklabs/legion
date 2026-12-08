@@ -170,7 +170,7 @@ test("a Shift+Tab and a key in a dialog's first frame stay inside the dialog", a
 });
 
 /** Holds every animation frame the hook asks for until `run`, as a loaded machine draws its next
- *  frame late. A cancelled frame does not run. `pending` is how many frames it holds. */
+ *  frame late. A cancelled frame does not run. */
 function holdFrames(): { pending: () => number; restore: () => void; run: () => void } {
   const held = new Map<number, FrameRequestCallback>();
   let next = 0;
@@ -280,15 +280,18 @@ test("Tab wraps from a dialog's last stop the keyboard reaches, past a control w
  *  sheet's Search and New issue do (`app.tsx`). With `staysMounted`, the closed sheet keeps its
  *  element and its Search, as the margin sheet's `aside` does; otherwise it is removed. With
  *  `withInner`, Search opens a second dialog inside the Search dialog, in a child component, in
- *  the same commit. */
+ *  the same commit. With `withList`, the Search dialog holds its own Status list, open from the
+ *  commit that opens it, whose box takes the focus as it mounts (`AutofocusedStatusList`). */
 function SheetThatOpensAnother({
   onMenu,
   staysMounted,
   withInner = false,
+  withList = false,
 }: {
   onMenu: () => void;
   staysMounted: boolean;
   withInner?: boolean;
+  withList?: boolean;
 }) {
   const [sheet, setSheet] = useState(false);
   const [search, setSearch] = useState(false);
@@ -326,6 +329,7 @@ function SheetThatOpensAnother({
       ) : null}
       <Dialog label="Search" onClose={() => setSearch(false)} open={search}>
         <Dialog label="Inner" onClose={() => setInner(false)} open={search && inner} />
+        {withList ? <AutofocusedStatusList /> : null}
       </Dialog>
     </>
   );
@@ -413,7 +417,13 @@ test("a nested pair opened as another closes gives the focus back in turn, then 
 /** Two dialogs, one in a child component of the other, opened by one press. The child's layout
  *  effect runs before the parent's. Without `outerControl`, the outer one has no control of its
  *  own: its only controls are the inner one's. */
-function NestedInAChild({ outerControl = true }: { outerControl?: boolean }) {
+function NestedInAChild({
+  children,
+  outerControl = true,
+}: {
+  children?: ReactNode;
+  outerControl?: boolean;
+}) {
   const [outer, setOuter] = useState(false);
   const [inner, setInner] = useState(false);
   const outerDialog = useDialog<HTMLDivElement>({ onClose: () => setOuter(false), open: outer });
@@ -432,9 +442,96 @@ function NestedInAChild({ outerControl = true }: { outerControl?: boolean }) {
         <div aria-label="Outer" ref={outerDialog.containerRef} role="dialog">
           <p>Words of Outer</p>
           {outerControl ? <button type="button">First control of Outer</button> : null}
-          <Dialog label="Inner" onClose={() => setInner(false)} open={inner} />
+          <Dialog label="Inner" onClose={() => setInner(false)} open={inner}>
+            {children}
+          </Dialog>
         </div>
       ) : null}
+    </>
+  );
+}
+
+/** `NestedInAChild`'s two dialogs drawn by one component, the outer one's hook first, as the
+ *  margin sheet and its thread are (`MarginSheet`): the outer's layout effect runs before the
+ *  inner's, and both run after the layout effects of `children`, drawn inside the inner dialog.
+ *  With `withMiddle`, a third dialog of the component stands between the two, its hook between
+ *  theirs, so the three run their layout effects outermost first. */
+function NestedInOneComponent({
+  children,
+  withMiddle = false,
+}: {
+  children?: ReactNode;
+  withMiddle?: boolean;
+}) {
+  const [outer, setOuter] = useState(false);
+  const [middle, setMiddle] = useState(false);
+  const [inner, setInner] = useState(false);
+  const outerDialog = useDialog<HTMLDivElement>({ onClose: () => setOuter(false), open: outer });
+  const middleDialog = useDialog<HTMLDivElement>({
+    onClose: () => setMiddle(false),
+    open: outer && middle,
+  });
+  const innerShown = inner && (middle || !withMiddle);
+  const innerDialog = useDialog<HTMLDivElement>({
+    onClose: () => setInner(false),
+    open: outer && innerShown,
+  });
+  const innerElement = innerShown ? (
+    <div aria-label="Inner" ref={innerDialog.containerRef} role="dialog">
+      <button type="button">First control of Inner</button>
+      {children}
+    </div>
+  ) : null;
+  return (
+    <>
+      <button
+        onClick={() => {
+          setOuter(true);
+          setMiddle(withMiddle);
+          setInner(true);
+        }}
+        type="button"
+      >
+        Opener
+      </button>
+      {outer ? (
+        <div aria-label="Outer" ref={outerDialog.containerRef} role="dialog">
+          <p>Words of Outer</p>
+          <button type="button">First control of Outer</button>
+          {middle ? (
+            <div aria-label="Middle" ref={middleDialog.containerRef} role="dialog">
+              <button type="button">First control of Middle</button>
+              {innerElement}
+            </div>
+          ) : null}
+          {withMiddle ? null : innerElement}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** A child component so its dialog's opening layout effect runs before its parent's hooks. */
+function ChildDialog({
+  children,
+  label,
+  opener,
+}: {
+  children?: ReactNode;
+  label: string;
+  opener?: string;
+}) {
+  const [open, setOpen] = useState(opener === undefined);
+  return (
+    <>
+      {opener === undefined ? null : (
+        <button onClick={() => setOpen(true)} type="button">
+          {opener}
+        </button>
+      )}
+      <Dialog label={label} onClose={() => setOpen(false)} open={open}>
+        {children}
+      </Dialog>
     </>
   );
 }
@@ -728,7 +825,6 @@ function Palette({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** A page whose Search opens the palette, with a control of its own beside it. */
 function PageWithPalette() {
   const [searching, setSearching] = useState(false);
   return (
@@ -868,7 +964,6 @@ test("a dialog's late frame takes the focus from a control of the page to its fi
   }
 });
 
-/** A Filters panel on the page whose own Search opens the palette outside it. */
 function PanelThatOpensThePalette() {
   const [filters, setFilters] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -920,6 +1015,24 @@ test("under StrictMode a panel closes as a dialog opens outside it, and again on
   }
 });
 
+function AutofocusedStatusList() {
+  const [open, setOpen] = useState(true);
+  return (
+    <PanelTrigger label="Status" onOpenChange={setOpen} open={open}>
+      {() => (
+        <>
+          <button type="button">Open</button>
+          <input
+            aria-label="Status words"
+            // biome-ignore lint/a11y/noAutofocus: the box this row is about, which takes the focus as it mounts
+            autoFocus
+          />
+        </>
+      )}
+    </PanelTrigger>
+  );
+}
+
 /** A sheet a press opens with its own Status list open from the commit that opens it, anchored
  *  inside the sheet, as a page opens a panel from a choice it stored. The list's box takes the
  *  focus as it mounts (React's `autoFocus`), in that commit's layout phase and before the sheet's
@@ -927,34 +1040,16 @@ test("under StrictMode a panel closes as a dialog opens outside it, and again on
  *  focuses as it opens where the focus is not in it already. */
 function SheetWithAnAutofocusedList() {
   const [open, setOpen] = useState(false);
-  const [list, setList] = useState(false);
   const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return (
     <>
-      <button
-        onClick={() => {
-          setOpen(true);
-          setList(true);
-        }}
-        type="button"
-      >
+      <button onClick={() => setOpen(true)} type="button">
         Edit
       </button>
       {open ? (
         <div aria-label="Sheet" ref={sheet.containerRef} role="dialog">
           <input aria-label="Sheet words" />
-          <PanelTrigger label="Status" onOpenChange={setList} open={list}>
-            {() => (
-              <>
-                <button type="button">Open</button>
-                <input
-                  aria-label="Status words"
-                  // biome-ignore lint/a11y/noAutofocus: the box this row is about, which takes the focus as it mounts
-                  autoFocus
-                />
-              </>
-            )}
-          </PanelTrigger>
+          <AutofocusedStatusList />
         </div>
       ) : null}
     </>
@@ -990,6 +1085,404 @@ test("a dialog opened with its own panel in one commit leaves the focus on the p
     expect(document.activeElement, "the sheet's frame took the focus from its list's box").toBe(
       box
     );
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// Two nested dialogs opened by one press, the inner one holding its own Status list open from that
+// commit, whose box takes the focus as it mounts. The inner dialog is in a child component, whose
+// layout effect runs before the outer's, or in the outer's own component after the outer's hook,
+// whose layout effect runs after the outer's. In either order the box keeps the focus while the
+// list is open; once the list and then the inner dialog have closed, the focus is the outer
+// dialog's: on its element before the outer's frame, which then gives it to its first control.
+for (const { afterInitialFrames, oneComponent } of [
+  { afterInitialFrames: false, oneComponent: false },
+  { afterInitialFrames: true, oneComponent: false },
+  { afterInitialFrames: false, oneComponent: true },
+  { afterInitialFrames: true, oneComponent: true },
+]) {
+  test(`a nested dialog${oneComponent ? " in the outer's component, the outer hook first," : ""} opened with its own autofocused panel gives the focus back to the outer dialog, closing ${afterInitialFrames ? "after" : "before"} the initial frames`, async () => {
+    const user = userEvent.setup();
+    const Pair = oneComponent ? NestedInOneComponent : NestedInAChild;
+    const view = render(
+      <KeymapProvider>
+        <Pair>
+          <AutofocusedStatusList />
+        </Pair>
+      </KeymapProvider>
+    );
+    const frames = holdFrames();
+    try {
+      await user.click(view.getByRole("button", { name: "Opener" }));
+      const outer = view.getByRole("dialog", { name: "Outer" });
+      const inner = view.getByRole("dialog", { name: "Inner" });
+      const box = view.getByRole("textbox", { name: "Status words" });
+      expect(inner.contains(box), "the list's box is inside the inner dialog's element").toBe(
+        false
+      );
+      expect(
+        document.activeElement,
+        "a dialog took the focus from the list's box as it opened"
+      ).toBe(box);
+      expect(frames.pending(), "the dialogs asked for no frame").toBeGreaterThan(0);
+      if (afterInitialFrames) {
+        frames.run();
+        expect(document.activeElement, "a dialog's frame took the focus from the list's box").toBe(
+          box
+        );
+      }
+      await user.keyboard("{Escape}");
+      expect(
+        view.queryByRole("dialog", { name: "Status" }),
+        "the first Escape left the Status list open"
+      ).toBeNull();
+      expect(
+        document.activeElement,
+        "the Status list gave the focus back to no trigger inside the inner dialog"
+      ).toBe(view.getByRole("button", { name: "Status" }));
+      expect(inner.isConnected, "the first Escape closed the inner dialog with its list").toBe(
+        true
+      );
+      await user.keyboard("{Escape}");
+      expect(
+        view.queryByRole("dialog", { name: "Inner" }),
+        "the second Escape left the inner dialog open"
+      ).toBeNull();
+      const outerControl = view.getByRole("button", { name: "First control of Outer" });
+      expect(
+        document.activeElement,
+        afterInitialFrames
+          ? "the inner dialog gave the focus to no first control of the outer dialog"
+          : "the inner dialog gave the focus to no outer dialog before its initial frame"
+      ).toBe(afterInitialFrames ? outerControl : outer);
+      if (!afterInitialFrames) {
+        expect(
+          outer.getAttribute("tabindex"),
+          "the outer dialog could take no focus back before its initial frame"
+        ).toBe("-1");
+      }
+      frames.run();
+      expect(
+        document.activeElement,
+        "the outer dialog's frame gave the focus to no first control of its own"
+      ).toBe(outerControl);
+      expect(
+        outer.getAttribute("tabindex"),
+        "the outer dialog stayed focusable after its initial frame"
+      ).toBeNull();
+    } finally {
+      view.unmount();
+      frames.restore();
+    }
+  });
+}
+
+// A dialog opened in the commit that closes another, holding its own Status list open from that
+// commit, owns the focus the list's box took as it mounted, in the list portalled outside the
+// dialog's element: the closing dialog gives the focus to nothing behind it, not even for a moment,
+// and the open dialog's frame leaves the focus on the box. The row records each element that takes
+// the focus from the press on, because the list moves a focus that lands outside it to its own
+// first control as it mounts (`AnchoredPanel`), which would hide a focus given behind the dialog.
+for (const staysMounted of [false, true]) {
+  test(`a dialog opened with its own autofocused panel as another closes leaves the focus on the panel's box${staysMounted ? ", the closing one's element still mounted" : ""}`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <SheetThatOpensAnother onMenu={() => {}} staysMounted={staysMounted} withList />
+      </KeymapProvider>
+    );
+    const frames = holdFrames();
+    const focused: Element[] = [];
+    const recordFocus = (event: FocusEvent) => {
+      if (event.target instanceof Element) focused.push(event.target);
+    };
+    try {
+      await user.click(view.getByRole("button", { name: "Menu" }));
+      frames.run();
+      document.addEventListener("focusin", recordFocus);
+      await user.click(view.getByRole("button", { name: "Search" }));
+      expect(
+        view.queryByRole("dialog", { name: "Sheet" }),
+        "Search left the sheet open"
+      ).toBeNull();
+      const search = view.getByRole("dialog", { name: "Search" });
+      const list = view.getByRole("dialog", { name: "Status" });
+      expect(
+        focused
+          .filter((element) => !search.contains(element) && !list.contains(element))
+          .map(
+            (element) =>
+              `${element.tagName} ${element.getAttribute("aria-label") ?? element.textContent}`
+          ),
+        "the closing sheet gave the focus to a control behind the Search dialog"
+      ).toEqual([]);
+      const box = view.getByRole("textbox", { name: "Status words" });
+      expect(search.contains(box), "the list's box is inside the Search dialog's element").toBe(
+        false
+      );
+      expect(
+        document.activeElement,
+        "the closing sheet took the focus from the Search dialog's list box"
+      ).toBe(box);
+      frames.run();
+      expect(
+        document.activeElement,
+        "the Search dialog's frame took the focus from its list's box"
+      ).toBe(box);
+      await user.keyboard("{Escape}");
+      expect(
+        view.queryByRole("dialog", { name: "Status" }),
+        "the first Escape left the Status list open"
+      ).toBeNull();
+      expect(
+        document.activeElement,
+        "the Status list gave the focus back to no trigger inside the Search dialog"
+      ).toBe(view.getByRole("button", { name: "Status" }));
+      expect(search.isConnected, "the first Escape closed the Search dialog with its list").toBe(
+        true
+      );
+    } finally {
+      document.removeEventListener("focusin", recordFocus);
+      view.unmount();
+      frames.restore();
+    }
+  });
+}
+
+// Three dialogs of one component, the outermost's hook first, opened by one press with the
+// innermost's own Status list, whose box takes the focus as it mounts. Each dialog gives the focus
+// back to the nearest one around it, not to the outermost: each frame points that at the dialog's
+// own first control and takes off the `tabindex` the dialog was given for the one inside it.
+test("three nested dialogs of one component, the outer hook first, opened with the innermost's own autofocused panel give the focus back each to the nearest one around it", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <NestedInOneComponent withMiddle>
+        <AutofocusedStatusList />
+      </NestedInOneComponent>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Opener" }));
+    const box = view.getByRole("textbox", { name: "Status words" });
+    expect(document.activeElement, "a dialog took the focus from the list's box as it opened").toBe(
+      box
+    );
+    frames.run();
+    expect(document.activeElement, "a dialog's frame took the focus from the list's box").toBe(box);
+    for (const label of ["Outer", "Middle"]) {
+      expect(
+        view.getByRole("dialog", { name: label }).getAttribute("tabindex"),
+        `the ${label} dialog stayed focusable after its initial frame`
+      ).toBeNull();
+    }
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Status" }),
+      "the first Escape left the Status list open"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "the Status list gave the focus back to no trigger inside the inner dialog"
+    ).toBe(view.getByRole("button", { name: "Status" }));
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the second Escape left the inner dialog open"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "the inner dialog gave the focus to no first control of the middle dialog, the nearest around it"
+    ).toBe(view.getByRole("button", { name: "First control of Middle" }));
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Middle" }),
+      "the third Escape left the middle dialog open"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "the middle dialog gave the focus to no first control of the outer dialog"
+    ).toBe(view.getByRole("button", { name: "First control of Outer" }));
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// A dialog in a child component inside the inner one of a pair of one component, the outer's hook
+// first, opened with the pair by one press and holding its own Status list, whose box takes the
+// focus as it mounts. The child's layout effect runs first, then the outer's, then the inner's: the
+// inner takes over the target the outer took from the child, so the child gives the focus back to
+// the inner dialog and the inner to the outer, each at its own first control.
+test("a dialog in a child component inside a nested pair of one component, opened with them and its own autofocused panel, gives the focus back to the pair's inner dialog, which gives it to the outer", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <NestedInOneComponent>
+        <ChildDialog label="Innermost">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </NestedInOneComponent>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Opener" }));
+    const box = view.getByRole("textbox", { name: "Status words" });
+    expect(document.activeElement, "a dialog took the focus from the list's box as it opened").toBe(
+      box
+    );
+    frames.run();
+    expect(document.activeElement, "a dialog's frame took the focus from the list's box").toBe(box);
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Status" }),
+      "the first Escape left the Status list open"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "the Status list gave the focus back to no trigger inside the innermost dialog"
+    ).toBe(view.getByRole("button", { name: "Status" }));
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Innermost" }),
+      "the second Escape left the innermost dialog open"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "the innermost dialog gave the focus to no first control of the pair's inner dialog"
+    ).toBe(view.getByRole("button", { name: "First control of Inner" }));
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the third Escape left the pair's inner dialog open"
+    ).toBeNull();
+    expect(
+      document.activeElement,
+      "the pair's inner dialog gave the focus to no first control of the outer dialog"
+    ).toBe(view.getByRole("button", { name: "First control of Outer" }));
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// A dialog whose first frame has run stands ready to take the focus back no more: its element is
+// not focusable, and no frame of its own will point a record at its field. A dialog opened inside
+// it later, with its own Status list whose box takes the focus as it mounts, leaves it so; where
+// the focus goes when that dialog closes is not this row's question.
+test("a dialog opened with its own autofocused panel inside a dialog whose first frame has run leaves that dialog unfocusable", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ChildDialog label="Sheet" opener="Open the sheet">
+        <ChildDialog label="Inner" opener="Open the inner">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </ChildDialog>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Open the sheet" }));
+    frames.run();
+    const sheet = view.getByRole("dialog", { name: "Sheet" });
+    await user.click(view.getByRole("button", { name: "Open the inner" }));
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the press opened no inner dialog"
+    ).not.toBeNull();
+    expect(
+      sheet.getAttribute("tabindex"),
+      "the inner dialog made the sheet focusable as it opened after the sheet's frame"
+    ).toBeNull();
+    frames.run();
+    expect(
+      sheet.getAttribute("tabindex"),
+      "the sheet was focusable after the inner dialog's frame"
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Status" }),
+      "the first Escape left the Status list open"
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the second Escape left the inner dialog open"
+    ).toBeNull();
+    expect(
+      sheet.getAttribute("tabindex"),
+      "the sheet was focusable after the inner dialog closed"
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+/** An open sheet whose control opens a thread inside it, whose element stays when it closes, as
+ *  the margin sheet's thread section does (`MarginSheet`). The thread holds a Status list whose
+ *  open state is the sheet's, so it stays open as the thread closes. `closeThread` is set to the
+ *  thread's close, a change of state that moves no focus. */
+function SheetWithAMountedThread({ closeThread }: { closeThread: { current: () => void } }) {
+  const [thread, setThread] = useState(false);
+  const [list, setList] = useState(false);
+  const threadDialog = useDialog<HTMLDivElement>({ onClose: () => setThread(false), open: thread });
+  closeThread.current = () => setThread(false);
+  return (
+    <Dialog label="Sheet" onClose={() => {}} open>
+      <button onClick={() => setThread(true)} type="button">
+        Open the thread
+      </button>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: named only while it is an open dialog, so a closed thread is no dialog of that name; its role follows the open state, as the margin sheet's thread section's does */}
+      <div
+        aria-label={thread ? "Thread" : undefined}
+        ref={threadDialog.containerRef}
+        role={thread ? "dialog" : undefined}
+      >
+        <PanelTrigger label="Status" onOpenChange={setList} open={list}>
+          {() => <button type="button">Todo</button>}
+        </PanelTrigger>
+      </div>
+    </Dialog>
+  );
+}
+
+// A dialog that stays mounted as it closes, inside an open sheet, with the focus in a list of its
+// own, portalled outside its element: that focus is still the closing dialog's, though the list's
+// anchor is inside the sheet too, so the sheet holds no focus, and the closing dialog gives the
+// focus back to the control that opened it. The close is a change of state that moves no focus.
+test("a dialog that stays mounted as it closes, the focus in its own panel, gives the focus back to its opener", async () => {
+  const user = userEvent.setup();
+  const closeThread = { current: () => {} };
+  const frames = holdFrames();
+  const view = render(
+    <KeymapProvider>
+      <SheetWithAMountedThread closeThread={closeThread} />
+    </KeymapProvider>
+  );
+  try {
+    frames.run();
+    await user.click(view.getByRole("button", { name: "Open the thread" }));
+    frames.run();
+    await user.click(view.getByRole("button", { name: "Status" }));
+    const thread = view.getByRole("dialog", { name: "Thread" });
+    const list = view.getByRole("dialog", { name: "Status" });
+    expect(thread.contains(list), "the thread's list is inside the thread's element").toBe(false);
+    expect(
+      list.contains(document.activeElement),
+      "the Status list took no focus as it opened"
+    ).toBe(true);
+    act(() => closeThread.current());
+    expect(view.queryByRole("dialog", { name: "Thread" }), "the thread stayed open").toBeNull();
+    expect(
+      document.activeElement,
+      "the closing thread left the focus in its own list, not on its opener"
+    ).toBe(view.getByRole("button", { name: "Open the thread" }));
   } finally {
     view.unmount();
     frames.restore();

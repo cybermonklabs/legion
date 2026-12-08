@@ -12,9 +12,6 @@ export function nextFrames(page: Page): Promise<void> {
   });
 }
 
-/** What `withAnimationFramesHeld` keeps on the page's window while it holds the page's frames:
- *  the page's own two frame functions, and each frame the page has asked for since, under the
- *  number the hold answered it with. */
 interface HeldAnimationFrames {
   cancelAnimationFrame: typeof cancelAnimationFrame;
   frames: Map<number, FrameRequestCallback>;

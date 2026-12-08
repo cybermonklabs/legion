@@ -21,7 +21,6 @@ interface OpenPanel {
  *  `usePanelDismiss`. */
 const openPanels = new Map<HTMLElement, OpenPanel>();
 
-/** What each open panel hears a dialog open by, which `closeUnderDialogs` adds and takes away. */
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
 /** Tells every open panel that the dialog `dialog` opens: in the layout phase of the commit that

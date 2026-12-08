@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import { closeUnderDialogs, dialogOwnsFocus } from "./panel-nesting";
 
-/** A button named `name`. */
 function button(name: string): HTMLButtonElement {
   const made = document.createElement("button");
   made.type = "button";
@@ -10,7 +9,6 @@ function button(name: string): HTMLButtonElement {
   return made;
 }
 
-/** A box holding `children`. */
 function box(...children: Element[]): HTMLDivElement {
   const made = document.createElement("div");
   made.append(...children);

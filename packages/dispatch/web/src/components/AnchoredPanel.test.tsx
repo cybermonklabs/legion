@@ -522,7 +522,7 @@ function SheetWithItsLists() {
 }
 
 /** Holds every animation frame asked for until `release`, as a loaded machine draws its next
- *  frame late; a cancelled frame does not run. `pending` is how many frames it holds. */
+ *  frame late; a cancelled frame does not run. */
 function heldFrames(): { pending: () => number; release: () => void; restore: () => void } {
   const held = new Map<number, FrameRequestCallback>();
   let next = 0;
