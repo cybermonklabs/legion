@@ -219,3 +219,5 @@ func leakCheckReport(ctx context.Context, stderr io.Writer, what string, err err
 	}).Error())
 	return leakguard.StatusSetupFailure
 }
+
+// pr7766 matched-change timing input.
