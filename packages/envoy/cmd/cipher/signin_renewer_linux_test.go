@@ -84,9 +84,9 @@ type renewalRig struct {
 // the first command and the start of its renewer need not fit in one lease. The renewer's first
 // renewal replaces the minute with lease, an expiry sooner than the minute's, so a wait for a
 // renewal looks for another expiry, not a later one (waitRenewals).
-func newRenewalRig(t *testing.T, lease time.Duration) *renewalRig {
+func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Option) *renewalRig {
 	t.Helper()
-	broker := ciphertest.NewRig(t, ciphertest.WithLease(lease))
+	broker := ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithLease(lease)}, options...)...)
 	machine := newChainRig(t, chainBinary(t), nil)
 	machine.env["AGENT_SECRETS_URL"] = broker.URL
 	enrollmentID, key := broker.NewSession(t, broker.Operator)
@@ -737,7 +737,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	})
 	t.Run("record removed", func(t *testing.T) {
 		t.Parallel()
-		rig := newRenewalRig(t, renewalLease)
+		rig := newRenewalRig(t, renewalLease, ciphertest.WithSessionProofsOnly())
 		rig.useAutoSecret("1m")
 		// useAutoSecret waits for a renewer's process, which is counted from its exec, before it
 		// has read the record: removed then, the record is gone when that renewer first reads it,
@@ -754,7 +754,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	})
 	t.Run("no enrollment", func(t *testing.T) {
 		t.Parallel()
-		rig := newRenewalRig(t, renewalLease)
+		rig := newRenewalRig(t, renewalLease, ciphertest.WithSessionProofsOnly())
 		rig.useAutoSecret("1m")
 		leased := rig.leaseExpiry()
 		rig.waitFor("a live renewal before ending the record's enrollment", func() bool {
@@ -765,7 +765,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	})
 	t.Run("refused", func(t *testing.T) {
 		t.Parallel()
-		rig := newRenewalRig(t, renewalLease)
+		rig := newRenewalRig(t, renewalLease, ciphertest.WithSessionProofsOnly())
 		rig.useAutoSecret("1m")
 		// As a person's revoke of the sign-in ends its enrollment.
 		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {

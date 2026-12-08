@@ -158,7 +158,7 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 // request machine refuses a second pending request of the name with another lifetime
 // (requests.Machine.Create, ErrRequestPending).
 func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t *testing.T) {
-	r := newRig(t)
+	r := newRig(t, withoutExchangeIdentities)
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
 	const rounds = 136

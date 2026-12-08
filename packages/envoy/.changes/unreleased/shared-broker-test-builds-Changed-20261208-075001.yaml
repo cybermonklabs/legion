@@ -29,4 +29,17 @@ body: |-
   and unused signing keys without replacing the real refusal paths.
   Selected API fixtures also omit unused pages, exchange registries and CLI files through
   explicit options. Existing constructor defaults and real authentication checks remain.
+  Session-only renewal rows omit unused pages, CLI files, account tokens and cluster issuers.
+  Login tables share an owning test's signing key while keeping separate device-flow state
+  and every poll. Approval and launcher-key races omit unused exchange registries; launcher
+  API readers share one cluster verifier cache, and race rounds reuse their immutable subject
+  token. Request races load their fixture secrets in one initial policy load.
+  Compiled broker fixtures reuse their own rereader session and connection, immutable store-move
+  inputs, shared issuer signing keys and Dispatch token. Status checks read each process directly,
+  and cross-process sign-in reuses the parent's front. The hold fixture supplies its real
+  secrets file directly, and overridden sign-in files are not written.
+  The invalid-template test copies through its private cluster's existing
+  admin connection and leaves removal to that cluster's teardown.
+  Environments, constructor defaults, timing bounds, migrations, race rounds and case matrices
+  remain unchanged, including every per-person compiled hold probe.
 time: 2026-12-08T07:50:01Z

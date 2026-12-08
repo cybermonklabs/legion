@@ -251,6 +251,8 @@ type rigConfig struct {
 	// noPage, noOperatorFile and noListenerToken leave out the approval page, the operator file
 	// and ListenerToken (WithAPIOnly, WithoutPageOrListener).
 	noPage, noOperatorFile, noListenerToken bool
+	// sessionProofsOnly omits cluster identities and their issuer as well as page and CLI inputs.
+	sessionProofsOnly bool
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -477,6 +479,17 @@ func WithoutPageOrListener() Option {
 	return func(c *rigConfig) { c.noPage, c.noListenerToken = true, true }
 }
 
+// WithSessionProofsOnly keeps the real broker and box-session proof paths, but builds no cluster
+// issuer, signing key, caller verifier or external-token exchange registry. It also omits the
+// approval page, OperatorFile, UIToken and ListenerToken. Pod tokens and listed-caller routes are
+// unavailable; NewRig's defaults and its device grant are unchanged.
+func WithSessionProofsOnly() Option {
+	return func(c *rigConfig) {
+		c.sessionProofsOnly = true
+		c.noPage, c.noOperatorFile, c.noListenerToken = true, true, true
+	}
+}
+
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
 // TEST_SECRET, human-tier, which a request from any session makes an approval request to her,
 // and TEST_AUTO_SECRET, agent-tier, which her own sessions get at once; WithSecretStore gives it
@@ -547,8 +560,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		edgeURL = edgeSrv.URL
 	}
 
-	issuer := oidctest.New(t)
-	podKey := issuer.PublishKey(t, "signing-key")
+	var issuer *oidctest.Issuer
+	var podKey *oidctest.Key
+	if !config.sessionProofsOnly {
+		issuer = oidctest.New(t)
+		podKey = issuer.PublishKey(t, "signing-key")
+	}
 
 	serviceLogins := map[string]string{DaemonAccount: "legion-daemon"}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
@@ -580,9 +597,24 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer, nil, config.keysNow, nil)
+	var identities *identity.Registry
+	var podVerifier identity.PodVerifier
+	var callers []identity.CallerVerifier
+	var apiAccounts map[identity.Account]api.Account
+	if config.sessionProofsOnly {
+		identities = Identities(t)
+	} else {
+		identities = newIdentities(t, issuer, nil, config.keysNow, nil)
+		podVerifier = identities.Pods().PodVerifier([]string{podAudience})
+		callers = identities.Callers(identity.UseAPI)
+		pods := identities.Pods().Kind()
+		apiAccounts = map[identity.Account]api.Account{
+			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
+			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
+		}
+	}
 	enr := &enroll.Service{
-		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
+		Store: st, Lease: config.lease, Pod: podVerifier,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}
@@ -613,7 +645,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.projectAccess != nil {
 		reqMachine.Projects = config.projectAccess
 	}
-	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
+	var providerOptions []ProviderOption
+	if config.sessionProofsOnly {
+		providerOptions = append(providerOptions, WithoutExchangeIdentities())
+	} else {
+		providerOptions = append(providerOptions, func(c *providerConfig) { c.identities = identities })
+	}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
 	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
@@ -642,17 +679,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
 	}
-	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
-	pods := identities.Pods().Kind()
 	deps := api.Deps{
-		PublicURL: srv.URL,
-		APIAccounts: map[identity.Account]api.Account{
-			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
-			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
-		},
-		// The registry's API verifier, as the broker's own wiring has it: a pod enrolling and a
-		// listed caller present tokens of the same issuer for the same audience.
-		Callers: identities.Callers(identity.UseAPI),
+		PublicURL:   srv.URL,
+		APIAccounts: apiAccounts,
+		// The registry's API verifier, when the rig accepts cluster tokens.
+		Callers: callers,
 		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
@@ -686,7 +717,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
-	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
+	if !config.sessionProofsOnly {
+		rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
+	}
 	if !config.noListenerToken {
 		rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	}
@@ -782,6 +815,14 @@ func ClusterCallers(t testing.TB, issuer, audience string) []identity.CallerVeri
 func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 	t.Helper()
 	return clusterBoot(t, issuer, audience).Pods
+}
+
+// ClusterVerifiers builds one cluster registry for the pod and API readers, sharing its discovered
+// key cache. It is for an owning fixture that asserts nothing of either reader's cache in isolation.
+func ClusterVerifiers(t testing.TB, issuer, audience string) (identity.PodVerifier, []identity.CallerVerifier) {
+	t.Helper()
+	b := clusterBoot(t, issuer, audience)
+	return b.Pods, b.Registry.Callers(identity.UseAPI)
 }
 
 // clusterBoot is the identity registry of a broker told about one cluster, whose projected tokens

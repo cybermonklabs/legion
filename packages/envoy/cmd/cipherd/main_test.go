@@ -103,11 +103,13 @@ func productionEnv(t *testing.T, env []string) []string {
 	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SECRETS_STORE=") }) {
 		store = nil
 	}
+	if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SIGNIN_CLIENT_SECRET_FILE=") }) {
+		store = append(store, "BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t))
+	}
 	return append(store,
 		"BROKER_SECRETS_PREFIX="+testSecretsPrefix,
 		"BROKER_SIGNIN_ISSUER="+testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID="+ciphertest.SignInClientID,
-		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN="+ciphertest.SignInDomain,
 		"KUBERNETES_SERVICE_HOST=",
 	)

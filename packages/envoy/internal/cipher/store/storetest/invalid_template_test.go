@@ -17,9 +17,9 @@ import (
 // pg_database (ownServer itself skips outside CI through testdb.SkipOutsideCI when no local
 // server can start).
 //
-// Control: remove "and datconnlimit <> -2" from makeTemplate's find, and testdb.DatabaseOn tries
-// to copy the invalid template, which Postgres refuses ("cannot use invalid database") before the
-// test checks the catalog again.
+// Control: remove "and datconnlimit <> -2" from makeTemplate's find, and the copy tries to use the
+// invalid template, which Postgres refuses ("cannot use invalid database") before the test checks
+// the catalog again.
 func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,7 +60,21 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 
 	raw := server.String()
 	t.Cleanup(func() { templates.Delete(testdb.ServerKey(server.String())) })
-	dsn := testdb.DatabaseOn(t, raw, template(t, raw), "broker_test", "search_path="+testSchema)
+	source := template(t, raw)
+	copyName, err := testdb.NewDatabaseName("broker_test")
+	if err != nil {
+		t.Fatalf("name the copy of the rebuilt template: %v", err)
+	}
+	// The private cluster's teardown removes this copy after its connection closes.
+	for _, statement := range []string{
+		"create database " + pgx.Identifier{copyName}.Sanitize() + " template " + pgx.Identifier{source}.Sanitize() + " strategy file_copy",
+		testdb.WithoutJIT(copyName),
+	} {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("copy the rebuilt template (%s): %v", statement, err)
+		}
+	}
+	dsn := testdb.WithConnectDeadline(t, testdb.DatabaseURL(server, copyName, "search_path="+testSchema))
 
 	var valid bool
 	if err := admin.QueryRow(ctx, "select datconnlimit <> -2 from pg_database where datname = $1", name).Scan(&valid); err != nil {

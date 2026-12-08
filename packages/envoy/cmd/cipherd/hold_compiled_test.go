@@ -162,7 +162,7 @@ type holdRig struct {
 // as held yet, and the service behind the airlock. It boots nothing.
 func newHoldRig(t *testing.T) *holdRig {
 	t.Helper()
-	r := &holdRig{f: newApprovalFixture(t), databaseURL: storetest.URL(t), public: newFront(t)}
+	r := &holdRig{databaseURL: storetest.URL(t), public: newFront(t)}
 	r.frontAddr = strings.TrimPrefix(r.public.URL, "http://")
 	secret := func(slug, owner, tier, proxy, value string) string {
 		tags := `"owner": "` + owner + `", "tier": "` + tier + `"`
@@ -174,12 +174,13 @@ func newHoldRig(t *testing.T) *holdRig {
 	}
 	// Each airlock secret is behind the proxy by its proxy tag, which names its kind of the
 	// profiles file below (policy.TagProxy).
-	r.f.secrets = writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": [`+strings.Join([]string{
+	secrets := writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": [`+strings.Join([]string{
 		secret("ada-deploy-key", ada, "human", "", "ada-deploy-value"),
 		secret("bob-deploy-key", bob, "human", "", "bob-deploy-value"),
 		secret("ada-airlock", ada, "agent", "adaairlock", "ada-airlock-value"),
 		secret("bob-airlock", bob, "agent", "bobairlock", "bob-airlock-value"),
 	}, ",\n")+`]}`))
+	r.f = newApprovalFixture(t, withSharedApprovalKey, withApprovalSecrets(secrets))
 
 	r.dispatch = projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull, bob: projectaccess.MemberFull})
 	r.accessFile = writeTempFile(t, "dispatch-access-token", []byte(r.dispatch.Token+"\n"))
@@ -205,6 +206,7 @@ func newHoldRig(t *testing.T) *holdRig {
 
 	r.client = ciphertest.NewClient(t, r.public.URL, r.frontAddr)
 	r.client.DPoP = cipherclient.NewDPoPTransport
+	r.client.UIToken = r.f.dispatchToken(t)
 	r.pods = r.f.pods(t, r.public.URL)
 	return r
 }
@@ -249,7 +251,6 @@ func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	r.broker = startBroker(t, brokerOptions{Binary: r.f.binary, Env: r.env(holdOn)})
 	r.public.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
-	r.client.UIToken = r.f.dispatchToken(t)
 	if !holdOn {
 		r.broker.AwaitRecord(t, "hold of refused people", map[string]any{"state": "off", "reason": "BROKER_PROJECT_ACCESS_URL is not set"})
 		return
@@ -433,7 +434,7 @@ func (r *holdRig) redeemWithNoDeadline(t *testing.T, p *holdPerson) holdAnswer {
 // p: held when the answer is active and held, served when it is active and not held.
 func (r *holdRig) introspectTheSessionToken(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
-	status, answer := newPlainBroker(r.frontAddr).introspect(t, p.sessionToken, r.f.dispatchToken(t))
+	status, answer := newPlainBroker(r.frontAddr).introspect(t, p.sessionToken, r.client.UIToken)
 	said := fmt.Sprintf("introspection answered %d active=%v held=%v", status, answer["active"], answer["held"])
 	switch {
 	case status != http.StatusOK || answer["active"] != true:

@@ -288,6 +288,7 @@ func forceMetadataMachine(t *testing.T) {
 func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const person = "ada@example.com"
+	signingKey := oidctest.NewKey(t, "google-key")
 	for _, machineSession := range []string{"", "machine-of-this-box"} {
 		name := "with AGENT_SECRETS_SESSION unset"
 		if machineSession != "" {
@@ -295,7 +296,7 @@ func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			broker := newLoginBroker(t)
-			issuer := loginIssuer(t, person)
+			issuer := loginIssuerWithKey(t, person, signingKey)
 			keyDir := t.TempDir()
 			t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 			t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
@@ -506,15 +507,29 @@ func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
 // client's own secret in a file as the deployment gives it.
 func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 	t.Helper()
-	const deviceStem = "example-device-"
-	const clientID, clientSecret = deviceStem + "client", deviceStem + "secret"
+	return loginIssuerWithKey(t, person, oidctest.NewKey(t, "google-key"))
+}
+
+// loginIssuerWithKey keeps each device flow independent while sharing its signing key.
+func loginIssuerWithKey(t *testing.T, person string, key *oidctest.Key) *oidctest.Issuer {
+	t.Helper()
+	clientID, clientSecret := loginClient(t)
 	issuer := oidctest.New(t)
-	issuer.EnableDeviceFlow(issuer.PublishKey(t, "google-key"), clientID, clientSecret)
+	issuer.Publish(key)
+	issuer.EnableDeviceFlow(key, clientID, clientSecret)
 	issuer.SignInByDefault(map[string]any{"sub": person, "email": person, "email_verified": true})
 	t.Setenv(cipherclient.SignInIssuerVar, issuer.URL())
+	return issuer
+}
+
+// loginClient configures the device client without starting an issuer a refusal never reaches.
+func loginClient(t *testing.T) (string, string) {
+	t.Helper()
+	const deviceStem = "example-device-"
+	const clientID, clientSecret = deviceStem + "client", deviceStem + "secret"
 	t.Setenv(cipherclient.SignInClientIDVar, clientID)
 	t.Setenv(cipherclient.SignInClientSecretFileVar, writeLoginFile(t, "client-secret", clientSecret))
-	return issuer
+	return clientID, clientSecret
 }
 
 // signInForTest sets up a sign-in without waiting the device-code poll's minimum interval.
@@ -695,7 +710,12 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			broker := newLoginBroker(t)
 			broker.settings = storeSettings("gcp", row.audience)
-			issuer := loginIssuer(t, "ada@example.com")
+			var issuer *oidctest.Issuer
+			if row.audience != "" {
+				issuer = loginIssuer(t, "ada@example.com")
+			} else {
+				loginClient(t)
+			}
 			metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 
 			t.Setenv("HOME", t.TempDir())
@@ -758,6 +778,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		return loginTokenAnswer(map[string]any{"approve_request": map[string]any{"state": name}})
 	}
 	hang := loginTrade(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	signingKey := oidctest.NewKey(t, "google-key")
 	for _, row := range []struct {
 		name                         string
 		polls                        []loginTrade
@@ -855,8 +876,13 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			}
 			broker := newLoginBroker(t, script...)
 			t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
-			forceMetadataMachine(t)
-			issuer := loginIssuer(t, person)
+			if !row.googleFails {
+				forceMetadataMachine(t)
+			} else {
+				t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
+				t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
+			}
+			issuer := loginIssuerWithKey(t, person, signingKey)
 
 			store := cipherclient.SignIns(os.Getenv)
 			var earlierKey string
