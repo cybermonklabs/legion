@@ -1384,7 +1384,7 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
     await user.paste("Ship what, exactly?");
     // Ask back is the card's menu's; the split button's action then reads Ask back.
     await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back b" }));
     const askBack = within(card).getByRole("button", { name: "Ask back" });
     act(() => {
       askBack.focus();
@@ -1958,7 +1958,7 @@ test.each([false, true])(
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       // Decline to answer is the card's menu's.
       await user.click(card.getByRole("button", { name: "More actions" }));
-      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
       const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
       const note = within(dialog).getByLabelText("Note (optional)");
       await user.type(note, "Not mine to decide.");
@@ -2034,7 +2034,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     await user.paste("Which shipment?");
     // Ask back is the card's menu's; the split button's action then reads Ask back.
     await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back b" }));
     await user.click(card.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -2045,7 +2045,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     expect(alert).toHaveTextContent("Could not send your clarification.");
     // Answer instead is the card's menu's; the split button's action then reads Answer again.
     await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Answer instead" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Answer instead Esc" }));
     await user.click(card.getByRole("radio", { name: "Ship" }));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -5845,7 +5845,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
 
     const card = screen.getByTestId("ask-ask-b");
     await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
@@ -12198,7 +12198,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     await user.click(await within(pane).findByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.type(within(dialog).getByLabelText("Note (optional)"), "Not mine to say.");
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
@@ -12229,7 +12229,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     const card = screen.getByTestId("inbox-pane");
     expect(within(card).getByRole("alert")).toHaveTextContent("This ask is closed.");
     await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer n" }));
     const again = screen.getByRole("dialog", { name: "Decline to answer" });
     expect(within(again).getByRole("alert")).toHaveTextContent("This ask is closed.");
     expect(within(again).getByLabelText<HTMLTextAreaElement>("Note (optional)").value).toBe(

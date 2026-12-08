@@ -176,7 +176,7 @@ function reviewedDocument(document: {
  *  it. */
 async function chooseAskBack(user: UserEvent, view: RenderResult): Promise<void> {
   await user.click(view.getByRole("button", { name: "More actions" }));
-  await user.click(await view.findByRole("menuitem", { name: "Ask back" }));
+  await user.click(await view.findByRole("menuitem", { name: "Ask back b" }));
 }
 
 /** The element a forward Tab reaches from `from`: the next enabled, unhidden focusable element in
@@ -3703,7 +3703,7 @@ test("while one of the card's writes is out, its other sends are held and send n
     await user.click(view.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(questions).toEqual(["Which release?"]));
     await user.click(view.getByRole("button", { name: "More actions" }));
-    await user.click(await view.findByRole("menuitem", { name: "Answer instead" }));
+    await user.click(await view.findByRole("menuitem", { name: "Answer instead Esc" }));
     const answer = view.getByRole("button", { name: "Answer" });
     expect(answer.getAttribute("aria-disabled")).toBe("true");
     expect(answer.hasAttribute("disabled")).toBe(false);

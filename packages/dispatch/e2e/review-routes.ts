@@ -385,7 +385,7 @@ function askerPanel(page: Page): Locator {
   });
 }
 
-/** Opens the card's real, marked asker control, rather than the removed Recipients disclosure. */
+/** Opens the card's marked asker control and waits for its portalled popover. */
 async function openAsker(card: Locator): Promise<void> {
   const trigger = card.locator(ASKER_TRIGGER);
   await pressTrigger(trigger);
@@ -467,7 +467,7 @@ const drawerAskHost: AskCardStateHost = {
   scope: '[data-testid="inbox-drawer"] article[data-ask-card]',
 };
 
-/** The new menu's Hand this question to… is a PeoplePicker dialog, never a MultiSelect. */
+/** The menu's Hand this question to… opens a PeoplePicker dialog. */
 function handOnState(host: AskCardStateHost): ReviewState {
   return {
     covers: [askMenuItemSelector("hand-on")],
@@ -486,7 +486,7 @@ function handOnState(host: AskCardStateHost): ReviewState {
   };
 }
 
-/** Each container retains its Decline dialog; only its opener moved into More actions. */
+/** Each container opens its Decline dialog through More actions. */
 function declineState(host: AskCardStateHost): ReviewState {
   return {
     covers: [askMenuItemSelector("decline")],
@@ -504,7 +504,7 @@ function declineState(host: AskCardStateHost): ReviewState {
 }
 
 /** The asker panel has two witnesses: Recipients, and a session's copy handles beside it.
- *  Both existing inventory states remain, now reached through the marked PanelTrigger. */
+ *  Each inventory state opens the panel through its marked PanelTrigger. */
 function askerState(host: AskCardStateHost, name: string, handles = false): ReviewState {
   return {
     covers: [`${host.scope} ${ASKER_TRIGGER}`],
@@ -525,7 +525,7 @@ function askerState(host: AskCardStateHost, name: string, handles = false): Revi
   };
 }
 
-/** Unfollow and Unsubscribe still open their confirmation inside the asker popover. */
+/** Unfollow and Unsubscribe open their confirmation inside the asker popover. */
 function recipientRemovalState(
   host: AskCardStateHost,
   action: "unfollow" | "unsubscribe"

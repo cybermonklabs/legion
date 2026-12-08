@@ -53,7 +53,7 @@ test("the chevron opens the card's other actions in their groups, each item show
       groups={[
         [item("rewrite", "Rewrite", "r"), item("ask-back", "Ask back", "b")],
         [],
-        [item("define", "Define selected words", "d")],
+        [{ ...item("define", "Define selected words", "d"), "aria-haspopup": "dialog" }],
       ]}
     />
   );
@@ -75,9 +75,12 @@ test("the chevron opens the card's other actions in their groups, each item show
     ] as const) {
       const name = `${label} ${key}`;
       const entry = within(menu).getByRole("menuitem", { name });
-      expect(entry).toHaveAccessibleName(name);
       expect(entry).toHaveAttribute("aria-keyshortcuts", key);
     }
+    expect(within(menu).getByRole("menuitem", { name: "Define selected words d" })).toHaveAttribute(
+      "aria-haspopup",
+      "dialog"
+    );
   } finally {
     view.unmount();
   }
@@ -106,7 +109,7 @@ test("the chevron opens the menu while the action is refused", async () => {
 // A host that divides its own words from an author's hands the split button its mark, which each
 // of its words carries on its own: the action, the action's hidden reason and each menu item's
 // label. A mark on a box of two reads them as one run: the action and its reason as "AnswerPick
-// an option", an item's label and its key as "Ask backb".
+// an option", an item's label and its key as "Ask back b".
 test("the host's mark is on the action, its hidden reason and each item's label, never on a box of two", async () => {
   const user = userEvent.setup();
   const reason = "Pick an option or write an answer.";

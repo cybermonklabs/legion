@@ -217,9 +217,10 @@ It also rejects an unfinished walk at its press bound.
 Each row prints a `FOCUS` line and attaches its element readings.
 `e2e/focus-obscured.stub.e2e.ts` checks the instrument with controlled covers, clipping and focus transitions.
 
-An ask-card menu item's accessible name includes its visible shortcut hint; `aria-keyshortcuts` also gives the key binding.
+An ask-card menu item's accessible name includes its visible shortcut hint, and `aria-keyshortcuts` also gives the key binding.
+The chevron row in `web/src/components/SplitButton.test.tsx` checks both.
 The definition popover is non-modal: Tab reaches its links, then leaves and closes it.
-An asker popup with no recipients keeps its own keyboard focus visible.
+The Tab rows in `web/src/features/inbox/DefinePopover.test.tsx` check this.
 
 The scan and focus rows run in the full browser lane, not the pull-request selection.
 For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
@@ -317,11 +318,13 @@ nothing there. `web/src/theme/shell-classes.ts` (`keyboardFocusRing`, `keyboardF
 and `hasKeyboardFocusRing`) says which outline stands for it.
 `e2e/forced-colours-focus.e2e.ts` holds the rule on real controls under Playwright's
 `forcedColors: 'active'`: each shared control of `web/src/components/control-names.ts`, every
-control a key reaches in its bars, menus, panels, lists and tables, both shapes of `TableShell`, a
-`badge-select` list over its badge, the issue's status select over its pill, a field marked by its
-border colour, a row marked by its background, and an agent's live pane, which fills an area that
-clips what is drawn past its edges. For each one it requires no focus fallback at rest, an outline
-with the keyboard's focus, and a padded shot that changes when the focus arrives.
+control a key reaches in its bars, menus, panels, lists and tables, both shapes of `TableShell`,
+the ask card's split button and menu, its Hand this question to… `PeoplePicker`, a `badge-select`
+list over its badge, the issue's status select over its pill, `RewriteBadge`'s inner pill, a field
+marked by its border colour, a row marked by its background, an agent's live pane, which fills an
+area that clips what is drawn past its edges, and an empty asker popup frame opened with Enter.
+For each one it requires no focus fallback at rest, an outline with the keyboard's focus, and a
+padded shot that changes when the focus arrives.
 The one exception at rest is a declared pressed mark: the issue page's pressed pill draws its
 outline at rest, and with the focus its outline must differ from that mark in style or width. It
 prints how many controls it focused and fails on none. Controls that no seeded
