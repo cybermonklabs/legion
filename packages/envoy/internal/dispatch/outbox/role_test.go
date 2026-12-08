@@ -120,9 +120,11 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
 }
 
-// expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
-func expireForwardAck(t *testing.T, ack *clocktest.Fake) {
+// expireForwardAck waits for the synchronous forward send, then advances only its acknowledgement clock.
+// The connection-read timer is cancelled before the send returns. The flush keeps its own clock.
+func expireForwardAck(t *testing.T, ack *clocktest.Fake, sent <-chan struct{}) {
 	t.Helper()
+	testwait.Receive(t, "the forward's synchronous request send to return", sent)
 	deadline := ack.Now().Add(roleForwardAckTimeout)
 	ack.AwaitArmedAt(t, "the forward's acknowledgement deadline", deadline)
 	crossDeadline(ack, deadline, func() {
@@ -1005,7 +1007,11 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
 	topicAck := make(chan error, 1)
-	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
+	forwardSent := make(chan struct{}, 1)
+	deps.Publisher = reportForwardSent{
+		Publisher: reportTopicAck{Publisher: rig.client, result: topicAck},
+		subject:   contracts.LegacyAgentSubject(holder), sent: forwardSent,
+	}
 
 	// Drive the deadline while the scan is waiting for the stream's answer.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1014,7 +1020,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); outbox.scan(ctx, unfenced{}) }()
 	awaitTopicAck(t, topicAck)
-	expireForwardAck(t, ack)
+	expireForwardAck(t, ack, forwardSent)
 	testwait.Receive(t, "the scan after its forward acknowledgement deadline", done)
 
 	if publishedAt(t, rig.database, event.ID) != nil {
@@ -1064,6 +1070,35 @@ func awaitTopicAck(t *testing.T, result <-chan error) {
 	if err := testwait.Receive(t, "the stream acknowledging the issue topic before the forward's deadline", result); err != nil {
 		t.Fatalf("publish to the issue topic: %v", err)
 	}
+}
+
+// reportForwardSent reports a Request return on subject without waiting for its acknowledgement.
+// Other subjects pass through. Later requests never wait for a reader of sent.
+type reportForwardSent struct {
+	Publisher
+	subject string
+	sent    chan<- struct{}
+}
+
+func (p reportForwardSent) WindowUntil(deadline func() time.Time) bus.Sender {
+	return reportedForwardWindow{Sender: p.Publisher.WindowUntil(deadline), subject: p.subject, sent: p.sent}
+}
+
+type reportedForwardWindow struct {
+	bus.Sender
+	subject string
+	sent    chan<- struct{}
+}
+
+func (w reportedForwardWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+	answer := w.Sender.Request(subject, item, opts)
+	if subject == w.subject {
+		select {
+		case w.sent <- struct{}{}:
+		default:
+		}
+	}
+	return answer
 }
 
 // A role forward a full stream refuses is counted a failure and left to be retried. The stream
@@ -2822,13 +2857,17 @@ func TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T
 	// capture is narrowed for the pass alone, which is the send under test.
 	commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 	rig.narrowAgentCapture(t)
+	forwardSent := make(chan struct{}, 1)
+	deps.Publisher = reportForwardSent{
+		Publisher: deps.Publisher, subject: contracts.LegacyAgentSubject(holder), sent: forwardSent,
+	}
 
 	holderID := holdingProcess(t, deps.Store)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
 	go func() { defer close(done); bareOutbox(deps, holderID).publishFallbackCopies(ctx, unfenced{}) }()
-	expireForwardAck(t, ack)
+	expireForwardAck(t, ack, forwardSent)
 	testwait.Receive(t, "the fallback pass after its forward acknowledgement deadline", done)
 
 	if held := readHeldCopy(t, rig.database, commentID, roleTopic); held.published || held.settled {

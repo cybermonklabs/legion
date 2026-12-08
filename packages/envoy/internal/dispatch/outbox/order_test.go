@@ -298,11 +298,15 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 		})
 	}
 	topicAck := make(chan error, 1)
-	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
+	forwardSent := make(chan struct{}, 1)
+	publisher := reportForwardSent{
+		Publisher: reportTopicAck{Publisher: rig.client, result: topicAck},
+		subject:   contracts.LegacyAgentSubject(holder), sent: forwardSent,
+	}
 	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roles.Windows{Now: roleRigNow})
 	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
 		awaitTopicAck(t, topicAck)
-		expireForwardAck(t, ack)
+		expireForwardAck(t, ack, forwardSent)
 	})
 	defer stop()
 	second, third := write("second"), write("third")

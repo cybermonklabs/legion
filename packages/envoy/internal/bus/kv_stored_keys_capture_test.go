@@ -56,12 +56,13 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	ctx := testwait.Context(t)
-	client, err := Connect(cluster.URLs())
+	client, err := ConnectLettingRetries(t, Connect, cluster.URLs(), answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	// The puts and stream read take no context, so their JetStream wait ends at the test's give-up.
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
