@@ -351,21 +351,29 @@ timed_waits() {
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
+original=("\$@")
+if [ "\${1:-}" = --help ]; then exec $real_timeout "\$@"; fi
+# Normalize timeout's options and retry_fetch's stderr-isolation bridge for the assertions
+# about the bound and the original command; execute the untouched argv below.
+while :; do
+  case \${1:-} in --verbose) shift ;; -k) shift 2 ;; *) break ;; esac
+done
+if [ "\${2:-} \${6:-}" = "bash retry-fetch" ]; then set -- "\$1" "\${@:11}"; fi
 if [ "\${2:-} \${3:-} \${5:-}" = "bash -c owned-gh" ]; then
-  exec $real_timeout "\$@"
+  exec $real_timeout "\${original[@]}"
 fi
 if [ "\${2:-} \${3:-} \${4:-}" = "gh api rate_limit" ]; then
-  exec $real_timeout "\$@"
+  exec $real_timeout "\${original[@]}"
 fi
 calls=\$(find "$work/timeout-calls" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/timeout-calls/call.\$calls"
 if [ "\${2:-}" != gh ]; then
-  exec $real_timeout "\$@"
+  exec $real_timeout "\${original[@]}"
 fi
 bounds=\$(find "$work/gh-bounds" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/gh-bounds/call.\$bounds"
 if [ ! -f "$work/stub-timeout.\$bounds" ]; then
-  exec $real_timeout "\$@"
+  exec $real_timeout "\${original[@]}"
 fi
 answered=\$(cat "$work/stub-timeout.\$bounds")
 exit "\${answered:-124}"
@@ -1065,7 +1073,7 @@ TRACE
 # read is retry_fetch's ladder run through gh-read.sh's gh_wait_reset. This stand-in gh emits no
 # request trace, so after the ladder's five refusals the helper uses its rate_limit fallback to read
 # the spent budget and its reset from `gh api rate_limit`, not from gh's words, and waits for the reset only
-# when the reset, one more ladder (5 x 40 + 150 = 350 s) and 30 s end before the job's limit. The
+# when the reset, one more ladder (5 x (40 + 5) + 150 = 375 s) and 30 s end before the job's limit. The
 # stand-in `sleep` records every wait, the ladder's and the reset's, and returns at once, so no
 # case waits either out; `waited` reads their seconds in the order they were asked.
 rate_limited="gh: API rate limit exceeded for installation (HTTP 403)"
@@ -1083,7 +1091,7 @@ check "calls the jobs route six times: the ladder's five, refused, then one answ
 check "the read after the rate reset returns the same job records as an immediate answer" \
   "$(is "$(job_records)" "$immediate_jobs")"
 check "logs the wait, naming the reset, the ladder it runs again and the job's limit" \
-  "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, 5 x 40 + 150 = 350 s, and 30 s after it, within this job's limit at ")"
+  "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, 5 x (40 + 5) + 150 = 375 s, and 30 s after it, within this job's limit at ")"
 check "asks sleep for the ladder's four waits, then once for the seconds to a second past the reset" \
   "$([ "${#asked[@]}" -eq 5 ] && [ "${asked[*]:0:4}" = '10 20 40 80' ] && [ "${asked[4]}" -ge 15 ] &&
     [ "${asked[4]}" -le 21 ] && echo true || echo false)"
@@ -1099,14 +1107,14 @@ check "calls the jobs route five times: one ladder, and none after a wait past t
   "$(is "$(calls)" 5)"
 check "asks sleep for the ladder's four waits and nothing for the reset" "$(is "$(waited)" '10 20 40 80')"
 check "names the reset, the ladder and the job's limit they fall past" \
-  "$(contains "$out" "^::error::the API budget is spent until .*, and that time with one more run of its ladder, 5 x 40 + 150 = 350 s, and 30 s after it ends at .*, past this job's limit at ")"
+  "$(contains "$out" "^::error::the API budget is spent until .*, and that time with one more run of its ladder, 5 x (40 + 5) + 150 = 375 s, and 30 s after it ends at .*, past this job's limit at ")"
 check "and the read's own line names the attempt that decided it" \
   "$(contains "$out" "attempt 5, which decided the failure, answered HTTP 403")"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
 
 echo "case: RATE_LIMITED, a reset before the job's limit but with no room for one more ladder: no wait"
 # 120 s to the reset fits a 5-minute job's limit with the 30 s margin a single call takes, and
-# does not with the ladder's 350 s on top: a margin that left the ladder out would wait here.
+# does not with the ladder's 375 s on top: a margin that left the ladder out would wait here.
 fixture 5 "$rate_limited"
 echo "$(($(date +%s) + 120))" > "$work/reset"
 drive_limited JOB_TIMEOUT_MINUTES=5 -- jobs "$work/out.json" "$caller"

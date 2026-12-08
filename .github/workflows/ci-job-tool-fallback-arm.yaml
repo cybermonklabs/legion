@@ -90,7 +90,7 @@ jobs:
         uses: ./.github/actions/install-gotestsum
 
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor rule:
       # .github/ci-budgets.md#the-budgets-note).
       - timeout-minutes: 40
@@ -274,7 +274,7 @@ jobs:
       # its five attempts, so this install spends that retry's 150 s of waits before it reads
       # the copy (.github/ci-budgets.md, "The tool-fallback-arm job").
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor rule:
       # .github/ci-budgets.md#the-budgets-note).
       - timeout-minutes: 40
@@ -346,7 +346,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 278 s (run 47242151038) leaves 40 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 40

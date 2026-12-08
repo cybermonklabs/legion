@@ -112,7 +112,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 975 s (run 47450933848) leaves 28m
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 975 s (run 47450933848) leaves 28m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -223,7 +223,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 28 # ci-ok report 2460 s -> 43m; cut: other 981 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
+        timeout-minutes: 28 # ci-ok report 2635 s -> 45m; cut: other 981 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           STEP_TIMEOUT_MINUTES: 28 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
@@ -300,7 +300,7 @@ jobs:
           sampler: "false"
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 496 s (run 47450933848) leaves 176m
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 496 s (run 47450933848) leaves 176m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -385,9 +385,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 43 # ci-ok report 2460 s -> 43m; fits: other 503 s (run 47450933848) leaves 176m
+        timeout-minutes: 45 # ci-ok report 2635 s -> 45m; fits: other 503 s (run 47450933848) leaves 176m
         env:
-          STEP_TIMEOUT_MINUTES: 43 # equals timeout-minutes
+          STEP_TIMEOUT_MINUTES: 45 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -455,7 +455,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 461 s (run 47450933848) leaves 19m
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 461 s (run 47450933848) leaves 19m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -526,7 +526,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 19 # ci-ok report 2460 s -> 43m; cut: other 467 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
+        timeout-minutes: 19 # ci-ok report 2635 s -> 45m; cut: other 467 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           STEP_TIMEOUT_MINUTES: 19 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
@@ -597,7 +597,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 334 s (run 47450933848) leaves 39m
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 334 s (run 47450933848) leaves 39m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -661,7 +661,7 @@ jobs:
       # .github/scripts/ci_job_reads.py). The package took 4.5 s in job 139022226359; the -timeout
       # fires before the step's limit.
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
         timeout-minutes: 39 # cut: other 337 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
       - name: Test the route adopter under git and jj
@@ -694,7 +694,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 39 # ci-ok report 2460 s -> 43m; cut: other 339 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
+        timeout-minutes: 39 # ci-ok report 2635 s -> 45m; cut: other 339 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           STEP_TIMEOUT_MINUTES: 39 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
@@ -768,7 +768,7 @@ jobs:
         uses: ./.github/actions/go-cpu-start
       # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
-        timeout-minutes: 18 # 5 x 180 + 150 = 1050 s -> 18m; fits: other 225 s (run 47450933848) leaves 56m
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 225 s (run 47450933848) leaves 56m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -865,9 +865,9 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 43 # ci-ok report 2460 s -> 43m; fits: other 232 s (run 47450933848) leaves 56m
+        timeout-minutes: 45 # ci-ok report 2635 s -> 45m; fits: other 232 s (run 47450933848) leaves 56m
         env:
-          STEP_TIMEOUT_MINUTES: 43 # equals timeout-minutes
+          STEP_TIMEOUT_MINUTES: 45 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go

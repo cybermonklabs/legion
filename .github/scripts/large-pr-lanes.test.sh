@@ -127,10 +127,16 @@ chmod +x "$work/bin/sleep"
 real_timeout=$(command -v timeout)
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
+original=("\$@")
+if [ "\${1:-}" = --help ]; then exec "$real_timeout" "\$@"; fi
+while :; do
+  case \${1:-} in --verbose) shift ;; -k) shift 2 ;; *) break ;; esac
+done
+if [ "\${2:-} \${6:-}" = "bash retry-fetch" ]; then set -- "\$1" "\${@:11}"; fi
 if [ "\${2:-}" = gh ] && [ "\${3:-} \${4:-}" != "api rate_limit" ]; then
   printf '%s\n' "\$1" >> "$work/bounds"
 fi
-exec "$real_timeout" "\$@"
+exec "$real_timeout" "\${original[@]}"
 TIMEOUT
 chmod +x "$work/bin/timeout"
 

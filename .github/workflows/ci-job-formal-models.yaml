@@ -158,7 +158,7 @@ jobs:
       - name: Install the Lean toolchain lean-toolchain names
         if: matrix.model.lean
         # why: .github/ci-notes/ci-job-formal-models.md#the-lean-toolchain-step-and-its-bound
-        # 5 x 120 + 150 = 750 s -> 13 min.
+        # 5 x (120 + 5) + 150 = 775 s -> 13 min.
         # Fits: no run has measured this job, so its whole limit (25 minutes at the ci depth) is its
         # room, and no run has measured the step, so it has no floor (floor rule:
         # .github/ci-budgets.md#the-budgets-note).

@@ -35,7 +35,7 @@ times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in 
 and 140. The job budget stays a backstop behind the step's, and decides no verdict.
 
 Each retried step carries a per-lane limit by the step rule of `.github/ci-budgets.md#the-budgets-note`
-(`setup_bun_minutes`, `bun_install_minutes`, and `Install zsh`'s 24 minutes on the `harness` lane).
+(`setup_bun_minutes`, `bun_install_minutes`, and `Install zsh`'s 25 minutes on the `harness` lane).
 `bun install --frozen-lockfile` takes its floor, above the most that fits, on two lanes: its 7-day
 maximum plus the 429.5 s ladder of a Bun install, 191 s (job 143671493389) -> 11 minutes on `web`,
 and 164 s (job 143671493131) -> 10 minutes on `web-cold`, which is that lane's whole `job_minutes`.

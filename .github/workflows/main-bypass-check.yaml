@@ -93,8 +93,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         # Its own retry arithmetic, so an exhausted read fails this step by name rather than
         # being cut part way by the job: the run list, the check-runs read and the dispatch, each
-        # 5 x 30 + 150 = 300 s, 900 s together, a whole number of minutes, so the budget is the
-        # next one strictly above it -> 16 min.
+        # 5 x (30 + 5) + 150 = 325 s, 975 s together -> 17 min.
         # Cut to fit: other work 8 s (run 47453279566) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

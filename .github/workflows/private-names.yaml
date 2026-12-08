@@ -58,8 +58,8 @@ jobs:
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         # why: .github/ci-budgets.md#the-budgets-note
-        # check-pr-text.sh's retry arithmetic, 9300 s, as pr-title.yaml's step of this name sums
-        # it, a whole number of minutes, so the budget is the next one strictly above it -> 156 min.
+        # check-pr-text.sh's retry arithmetic, 10075 s, as pr-title.yaml's step of this name sums
+        # it; the next whole minute strictly above it is 168 min.
         # Cut to fit: other work 57 s (run 46673190039) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

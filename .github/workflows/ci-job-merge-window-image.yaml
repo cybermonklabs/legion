@@ -45,8 +45,8 @@ jobs:
           tags: ${{ env.MERGE_WINDOW_IMAGE }}
 
       - name: Report ci-ok when this job decides a merge-group run
-        # Its own retry arithmetic: the ci-ok report's 2460 s, at the Budgets note's 43 minutes
-        # (.github/ci-budgets.md, "The ci-ok report") -> 43 min.
+        # Its own retry arithmetic: the ci-ok report's 2635 s, at the Budgets note's 45 minutes
+        # (.github/ci-budgets.md, "The ci-ok report") -> 45 min.
         # Cut to fit: other work 82 s (run 46657309286) leaves 13 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 13

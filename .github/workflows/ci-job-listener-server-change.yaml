@@ -68,7 +68,7 @@ jobs:
       # an attempt the bound kills leaves what it fetched for the next one; the restore above
       # makes the common run cost nothing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 252 s (run 47450933848) leaves 25 min.
         timeout-minutes: 18
         run: |
@@ -89,7 +89,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 259 s (run 47450933848) leaves 25 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 25

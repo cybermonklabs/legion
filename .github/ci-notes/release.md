@@ -545,8 +545,8 @@ those archives, each a regular file, and prints the tag. SHA256SUMS is then writ
 and the tag and the explicit lists go to the steps after it, from "legion: Tag release" on.
 
 The step runs release-push.sh twice, as `legion-targets` and as `handed` (main's #5206 added the
-first), so it carries 91 minutes, the whole minute above 2 x 2700 = 5400 s
-(#the-release-jobs-budgets), and its STEP_TIMEOUT_MINUTES is the same 91.
+first), so its arithmetic charge is 111 minutes, the whole minute above 2 x 3325 = 6650 s
+(#the-release-jobs-budgets), fitted inside the job with STEP_TIMEOUT_MINUTES equal to the step's key.
 
 ## Why the deploy key reaches legion's tag step alone
 
@@ -663,13 +663,18 @@ Every job keeps `main`'s limit (R7 of `dispatch://INFRA-4858/spec`;
 `worker_image_release` 10 minutes. `publish` and `worker_image_release` set `JOB_TIMEOUT_MINUTES`
 equal to `timeout-minutes` so `gh-read.sh`'s wait stays within the job's limit.
 
+The conservative charge for one run of `release-push.sh` counts each of its seven syntactic
+`leak_guard` call sites once: 7 x 475 = 3325 s.
+This is a budget charge, not seven observed network fetches: `leak_engine` memoization can
+reuse the engine.
+
 Each retried step carries its own retry arithmetic fitted inside its job's limit less the job's
 other measured work: a step running `release-push.sh` once has retry arithmetic of
-`6 x 450 = 2700 s -> 46 min`, one running it twice has `2 x 2700 = 5400 s -> 91 min`, the
-plugin-version step (four calls) has `4 x 2700 = 10800 s -> 181 min`, `Build legion` has
-`427 + 1050 + 2700 = 4177 s -> 70 min` (`#the-legion-build-step-and-its-notices-script`),
+`7 x 475 = 3325 s -> 56 min`, one running it twice has `2 x 3325 = 6650 s -> 111 min`, the
+plugin-version step (four calls) has `4 x 3325 = 13300 s -> 222 min`, `Build legion` has
+`427 + 1075 + 3325 = 4827 s -> 81 min` (`#the-legion-build-step-and-its-notices-script`),
 `install-changie` has `1708 s -> 29 min`, `setup-bun` has `3416 s -> 57 min`, and the workspace
-install has `5 x 180 + 150 = 1050 s -> 18 min`. Each step takes its limit by the step rule of
+install has `5 x (180 + 5) + 150 = 1075 s -> 18 min`. Each step takes its limit by the step rule of
 `.github/ci-budgets.md#the-budgets-note` (the term that decides it is noted beside each step's
 limit in `.github/workflows/release.yaml`). In `legion_build`, which keeps `main`'s 15-minute
 limit, the longest measured run (777 s) leaves 2 minutes for most of the seven retried steps, so
@@ -685,9 +690,9 @@ publish and worker_image_release hold a credential, and the credentialed publish
 three release workflows are an exception of R2 of dispatch://INFRA-1545, so no step of either
 retries anything. They carry these keys because their steps run release-push.sh, which the build
 jobs run too and which therefore keeps its one retried fetch, the leak engine's in `leak_guard`:
-each step that runs the script is priced at that fetch at each of `leak_guard`'s six call sites,
-2700 s a run, so it carries a `timeout-minutes` of its own, its job a key a comment prices, and
-no run of the script sits inside a shell function, where its runs cannot be counted. The
+each step that runs the script carries the conservative charge for `leak_guard`'s seven
+syntactic call sites, 3325 s a run, so it carries a `timeout-minutes` of its own, its job a key a
+comment prices, and no run of the script sits inside a shell function, where its runs cannot be counted. The
 10 minutes and the bare steps these two jobs carry on main hold none of it, in any of their
 release-push.sh steps or either key, and main's `pair_member` runs the script inside a shell
 function.
@@ -706,19 +711,19 @@ close to that check's 64,000-byte limit; this paragraph is theirs.
 `Build legion`, in legion_build, runs .github/scripts/release-build-legion.sh, which runs
 scripts/go-third-party-notices.sh once for each target of .github/go-release-targets.json. That
 script installs go-licenses through .github/scripts/ci-retry.sh at the 180 s module bound,
-5 x 180 + 150 = 1050 s, and only where its `$tool` is not already executable; the tool's
+5 x (180 + 5) + 150 = 1075 s, and only where its `$tool` is not already executable; the tool's
 directory is named by the go-licenses version and the host's Go version, not by the GOOS or
 GOARCH the packages target, so every call after the first finds that build and fetches nothing,
 and the step waits for one ladder. Before it builds anything, release-build-legion.sh also runs
 `release-push.sh legion-targets` (main's #5206) for the list of targets, so the step carries that
 script's whole arithmetic, as .github/ci-budgets.md#the-budgets-note prices a step whose `run:`
-reaches a script: its leak-guard fetch at every one of `leak_guard`'s six call sites,
-6 x 450 = 2700 s, as every other step that runs release-push.sh carries it
-(#the-release-jobs-budgets). The budget is derived by hand: those two ladders beside the step's
+reaches a script: the conservative charge for `leak_guard`'s seven syntactic call sites,
+7 x 475 = 3325 s, as every other step that runs release-push.sh carries it
+(#the-release-jobs-budgets). The budget is derived by hand: those charges beside the step's
 measured duration, which holds the cross-builds and the notices, 427 s at most over the 11 runs
 of the step in the 30 successful runs of this workflow
 created from 2026-11-20T12:23Z to 2026-11-21T08:25Z (job 136642681904 of run 44839077231; the
-other runs released no legion and skipped it). `427 + 1050 + 2700 = 4177 s -> 70 min` is the
+other runs released no legion and skipped it). `427 + 1075 + 3325 = 4827 s -> 81 min` is the
 step's own retry arithmetic, cut inside `legion_build`'s 15-minute `main` limit.
 
 ## Why legion_build downloads its Go modules before the build
@@ -732,4 +737,4 @@ slowest cold run measured anywhere in this repository is packages/envoy/infra's 
 bound is 1.6 times that slowest measurement. It can be that tight where a tarball fetch's could
 not: an attempt the bound kills leaves what it fetched in the module cache, and the next attempt
 resumes from there. The go-daemon cache the step before it restores makes the common run far
-shorter. 5 x 180 + 150 = 1050 s -> 18 min.
+shorter. 5 x (180 + 5) + 150 = 1075 s -> 18 min.

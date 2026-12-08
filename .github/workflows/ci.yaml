@@ -228,7 +228,7 @@ jobs:
         continue-on-error: true
         # why: .github/ci-notes/ci.md#the-changes-jobs-budget
         # Fits: other work 60 s (run 47404721069) leaves 39 min.
-        timeout-minutes: 12
+        timeout-minutes: 13
         run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
       # why: .github/ci-notes/ci.md#the-changes-jobs-budget
       - name: Setup Bun
@@ -265,7 +265,7 @@ jobs:
       - name: Compute every filter from what each job reads
         id: generate
         # Fits: other work 32 s (run 47404721069) leaves 39 min.
-        timeout-minutes: 24
+        timeout-minutes: 25
         env:
           CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
@@ -1278,9 +1278,9 @@ jobs:
         if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
         # Fits: other work 10 s (run 47242151038) leaves 188 min.
-        timeout-minutes: 21
+        timeout-minutes: 22
         env:
-          STEP_TIMEOUT_MINUTES: 21 # step limit
+          STEP_TIMEOUT_MINUTES: 22 # step limit
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_RUN_ID: ${{ job.check_run_id }}

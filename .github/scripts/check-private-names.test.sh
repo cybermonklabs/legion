@@ -954,16 +954,16 @@ echo "case: a spent GraphQL budget is waited out within the job's limit, and ref
 # attempts meet the spent budget (its sleeps return at once here, check-private-names-test-lib.sh
 # says why). This stand-in gh writes no GH_DEBUG log, so the helper has no answer of its own to
 # read: it reads GET /rate_limit, finds the graphql budget the read spends at 0, waits for its reset
-# when the wait and one more ladder, 5 x 30 + 150 = 300 s and 30 s after it, fall inside the job's
+# when the wait and one more ladder, 5 x (30 + 5) + 150 = 325 s and 30 s after it, fall inside the job's
 # limit, and runs the ladder once more. Here the budget is back 10 s after the first refusal,
-# inside a six-minute job; ten, so that the five refused attempts and the rate_limit read end
+# inside a seven-minute job; ten, so that the five refused attempts and the rate_limit read end
 # before the reset on a loaded host, and the helper has a wait left to log.
 clean_pr
 echo "1 10" > "$work/graphql-rate-limited"
-run_pr_text_in_job 6
+run_pr_text_in_job 7
 check "a clean pull request whose first read meets a spent budget passes" "$(is "$status" 0)"
 check "says it waits for the reset, then runs the ladder once more, within the job's limit" \
-  "$(contains "$out" "^::warning::the API budget is spent until .*; waiting [0-9]* s for it, then one more run of its ladder, 5 x 30 + 150 = 300 s, and 30 s after it, within this job's limit at ")"
+  "$(contains "$out" "^::warning::the API budget is spent until .*; waiting [0-9]* s for it, then one more run of its ladder, 5 x (30 + 5) + 150 = 325 s, and 30 s after it, within this job's limit at ")"
 check "reads the reset off the rate_limit route once" "$(is "$(grep -c '^api rate_limit ' "$work/calls")" 1)"
 check "asks the same read again after the wait: the ladder's five, then one more" \
   "$(is "$(grep -c '^graphql PrText {"full":true,' "$work/calls")" 6)"
@@ -973,7 +973,7 @@ check "after the reset" "$(is "$([ "$seconds" -ge 10 ] && echo true || echo fals
 # type decide, since the rate_limit route does.
 clean_pr
 echo "1 10 type" > "$work/graphql-rate-limited"
-run_pr_text_in_job 6
+run_pr_text_in_job 7
 check "a RATE_LIMITED answer whose words name no rate limit is waited out the same way: passes" "$(is "$status" 0)"
 check "and says so" "$(contains "$out" '^::warning::the API budget is spent until ')"
 
@@ -982,7 +982,7 @@ clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (1000 + .), body: "fine"} + $author]' > "$work/comments.1"
 items 1101 "fine" 1102 "$company_proper Labs" > "$work/comments.2"
 echo "2 10" > "$work/graphql-rate-limited"
-run_pr_text_in_job 6
+run_pr_text_in_job 7
 check "a second round that meets a spent budget is waited out, and its refused comment named" \
   "$(is "$status|$(contains "$out" 'comment:1102:1: names the company')" '1|true')"
 check "asks that round again from its cursor: the ladder's five, then one more" \

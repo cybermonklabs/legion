@@ -191,7 +191,7 @@ jobs:
       # common run cost nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 605 s (run 47450933848) leaves 77 min.
         timeout-minutes: 18
         run: |
@@ -203,17 +203,17 @@ jobs:
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        # Its own retry arithmetic: the index read's 5 x 95 + 150 = 625 s and the package download's
-        # 5 x 125 + 150 = 775 s, 1400 s (.github/actions/install-tmux) -> 24 min.
+        # Its own retry arithmetic: the index read's 5 x (95 + 5) + 150 = 650 s and the package download's
+        # 5 x (125 + 5) + 150 = 800 s, 1450 s (.github/actions/install-tmux) -> 25 min.
         # Fits: other work 609 s (run 47450933848) leaves 77 min.
-        timeout-minutes: 24
+        timeout-minutes: 25
         uses: ./.github/actions/install-tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
       # refuses to start without it.
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
         # Fits: other work 612 s (run 47450933848) leaves 77 min.
         timeout-minutes: 65
@@ -222,7 +222,7 @@ jobs:
       # image ships, and refuse on GitHub Actions without one. The pin is read from
       # .omp-pin, the repository's one copy of it (.github/actions/install-omp).
       # install-omp's own retry arithmetic: its fetch of the release archive,
-      # 5 x 60 + 150 = 450 s -> 8 min.
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
         # Fits: other work 614 s (run 47450933848) leaves 77 min.
         timeout-minutes: 8
@@ -245,7 +245,7 @@ jobs:
       # below), and PostgreSQL 16 is pulled in leg 2 alone, by the step before the one test that
       # starts it.
       - name: Pull the NATS and PgBouncer test container images
-        # Its own retry arithmetic: 2 image(s) at 5 x 60 + 150 = 450 s each
+        # Its own retry arithmetic: 2 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 16 min.
         # Fits: other work 628 s (run 47473905769) leaves 77 min.
         timeout-minutes: 16
@@ -297,7 +297,7 @@ jobs:
       # the pull step above pulled. No other test of the module starts it, so it is pulled here, in
       # leg 2 alone, the leg that runs that step, for the reason the action gives.
       - name: Pull the PostgreSQL 16 test container image
-        # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
+        # Its own retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 8 min.
         # Fits: other work 550 s (run 47473905769) leaves 78 min.
         timeout-minutes: 8
@@ -385,7 +385,7 @@ jobs:
       # (`go mod download all`), and builds and tests nothing. envoy-go-race's step of this name
       # says how it was measured (dispatch://INFRA-1545, round 57).
       - name: Download the nats-server versions forced-order.sh hooks
-        # Its own retry arithmetic: two calls of 5 x 180 + 150 = 1050 s, 2100 s -> 36 min.
+        # Its own retry arithmetic: two calls of 5 x (180 + 5) + 150 = 1075 s, 2150 s -> 36 min.
         # Fits: other work 614 s (run 47450933848) leaves 77 min.
         timeout-minutes: 36
         run: |
@@ -433,11 +433,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Fits: other work 616 s (run 47450933848) leaves 77 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go
@@ -540,7 +540,7 @@ jobs:
       # never the build and never the test).
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 758 s (run 47450933848) leaves 62 min.
         timeout-minutes: 18
         run: |
@@ -571,10 +571,10 @@ jobs:
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        # Its own retry arithmetic: the index read's 5 x 95 + 150 = 625 s and the package download's
-        # 5 x 125 + 150 = 775 s, 1400 s (.github/actions/install-tmux) -> 24 min.
+        # Its own retry arithmetic: the index read's 5 x (95 + 5) + 150 = 650 s and the package download's
+        # 5 x (125 + 5) + 150 = 800 s, 1450 s (.github/actions/install-tmux) -> 25 min.
         # Fits: other work 761 s (run 47450933848) leaves 62 min.
-        timeout-minutes: 24
+        timeout-minutes: 25
         uses: ./.github/actions/install-tmux
 
       # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
@@ -599,7 +599,7 @@ jobs:
       # a 403 of the key ends the ladder on the first request through curl -f's diagnostic.
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: matrix.leg == 4
-        # Its own retry arithmetic: the key's fetch, 5 x 15 + 150 = 225 s. Fits: other work 386 s
+        # Its own retry arithmetic: the key's fetch, 5 x (15 + 5) + 150 = 250 s. Fits: other work 386 s
         # (run 47450933848) leaves 68 min.
         timeout-minutes: 5
         run: |
@@ -642,7 +642,7 @@ jobs:
       # internal/launcher's workspace-bundle and git-lock tests drive the real jj and its
       # working-copy filters (testbin.RequireJJFilters).
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
         # Cut to fit: other work 765 s (run 47450933848) leaves 62 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -651,7 +651,7 @@ jobs:
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.
       # install-omp's own retry arithmetic: its fetch of the release archive,
-      # 5 x 60 + 150 = 450 s -> 8 min.
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
         # Fits: other work 766 s (run 47450933848) leaves 62 min.
         timeout-minutes: 8
@@ -660,10 +660,10 @@ jobs:
       # refusal test SkippingImage (nats:2.10), and internal/daemon's grant test Envoy's Image and
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       - name: Pull the NATS test container images
-        # Its own retry arithmetic: 4 image(s) at 5 x 60 + 150 = 450 s each
-        # (.github/actions/pull-test-images) -> 31 min.
+        # Its own retry arithmetic: 4 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 32 min.
         # Fits: other work 804 s (run 47473905769) leaves 61 min.
-        timeout-minutes: 31
+        timeout-minutes: 32
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -769,11 +769,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Fits: other work 769 s (run 47450933848) leaves 62 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go

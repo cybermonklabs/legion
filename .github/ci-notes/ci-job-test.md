@@ -75,6 +75,11 @@ carry those three readings between them rather than paying a third set of sleeps
 
 The step took 383 s in job 146042705830 of run 47636569654. The helper's waits between five
 attempts sum to 10 + 20 + 40 + 80 = 150 s, so those two cases sleep 300 s of it.
+The kill-grace regressions stub only the retry sleeps: four TERM-ignoring attempts each spend a
+one-second bound and five-second grace (GNU timeout under bash and dash with buffered stderr,
+GNU timeout under bash with unbuffered stderr, and BusyBox timeout).
+They add 4 x (1 + 5) = 24 s of real timer waits, then recover on the next attempt; ordinary 137
+failures, forged timer text, environment inheritance, fd 3 and permanent-answer checks add no intentional wait.
 
 ## The script harnesses and the pool
 

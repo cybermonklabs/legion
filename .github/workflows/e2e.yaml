@@ -182,8 +182,8 @@ jobs:
       - name: Install this proof's packages
         if: matrix.apt != ''
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
-        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
-        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
+        # being cut part way by the job: the index read's 5 x (95 + 5) + 150 = 650 s and the package
+        # download's 5 x (125 + 5) + 150 = 800 s, 1450 s -> 25 min.
         # Cut to fit on dispatch-broker: other work 600 s (run 46150209342) leaves 15 min (floor
         # rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
@@ -236,7 +236,7 @@ jobs:
       # pod, against at most 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
       - if: matrix.bun
         name: Install the workspace's dependencies
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit on dispatch-broker: other work 605 s (run 46150209342) leaves 14 min (floor
         # rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
@@ -249,7 +249,7 @@ jobs:
       # worker image ships, which is the one the daemon is written for.
       - if: matrix.jj
         # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-        # of the jj release, 3416 + 450 = 3866 s (the Budgets note of
+        # of the jj release, 3416 + 475 = 3891 s (the Budgets note of
         # .github/ci-budgets.md) -> 65 min.
         # Cut to fit on phase-entry-converge: other work 284 s (run 45639080822) leaves 15 min
         # (floor rule: .github/ci-budgets.md#the-budgets-note).
@@ -262,7 +262,7 @@ jobs:
       # run step names to the script as LEGION_OMP_PATH.
       - if: matrix.omp
         # install-omp's own retry arithmetic: its fetch of the release archive,
-        # 5 x 60 + 150 = 450 s -> 8 min.
+        # 5 x (60 + 5) + 150 = 475 s -> 8 min.
         # Fits on provider-error-retry: other work 568 s (run 46766626246) leaves 15 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
@@ -288,8 +288,7 @@ jobs:
       # Two calls cover every row whichever workspace its script builds in: the root go.work
       # (packages/daemon) and packages/envoy's own go.work.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
-        # -> 36 min.
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Held at tar-pin's 10-minute job limit: no run has measured that job, so its whole limit
         # is its room, and no run has measured the step, so it has no floor (floor rule:
         # .github/ci-budgets.md#the-budgets-note).

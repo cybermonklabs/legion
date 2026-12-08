@@ -14,7 +14,7 @@ reported that tmux was already installed, spent 5 s in the old installer, and pa
 
 The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
 Where the runner's tmux works it runs no apt. Otherwise both apt phases retry through
-.github/scripts/ci-retry.sh, 625 + 775 = 1400 s at most, as the action's comment derives.
+.github/scripts/ci-retry.sh, 650 + 800 = 1450 s at most, as the action's comment derives.
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout;
 that limit can end the apt retries before their last attempt.
 Race leg 4 still runs its separately bounded PostgreSQL setup.

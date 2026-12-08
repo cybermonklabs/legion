@@ -72,7 +72,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-test.md#the-bun-installs-retry
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 934 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         run: |
@@ -502,8 +502,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-test.md#the-test-jobs-go-module-download
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
-        # -> 36 min.
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 914 s (run 47242151038) leaves 14 min.
         timeout-minutes: 14
         run: |
@@ -620,7 +619,7 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         # why: .github/ci-notes/ci-job-test.md#the-test-jobs-go-module-download
         # Its own retry arithmetic: one retried download per workspace,
-        # 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes -> 36 min.
+        # 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 938 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         run: .github/scripts/check-go-work-sum.sh
@@ -680,7 +679,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 939 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         env:
@@ -715,7 +714,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-test.md#the-bun-installs-retry
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 74 s (run 47321750565) leaves 28 min.
         timeout-minutes: 18
         run: |
@@ -749,8 +748,8 @@ jobs:
       # instead, inside a required check. It runs in this job rather than beside fold-orphans in
       # lint because this job installs changie.
       - name: Check every changelog fragment renders
-        # Its own retry arithmetic: release-push.sh's retried calls, 2700 s as
-        # .github/ci-budgets.md#the-budgets-note prices them -> 46 min.
+        # Its own retry arithmetic: seven syntactic leak_guard call sites charged at 475 s,
+        # 7 x 475 = 3325 s under .github/ci-budgets.md#the-budgets-note -> 56 min.
         # Cut to fit: other work 79 s (run 47321750565) leaves 28 min.
         timeout-minutes: 28
         env:
@@ -828,7 +827,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 84 s (run 47321750565) leaves 28 min.
         timeout-minutes: 28
         env:

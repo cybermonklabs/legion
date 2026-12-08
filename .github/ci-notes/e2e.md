@@ -18,16 +18,16 @@ row whose `run_timeout_minutes` is missing, is no whole number, or is not strict
 Where a hosted script retries downloads of its own, its full step retry arithmetic is:
 
 - Scripts sourcing `scripts/e2e/lib/live-daemon-proof.sh` (directly or through `lib/live-rig.sh`):
-  one retried `go install` of `nats-server` at the 180 s module bound (`5 x 180 + 150 = 1050 s`)
+  one retried `go install` of `nats-server` at the 180 s module bound (`5 x (180 + 5) + 150 = 1075 s`)
   beside the script's own work (`dispatch-session-settings.sh` retries the same install and is not
   a hosted row).
 - shared-clone-kind.sh runs scripts/e2e/lib/kind-sandbox.sh, which retries three 60 s downloads
-  (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball), `3 x (5 x 60 + 150) = 1350 s`,
+  (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball), `3 x (5 x (60 + 5) + 150) = 1425 s`,
   beside its work. Its ghcr.io reads of `ghcr.io/cybermonklabs/legion-worker` stay bare so a fault
   in this repository's own package is seen rather than retried over.
 - issue-pod-start-kind.sh, issue-pod-start-small-kind.sh, and cache-remake-kind.sh run
   scripts/e2e/lib/kind-sandbox.sh and make five 60 s downloads (kind once plus Agent Sandbox's
-  manifest and gVisor's tarball in each of two arms), `5 x (5 x 60 + 150) = 2250 s`, beside
+  manifest and gVisor's tarball in each of two arms), `5 x (5 x (60 + 5) + 150) = 2375 s`, beside
   their work. Their ghcr.io reads, GitHub compare reads, and git fetches stay bare.
 - Every other hosted script carries no retry of its own and gets its `run_timeout_minutes` fitted
   inside `timeout_minutes` less the job's other measured work so a hang ends on the proof step.

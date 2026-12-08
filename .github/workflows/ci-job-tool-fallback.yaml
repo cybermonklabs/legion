@@ -111,7 +111,7 @@ jobs:
       - id: jj-primary
         continue-on-error: true
         uses: ./.github/actions/install-jj
-        # 3416 + 450 = 3866 s -> 65 min.
+        # 3416 + 475 = 3891 s -> 65 min.
         # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -341,7 +341,7 @@ jobs:
         timeout-minutes: 9
 
       - uses: ./.github/actions/install-jj
-        # 3416 + 450 = 3866 s -> 65 min.
+        # 3416 + 475 = 3891 s -> 65 min.
         # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -521,7 +521,7 @@ jobs:
       - id: jj-second-source
         continue-on-error: true
         uses: ./.github/actions/install-jj
-        # 3416 + 450 = 3866 s -> 65 min.
+        # 3416 + 475 = 3891 s -> 65 min.
         # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -951,7 +951,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
-        # 900 + 2 x (300 + 480) = 2460 s, the ci-ok report's -> 43 min.
+        # 975 + 2 x (325 + 505) = 2635 s, the ci-ok report's -> 45 min.
         # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

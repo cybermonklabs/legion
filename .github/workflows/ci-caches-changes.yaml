@@ -58,7 +58,7 @@ jobs:
           lookup-only: true
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         # Its own retry arithmetic, go-install-archive.sh's two fetches: the listing,
-        # 5 x 15 + 150 = 225 s, and the archive, 5 x 60 + 150 = 450 s. 225 + 450 = 675 s -> 12 min.
+        # 5 x (15 + 5) + 150 = 250 s, and the archive, 5 x (60 + 5) + 150 = 475 s. 725 s -> 13 min.
         # Cut to fit: other work 233 s (run 47451657982) leaves 11 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
@@ -73,7 +73,7 @@ jobs:
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         if: steps.ci-filters.outputs.cache-hit != 'true'
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 227 s (run 47451657982) leaves 11 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
@@ -116,8 +116,8 @@ jobs:
           persist-credentials: false
       - name: Delete this ref's changes-git entries created before the new one
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
-        # is itself a whole number of minutes.
+        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
+        # Each ladder includes its attempts' five-second kill graces.
         # Cut to fit: other work 8 s (run 47437117705) leaves 4 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 4

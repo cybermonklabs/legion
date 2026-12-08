@@ -867,12 +867,12 @@ check "and --outputs writes every class as a step output, one line each" \
   "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run merge_group_only pull_request_only selected_by unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's ladder, five 30-second attempts and retry_fetch's sleeps
-# of 10, 20, 40 and 80 s between them (5 x 30 + 150 = 300 s), and a minute for the job to end,
+# of 10, 20, 40 and 80 s between them (5 x (30 + 5) + 150 = 325 s), and a minute for the job to end,
 # inside the queue's 180-minute check timeout.
 check "an age that ends the hold inside the queue's 180-minute check timeout" \
-  "$(is "$((age + 30 + 5 * 30 + 150 + 60 <= 180 * 60))" 1)"
+  "$(is "$((age + 30 + 5 * (30 + 5) + 150 + 60 <= 180 * 60))" 1)"
 check "and a step limit that a hold of a run created moments before it can use whole" \
-  "$(is "$((age + 30 + 5 * 30 + 150 < $(jq -r '."timeout-minutes"' <<<"$hold") * 60))" 1)"
+  "$(is "$((age + 30 + 5 * (30 + 5) + 150 < $(jq -r '."timeout-minutes"' <<<"$hold") * 60))" 1)"
 remote base123:abc123
 run_hold "$age"
 check "a hold with that age lets the front group's verdict go up" \

@@ -55,8 +55,7 @@ jobs:
       # 180 s per attempt, as that note derives.
       - name: Download the Go modules this job builds
         if: ${{ !cancelled() }}
-        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
-        # -> 36 min.
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 100 s (run 47321750565) leaves 8 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
@@ -90,7 +89,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 122 s (run 47450933848) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7

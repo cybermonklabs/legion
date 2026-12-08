@@ -86,18 +86,18 @@ The one step that waits on the network, `Cancel the removed group's ci.yaml run`
 .github/scripts/cancel-started-act.sh's removal act. Each of its calls is one ladder of
 retry_fetch (.github/scripts/ci-retry.sh) run through gh-read.sh's gh_wait_reset, at the 30 s an
 attempt the Retries note of .github/ci-budgets.md gives one page of a GitHub API route, so each
-costs 5 x 30 + 150 = 300 s at most (the Budgets note of the same file). The calls that act can
+costs 5 x (30 + 5) + 150 = 325 s at most (the Budgets note of the same file). The calls that act can
 wait for, in its order:
 
-- the list of REMOVED_REF's ci.yaml merge-group runs, one page: 300 s;
-- the first `git ls-remote` of the branch and its base, 300 s, the 10 s sleep, and the second
-  read, 300 s;
+- the list of REMOVED_REF's ci.yaml merge-group runs, one page: 325 s;
+- the first `git ls-remote` of the branch and its base, 325 s, the 10 s sleep, and the second
+  read, 325 s;
 - one comparison of a head with the base's tip for each head of an unfinished run, and one
   force-cancel for each run the decision names. Both loops run over the run list, whose
   `--limit` is 20, so neither can make more than 20 calls, and each is priced at 20:
-  20 x 300 = 6000 s each.
+  20 x 325 = 6500 s each.
 
-300 + 300 + 10 + 300 + 20 x 300 + 20 x 300 = 12910 s -> 216 min is the step's own retry
+325 + 325 + 10 + 325 + 20 x 325 + 20 x 325 = 13985 s -> 234 min is the step's own retry
 arithmetic.
 
 The job keeps `main`'s 5-minute limit (`JOB_TIMEOUT_MINUTES: 5`; R7 of

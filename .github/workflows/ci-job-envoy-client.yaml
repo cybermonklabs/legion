@@ -38,7 +38,7 @@ jobs:
         timeout-minutes: 3
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Its floor: 7-day max 8 s (job 141986034168) + ladder 429.5 s -> 8 min, above the 3 min
         # other work 373 s (run 47404721069) leaves.
         timeout-minutes: 8
@@ -58,7 +58,7 @@ jobs:
         run: bunx tsc --noEmit -p ../envoy/scripts/approve
         working-directory: packages/envoy-client
       - name: Pre-pull the NATS image the credential tests run
-        # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
+        # Its own retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 8 min.
         # Its own arithmetic, the most it can need, which its floor passes: 7-day max 121 s (job
         # 142489883654) + ladder 429.5 s -> 10 min, above the 3 min other work 373 s (run
@@ -114,7 +114,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 378 s (run 47404721069) leaves 3 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 3

@@ -238,8 +238,8 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
-        # report's 2460 s once for every step that runs it.
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
+        # report's 2635 s once for every step that runs it.
         # Cut to fit: other work 738 s (run 47321750565) leaves 17 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17

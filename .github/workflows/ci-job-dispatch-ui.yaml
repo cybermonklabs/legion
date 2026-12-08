@@ -59,7 +59,7 @@ jobs:
         timeout-minutes: 9
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 427 s (run 47562844991) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -143,7 +143,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 433 s (run 47562844991) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -176,7 +176,7 @@ jobs:
         timeout-minutes: 10
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 270 s (run 47450933848) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
@@ -275,7 +275,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 275 s (run 47450933848) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10

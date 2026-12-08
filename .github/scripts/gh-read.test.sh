@@ -167,7 +167,7 @@ drive_on_clock() { drive PATH="$work/clockbin:$PATH" "$@"; }
 
 # The form every retried call of this repository's CI writes, `gh_wait_reset retry_fetch "<what>"
 # <bound> -- gh …` (dispatch://INFRA-1545, round 55): gh_wait_reset runs the ladder once, and runs
-# it again after a wait only when the wait, the ladder's whole arithmetic, 5 x <bound> + 150 s,
+# it again after a wait only when the wait, the ladder's whole arithmetic, 5 x (<bound> + 5) + 150 s,
 # and GH_WAIT_MARGIN end before the nearer of the job's and the step's limit. LADDER sources
 # ci-retry.sh beside the code and stands a function in for `sleep` that records each call, as
 # `<caller> <seconds>`, in $work/sleeps, and returns at once when the ladder asks, so a case does
@@ -951,7 +951,7 @@ rm -f "$work/words"
 echo "case: composed, a spent budget whose wait and one more ladder fit the limit is waited out"
 # 60 s: the ladder's five refused attempts and the rate_limit read land before the reset on any
 # host, and the wait costs a second on the stand-in clock. Bound 5 s: the wait, about 61 s, plus
-# 5 x 5 + 150 = 175 s and 30 s, about 266 s, fits 5 minutes.
+# 5 x (5 + 5) + 150 = 200 s and 30 s, about 291 s, fits 5 minutes.
 github 60
 rm -f "$work/sleeps"
 drive_on_clock JOB_TIMEOUT_MINUTES=5 -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
@@ -964,14 +964,14 @@ check "the sixth no sooner than the reset" "$(at_least "$(nth_at /repos/o/r/pull
 check "the ladder's four sleeps, then one wait of gh_wait_reset's own" \
   "$(is "$(sed '$d' <<<"$(sleeps)")|$(tail -n 1 <<<"$(sleeps)" | cut -d' ' -f1)" "$ladder_slept|gh_wait_reset")"
 check "logs one wait, naming the reset, the ladder it runs again and the job's limit" \
-  "$(is "$(grep -c "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, 5 x 5 + 150 = 175 s, and 30 s after it, within this job's limit at " <<<"$err")" 1)"
+  "$(is "$(grep -c "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, 5 x (5 + 5) + 150 = 200 s, and 30 s after it, within this job's limit at " <<<"$err")" 1)"
 check "and no ::error:: of its own: the one is the first ladder's exhaustion" \
   "$(is "$(errors)|$(contains "$err" '^::error::the pull request failed to download after 5 attempts')" '1|true')"
 check "which stays inside the refused run's stop-commands block: no ::error:: outside a block annotates the step" \
   "$(is "$(bare_errors)" 0)"
 
 echo "case: composed, a wait that does not fit with one more ladder fails by name at once"
-# Bound 30 s: the ladder alone, 5 x 30 + 150 = 300 s, and 30 s fit a 6-minute job, and the
+# Bound 30 s: the ladder alone, 5 x (30 + 5) + 150 = 325 s, and 30 s fit a 6-minute job, and the
 # 60 s wait on top of them does not. A margin that left the ladder out would wait the 60 s.
 github 60
 rm -f "$work/sleeps"
@@ -981,16 +981,16 @@ check "at once: no wait of gh_wait_reset's own, nothing slept but the ladder's o
   "$(is "$(sleeps)" "$ladder_slept")"
 check "after one ladder, five calls" "$(is "$(calls /repos/o/r/pulls/1)" 5)"
 check "naming the reset, the ladder it would run again and the job's limit" \
-  "$(contains "$err" "^::error::the API budget is spent until $(utc "$(spent_until)"), and that time with one more run of its ladder, 5 x 30 + 150 = 300 s, and 30 s after it ends at [0-9TZ:-]*, past this job's limit at ")"
+  "$(contains "$err" "^::error::the API budget is spent until $(utc "$(spent_until)"), and that time with one more run of its ladder, 5 x (30 + 5) + 150 = 325 s, and 30 s after it ends at [0-9TZ:-]*, past this job's limit at ")"
 check "and nothing on stdout" "$(is "$out" '')"
 
 echo "case: composed, a step limit nearer than the job's is the one the wait and the ladder are held to"
-# Bound 10 s: 5 x 10 + 150 = 200 s and 30 s fit the step's 4 minutes alone, and the 40 s wait on
+# Bound 5 s: 5 x (5 + 5) + 150 = 200 s and 30 s fit the step's 4 minutes alone, and the 40 s wait on
 # top of them does not; all three fit the job's 10 minutes, so a helper that read the job's limit
 # alone would wait the 40 s.
 github 40
 rm -f "$work/sleeps"
-drive JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES=4 -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 10 -- gh api repos/o/r/pulls/1'
+drive JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES=4 -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
 check "fails by name" "$(is "$status" 75)"
 check "at once: no wait of gh_wait_reset's own, nothing slept but the ladder's own four waits" \
   "$(is "$(sleeps)" "$ladder_slept")"

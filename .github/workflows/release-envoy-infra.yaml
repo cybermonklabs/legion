@@ -124,7 +124,7 @@ jobs:
       # run whose restore misses pays, and a run that hits pays less.
       - name: Download the Go modules this job compiles
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
@@ -241,7 +241,7 @@ jobs:
       - name: Build pulumi-resource-envoy-infra and envoy-infra
         if: steps.version.outputs.skip != 'true'
         # why: .github/ci-notes/release-envoy-infra.md#the-build-step-whose-notices-script-the-gate-does-not-read
-        # 1057 + 1050 = 2107 s -> 36 min.
+        # 1057 + 1075 = 2132 s -> 36 min.
         # Cut to fit: other work 311 s (run 47314124608) leaves 34 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 34

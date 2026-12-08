@@ -2132,7 +2132,7 @@ files, and the remedy: wait for it to merge, then merge main and resolve the con
 
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
 is a standard runner of a public repository and bills nothing. Its timeout is `main`'s 10 minutes
-and its check step's 9, cut from the step's own 24 minutes, its three retried reads, the base
+and its check step's 9, cut from the step's own 26 minutes, its three retried reads, the base
 script's bound on a merge group and its measured run (the budget section below). It
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
@@ -2157,17 +2157,17 @@ ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 The check step carries the script's whole arithmetic, since its `run:` is one call of it: its
 three ladders, the label read's two pages (7 open pull requests carried the label on 2026-11-26,
-and the script fails past 200) at 5 x 30 + 150 = 300 s each and the fetch's at 5 x 70 + 150 =
-500 s; on a merge group, the base script's one attempt at its fetch of main, which
+and the script fails past 200) at 5 x (30 + 5) + 150 = 325 s each and the fetch's at 5 x (70 + 5) + 150 =
+525 s; on a merge group, the base script's one attempt at its fetch of main, which
 `.github/scripts/merge-group-entries.sh#base_seconds` bounds at 180 s and its kill 5 s after;
 and its measured run, 149 s. The script took that from a development pod on 2026-11-26 with all
 seven taken as approved, 6 s of it the fetch and the rest the merges; its 18 runs in CI took 8 s
 at most (job 139937626624), each finding no priority pull request approved or queued.
-2 x 300 + 500 + 185 + 149 = 1434 s -> 24 min.
+2 x 325 + 525 + 185 + 149 = 1509 s -> 26 min.
 
 `priority-conflicts` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
 `.github/ci-budgets.md#the-budgets-note`), above its 8 s longest measured run. Both retried steps
-(the check step, 1434 s -> 24 min arithmetic, and the ci-ok report, 2460 s -> 43 min arithmetic)
+(the check step, 1509 s -> 26 min arithmetic, and the ci-ok report, 2635 s -> 45 min arithmetic)
 are cut to 9 minutes, the most that fits inside 10 minutes less the job's other measured work.
 On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's
 fetch as the changes job's base step is bounded, so the check step's other reads keep the rest of
@@ -2864,7 +2864,7 @@ What it leaves as it was:
 ## The limits of the large pull request's label, lead and hold steps
 
 Every gh call of .github/scripts/large-pr-lanes.sh is one ladder of .github/scripts/ci-retry.sh
-at 30 s an attempt, run through gh-read.sh's gh_wait_reset: 5 x 30 + 150 = 300 s a call at most
+at 30 s an attempt, run through gh-read.sh's gh_wait_reset: 5 x (30 + 5) + 150 = 325 s a call at most
 (dispatch://INFRA-1545, R1 and R2). Main's #5935 wrote those calls through a loop of three
 attempts in gh-read.sh, with no bound on an attempt; gh-read.sh holds no such loop, since R2
 leaves one file holding the attempts of all of CI. Each step that runs the script carries a
@@ -2877,8 +2877,8 @@ jobs to a page, read in 4.7 to 5.9 s over nine reads (runs 46244050636, 46235315
 on 2026-11-29 from a Legion pod, not from a runner. The bound is five times the slowest.
 
 The label step makes two calls at most: the pull request's size, read only where the event's
-payload leaves it out, and one write, the label put on or taken off. 2 x 300 = 600 s, a whole
-number of minutes, so the step's retry arithmetic is the minute above, 11. The job keeps the 10
+payload leaves it out, and one write, the label put on or taken off. 2 x 325 = 650 s, so the
+step's retry arithmetic is the next whole minute strictly above, 11. The job keeps the 10
 minutes main's #5935 gave it, 600 s, and its other measured work, 9 s in run 46939949553,
 leaves floor((600 - 9) / 60) = 9 whole minutes, so the step is cut to the most that fits, 9.
 Over the job's 42 successful runs of 2026-11-29, created from 09:37Z to 10:53Z, the job took 4
@@ -2896,8 +2896,8 @@ head that holds more fails the step after the read of the runs and before any jo
 `::error::` that names the count, the bound and this reason, and says to approve a new head:
 each review adds a run at the head and a re-run counts the same runs again, while a push starts
 a head that holds none (dispatch://INFRA-1545, round 83). The hold of that approval reads the
-same runs and fails with the same line. So the step makes 33 calls at most: 300 + 32 x 300 =
-9900 s, a whole number of minutes, so its retry arithmetic is 166 minutes. The `lead` that read
+same runs and fails with the same line. So the step makes 33 calls at most: 325 + 32 x 325 =
+10725 s, so its retry arithmetic is the next whole minute strictly above, 179 minutes. The `lead` that read
 32 (run 46203717517) took 12 s in the step, and the job took 5 to 18 s over the 68. The job
 keeps the 10 minutes main's #5935 gave it, 600 s, and its other measured work, 5 s in run
 47450933848, leaves floor((600 - 5) / 60) = 9 whole minutes, so the step is cut to the most
@@ -2910,8 +2910,8 @@ LARGE_PR_HOLD_WAIT_SECONDS sets). The script reads its clock before each read an
 the wait, and before each read of the earlier runs; past the deadline it starts neither, and
 fails the step with an `::error::` that names what it waited for and the deadline
 (dispatch://INFRA-1545, round 83). So the last read starts before the deadline and ends within
-its ladder, 300 s, and the last sleep within its 60 s: 10800 + 300 = 11100 s, a whole number of
-minutes, so the step's retry arithmetic is 186 minutes. A failing verdict reads the earlier runs
+its ladder, 325 s, and the last sleep within its 60 s: 10800 + 325 = 11125 s,
+so the step's retry arithmetic is 186 minutes. A failing verdict reads the earlier runs
 once more, for the remedy, each read checked the same way; past the deadline the remedy reads
 nothing and names none of them. Over the 75 hold jobs that concluded in those days, one that
 passed took 15 to 5,203 s and one that failed 7 to 5,908 s. Three were cancelled, one of them by
@@ -5057,24 +5057,24 @@ merge-group-entries.sh lists with the base script's fetch bounded by
 The step fails when any fails.
 
 The step's retry arithmetic (dispatch://INFRA-1545) prices each `gh api` read at
-5 x 30 + 150 = 300 s. check-pr-text.sh reads, for one pull request: its GraphQL read (main's
+5 x (30 + 5) + 150 = 325 s. check-pr-text.sh reads, for one pull request: its GraphQL read (main's
 #4956), which the rounds' `while :` calls once a round and the `while` over a review thread's
 later comments once a page, at three of its ladders, its one round and two more,
-3 x 300 = 900 s; the compare route, read when GitHub's GraphQL comparison comes back short, one;
+3 x 325 = 975 s; the compare route, read when GitHub's GraphQL comparison comes back short, one;
 and the issue-key rule's (main's #4256): the pull request's files, one, the releases' loop at
-600 s, the two reads that script's own comment says a run makes, a release or two, 2 x 300 =
-600 s, and the new commits' files loop at 7200 s, one read per commit at or after the cutoff that
+650 s, the two reads that script's own comment says a run makes, a release or two, 2 x 325 =
+650 s, and the new commits' files loop at 7800 s, one read per commit at or after the cutoff that
 is no merge, written for the 24 the common pull request holds (the 30 most recently merged pull
 requests of cybermonklabs/legion on 2026-11-19 held 1 to 232 commits that are no merge, 23.5 at
-the median), 24 x 300 = 7200 s. That is 900 + 300 + 300 + 600 + 7200 = 9300 s for each pull
+the median), 24 x 325 = 7800 s. That is 975 + 325 + 325 + 650 + 7800 = 10075 s for each pull
 request. On a pull request's own events find-pr-payload.sh reads nothing and check-pr-text.sh
-runs once: 9300 s, a whole number of minutes, so the arithmetic is the next one strictly above
-it, 156 minutes. On a merge group the step checks each pull request the group lands, after one
+runs once: 10075 s, so the arithmetic is the next whole minute strictly above
+it, 168 minutes. On a merge group the step checks each pull request the group lands, after one
 attempt of edited-migrations-base.sh, which merge-group-entries.sh runs, at its fetch of main,
 bounded at 180 s and its kill 5 s after (`.github/scripts/merge-group-entries.sh#base_seconds`):
-for each pull request, find-pr-payload.sh's GraphQL read of it, 300 s, and check-pr-text.sh's
-9300 s. A group that lands n pull requests comes to 185 + n x 9600 s: 9785 s -> 164 minutes for
-one, and 160 minutes more for each further pull request. Neither fits inside the job's 10
+for each pull request, find-pr-payload.sh's GraphQL read of it, 325 s, and check-pr-text.sh's
+10075 s. A group that lands n pull requests comes to 185 + n x 10400 s: 10585 s -> 177 minutes for
+one, and 173 minutes 20 seconds more for each further pull request. Neither fits inside the job's 10
 minutes, so the step is cut to fit (#the-pr-title-jobs-budget).
 
 ## The merge queue's cancel act. Main's queue builds each group on top
@@ -5263,8 +5263,8 @@ token. GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actio
 
 The step's own budget is its retry arithmetic (dispatch://INFRA-1545), so an exhausted read fails
 the step by name rather than being cut part way by the job: runner-shutdown.sh's check-run read,
-5 x 30 + 150 = 300 s, and its annotations loop, its 180 s deadline plus one read's ladder, 480 s,
-780 s together -> 14 min.
+5 x (30 + 5) + 150 = 325 s, and its annotations loop, its 180 s deadline plus one read's ladder, 505 s,
+830 s together -> 14 min.
 
 ## Why a failing verdict of a group behind the front waits for the front
 
@@ -5307,13 +5307,13 @@ every ci-ok a report step posts already is.
 
 The step's own budget is its retry arithmetic (dispatch://INFRA-1545), with the wait it holds: a
 run created moments before the step can hold for nearly the whole age, 10200 s, and the read
-after the last pause, 30 s, can run its whole ladder, 5 x 30 + 150 = 300 s, 10530 s together ->
+after the last pause, 30 s, can run its whole ladder, 5 x (30 + 5) + 150 = 325 s, 10555 s together ->
 176 min, the whole minute above. The age leaves that pause, that ladder and the job's end, a
-minute, inside the queue's 180 minutes: 10200 + 30 + 300 + 60 = 10590 s of 10800 s. The run's
+minute, inside the queue's 180 minutes: 10200 + 30 + 325 + 60 = 10615 s of 10800 s. The run's
 creation read before the loop takes no time of its own past the age, which is counted from the
 run's creation, before the step began; when GitHub refuses it at every attempt, the hold counts
 from the step's own start less the longest run, 3330 s, which ends it sooner. The verdict and
-reconcile steps keep their own budgets, 14 and 21 minutes, their own retry arithmetic.
+reconcile steps keep their own budgets, 14 and 22 minutes, their own retry arithmetic.
 
 ## Why every other ci-ok on this head is set to this job's conclusion
 
@@ -5330,17 +5330,17 @@ whose verdict failed it is skipped too: the hold step ends that job, and every c
 that head is failure already.
 
 The step's own budget is its retry arithmetic (dispatch://INFRA-1545): ci-ok-reconcile.sh's
-check-run read, 5 x 30 + 150 = 300 s, and its PATCH, which the loop there runs once for every
+check-run read, 5 x (30 + 5) + 150 = 325 s, and its PATCH, which the loop there runs once for every
 other ci-ok on the head that needs setting. The budget is written for three of them,
-3 x 300 = 900 s, because a merge-group run posts one ci-ok per job whose own result decides the
-group, so a run that fails in three jobs leaves three posts on this head. 300 + 900 = 1200 s, a
-whole number of minutes, so the budget is the next one strictly
-above it, 21 minutes. This budget matters more than most: ci-ok-reconcile.sh's own header says a
+3 x 325 = 975 s, because a merge-group run posts one ci-ok per job whose own result decides the
+group, so a run that fails in three jobs leaves three posts on this head. 325 + 975 = 1300 s,
+so the budget is the next whole minute strictly
+above it, 22 minutes. This budget matters more than most: ci-ok-reconcile.sh's own header says a
 refused PATCH only warns, because failing that step would turn a passing verdict red, and a step
 the runner cuts does exactly that, since a cut step fails this job and ci-ok is the check main's
 ruleset requires. So that step's figure is written for the head it can meet rather than for the
 one it usually meets. Both calls run through gh-read.sh's gh_wait_reset, so the step passes its
-21 minutes as STEP_TIMEOUT_MINUTES, the limit a rate-limit wait is held to with one more ladder.
+22 minutes as STEP_TIMEOUT_MINUTES, the limit a rate-limit wait is held to with one more ladder.
 
 ## Why a dispatched run off main reports under names of its own
 
@@ -5535,9 +5535,9 @@ section with a `# why:` line.
 ## The pr-title job's budget
 
 `pr-title` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
-`.github/ci-budgets.md#the-budgets-note`). Its check step's own retry arithmetic is 9300 s ->
-156 min on a pull request's events, and on a merge group 185 s plus 9600 s for each pull request
-the group lands, 9785 s -> 164 min for one
+`.github/ci-budgets.md#the-budgets-note`). Its check step's own retry arithmetic is 10075 s ->
+168 min on a pull request's events, and on a merge group 185 s plus 10400 s for each pull request
+the group lands, 10585 s -> 177 min for one
 (#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts). Inside 10 minutes less the
 job's other measured work (7 s, run 47242151038), the step and its `STEP_TIMEOUT_MINUTES` are
 cut to 9 minutes.
@@ -5550,20 +5550,20 @@ Each retried step carries its own retry arithmetic where it fits inside 40 minut
 other measured work, or is cut to the most that fits:
 
 - Go install: `.github/scripts/go-install-archive.sh` retries go.dev's listing at 15 s an attempt
-  (`5 x 15 + 150 = 225 s`) and the archive at 60 s (`5 x 60 + 150 = 450 s`): `675 s -> 12 min`
+  (`5 x (15 + 5) + 150 = 250 s`) and the archive at 60 s (`5 x (60 + 5) + 150 = 475 s`): `725 s -> 13 min`
   (fits).
 - `setup-bun`: `2 x 1708 = 3416 s -> 57 min`, cut to 39 minutes.
-- Workspace install: `5 x 180 + 150 = 1050 s -> 18 min` (fits).
+- Workspace install: `5 x (180 + 5) + 150 = 1075 s -> 18 min` (fits).
 - Filter generation: `ci-filters-generate.sh` stops this tree's run at 300 s (+ 15 s kill),
-  bounds the base's fetch at 65 s, and retries the base's install at `5 x 180 + 150 = 1050 s`:
-  `315 + 65 + 1050 = 1430 s -> 24 min` (fits).
+  bounds the base's fetch at 65 s, and retries the base's install at `5 x (180 + 5) + 150 = 1075 s`:
+  `315 + 65 + 1075 = 1455 s -> 25 min` (fits).
 
 ## The cancel-started job's budget
 
 `cancel-started` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
 `.github/ci-budgets.md#the-budgets-note`). Its step runs `.github/scripts/cancel-started-act.sh`,
-whose run list (`5 x 30 + 150 = 300 s`) and force-cancel (`300 s`) plus up to 63 s of calls give
-retry arithmetic of `663 s -> 12 min`. Because `cancel-started` runs on `merge_group` and has no
+whose run list (`5 x (30 + 5) + 150 = 325 s`) and force-cancel (`325 s`) plus up to 63 s of calls give
+retry arithmetic of `713 s -> 12 min`. Because `cancel-started` runs on `merge_group` and has no
 measured run in the sample, it is reported as unmeasured and its step and `STEP_TIMEOUT_MINUTES`
 take 10 minutes (the job's room).
 
@@ -5571,9 +5571,9 @@ take 10 minutes (the job's room).
 
 `ci-ok` keeps `main`'s 189-minute limit (R7 of `dispatch://INFRA-4858/spec`;
 `.github/ci-budgets.md#the-budgets-note`), holding the verdict step's 14 minutes
-(`300 + 480 = 780 s -> 14 min`), the hold step's 176 minutes (`10200 + 30 + 300 = 10530 s ->
+(`325 + 505 = 830 s -> 14 min`), the hold step's 176 minutes (`10200 + 30 + 325 = 10555 s ->
 176 min`, `#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front`), and the
-reconcile step's 21 minutes (`300 + 3 x 300 = 1200 s -> 21 min`, which runs only when the hold
+reconcile step's 22 minutes (`325 + 3 x 325 = 1300 s -> 22 min`, which runs only when the hold
 does not). All three fit inside 189 minutes less the job's other measured work (10 s).
 ## A cache restore comes before every step that can write a path it names
 

@@ -31,15 +31,15 @@ pool, below.
   any fetch, and its fresh render runs the helm the job's install-helm step put on PATH; only
   where that helm does not answer the version that render-nats.sh pins in `HELM` does it make the
   script's one retried fetch, `go install` of helm through `.github/scripts/ci-retry.sh` at the
-  180 s module bound, 5 x 180 + 150 = 1050 s, which this budget prices as the part's worst
+  180 s module bound plus five-second kill grace, 5 x (180 + 5) + 150 = 1075 s, which this budget prices as the part's worst
   case; the chart is the vendored archive and the images are pinned from the committed render,
   so nothing else of it reaches the network. Main's #5040 gave the whole harness 15 minutes,
   above the 525.0 s it took at most beside the job's other harnesses in the 8 newest green
   merge-group jobs of 2026-11-26 (139990699341 to 140036455206, as main's #5040 read them), and
   main's #6104 keeps those 15 minutes, 900 s, for each part to end a hang; the cases of `units`
   took 36.3 s at most and 16.4 s at the median in the four green merge-group runs of 2026-11-27
-  that change read. The fetch's ladder alone, 1050 s, would overrun those 900 s, so
-  900 + 1050 = 1950 s -> 33 min, which the step hands the pool as the part's own bound,
+  that change read. The fetch's ladder alone, 1075 s, would overrun those 900 s, so
+  900 + 1075 = 1975 s -> 33 min, which the step hands the pool as the part's own bound,
   `start --minutes 33`: the pool bounds an entry from its own start as a step's timeout-minutes
   bounded the step, and a timeout-minutes on a step that only queues would bound the queueing
   alone. The step keeps main's command, which passes the pool's HARNESS_POOL_DEADLINE_MS, the
@@ -47,11 +47,11 @@ pool, below.
   suite's waits give up 30 s before the pool stops it.
 - `Pack envoy binaries`, a step of the envoy-go-build job, runs `scripts/go-third-party-notices.sh`
   once per release architecture. The script installs go-licenses through the same helper at the
-  same bound, 1050 s, and only where `$tool` is not already executable; the tool's directory is
+  same bound, 1075 s, and only where `$tool` is not already executable; the tool's directory is
   named by the go-licenses version and the host's Go version, not by the GOOS or GOARCH the
   packages target, so the second call finds the first call's build and fetches nothing, and the
   step waits for one ladder. That step measured 37 s at most (the same job), so
-  37 + 1050 = 1087 s -> 19 min. Main's #7133 queues the step's script in the harness pool, so its
+  37 + 1075 = 1112 s -> 19 min. Main's #7133 queues the step's script in the harness pool, so its
   limit is the entry's own bound, `start --minutes`, as the `units` part's is.
 
 Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 15 minutes;
@@ -121,7 +121,7 @@ builds", just before it, fetches them first through `.github/scripts/ci-retry.sh
 bound (the Retries note of `.github/ci-budgets.md`): `GOWORK=off go mod download` in packages/envoy
 for the head, and the same over the base's packages/envoy/go.mod and go.sum, which `git archive`
 takes from the base the migration-base step fetched, for the base build. Each is one ladder of
-5 x 180 + 150 = 1050 s, giving 2 x 1050 = 2100 s -> 36 min as the step's
+5 x (180 + 5) + 150 = 1075 s, giving 2 x 1075 = 2150 s -> 36 min as the step's
 own arithmetic; in `envoy-go-build` (which keeps `main`'s 15-minute limit), the step is cut to
 7 minutes, the most that fits inside 15 minutes less the job's other measured work.
 
@@ -174,7 +174,7 @@ job" of the action's README.md, "The Go toolchain". The checkout removes the pro
 adds before it ends, so no matcher of an earlier step reads the check's lines (README.md, "What
 the runner reads from the check's lines"). A refused note set fails the job before its other
 checks run. Its own retry arithmetic, which is the action's: the Go modules at the module bound,
-5 x 180 + 150 = 1050 s, beside the 13 s it measured on a cache miss in run 43553309875, before its
+5 x (180 + 5) + 150 = 1075 s, beside the 13 s it measured on a cache miss in run 43553309875, before its
 fetch was split out of its build; the split fetch is `go list -deps` of the command, which fetches
 only the two modules that build fetched itself, so that 13 s holds the same work (the fetch alone
 took 6 s on an empty cache in a pod).
@@ -187,7 +187,7 @@ directory does not exist and allow-empty reads it as the empty tree; a pull requ
 spec file is judged by every rule. A refused tree fails the job before its other checks run. Its
 own retry arithmetic, which is the action's, through the build script both actions run
 (.github/scripts/build-envoy-command.sh): the Go modules at the module bound,
-5 x 180 + 150 = 1050 s, beside the 47 s the fetch and the build took on empty caches in a 2-CPU pod
+5 x (180 + 5) + 150 = 1075 s, beside the 47 s the fetch and the build took on empty caches in a 2-CPU pod
 (9 s and 38 s, that script's header), since no CI run has measured this step yet.
 
 ## The checks of envoy-go-build that need no database

@@ -482,8 +482,9 @@ leak_guard() {
       else
         # The leak engine is a release asset like any other this repository fetches, so it
         # comes down through the one helper at the release-asset bound of .github/ci-budgets.md,
-        # 5 x 60 + 150 = 450 s, and every step that runs this script carries that once for each
-        # call site of leak_guard, as rule 8 of check-download-retry.sh charges it.
+        # 5 x (60 + 5) + 150 = 475 s. Each step that runs this script carries that conservative
+        # charge for each of leak_guard's seven syntactic call sites, not seven observed fetches
+        # (.github/ci-budgets.md#the-budgets-note; .github/ci-notes/release.md#the-release-jobs-budgets).
         # Sourced here rather than at the top of this file: the helper is what the fetch needs,
         # and a copy of this script that never fetches - the $RELEASE_PUSH_LEAK_ENGINE seam
         # above, which every case of release-push.test.sh fills - needs no copy of the helper
@@ -1103,9 +1104,7 @@ case "$command" in
         # The bound: `npm view @sjawhar/claude-envoy version` took 1.6 to 3.6 s
         # over nine runs in an issue pod (npm 11.19.1, 2026-11-21), so 30 s is
         # over eight times the slowest, and the call's ladder is
-        # 5 x 30 + 150 = 300 s. check-download-retry.sh reads no fetch here,
-        # `npm view` being none of its verbs, and its exception (d) says which
-        # keys hold those 300 s.
+        # 5 x (30 + 5) + 150 = 325 s under .github/ci-budgets.md#the-budgets-note.
         # jq reads that answer, so a missing jq is one refusal naming it,
         # before npm is asked: read without it, a version npm gave would be
         # refused as no version, and E404 as no error code, each after the

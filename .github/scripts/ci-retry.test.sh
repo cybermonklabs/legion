@@ -630,6 +630,204 @@ fi
 check "its last line is the error annotation, naming the download and the attempts" \
   "$(is "$(tail -n 1 <<<"$out")" '::error::the stalled tool failed to download after 5 attempts (last exit '"$kill_status"')')"
 
+# BEGIN KILL-GRACE REGRESSIONS
+# These cases use the consumer interface, under the caller's real shell options. The retry
+# sleeps are stubbed, but neither timeout's clock nor the stand-in's wait is. A short first
+# bound keeps this section narrow; the recovered attempt checks stdin, arguments and stdout.
+echo "case: a TERM-ignoring attempt is forcibly killed with status 124, then the retry recovers"
+cat > "$work/ignores-term.py" <<'PY'
+import os
+import signal
+import sys
+from pathlib import Path
+
+count = Path(sys.argv[1])
+attempt = len(count.read_text().splitlines()) + 1 if count.exists() else 1
+with count.open("a") as stream:
+    stream.write(f"{os.getpid()}\n")
+if attempt == 1:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("partial failed output", flush=True)
+    print("TERM ignored", file=sys.stderr, flush=True)
+    signal.pause()
+else:
+    assert sys.argv[2:] == ["an argument with spaces", ""], sys.argv
+    assert sys.stdin.read() == "the input\n"
+    sys.stdout.write("the recovered value")
+PY
+for caller_name in bash dash bash-unbuffered; do
+  case $caller_name in
+    dash) caller_shell="dash -eu" ;;
+    *) caller_shell="bash --noprofile --norc -eo pipefail" ;;
+  esac
+  rm -f "$work/ignores-term.count" "$work/ignores-term.attempts"
+  grace_start=$(date +%s)
+  grace_status=0
+  # shellcheck disable=SC2086 # the two caller command lines above intentionally split
+  printf 'the input\n' | PATH="$work/stub:$PATH" CI_RETRY_ATTEMPT_LOG="$work/ignores-term.attempts" \
+    $caller_shell -c '
+      . "$1/ci-log-guard.sh"
+      . "$1/ci-retry.sh"
+      if [ "$3" = bash-unbuffered ]; then export CI_RETRY_PERMANENT_ERROR=; fi
+      retry_fetch "the TERM-ignoring tool" 1 -- python3 "$2/ignores-term.py" \
+        "$2/ignores-term.count" "an argument with spaces" ""
+    ' _ "$script_dir" "$work" "$caller_name" > "$work/ignores-term.out" 2> "$work/ignores-term.err" || grace_status=$?
+  grace_elapsed=$(($(date +%s) - grace_start))
+  echo "  measured ($caller_name): ${grace_elapsed}s, exit $grace_status, $(wc -l < "$work/ignores-term.count") attempts"
+  check "$caller_name: the retry recovers after a forced kill" "$(is "$grace_status" 0)"
+  check "$caller_name: only the successful output reaches the caller" \
+    "$(is "$(cat "$work/ignores-term.out")" 'the recovered value')"
+  check "$caller_name: exactly two attempts, forced kill 124 then success 0" \
+    "$(is "$(cat "$work/ignores-term.attempts")" $'attempt 1 exit 124\nattempt 2 exit 0')"
+  check "$caller_name: the first attempt reports its bound, not an unrelated 137" \
+    "$(contains "$(cat "$work/ignores-term.err")" '^the TERM-ignoring tool: attempt 1 of 5 reached its 1s bound (exit 124); 4 attempts left$')"
+  check "$caller_name: the bound plus five-second kill grace ends the attempt" \
+    "$([ "$grace_elapsed" -ge 6 ] && [ "$grace_elapsed" -le 9 ] && echo true || echo false)"
+  check "$caller_name: the TERM-ignoring process is no longer alive" \
+    "$(kill -0 "$(head -n 1 "$work/ignores-term.count")" 2> /dev/null && echo false || echo true)"
+done
+
+echo "case: an ordinary 137 failure is preserved, even if its stderr claims a timeout"
+cat > "$work/exits-137" <<'SH'
+#!/bin/sh
+echo attempt >> "$1"
+printf "timeout: sending signal KILL to command 'bash'\n" >&2
+exit 137
+SH
+chmod +x "$work/exits-137"
+for pattern in '^unused$' ''; do
+  : > "$work/exits-137.count"
+  status137=0
+  CI_RETRY_PERMANENT_ERROR="$pattern" CI_RETRY_ATTEMPT_LOG="$work/exits-137.attempts" \
+    PATH="$work/stub:$PATH" retry_fetch "the 137 tool" 30 -- "$work/exits-137" \
+    "$work/exits-137.count" > "$work/exits-137.out" 2> "$work/exits-137.err" || status137=$?
+  check "137 (pattern '$pattern'): five attempts keep the command's status" \
+    "$(is "$status137|$(wc -l < "$work/exits-137.count")" '137|5')"
+  check "137 (pattern '$pattern'): no fabricated timeout" \
+    "$(is "$(contains "$(cat "$work/exits-137.err")" 'reached its .*bound')" false)"
+  check "137 (pattern '$pattern'): the exhaustion error retains 137" \
+    "$(is "$(tail -n 1 "$work/exits-137.err")" '::error::the 137 tool failed to download after 5 attempts (last exit 137)')"
+done
+
+echo "case: the private timer channel preserves the command's locale and the caller's fd 3"
+for locale in unset C.UTF-8; do
+  locale_value=$(
+    if [ "$locale" = unset ]; then unset LC_ALL; else export LC_ALL=$locale; fi
+    exec 3> "$work/caller-fd"
+    retry_fetch "the locale reader" 5 -- sh -c 'printf "%s" "${LC_ALL-unset}"' 2> "$work/locale.err"
+    printf 'caller fd 3 survived\n' >&3
+  )
+  check "$locale: the command sees the original locale" "$(is "$locale_value" "$locale")"
+  check "$locale: the caller keeps its fd 3" "$(is "$(cat "$work/caller-fd")" 'caller fd 3 survived')"
+done
+
+echo "case: an LC_ALL the caller set and never exported stays out of the command's environment"
+for caller_shell in "bash --noprofile --norc -eo pipefail" "dash -eu"; do
+  # shellcheck disable=SC2086 # the two caller command lines above intentionally split
+  unexported_value=$(env -u LC_ALL $caller_shell -c '
+      . "$1/ci-log-guard.sh"
+      . "$1/ci-retry.sh"
+      LC_ALL=C
+      sh -c "$2" direct
+      retry_fetch "the locale reader" 5 -- sh -c "$2" helper
+    ' _ "$script_dir" 'printf "%s=%s;" "$0" "${LC_ALL-unset}"' 2> "$work/locale.err")
+  check "${caller_shell%% *}: an unexported LC_ALL reaches neither a direct child nor the command" \
+    "$(is "$unexported_value" 'direct=unset;helper=unset;')"
+done
+
+echo "case: exported functions match direct Bash execution under bash and dash callers"
+for caller_shell in "bash --noprofile --norc -eo pipefail" "dash -eu"; do
+  function_value=$(
+    f() { printf 'exported-function-ok'; }
+    export -f f
+    # dash discards BASH_FUNC_* on startup, before sourcing the helper. Compare against its
+    # direct child too: retry_fetch must not change either caller's existing behavior.
+    # shellcheck disable=SC2086 # the two caller command lines above intentionally split
+    PATH="$work/stub:$PATH" $caller_shell -c '
+      . "$1/ci-log-guard.sh"
+      . "$1/ci-retry.sh"
+      direct_status=0
+      direct=$(bash -c f 2> /dev/null) || direct_status=$?
+      helper_status=0
+      actual=$(retry_fetch "the exported function" 5 -- bash -c f 2> "$2/function.err") || helper_status=$?
+      printf "%s:%s|%s:%s" "$direct_status" "$direct" "$helper_status" "$actual"
+    ' _ "$script_dir" "$work"
+  )
+  case $caller_shell in
+    bash*) function_expected='0:exported-function-ok|0:exported-function-ok' ;;
+    dash*) function_expected='127:|127:' ;;
+  esac
+  check "${caller_shell%% *}: the exported function has the same status and value as a direct child" \
+    "$(is "$function_value" "$function_expected")"
+done
+
+echo "case: shell options stay exact and BASH_ENV runs only for the target Bash"
+cat > "$work/read-shell-options.py" <<'PY'
+import os
+
+for name in ("SHELLOPTS", "BASHOPTS"):
+    print(f"{name}={os.environ.get(name, '<unset>')}")
+PY
+printf 'printf "startup\\n" >> "$RETRY_STARTUPS"\n' > "$work/retry-bash-env"
+for caller_shell in "bash --noprofile --norc -eo pipefail" "dash -eu"; do
+  inheritance_value=$(
+    set -o pipefail
+    set +B
+    shopt -s nullglob
+    export SHELLOPTS BASHOPTS
+    # shellcheck disable=SC2086 # the two caller command lines above intentionally split
+    PATH="$work/stub:$PATH" $caller_shell -c '
+      . "$1/ci-log-guard.sh"
+      . "$1/ci-retry.sh"
+      expected=$(python3 "$2/read-shell-options.py")
+      actual=$(retry_fetch "the shell option reader" 5 -- python3 "$2/read-shell-options.py" 2> "$2/options.err")
+      if [ "$expected" = "$actual" ]; then printf "options=exact;"; else printf "options=changed;"; fi
+      export BASH_ENV="$2/retry-bash-env" RETRY_STARTUPS="$2/startups"
+      : > "$RETRY_STARTUPS"
+      retry_fetch "the non-Bash target" 5 -- python3 -c "pass" 2> "$2/startup.err"
+      printf "nonbash=%s;" "$(wc -l < "$RETRY_STARTUPS")"
+      : > "$RETRY_STARTUPS"
+      retry_fetch "the Bash target" 5 -- bash -c ":" 2> "$2/startup.err"
+      printf "bash=%s;" "$(wc -l < "$RETRY_STARTUPS")"
+    ' _ "$script_dir" "$work"
+  )
+  check "${caller_shell%% *}: exported SHELLOPTS and BASHOPTS retain their original strings" \
+    "$(contains "$inheritance_value" '^options=exact;')"
+  check "${caller_shell%% *}: no bridge startup, no non-Bash startup, and one target Bash startup" \
+    "$(contains "$inheritance_value" ';nonbash=0;bash=1;$')"
+done
+
+echo "case: a permanent answer still ends after one attempt through the private timer channel"
+permanent_status=0
+CI_RETRY_ATTEMPT_LOG="$work/grace-permanent.attempts" PATH="$work/stub:$PATH" \
+  retry_fetch "the missing tool" 5 -- sh -c \
+  'printf "error: GET https://example.invalid/tool - 404\n" >&2; exit 1' \
+  > "$work/grace-permanent.out" 2> "$work/grace-permanent.err" || permanent_status=$?
+check "a permanent answer keeps its command status and stops the ladder" \
+  "$(is "$permanent_status|$(cat "$work/grace-permanent.attempts")" '1|attempt 1 exit 1')"
+check "the refusal names the permanent answer, not a timeout" \
+  "$(contains "$(cat "$work/grace-permanent.err")" 'with an answer no retry changes (exit 1): error: GET https://example.invalid/tool - 404$')"
+
+echo "case: BusyBox keeps its forced-kill status and still bounds a TERM-ignoring attempt"
+mkdir -p "$work/grace-busybox"
+ln -s "$(command -v busybox)" "$work/grace-busybox/timeout"
+rm -f "$work/ignores-term.count" "$work/ignores-term.attempts"
+grace_start=$(date +%s)
+printf 'the input\n' | PATH="$work/grace-busybox:$work/stub:$PATH" \
+  CI_RETRY_ATTEMPT_LOG="$work/ignores-term.attempts" \
+  retry_fetch "the BusyBox TERM-ignoring tool" 1 -- python3 "$work/ignores-term.py" \
+  "$work/ignores-term.count" "an argument with spaces" "" \
+  > "$work/ignores-term.out" 2> "$work/ignores-term.err"
+grace_elapsed=$(($(date +%s) - grace_start))
+echo "  measured (BusyBox timeout): ${grace_elapsed}s, $(wc -l < "$work/ignores-term.count") attempts"
+check "BusyBox: forced kill stays 137, then the retry recovers" \
+  "$(is "$(cat "$work/ignores-term.attempts")" $'attempt 1 exit 137\nattempt 2 exit 0')"
+check "BusyBox: the bound plus five-second grace ends the attempt" \
+  "$([ "$grace_elapsed" -ge 6 ] && [ "$grace_elapsed" -le 9 ] && echo true || echo false)"
+check "BusyBox: the caller receives only the successful value" \
+  "$(is "$(cat "$work/ignores-term.out")" 'the recovered value')"
+# END KILL-GRACE REGRESSIONS
+
 # ------------------------------------------------------------------------------------------------
 # AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1; check c-permanent-one-attempt). A 404, a
 # 401, a 403 that is no rate limit, a file of another sha256 or a registry's manifest unknown ends

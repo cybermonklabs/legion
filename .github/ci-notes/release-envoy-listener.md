@@ -134,9 +134,11 @@ push](#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) says why), 
 this note's arithmetic prices them, and dispatch://INFRA-6158 holds them, as it holds the same
 calls of .github/workflows/image-candidate.yaml.
 
-A step that runs `.github/scripts/release-push.sh` carries 46 minutes, the whole minute above that
-script's 6 x 450 = 2700 s, and one that runs it twice carries 91, the whole minute above
-2 x 2700 = 5400 s.
+A step that runs `.github/scripts/release-push.sh` has an arithmetic charge of 56 minutes, the
+whole minute above its seven syntactic `leak_guard` call sites' 7 x 475 = 3325 s.
+A step that runs it twice has a charge of 2 x 3325 = 6650 s -> 111 minutes.
+These are conservative budget charges, not counts of observed fetches; each step's key is
+fitted inside its job by `.github/ci-budgets.md#the-budgets-note`.
 
 Each such step sets STEP_TIMEOUT_MINUTES to its own `timeout-minutes` in its `env:`, whichever of
 the script's commands it runs: `restart`, `release` and `release-section` make their GitHub calls
@@ -191,7 +193,7 @@ stamp back from the binary and fails without it.
 `Build envoy binary`, in `build`, and `Build agent-secrets binaries`, in `release_build`, each run
 `scripts/go-third-party-notices.sh`, the first once and the second once for each archive it packs.
 The script installs go-licenses through `.github/scripts/ci-retry.sh` at the 180 s module bound,
-5 x 180 + 150 = 1050 s, and only where its `$tool` is not already executable; the tool's
+5 x (180 + 5) + 150 = 1075 s, and only where its `$tool` is not already executable; the tool's
 directory is named by the go-licenses version and the host's Go version, not by the GOOS or
 GOARCH the packages target, so every call after the first finds that build and fetches nothing,
 and each step waits for one ladder. Each budget is derived by hand: the ladder beside the
@@ -199,10 +201,10 @@ step's measured duration, which holds its builds, over the 20 successful runs of
 created from 2026-11-20T23:00Z to 2026-11-21T08:25Z.
 
 - `Build envoy binary`: 54 s at most over its 40 runs, both legs (job 136709424404 of run
-  44857506208, the arm64 leg); retry arithmetic `54 + 1050 = 1104 s -> 19 min`, cut to 8 minutes
+  44857506208, the arm64 leg); retry arithmetic `54 + 1075 = 1129 s -> 19 min`, cut to 8 minutes
   inside `build`'s 10-minute limit.
 - `Build agent-secrets binaries`: 172 s at most over its 12 runs (job 136751939257 of run
-  44873151474); retry arithmetic `172 + 1050 = 1222 s -> 21 min`; inside `release_build`'s
+  44873151474); retry arithmetic `172 + 1075 = 1247 s -> 21 min`; inside `release_build`'s
   10-minute limit it takes its floor, its 7-day maximum of 186 s (job 142308611795) plus the
   188.9 s ladder of a Go module download -> 7 minutes.
 

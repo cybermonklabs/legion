@@ -106,7 +106,7 @@ jobs:
 
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 159 s (run 47450933848) leaves 27 min.
         timeout-minutes: 18
         run: |
@@ -147,7 +147,7 @@ jobs:
       # as that note derives; the restore above makes the common run cost nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 157 s (run 47450933848) leaves 27 min.
         timeout-minutes: 18
         run: |
@@ -158,7 +158,7 @@ jobs:
       # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
       # it (.github/actions/install-omp).
       # install-omp's own retry arithmetic: its fetch of the release archive,
-      # 5 x 60 + 150 = 450 s -> 8 min.
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
         # Fits: other work 164 s (run 47450933848) leaves 27 min.
         timeout-minutes: 8
@@ -180,7 +180,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 166 s (run 47450933848) leaves 27 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 27
@@ -295,7 +295,7 @@ jobs:
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
         # Its own retry arithmetic: install-jj's two `ci_tools_fetch` calls and its `mise install`
-        # of the jj release, 3416 + 450 = 3866 s (the Budgets note of .github/ci-budgets.md) -> 65
+        # of the jj release, 3416 + 475 = 3891 s (the Budgets note of .github/ci-budgets.md) -> 65
         # min.
         # Cut to fit: other work 280 s (run 47450933848) leaves 55 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -304,7 +304,7 @@ jobs:
       # The implementer panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_OMP.
       - uses: ./.github/actions/install-omp
-        # Its own retry arithmetic: install-omp's fetch of the release archive, 5 x 60 + 150 = 450 s
+        # Its own retry arithmetic: install-omp's fetch of the release archive, 5 x (60 + 5) + 150 = 475 s
         # -> 8 min.
         # Fits: other work 280 s (run 47450933848) leaves 55 min.
         timeout-minutes: 8
@@ -312,7 +312,7 @@ jobs:
       # The tester panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
       - uses: ./.github/actions/install-claude-code
-        # Its own retry arithmetic: install-claude-code's `bun add`, 5 x 180 + 150 = 1050 s -> 18
+        # Its own retry arithmetic: install-claude-code's `bun add`, 5 x (180 + 5) + 150 = 1075 s -> 18
         # min.
         # Fits: other work 281 s (run 47450933848) leaves 55 min.
         timeout-minutes: 18
@@ -320,7 +320,7 @@ jobs:
       # The broker the test's daemon consumes is the package's own (testnats.Image), pulled first
       # for the reason the action gives.
       - name: Pull the NATS test container images
-        # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
+        # Its own retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 8 min.
         # Fits: other work 290 s (run 47470207851) leaves 55 min.
         timeout-minutes: 8
@@ -372,12 +372,12 @@ jobs:
           if-no-files-found: warn
 
       - name: Report ci-ok when this job decides a merge-group run
-        # Its own retry arithmetic: the ci-ok report's 2460 s, at the Budgets note's 43 minutes
-        # (.github/ci-budgets.md, "The ci-ok report") -> 43 min.
+        # Its own retry arithmetic: the ci-ok report's 2635 s, at the Budgets note's 45 minutes
+        # (.github/ci-budgets.md, "The ci-ok report") -> 45 min.
         # Fits: other work 283 s (run 47450933848) leaves 55 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         if: always()
         uses: ./.github/actions/ci-ok-report
         with:

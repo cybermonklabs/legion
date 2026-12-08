@@ -38,7 +38,7 @@ the report is queued, and the Gazelle check runs after the job pool's wait
 `Check every Go release archive's third-party notices can be written and the cross-built commands
 compile` runs `.github/scripts/go-release-notices.sh`, which runs `scripts/go-third-party-notices.sh`
 for every release target in three modules. That script installs go-licenses through
-`.github/scripts/ci-retry.sh` at the 180 s module bound, 5 x 180 + 150 = 1050 s, and only where its
+`.github/scripts/ci-retry.sh` at the 180 s module bound, 5 x (180 + 5) + 150 = 1075 s, and only where its
 `$tool` is not already executable. The tool's directory is named by the go-licenses version and
 the host's Go version, and the three modules name one Go, 1.27.3, so every call after the first
 finds that build and fetches nothing, and the step waits for one ladder.
@@ -48,10 +48,11 @@ from 2026-11-21T07:52Z to 08:57Z (job 136791133115 of run 44885569301).
 
 The script also runs `.github/scripts/release-push.sh legion-targets` (main's #5206) for the list
 of legion targets its first loop builds, so the step carries that script's whole arithmetic, as
-.github/ci-budgets.md#the-budgets-note prices a step whose `run:` reaches a script: its leak-guard
-fetch at every one of `leak_guard`'s six call sites, 6 x (5 x 60 + 150) = 2700 s, as every other
-step that runs release-push.sh carries it (.github/ci-notes/release.md#the-release-jobs-budgets).
-132 + 1050 + 2700 = 3882 s -> 65 min is the step's own retry arithmetic; inside `lint`'s
+.github/ci-budgets.md#the-budgets-note prices a step whose `run:` reaches a script: charge a
+fetch for each of `leak_guard`'s seven syntactic call sites, 7 x (5 x (60 + 5) + 150) = 3325 s,
+as every other step that runs release-push.sh carries it
+(.github/ci-notes/release.md#the-release-jobs-budgets). This is a budget charge, not seven observed fetches.
+132 + 1075 + 3325 = 4532 s -> 76 min is the step's own retry arithmetic; inside `lint`'s
 30-minute `main` limit (`.github/ci-budgets.md#the-budgets-note`), the step takes its floor, above
 the 7 minutes that fit: its 7-day maximum of 721 s (job 145092780015) plus the 188.9 s ladder of a
 Go module download -> 16 minutes.
@@ -64,7 +65,7 @@ entry's own bound, `start --minutes 16`, which bounds the script from its own st
 The step after the notices step, `Check the legion release's version paths cover every package
 the binary links`, runs `.github/scripts/check-legion-release-paths.sh`, which runs
 `release-push.sh` twice (`legion-targets` and `version-paths`), giving retry arithmetic of
-2 x 2700 = 5400 s -> 91 min. Inside `lint`'s 30-minute `main` limit, it is cut to the most that
+2 x 3325 = 6650 s -> 111 min. Inside `lint`'s 30-minute `main` limit, it is cut to the most that
 fits (5 minutes), the pool entry's own bound, `start --minutes 5`, since main's #7133 queues it in
 the harness pool as it does the notices step; gh-read.sh's waits in it stay within the job's limit.
 

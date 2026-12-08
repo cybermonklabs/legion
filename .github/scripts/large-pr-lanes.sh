@@ -80,21 +80,21 @@
 # retry every download and every API call of this repository's CI makes: dispatch://INFRA-1545, R1
 # and R2) run through gh-read.sh's gh_wait_reset: five attempts, each bounded at 30 s, the bound
 # the Retries note of .github/ci-budgets.md gives a `gh` read of the API, with sleeps of 10, 20,
-# 40 and 80 s between them, 5 x 30 + 150 = 300 s a call at most. gh_wait_reset waits out a spent
+# 40 and 80 s between them, 5 x (30 + 5) + 150 = 325 s a call at most. gh_wait_reset waits out a spent
 # API budget only when the wait and one more ladder fit within those two limits, and fails by
 # name otherwise. What a mode's step can wait for, which the workflow file derives that step's
 # timeout-minutes from:
-#   label  two calls, 600 s: the size, read only where the payload leaves it out, and one write.
+#   label  two calls, 650 s: the size, read only where the payload leaves it out, and one write.
 #   lead   earlier_runs once: the runs at the head, one call, and one job list for each earlier
 #          run of this workflow there, 32 at most. Every submitted review of the pull request at
 #          that head started one, whoever sent it, so nothing else bounds their number: a head
 #          that holds more than 32 fails the step with an `::error::` naming the count, before
-#          any job list is read. 300 + 32 x 300 = 9900 s. That failure fails `lead`, so GitHub
+#          any job list is read. 325 + 32 x 325 = 10725 s. That failure fails `lead`, so GitHub
 #          skips the caller, and the hold, reading the same runs, fails with the same line.
 #   hold   a wait for a verdict, with a deadline (HOLD_WAIT, 10800 s by default): each read of
 #          the wait is one call, checked against the deadline before it starts, and a refused one
 #          is read again after the poll. So the last read starts before the deadline, and the
-#          step can wait 10800 + 300 = 11100 s. A failing verdict reads earlier_runs once more,
+#          step can wait 10800 + 325 = 11125 s. A failing verdict reads earlier_runs once more,
 #          for the remedy, each of its reads checked the same way.
 # Each `::error::` and `::warning::` goes to standard error. retry_fetch writes each attempt's
 # stop-commands block there, and the runner reads the two streams on two threads, so it can drop
@@ -118,7 +118,7 @@ LARGE_LINES=10000
 WORKFLOW_PATH='.github/workflows/large-pr-lanes.yaml'
 # The most earlier runs at the head whose jobs earlier_runs reads. The lead step's retry
 # arithmetic is priced at one read of the runs and this many reads of a run's jobs,
-# 300 + 32 x 300 = 9900 s, 32 being the most measured over 660 heads; the workflow's step limit
+# 325 + 32 x 325 = 10725 s, 32 being the most measured over 660 heads; the workflow's step limit
 # is smaller and can end the step first
 # (.github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps). A head
 # that holds more is refused by name before any of their jobs is read, so the step fails there
@@ -371,7 +371,7 @@ wait_over() { [ -n "$hold_deadline" ] && [ "$(now)" -ge "$hold_deadline" ]; }
 # in_time <what>: ends the hold, failing it, once its wait for <what> has reached its deadline.
 # The hold calls it before each read and each sleep of its wait, and earlier_runs checks the
 # deadline before each of its reads, so the last read starts before the deadline: the hold step's
-# retry arithmetic is the deadline and one read's ladder, 10800 + 300 = 11100 s. The remedy reads
+# retry arithmetic is the deadline and one read's ladder, 10800 + 325 = 11125 s. The remedy reads
 # nothing then, since every read would start past the deadline. The workflow's step limit is
 # smaller, so it can end the step before the deadline.
 in_time() {

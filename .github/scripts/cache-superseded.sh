@@ -44,10 +44,10 @@
 # gh_wait_reset, which waits out a spent API budget only when the wait and one more ladder fit
 # within the job's limit (JOB_TIMEOUT_MINUTES) and the step's (STEP_TIMEOUT_MINUTES), and fails by
 # name otherwise. Every mode makes one list and deletes three entries at most, in the order the list
-# gives them, in a loop over three literal passes, which is a count
-# .github/scripts/check-download-retry.sh reads; any more stay, a warning says how many, and the
-# next run deletes them. So a run is 300 + 3 x 300 = 1200 s at most, which the limit of each step
-# that runs this holds (.github/ci-notes/ci-caches.md#the-refill-superseded-job says why three).
+# gives them, in a loop over three literal passes; any more stay, a warning says how many, and
+# the next run deletes them. Under .github/ci-budgets.md#the-budgets-note a run therefore costs
+# 325 + 3 x 325 = 1300 s at most, which the limit of each step that runs this holds
+# (.github/ci-notes/ci-caches.md#the-refill-superseded-job says why three).
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-retry.sh
 source "$(dirname "$0")/ci-retry.sh"

@@ -152,7 +152,7 @@ rather than the warm one, as the multiprocess job's Playwright install step, "In
 its own retry arithmetic rather than its measured maximum.
 
 `binaries` keeps `main`'s 10-minute limit (`.github/ci-budgets.md#the-budgets-note`), and its Go
-module download (`5 x 180 + 150 = 1050 s -> 18 min`) is cut to 8 minutes inside 10 minutes less
+module download (`5 x (180 + 5) + 150 = 1075 s -> 18 min`) is cut to 8 minutes inside 10 minutes less
 the job's other measured work.
 
 ## Why the binaries job restores go-browser-binaries
@@ -263,8 +263,8 @@ the thirteen reads took 0–3 seconds each. That run does not measure the rate o
 If the first read fails, the job reads the same caller's artifact from the same run with
 `.github/scripts/dispatch-browser-fetch-artifact.sh`, the script that reads the binaries a
 second time ([its section](#why-the-second-read-of-the-binaries-is-a-script)). Both of its reads
-retry through retry_fetch: the artifact list's 5 x 30 + 150 = 300 s and the zip's
-5 x 150 + 150 = 900 s, 1,200 s together, a whole number of minutes, so the step's key is the next
+retry through retry_fetch: the artifact list's 5 x (30 + 5) + 150 = 325 s and the zip's
+5 x (150 + 5) + 150 = 925 s, 1,250 s together, so the step's key is the next
 minute strictly above it, 21 minutes. The zip's bound of 150 s an attempt is read off the
 binaries' size, and it holds any zip up to that size. The first attempt writes
 outside the served directory: a process that outlives its timeout cannot alter the fallback's
@@ -502,7 +502,7 @@ The clock projects now list 53 rows across five files, with the Dismissed timing
 `shard` keeps `main`'s 56-minute limit (3,306 s rounded up; `.github/ci-budgets.md#the-budgets-note`).
 Each retried step carries its own retry arithmetic where it fits inside 56 minutes less the job's
 other measured work (`bun install --frozen-lockfile`: 18 min; the two fallback download steps:
-21 min each, `300 + 900 = 1200 s`), or is cut to the most that fits (`setup-bun`: 38 min).
+21 min each, `325 + 925 = 1250 s`), or is cut to the most that fits (`setup-bun`: 38 min).
 
 ## Where the leg count is written, and how it was chosen
 
@@ -616,8 +616,8 @@ attempts, with the helper's waits of 10, 20, 40 and 80 s between them. An attemp
 ends loses nothing, since the next resumes at the byte it reached. Each attempt prints its line
 on standard error, because retry_fetch withholds a failed attempt's standard output. Each
 step's key, the binaries' and the dashboard's, holds both ladders: the list's
-5 x 30 + 150 = 300 s and the zip's 5 x 150 + 150 = 900 s, 1,200 s together, a whole number of
-minutes, so the key is the next minute strictly above it, 21 minutes.
+5 x (30 + 5) + 150 = 325 s and the zip's 5 x (150 + 5) + 150 = 925 s, 1,250 s together,
+so the key is the next minute strictly above it, 21 minutes.
 
 The script reads the artifact by the exact name its step gives it, as the job that uploads it
 names it: `${{ inputs.job }}-binaries` in the shard and alone jobs' second read of the binaries,
@@ -1384,7 +1384,7 @@ merge-group run 47562844991 (job 145815373296, 327 s whole): `go mod download` a
 step whose arithmetic does not fit is cut to the most that fits: `setup-bun` and the Chromium
 install at 27 minutes, and the build of the previous release at 28 minutes. That build's two
 downloads retry inside packages/envoy/scripts/build-dispatch-build.sh, and the step of the same
-name in the dispatch-two-builds job derives their price: 1050 + 1050 + 116 = 2216 s -> 37 min.
+name in the dispatch-two-builds job derives their price: 1075 + 1075 + 116 = 2266 s -> 38 min.
 The image pull is a single ghcr.io pull of a package this repository publishes and does not
 retry.
 
@@ -1528,7 +1528,7 @@ browsers job with them (dispatch://INFRA-1443). This job stays on the runner, be
 nothing can make it launch another engine, and so keeps this one download.
 
 The step's key is its own retry arithmetic since dispatch://INFRA-1545: the download retries
-through .github/scripts/ci-retry.sh at 300 s an attempt, 5 x 300 + 150 = 1650 s -> 28 min. It
+through .github/scripts/ci-retry.sh at 300 s an attempt, 5 x (300 + 5) + 150 = 1675 s -> 28 min. It
 was 4 minutes, Playwright's own attempts over this step's measured maximum, until the call
 gained the retry: a download this job makes is held to the floor the rest of this repository's
 CI is held to, whoever makes the attempts inside it. The 300 s bound: this step measured at most
@@ -1992,7 +1992,7 @@ each attempt took up to 30 + 30 s, the ladder 3 x 60 + 10 + 20 = 210 s at most, 
 
 A spent API budget is not in the ladder's bound: when the rate_limit route shows the core budget
 this read spends at 0, gh-read.sh's gh_wait_reset, which the read's ladder runs through, waits
-for its reset only when that time, one more run of the ladder (5 x 40 + 150 = 350 s) and 30 s
+for its reset only when that time, one more run of the ladder (5 x (40 + 5) + 150 = 375 s) and 30 s
 end before this step's limit and the job's, which the job's env passes as JOB_TIMEOUT_MINUTES
 and the step's as STEP_TIMEOUT_MINUTES, and otherwise fails the step at once, naming the wait
 and the limit. So the wait never outlives either budget, and the budgets need no room for it: a
@@ -2000,9 +2000,9 @@ step that would have to wait past them fails by name instead, and a re-run after
 reads the jobs again. gh-read.sh traces every page. It reads a page-1 refusal directly, and a
 later refusal when each preceding page has a recognized SDK JSON trace shape. Otherwise it
 asks the rate_limit route, bounded by its own `timeout 30`, once, after a ladder whose last
-attempt exited 1. The step's budget holds those 30 s on top of the ladder's 350 s. In
+attempt exited 1. The step's budget holds those 30 s on top of the ladder's 375 s. In
 "Reading one, the rows" no wait can ever fit: the first ladder's own waits take 150 s before
-the helper decides, and that margin, 350 + 30 = 380 s, on top of them is more than the step's
+the helper decides, and that margin, 375 + 30 = 405 s, on top of them is more than the step's
 whole 7 min, 420 s, so a rate-limited jobs read there fails by name after its one ladder. The
 key stays at 7 min all the same: a re-run after the reset reads the jobs again.
 A readable 403 or 429 with retry-after is a secondary rate limit. gh_wait_reset waits for it
@@ -2023,9 +2023,9 @@ so the run is red and read again from the jobs API; it cannot pass a verdict it 
 reached.
 
 `merge` keeps `main`'s 5-minute limit (`.github/ci-budgets.md#the-budgets-note`). Its retried
-steps carry their own retry arithmetic (`setup-bun`: 3416 s -> 57 min; `bun install`: 1050 s ->
-18 min; `Reading one, the rows`: 385.75 s -> 7 min; `Report a refused blob download as a refused
-read`: 350 s -> 6 min; ci-ok report: 2460 s -> 43 min), more than 5 minutes less the job's other
+steps carry their own retry arithmetic (`setup-bun`: 3416 s -> 57 min; `bun install`: 1075 s ->
+18 min; `Reading one, the rows`: 410.75 s -> 7 min; `Report a refused blob download as a refused
+read`: 375 s -> 7 min; ci-ok report: 2635 s -> 45 min), more than 5 minutes less the job's other
 measured work (98 s) holds. `setup-bun` is cut to the most that fits, 3 minutes, which its floor
 (27 s, job 142690358172, plus 128.0 s -> 3 minutes) does not pass; `Report a refused blob download
 as a refused read`, which no run has measured, is cut to 3 minutes too, and the ci-ok report to 4.
@@ -2182,7 +2182,7 @@ attempt: the slowest cold `go mod download` measured is 113 s, for packages/envo
 77 s for packages/envoy, each on an empty module cache on 2026-11-07, so the bound is 1.6 times
 the slowest of them; an attempt it kills leaves what it fetched in the module cache for the next
 one to resume from, which a tarball fetch cannot do. The cache restores before it make the
-common run cost nothing. Each step's own retry arithmetic is `5 x 180 + 150 = 1050 s -> 18 min`,
+common run cost nothing. Each step's own retry arithmetic is `5 x (180 + 5) + 150 = 1075 s -> 18 min`,
 fitted inside its job's `main` limit less the job's other measured work.
 
 ## The setup-bun and workspace install steps' budgets
@@ -2197,7 +2197,7 @@ rather than under-pricing it.
 
 The workspace install outside the dashboard job retries like every install of this repository's
 CI (the Retries note of .github/ci-budgets.md), at 180 s per attempt: 20.70 s cold on a pod,
-against at most 11 s over 180 observations in CI, 5 x 180 + 150 = 1050 s -> 18 min. In the shard
+against at most 11 s over 180 observations in CI, 5 x (180 + 5) + 150 = 1075 s -> 18 min. In the shard
 and alone jobs .github/scripts/ci-retry.sh is sourced by the `sh -e {0}` those jobs' heads name
 rather than by bash, and it and the file it writes each attempt's stop-commands block with,
 .github/scripts/ci-log-guard.sh, are written for that: they define their functions out of POSIX

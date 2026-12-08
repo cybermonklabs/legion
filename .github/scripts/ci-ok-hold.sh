@@ -56,7 +56,7 @@
 #   * the group is CI_OK_HOLD_AGE_SECONDS old, counted from its run's creation, and still held
 #     behind the front. Main's merge_queue rule assumes a check failed when it has not concluded
 #     180 minutes into the group (check_response_timeout_minutes); the age, 170 minutes, leaves
-#     the last pause, the last read's ladder (five attempts, 300 s) and the job's conclusion
+#     the last pause, the last read's ladder (five attempts, 325 s) and the job's conclusion
 #     inside that. The run's creation time is read rather than the queue commit's time, which is
 #     no clock of the group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head
 #     commit's time was 74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold
@@ -83,8 +83,8 @@
 #                            group becomes the front, plus one read.
 #   GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them.
 # Every read is retry_fetch's ladder (ci-retry.sh) run through gh-read.sh's gh_wait_reset: five
-# attempts, each bounded at 30 s, with sleeps of 10, 20, 40 and 80 s between them, 5 x 30 + 150 =
-# 300 s at most; the tests make `sleep` a no-op on PATH, as ci-ok-report.test.sh does for the
+# attempts, each bounded at 30 s plus 5 s kill grace, with sleeps of 10, 20, 40 and 80 s between them,
+# 5 x (30 + 5) + 150 = 325 s at most; the tests make `sleep` a no-op on PATH, as ci-ok-report.test.sh does for the
 # report.
 #
 # Run from anywhere: GH_TOKEN=... BASE_SHA=... BASE_REF=... HEAD_SHA=... HEAD_REF=... \

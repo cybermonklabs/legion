@@ -38,7 +38,7 @@ jobs:
         timeout-minutes: 10
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 52 s (run 46993056591) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
@@ -51,7 +51,7 @@ jobs:
       # src/jj-attribution.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
         # Cut to fit: other work 55 s (run 46993056591) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -82,7 +82,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 57 s (run 46993056591) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10

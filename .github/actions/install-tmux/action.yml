@@ -14,8 +14,8 @@ runs:
       run: |
         if ! tmux -V 2>/dev/null; then
           # The bounds, the inner `sudo timeout` and `-o APT::Update::Error-Mode=any`: the Retries
-          # note of .github/ci-budgets.md. The index read's 5 x 95 + 150 = 625 s and the package
-          # download's 5 x 125 + 150 = 775 s, 1400 s in all; the unpack after the download takes no
+          # note of .github/ci-budgets.md. The index read's 5 x (95 + 5) + 150 = 650 s and the package
+          # download's 5 x (125 + 5) + 150 = 800 s, 1450 s in all; the unpack after the download takes no
           # network and stays bare.
           # shellcheck source=.github/scripts/ci-retry.sh
           . "$GITHUB_ACTION_PATH/../../scripts/ci-retry.sh"

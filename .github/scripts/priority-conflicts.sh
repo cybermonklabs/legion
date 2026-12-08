@@ -96,7 +96,7 @@
 # Each of its own two reads, the label read (a page at a time, two at most) and the fetch of the
 # heads, is retry_fetch's ladder (ci-retry.sh) run through gh-read.sh's gh_wait_reset: five
 # attempts, each bounded at the seconds written beside its call, with sleeps of 10, 20, 40 and
-# 80 s between them, 5 x <bound> + 150 s at most. The tests make `sleep` a no-op on PATH, as
+# 80 s between them, 5 x (<bound> + 5) + 150 s at most. The tests make `sleep` a no-op on PATH, as
 # ci-ok-report.test.sh does.
 #
 # Its inputs, from the step's env:
@@ -180,8 +180,7 @@ work=$(mktemp -d "$temp/priority-conflicts.XXXXXX")
 # The label read, a page at a time, two at most: each page's nodes are appended to $work/nodes,
 # one JSON object a line. A page that is not the shape asked for, or that says another page
 # follows and names no new cursor, fails the check, and so does a second page that says a third
-# follows. The count is written as literal words, which check-download-retry.sh reads, so the
-# step's budget holds both reads.
+# follows. The step's budget holds both reads under .github/ci-budgets.md#the-budgets-note.
 read -r -d '' query <<'GRAPHQL' || true
 query PriorityPulls($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {

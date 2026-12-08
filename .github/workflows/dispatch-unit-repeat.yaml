@@ -182,7 +182,7 @@ jobs:
         timeout-minutes: ${{ matrix.setup_bun_minutes }}
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Per-lane fit beside bun_install_minutes above.
         timeout-minutes: ${{ matrix.bun_install_minutes }}
         run: |
@@ -199,10 +199,10 @@ jobs:
       - name: Install zsh
         if: matrix.lane == 'harness'
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
-        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
-        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
+        # being cut part way by the job: the index read's 5 x (95 + 5) + 150 = 650 s and the package
+        # download's 5 x (125 + 5) + 150 = 800 s, 1450 s -> 25 min.
         # Fits on harness: other work 4001 s (run 46726238605) leaves 73 min.
-        timeout-minutes: 24
+        timeout-minutes: 25
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "apt's package lists" 95 -- \

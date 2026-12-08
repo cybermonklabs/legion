@@ -41,7 +41,7 @@ jobs:
       # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
-        # install-claude-code's own retry arithmetic: its `bun add`, 5 x 180 + 150 = 1050 s.
+        # install-claude-code's own retry arithmetic: its `bun add`, 5 x (180 + 5) + 150 = 1075 s.
         # Cut to fit: other work 378 s (run 47321750565) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
@@ -76,7 +76,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
       - name: Pre-pull the NATS image the reply-grant row runs
-        # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
+        # Its own retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 8 min.
         # Its own arithmetic, the most it can need, which its floor passes: 7-day max 83 s (job
         # 142691561082) + ladder 429.5 s -> 9 min, above the 5 min other work 374 s (run
@@ -152,7 +152,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 379 s (run 47321750565) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5

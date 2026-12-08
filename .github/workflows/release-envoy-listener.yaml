@@ -140,7 +140,7 @@ jobs:
         timeout-minutes: 8
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Install dependencies
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 97 s (run 47250732426) leaves 8 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
@@ -154,7 +154,7 @@ jobs:
           token: ''
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Download the Go modules the build compiles
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
@@ -169,7 +169,7 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#what-the-envoy-archive-holds-and-why-the-binary-is-stamped
       - name: Build envoy binary
         # why: .github/ci-notes/release-envoy-listener.md#the-build-steps-whose-notices-script-the-gate-does-not-read
-        # 54 + 1050 = 1104 s -> 19 min.
+        # 54 + 1075 = 1129 s -> 19 min.
         # Cut to fit: other work 60 s (run 47237149805) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -255,7 +255,7 @@ jobs:
         timeout-minutes: 57
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Install dependencies
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 514 s (run 47250732426) leaves 71 min.
         timeout-minutes: 18
         run: |
@@ -266,7 +266,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Download the Go modules the smoke test compiles
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 520 s (run 47250732426) leaves 71 min.
         timeout-minutes: 18
         run: |
@@ -669,7 +669,7 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Download the Go modules this job builds
         if: steps.version.outputs.skip != 'true'
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 436 s (run 47460342079) leaves 2 min; no run has measured the step,
         # so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 2
@@ -682,7 +682,7 @@ jobs:
       - name: Build agent-secrets binaries
         if: steps.version.outputs.skip != 'true'
         # why: .github/ci-notes/release-envoy-listener.md#the-build-steps-whose-notices-script-the-gate-does-not-read
-        # 172 + 1050 = 1222 s -> 21 min.
+        # 172 + 1075 = 1247 s -> 21 min.
         # Its floor: 7-day max 186 s (job 142308611795) + ladder 188.9 s -> 7 min, above the 5 min
         # other work 271 s (run 47460342079) leaves.
         timeout-minutes: 7

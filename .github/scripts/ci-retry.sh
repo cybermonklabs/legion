@@ -63,27 +63,37 @@ fi
 
 # retry_fetch <what> <per-attempt bound in seconds> -- <command...>
 #
-# Runs <command...> under `timeout <bound>` until it succeeds, at most five times, sleeping 10,
-# 20, 40 and 80 seconds between the attempts. The fifth attempt therefore starts 150 seconds after
+# Runs <command...> under `timeout -k 5 <bound>` until it succeeds, at most five times, sleeping
+# 10, 20, 40 and 80 seconds between the attempts. The fifth attempt therefore starts 150 seconds after
 # the first on the sleeps alone, which meets R1's floor — at least five attempts, the last starting
 # at least 120 seconds after the first — whatever each attempt itself costs. A transient fault is
 # retried at that floor and a persistent one fails the call after the fifth attempt; an answer no
 # retry changes, a 404 say, ends the call at the attempt that got it (the paragraph on it below).
-# A successful attempt returns at once and sleeps nothing, so the cost of this wrapper on a
-# healthy download is one `timeout` process, two `mktemp`s, one read of 16 bytes of /dev/urandom
-# for the attempt's block, the attempt's output and standard error written to those files and
-# copied out of them with `cat`, and one `rm` — a buffering round trip rather than the process
-# alone, which is the price of a caller being able to capture the value safely (the paragraph on
-# the buffer below) and of reading the answer an attempt got.
+# A successful attempt returns at once and sleeps nothing. The wrapper probes timeout's help once
+# per call, and on GNU timeout reads the exported LC_ALL, SHELLOPTS and BASHOPTS with printenv
+# once per call each (the paragraph on <command...> below). A healthy GNU attempt adds timeout
+# and an exec-only Bash/env bridge,
+# three mktemps, one read of 16 bytes of /dev/urandom for the attempt's block, the attempt's stdout
+# and stderr written to their files and copied out with cat, and one rm. The third file holds
+# only timeout's diagnostics, so a command cannot forge timer evidence with its stderr.
+# BusyBox has no verbose timer channel: it runs the command directly, needs no third file, keeps
+# its existing signal-derived statuses, and still enforces the same five-second kill grace.
 #
 # Each attempt is bounded because the fault this answers is not only a refusal: a host that accepts
 # the connection and then sends nothing would hold one attempt for as long as the job's own budget,
-# and the retries would never happen. The bound is per attempt, measured from that attempt's start.
+# and the retries would never happen. The bound is per attempt, measured from that attempt's start:
+# TERM at the bound, then KILL after a five-second grace if TERM did not end the command.
+# The worst case for the ladder is therefore 5 x (<bound> + 5) + 150 s.
 #
 # <what> is a short phrase naming what is being downloaded ("the Bun toolchain", "changie"); it
 # opens every line this function prints, so a log says which download is retrying. <command...> is
-# executed by `timeout` directly, so it must be a program with its arguments — not a shell
-# function, a pipeline, or a redirection.
+# a program with its arguments, never a shell function, pipeline or redirection. On GNU timeout,
+# an exec-only Bash bridge restores the command's stderr and inherited LC_ALL, then env restores
+# its exported SHELLOPTS and BASHOPTS before replacing itself with the command. Privileged Bash
+# passes exported functions through without importing them and reads no BASH_ENV; only the target
+# Bash reads that startup file. It ignores inherited shell options but rewrites their exported
+# values, hence env's restoration. printenv reads only those three named variables as a child of
+# the caller: an LC_ALL set but not exported stays out of the command's environment.
 #
 # Every line this function writes goes to standard error. The command's own standard output is
 # buffered: each attempt writes into a temporary file of its own, and only a successful attempt's
@@ -156,9 +166,10 @@ fi
 # leaves bash's own refusal on standard error and changes nothing else, so the call still
 # returns the command's status.
 #
-# THE COMMAND'S ATTEMPT BOUND. CI_RETRY_ATTEMPT_BOUND is set to the attempt's bound in seconds
-# for each attempt's command. A command may use it to bound its own child, as gh-read.sh does
-# for its traced gh child, so that the child keeps the same bound if its wrapper dies.
+# THE COMMAND'S ATTEMPT BOUND. CI_RETRY_ATTEMPT_BOUND and CI_RETRY_ATTEMPT_GRACE are set to the
+# attempt's bound and five-second kill grace for each attempt's command. A command may use them
+# to bound its own child, as gh-read.sh does for its traced gh child, so that the child keeps the
+# same bound and grace if its wrapper dies.
 #
 # AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). A transient fault — a dropped
 # connection, a timeout, a 5xx, a 408 or a 429 — is retried as above; a persistent one still fails
@@ -314,7 +325,9 @@ fi
 #
 retry_fetch() {
   local what bound attempts attempt status left noun refusal buffer withheld unit token errors permanent
-  local pattern answer
+  local pattern answer timer timeout_help verbose=false run exported_lc_all=
+  local exported_shellopts= exported_bashopts=
+  local kill_grace=5
   # How much of the last attempt's output is printed. A failed download writes a body of any size
   # — a proxy's HTML page, a registry's JSON, apt's whole progress stream — and this goes into a
   # log a person reads, so the report is cut and says that it cut it. The command's own standard
@@ -392,6 +405,30 @@ retry_fetch() {
 
   # The caller's pattern where it set one, empty included, and the default where it set none.
   pattern=${CI_RETRY_PERMANENT_ERROR-$permanent_default}
+  # GNU timeout can report its own KILL on a private stream. BusyBox has no --verbose; keep its
+  # direct-command form and signal-derived statuses rather than inventing timer evidence.
+  timeout_help=$(timeout --help 2>&1) || timeout_help=
+  case $timeout_help in *--verbose*) verbose=true ;; esac
+  # Pin only timeout's diagnostic locale. Privileged Bash preserves exported function entries
+  # without reading BASH_ENV or enabling inherited shell options; env restores the option
+  # variables it rewrites. Read their exported values, never the caller's whole environment.
+  if [ "$verbose" = true ]; then
+    if printenv LC_ALL > /dev/null 2>&1; then exported_lc_all=x; fi
+    if exported_shellopts=$(printenv SHELLOPTS); then
+      exported_shellopts="SHELLOPTS=$exported_shellopts"
+    else
+      exported_shellopts=
+    fi
+    if exported_bashopts=$(printenv BASHOPTS); then
+      exported_bashopts="BASHOPTS=$exported_bashopts"
+    else
+      exported_bashopts=
+    fi
+  fi
+  run='
+    if [ "$1" = x ]; then LC_ALL=$2; export LC_ALL; else unset LC_ALL; fi
+    exec env -- ${3:+"$3"} ${4:+"$4"} "${@:5}" 2>&3 3>&-
+  '
 
   attempts=5
   attempt=1
@@ -426,6 +463,15 @@ retry_fetch() {
         return 2
       fi
     fi
+    timer=
+    if [ "$verbose" = true ]; then
+      timer=$(mktemp "${TMPDIR:-/tmp}/ci-retry.XXXXXX") || timer=
+      if [ -z "$timer" ]; then
+        rm -f "$buffer" ${errors:+"$errors"}
+        echo "::error::retry_fetch: no temporary file for $what's timer evidence could be made in ${TMPDIR:-/tmp}" >&2
+        return 2
+      fi
+    fi
     # The command's own word for an answer no retry changes, emptied so that an earlier
     # attempt's word is never read as this one's. `|| true`: a file that cannot be emptied is
     # read as it stands, and must not end a caller that has errexit on.
@@ -442,7 +488,7 @@ retry_fetch() {
     # the command's own exit status.
     token=$(ci_log_token) || token=
     if [ -z "$token" ]; then
-      rm -f "$buffer" ${errors:+"$errors"}
+      rm -f "$buffer" ${errors:+"$errors"} ${timer:+"$timer"}
       echo "::error::retry_fetch: no stop-commands token for $what's attempt $attempt could be made, so the command did not run" >&2
       return 2
     fi
@@ -450,16 +496,44 @@ retry_fetch() {
     # `|| status=$?` rather than `if ! timeout ...`: under a caller's errexit a bare failing
     # command would end the step here, before this function could retry anything or close the
     # block.
-    # The validated bound belongs to this invocation alone. A traced gh applies the same
-    # bound to its owned child, so a wrapper killed before timeout's alarm cannot orphan
+    # The validated bound and fixed grace belong to this invocation alone. A traced gh applies
+    # them to its owned child, so a wrapper killed before timeout's alarm cannot orphan
     # that child and leave gh_wait_reset waiting for its completion.
+    # Only timeout writes the timer file. The bridge restores the command's inherited locale
+    # and shell-option variables, sends its stderr through fd 3 and closes that fd before exec.
+    # Its stdin and argument boundaries are unchanged. LC_ALL=C pins timeout's own diagnostic,
+    # not the command's. GNU CI hosts already require Bash; BusyBox stays on its direct path.
     status=0
-    if [ -n "$errors" ]; then
-      # Copied out inside the block, as the command's own standard error would have reached it.
-      CI_RETRY_ATTEMPT_BOUND=$bound timeout "$bound" "$@" > "$buffer" 2> "$errors" || status=$?
-      cat "$errors" >&2 || true
+    if [ "$verbose" = true ]; then
+      if [ -n "$errors" ]; then
+        CI_RETRY_ATTEMPT_BOUND=$bound CI_RETRY_ATTEMPT_GRACE=$kill_grace LC_ALL=C \
+          timeout --verbose -k "$kill_grace" "$bound" bash -p -c "$run" retry-fetch \
+          "$exported_lc_all" "${LC_ALL-}" "$exported_shellopts" "$exported_bashopts" "$@" \
+          3> "$errors" 2> "$timer" > "$buffer" || status=$?
+      else
+        CI_RETRY_ATTEMPT_BOUND=$bound CI_RETRY_ATTEMPT_GRACE=$kill_grace LC_ALL=C \
+          timeout --verbose -k "$kill_grace" "$bound" bash -p -c "$run" retry-fetch \
+          "$exported_lc_all" "${LC_ALL-}" "$exported_shellopts" "$exported_bashopts" "$@" \
+          3>&2 2> "$timer" > "$buffer" || status=$?
+      fi
+      # GNU timeout's group KILL kills timeout itself, giving 137. Its fixed diagnostic proves
+      # it sent KILL, not what armed its timer: a forwarded TERM can also arm the kill grace.
+      # A genuine command exit 137 or a direct external SIGKILL writes no such line.
+      # The diagnostic names the literal bash bridge, never untrusted argv.
+      if [ "$status" -eq 137 ] &&
+        grep -Fxq "timeout: sending signal KILL to command 'bash'" "$timer"; then
+        status=124
+      fi
+      if [ -s "$timer" ]; then cat "$timer" >&2 || true; fi
+    elif [ -n "$errors" ]; then
+      CI_RETRY_ATTEMPT_BOUND=$bound CI_RETRY_ATTEMPT_GRACE=$kill_grace \
+        timeout -k "$kill_grace" "$bound" "$@" > "$buffer" 2> "$errors" || status=$?
     else
-      CI_RETRY_ATTEMPT_BOUND=$bound timeout "$bound" "$@" > "$buffer" || status=$?
+      CI_RETRY_ATTEMPT_BOUND=$bound CI_RETRY_ATTEMPT_GRACE=$kill_grace \
+        timeout -k "$kill_grace" "$bound" "$@" > "$buffer" || status=$?
+    fi
+    if [ -n "$errors" ]; then
+      cat "$errors" >&2 || true
     fi
     if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true
@@ -495,7 +569,7 @@ retry_fetch() {
         ci_log_block_close "$token"
         cat "$buffer" || status=$?
       fi
-      rm -f "$buffer" ${errors:+"$errors"}
+      rm -f "$buffer" ${errors:+"$errors"} ${timer:+"$timer"}
       return "$status"
     fi
     # Counted, never guessed, and counted before the file goes. BusyBox's `wc` pads the number
@@ -529,11 +603,9 @@ retry_fetch() {
     ci_log_block_close "$token"
     left=$((attempts - attempt))
     if [ "$left" -eq 1 ]; then noun=attempt; else noun=attempts; fi
-    # 124 is the status GNU coreutils' `timeout` returns when it kills the command, and it is the
-    # only status this says reached the bound. BusyBox's `timeout`, which the Alpine-based images
-    # run, exits 143 instead — the signal, not GNU's distinct code — and 143 is also what any
-    # command killed by SIGTERM from elsewhere exits with, so neither it nor any other status can
-    # be read as this bound's own kill.
+    # 124 is GNU timeout's own status at the bound, including the group KILL above once its
+    # five-second grace elapsed. BusyBox's TERM status is 143, which can also be an unrelated
+    # SIGTERM, so it is not read as evidence that this attempt reached its bound.
     if [ "$permanent" = true ]; then
       echo "$what: attempt $attempt of $attempts failed (exit $status) with an answer no retry changes; no attempt follows" >&2
     elif [ "$status" -eq 124 ]; then
@@ -548,7 +620,7 @@ retry_fetch() {
       if [ "$withheld" -eq 1 ]; then unit=byte; else unit=bytes; fi
       echo "$what: attempt $attempt of $attempts wrote $withheld $unit to standard output; none of it is printed" >&2
     fi
-    rm -f "$buffer" ${errors:+"$errors"}
+    rm -f "$buffer" ${errors:+"$errors"} ${timer:+"$timer"}
     if [ "$permanent" = true ]; then
       echo "::error::$what failed on attempt $attempt of $attempts with an answer no retry changes (exit $status): $answer" >&2
       return "$status"

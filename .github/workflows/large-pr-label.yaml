@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
       - name: Label the pull request large-pr when it is large, and take the label off when it is not
         # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
-        # 2 x 300 = 600 s -> 11 min.
+        # 2 x 325 = 650 s -> 11 min.
         # Cut to fit: other work 9 s (run 46939949553) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

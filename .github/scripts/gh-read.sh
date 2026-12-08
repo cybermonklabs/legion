@@ -6,8 +6,8 @@
 #
 #     gh_wait_reset [--stderr <file>] retry_fetch "<what>" <bound> -- gh ...
 #
-# which .github/scripts/check-download-retry.sh reads as one ladder, as it reads a bare
-# retry_fetch, because of the margin below. The two artifact-list reads of
+# which has one ladder's arithmetic under .github/ci-budgets.md#the-budgets-note, just like a
+# bare retry_fetch, because of the margin below. The two artifact-list reads of
 # ci-job-download-retry.yaml are the exception: they drive retry_fetch under a fault, and main
 # never ran them through this wait, so they stay bare.
 #
@@ -29,11 +29,12 @@
 # repeats leaves no half page in the caller's hands.
 #
 # The margin is the time this call may still take after the wait. For `retry_fetch <what> <bound>
-# -- ...` it is that ladder's whole run, five attempts of <bound> seconds and its sleeps of 10,
-# 20, 40 and 80 s, 5 x <bound> + 150 s, plus GH_WAIT_MARGIN's 30 s; for any other command it is
-# GH_WAIT_MARGIN alone. So the ladder this runs again never outlives the nearer of the job's and
-# the step's limit: it runs it again only when the wait, the whole ladder and GH_WAIT_MARGIN end
-# before that limit, with no wait (the budget back already) as with one.
+# -- ...` it is that ladder's whole run, five attempts of <bound> seconds plus each attempt's
+# five-second kill grace and its sleeps of 10, 20, 40 and 80 s, 5 x (<bound> + 5) + 150 s, plus
+# GH_WAIT_MARGIN's 30 s; for any other command it is GH_WAIT_MARGIN alone. So the ladder this runs
+# again never outlives the nearer of the job's and the step's limit: it runs it again only when
+# the wait, the whole ladder and GH_WAIT_MARGIN end before that limit, with no wait (the budget
+# back already) as with one.
 # A STATED LIMIT: the margin does not cover the later calls of the same step, and each of them is
 # a ladder of its own. So a wait followed by 5xx answers on those later calls can run the step to
 # its `timeout-minutes`, which the runner reports as the step's timeout, never as a pass. Main put
@@ -122,8 +123,8 @@
 # when its own call spent the last unit, or, for those that may send both, while the other budget
 # is. A command that ran no gh by name (git, say) spends no budget, and its failure is its own.
 # A STATED LIMIT: in the composed form that rate_limit read comes once, after the whole ladder,
-# and its 30 s bound is not in the ladder's arithmetic, 5 x <bound> + 150 s, which
-# check-download-retry.sh charges the call. So a step whose `timeout-minutes` leaves less than
+# and its 30 s bound is not in the ladder's arithmetic, 5 x (<bound> + 5) + 150 s, under
+# .github/ci-budgets.md#the-budgets-note. So a step whose `timeout-minutes` leaves less than
 # 30 s over its ladders can reach that limit in the read, after a ladder whose last attempt exited
 # 1, before the helper names the failure. The runner reports that as the step's timeout, never as
 # a pass. Only the key of dispatch-browser.yaml's "Reading one, the rows" holds those 30 s, by
@@ -167,7 +168,7 @@ if ! command -v ci_log_block_open > /dev/null 2>&1; then
 fi
 
 # GH_WAIT_MARGIN, the 30 s of the margin above: for a call with a ladder it follows the ladder's
-# 5 x <bound> + 150 s, so the deadline must leave that whole ladder and these 30 s after the wait;
+# 5 x (<bound> + 5) + 150 s, so the deadline must leave that whole ladder and these 30 s after the wait;
 # for a call with no ladder it is the whole margin, the one run included (the deadline check is
 # `wake + margin`), where a gh call takes about a second and a paginated read a few. It covers no
 # later call of the same step, each a ladder of its own (the header's stated limit on those calls).
@@ -186,13 +187,13 @@ gh_wait_reset() {
     into=$2
     shift 2
   fi
-  # The ladder's own arithmetic, read off the call as check-download-retry.sh reads it: the bound
-  # is the word after <what>, and `--` the word after that. A bound retry_fetch refuses runs no
-  # attempt, so it meets no rate limit and needs no margin.
+  # The ladder's own arithmetic follows .github/ci-budgets.md#the-budgets-note: the bound is the
+  # word after <what>, and `--` the word after that. A bound retry_fetch refuses runs no attempt,
+  # so it meets no rate limit and needs no margin.
   if [ "${1:-}" = retry_fetch ] && [ "${4:-}" = -- ] && [[ ${3:-} =~ ^[0-9]+$ ]]; then
-    ladder=$((5 * 10#$3 + 150))
+    ladder=$((5 * (10#$3 + 5) + 150))
     margin=$((ladder + GH_WAIT_MARGIN))
-    again="one more run of its ladder, 5 x $((10#$3)) + 150 = $ladder s, and $GH_WAIT_MARGIN s after it"
+    again="one more run of its ladder, 5 x ($((10#$3)) + 5) + 150 = $ladder s, and $GH_WAIT_MARGIN s after it"
   fi
   dir=$(mktemp -d) || return 1
   _gh_read_shim "$dir"
@@ -384,9 +385,8 @@ _gh_read_gh() {
   local answer=$1 status=0 traced='' trace pid='' pending='' stdin='' budgets size='' finished=''
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
-  # gh by name, bound to the real gh's file: check-download-retry.sh refuses a run whose command
-  # word is an expansion, since it cannot name what runs there. `hash -p` sets what the name runs
-  # without a change to PATH, and comes after the PATH assignment above, which empties the table.
+  # Run gh by name, bound to the real gh's file. `hash -p` sets what the name runs without a
+  # change to PATH, and comes after the PATH assignment above, which empties the table.
   hash -p "$GH_READ_GH" gh
   budgets=$(_gh_read_budgets "$@")
   if [ "${1:-}" = api ]; then
@@ -415,13 +415,14 @@ _gh_read_gh() {
     [ -z "$finished" ] || exec {finished}>&-
     [ -n "$size" ] || exec 2> "$trace" || exit 1
     if [ -n "$traced" ] && [ -n "${CI_RETRY_ATTEMPT_BOUND:-}" ]; then
-      # retry_fetch's same validated bound, not another retry or a longer budget. GNU
-      # timeout can otherwise lose its alarm when a wrapper dies before its gh child.
+      # retry_fetch's same validated bound and fixed kill grace, not another retry or a longer
+      # budget. GNU timeout can otherwise lose its alarm when a wrapper dies before its gh child;
+      # the owned child also needs a forced kill if gh ignores TERM after that death.
       if [ -n "$stdin" ]; then
-        exec timeout "$CI_RETRY_ATTEMPT_BOUND" bash -c \
+        exec timeout -k "$CI_RETRY_ATTEMPT_GRACE" "$CI_RETRY_ATTEMPT_BOUND" bash -c \
           'hash -p "$GH_READ_GH" gh; exec gh "$@"' owned-gh "$@" <&"$stdin" {stdin}<&-
       fi
-      exec timeout "$CI_RETRY_ATTEMPT_BOUND" bash -c \
+      exec timeout -k "$CI_RETRY_ATTEMPT_GRACE" "$CI_RETRY_ATTEMPT_BOUND" bash -c \
         'hash -p "$GH_READ_GH" gh; exec gh "$@"' owned-gh "$@" <&-
     fi
     if [ -n "$stdin" ]; then

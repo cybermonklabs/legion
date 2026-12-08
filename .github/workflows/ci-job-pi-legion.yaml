@@ -74,7 +74,7 @@ jobs:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
-      # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
         # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -84,7 +84,7 @@ jobs:
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
       # install-omp's own retry arithmetic: its fetch of the release archive,
-      # 5 x 60 + 150 = 450 s -> 8 min.
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
         # Fits: other work 667 s (run 47450933848) leaves 28 min.
         timeout-minutes: 8
@@ -114,7 +114,7 @@ jobs:
       # download, never the run). 180 s per attempt, as that note derives. The restore above
       # makes the common run cost nothing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 656 s (run 47450933848) leaves 29 min.
         timeout-minutes: 18
         run: |
@@ -122,7 +122,7 @@ jobs:
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 663 s (run 47450933848) leaves 28 min.
         timeout-minutes: 18
         run: |
@@ -155,7 +155,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 670 s (run 47450933848) leaves 28 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
@@ -195,7 +195,7 @@ jobs:
         timeout-minutes: 9
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 34 s (run 46694859222) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -256,7 +256,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 40 s (run 46694859222) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

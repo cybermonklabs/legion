@@ -101,17 +101,17 @@ jobs:
       # leaves what it fetched in the module cache for the next one to resume from, which a
       # tarball fetch cannot do.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 410 s (run 47450933848) leaves 25 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Pull the NATS and Postgres test container images
-        # Its own retry arithmetic: 3 image(s) at 5 x 60 + 150 = 450 s each
-        # (.github/actions/pull-test-images) -> 23 min.
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
         # Fits: other work 419 s (run 47450933848) leaves 25 min.
-        timeout-minutes: 23
+        timeout-minutes: 24
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -126,8 +126,8 @@ jobs:
       # One call per tool and no loop, because a loop's passes are what this repository's
       # download check cannot count, and a figure nobody can read is a budget nobody can check.
       - name: Download the tools envoy-infra's live tests run
-        # Its own retry arithmetic: four installs, each 5 x 180 + 150 = 1050 s, so 4200 s, and
-        # the budget stands strictly above it rather than level with it -> 71 min.
+        # Its own retry arithmetic: four installs, each 5 x (180 + 5) + 150 = 1075 s, so 4300 s
+        # -> 72 min.
         # Cut to fit: other work 376 s (run 47450933848) leaves 25 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 25
@@ -159,7 +159,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 435 s (run 47450933848) leaves 24 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
@@ -215,7 +215,7 @@ jobs:
       # retried unit is the download, never the build and never the test). 180 s per attempt, the
       # bound envoy-infra-go's step of this name derives.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 206 s (run 46694859222) leaves 28 min.
         timeout-minutes: 18
         run: |
@@ -276,7 +276,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28

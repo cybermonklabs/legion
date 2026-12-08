@@ -36,7 +36,7 @@ jobs:
           REMOVED_REF: ${{ github.event.ref }}
           STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         # why: .github/ci-notes/merge-group-removed.md#the-cancel-removed-group-jobs-budget
-        # 300 + 300 + 10 + 300 + 20 x 300 + 20 x 300 = 12910 s -> 216 min.
+        # 325 + 325 + 10 + 325 + 20 x 325 + 20 x 325 = 13985 s -> 234 min.
         # Cut to fit: other work 7 s (run 47475482386) leaves 4 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 4

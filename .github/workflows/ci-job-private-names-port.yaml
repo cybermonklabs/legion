@@ -90,7 +90,7 @@ jobs:
       # derives; this job restores no cache, so every run makes this download.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 129 s (run 47242151038) leaves 17 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
@@ -103,7 +103,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 141 s (run 47242151038) leaves 17 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17

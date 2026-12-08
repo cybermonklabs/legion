@@ -92,7 +92,7 @@ jobs:
         timeout-minutes: 24
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 484 s (run 47450933848) leaves 24 min.
         timeout-minutes: 18
         run: |
@@ -204,7 +204,7 @@ jobs:
       # The units step keeps the name the CI gate cites for the fresh render of nats.yaml.
       - name: Test loadtest/cluster/cluster.sh (fakes kubectl, gh and curl; no cluster) and compare nats.yaml with a fresh render
         # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-steps-whose-scripts-the-gate-does-not-read
-        # The part's own bound, the pool's `--minutes`: 900 + 1050 = 1950 s -> 33 min. Its waits end
+        # The part's own bound, the pool's `--minutes`: 900 + 1075 = 1975 s -> 33 min. Its waits end
         # 30 s before that bound, as every part's do.
         run: ../../.github/scripts/harness-pool.sh start --minutes 33 'loadtest/cluster/cluster.test.sh units' bash -c 'LEGION_PROOF_DEADLINE_MS=$HARNESS_POOL_DEADLINE_MS exec bash loadtest/cluster/cluster.test.sh units'
         working-directory: packages/envoy
@@ -506,7 +506,7 @@ jobs:
           rows: "false"
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 490 s (run 47450933848) leaves 24 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
@@ -536,7 +536,7 @@ jobs:
       # .dispatch/architecture, before this job's own setup-go; a refused note set fails the job
       # before its other checks run.
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-composite-actions-that-check-the-notes-and-the-spec-files
-      # Its own retry arithmetic, which is the action's: 13 + 1050 = 1063 s -> 18 min.
+      # Its own retry arithmetic, which is the action's: 13 + 1075 = 1088 s -> 19 min.
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
@@ -558,7 +558,7 @@ jobs:
       # The spec-file action over .dispatch/spec, for the same reasons and in the same place;
       # allow-empty reads that directory, which main does not hold yet, as the empty tree.
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-composite-actions-that-check-the-notes-and-the-spec-files
-      # Its own retry arithmetic, which is the action's: 47 + 1050 = 1097 s -> 19 min.
+      # Its own retry arithmetic, which is the action's: 47 + 1075 = 1122 s -> 19 min.
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
@@ -586,7 +586,7 @@ jobs:
         timeout-minutes: 7
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Its floor: 7-day max 10 s (job 145299097006) + ladder 429.5 s -> 8 min, above the 7 min
         # other work 460 s (run 47450933848) leaves.
         timeout-minutes: 8
@@ -620,7 +620,7 @@ jobs:
       # 180 s per attempt, as that note derives. The restore above makes the common run cost
       # nothing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
@@ -646,7 +646,7 @@ jobs:
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
         # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-steps-whose-scripts-the-gate-does-not-read
-        # The entry's own bound, the pool's `--minutes`: 37 + 1050 = 1087 s -> 19 min.
+        # The entry's own bound, the pool's `--minutes`: 37 + 1075 = 1112 s -> 19 min.
         # Cut to fit: other work 434 s (run 47450933848) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         run: |
@@ -766,8 +766,7 @@ jobs:
       # base, which the workspace's download above does not hold.
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-pmdoc-differential-and-the-modules-it-builds
       - name: Download the Go modules the pmdoc differential builds
-        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number of
-        # minutes, so the budget is the next one strictly above it -> 36 min.
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 467 s (run 47450933848) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
@@ -831,7 +830,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7

@@ -103,8 +103,7 @@ jobs:
       # the build or the test). Two calls: the root go.work (packages/daemon) and
       # packages/envoy's own go.work. The restore above makes the common run cost nothing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
-        # -> 36 min.
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 86 s (run 47404689922) leaves 28 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
@@ -272,7 +271,7 @@ jobs:
       - name: Install the Lean toolchain lean-toolchain names
         if: steps.select.outputs.lean == 'true'
         # why: .github/ci-notes/ci-job-formal-models.md#the-lean-toolchain-step-and-its-bound
-        # 5 x 120 + 150 = 750 s -> 13 min.
+        # 5 x (120 + 5) + 150 = 775 s -> 13 min.
         # Fits at the depth deep: other work 1941 s (probe run 47549771866, the whole job) leaves
         # 37 min of the job's 70, so the step takes its own arithmetic. Cut to fit at the depth ci:
         # other work 245 s (probe run 47549729959, the whole job) leaves 5 min of the job's 10. No

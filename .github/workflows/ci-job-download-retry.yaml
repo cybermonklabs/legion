@@ -164,7 +164,7 @@ jobs:
           .github/scripts/download-retry-proof.sh probe recover-omp-github
       - id: recover-omp-github
         continue-on-error: true
-        # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
+        # install-omp's own retry arithmetic: 5 x (60 + 5) + 150 = 475 s -> 8 min.
         # Fits: other work 7242 s (run 47242151038) leaves 159 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
@@ -190,7 +190,7 @@ jobs:
           .github/scripts/download-retry-proof.sh probe recover-omp-assets
       - id: recover-omp-assets
         continue-on-error: true
-        # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
+        # install-omp's own retry arithmetic: 5 x (60 + 5) + 150 = 475 s -> 8 min.
         # Fits: other work 7242 s (run 47242151038) leaves 159 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
@@ -218,7 +218,7 @@ jobs:
           .github/scripts/download-retry-proof.sh probe recover-claude
       - id: recover-claude
         continue-on-error: true
-        # install-claude-code's own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # install-claude-code's own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7239 s (run 47242151038) leaves 159 min.
         timeout-minutes: 18
         uses: ./.github/actions/install-claude-code
@@ -231,7 +231,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report recover-claude
           --what "the pinned Claude Code (bun add, 5 attempts of 180 s)"
-          --outcome ${{ steps.recover-claude.outcome }} --attempts 5 --floor 0 --budget 1130
+          --outcome ${{ steps.recover-claude.outcome }} --attempts 5 --floor 0 --budget 1155
 
       # bun install --frozen-lockfile, the install every job of this workflow makes, in the very
       # spelling they make it in.
@@ -244,7 +244,7 @@ jobs:
       - name: bun install --frozen-lockfile under the recovering fault
         id: recover-install
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7194 s (run 47242151038) leaves 160 min.
         timeout-minutes: 18
         env:
@@ -259,7 +259,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report recover-install
           --what "the workspace's dependencies (bun install --frozen-lockfile, 5 attempts of 180 s)"
-          --outcome ${{ steps.recover-install.outcome }} --attempts 5 --floor 0 --budget 1130
+          --outcome ${{ steps.recover-install.outcome }} --attempts 5 --floor 0 --budget 1155
 
       # go mod download, once per outage of its chain, each run faulting it so that only the retry
       # passes, since `|direct` in GOPROXY falls through to a module's own source after any error
@@ -280,7 +280,7 @@ jobs:
       - name: Download packages/envoy's Go modules under the recovering fault on proxy.golang.org
         id: recover-go-index
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7186 s (run 47242151038) leaves 160 min.
         timeout-minutes: 18
         env:
@@ -312,7 +312,7 @@ jobs:
       - name: Download packages/envoy's Go modules under the recovering fault on storage.googleapis.com
         id: recover-go-zips
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7190 s (run 47242151038) leaves 160 min.
         timeout-minutes: 18
         env:
@@ -344,7 +344,7 @@ jobs:
       - name: Install Playwright's Chromium under the recovering fault
         id: recover-playwright
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
+        # Its own retry arithmetic: 5 x (300 + 5) + 150 = 1675 s -> 28 min.
         # Fits: other work 7215 s (run 47242151038) leaves 159 min.
         timeout-minutes: 28
         working-directory: packages/dispatch
@@ -360,7 +360,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report recover-playwright
           --what "Playwright's Chromium (bunx playwright install, 5 attempts of 300 s)"
-          --outcome ${{ steps.recover-playwright.outcome }} --attempts 5 --floor 0 --budget 1730
+          --outcome ${{ steps.recover-playwright.outcome }} --attempts 5 --floor 0 --budget 1755
 
       # A gh api read, in the spelling .github/scripts/ci-ok-report.sh reads this same route
       # with. That script is not run here because it posts ci-ok; the read is what retries, and
@@ -374,8 +374,7 @@ jobs:
       - name: Read the run's artifact list under the recovering fault
         id: recover-gh
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 30 + 150 = 300 s, a whole number of minutes, so the
-        # budget is the next one strictly above it -> 6 min.
+        # Its own retry arithmetic: 5 x (30 + 5) + 150 = 325 s -> 6 min.
         # Fits: other work 7245 s (run 47242151038) leaves 159 min.
         timeout-minutes: 6
         env:
@@ -396,7 +395,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report recover-gh
           --what "the run's artifact list (gh api, 5 attempts of 30 s)"
-          --outcome ${{ steps.recover-gh.outcome }} --attempts 5 --floor 0 --budget 380
+          --outcome ${{ steps.recover-gh.outcome }} --attempts 5 --floor 0 --budget 405
 
       # --- the stalling fault: the connection is accepted and nothing is sent (check #55bc6685) -
 
@@ -447,7 +446,7 @@ jobs:
           .github/scripts/download-retry-proof.sh probe stall-omp
       - id: stall-omp
         continue-on-error: true
-        # install-omp's own retry arithmetic: 5 x 60 + 150 = 450 s -> 8 min.
+        # install-omp's own retry arithmetic: 5 x (60 + 5) + 150 = 475 s -> 8 min.
         # Fits: other work 7242 s (run 47242151038) leaves 159 min.
         timeout-minutes: 8
         uses: ./.github/actions/install-omp
@@ -460,7 +459,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report stall-omp
           --what "the pinned Oh My Pi's release archive (curl through retry_fetch, 5 attempts of 60 s)"
-          --outcome ${{ steps.stall-omp.outcome }} --attempts 5 --floor 150 --budget 530
+          --outcome ${{ steps.stall-omp.outcome }} --attempts 5 --floor 150 --budget 555
 
       - name: Start the stalling fault for install-claude-code
         id: stall-claude-proxy
@@ -470,7 +469,7 @@ jobs:
           .github/scripts/download-retry-proof.sh probe stall-claude
       - id: stall-claude
         continue-on-error: true
-        # install-claude-code's own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # install-claude-code's own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7239 s (run 47242151038) leaves 159 min.
         timeout-minutes: 18
         uses: ./.github/actions/install-claude-code
@@ -483,7 +482,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report stall-claude
           --what "the pinned Claude Code (bun add, 5 attempts of 180 s)"
-          --outcome ${{ steps.stall-claude.outcome }} --attempts 5 --floor 150 --budget 1130
+          --outcome ${{ steps.stall-claude.outcome }} --attempts 5 --floor 150 --budget 1155
 
       - name: Start the stalling fault for the workspace install
         id: stall-install-proxy
@@ -494,7 +493,7 @@ jobs:
       - name: bun install --frozen-lockfile under the stalling fault
         id: stall-install
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 6265 s (run 47242151038) leaves 175 min.
         timeout-minutes: 18
         env:
@@ -509,7 +508,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report stall-install
           --what "the workspace's dependencies (bun install --frozen-lockfile, 5 attempts of 180 s)"
-          --outcome ${{ steps.stall-install.outcome }} --attempts 5 --floor 150 --budget 1130
+          --outcome ${{ steps.stall-install.outcome }} --attempts 5 --floor 150 --budget 1155
 
       - name: Start the stalling fault for the Go modules
         id: stall-go-proxy
@@ -519,7 +518,7 @@ jobs:
       - name: Download packages/envoy's Go modules under the stalling fault
         id: stall-go
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 6265 s (run 47242151038) leaves 175 min.
         timeout-minutes: 18
         env:
@@ -534,13 +533,13 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report stall-go
           --what "packages/envoy's Go modules (go mod download, 5 attempts of 180 s)"
-          --outcome ${{ steps.stall-go.outcome }} --attempts 5 --floor 150 --budget 1130
+          --outcome ${{ steps.stall-go.outcome }} --attempts 5 --floor 150 --budget 1155
 
       # The stalled install above left no node_modules, and `bunx playwright install` is the
       # playwright this workspace locks. So the install is made once, unfaulted, for it: this is
       # the step .github/scripts/ci_job_reads.py's bun_job cites this job's install by.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7310 s (run 47242151038) leaves 158 min.
         timeout-minutes: 18
         run: |
@@ -555,7 +554,7 @@ jobs:
       - name: Install Playwright's Chromium under the stalling fault
         id: stall-playwright
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
+        # Its own retry arithmetic: 5 x (300 + 5) + 150 = 1675 s -> 28 min.
         # Fits: other work 5665 s (run 47242151038) leaves 185 min.
         timeout-minutes: 28
         working-directory: packages/dispatch
@@ -571,7 +570,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report stall-playwright
           --what "Playwright's Chromium (bunx playwright install, 5 attempts of 300 s)"
-          --outcome ${{ steps.stall-playwright.outcome }} --attempts 5 --floor 150 --budget 1730
+          --outcome ${{ steps.stall-playwright.outcome }} --attempts 5 --floor 150 --budget 1755
 
       - name: Start the stalling fault for the gh api read
         id: stall-gh-proxy
@@ -582,8 +581,7 @@ jobs:
       - name: Read the run's artifact list under the stalling fault
         id: stall-gh
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 30 + 150 = 300 s, a whole number of minutes, so the
-        # budget is the next one strictly above it -> 6 min.
+        # Its own retry arithmetic: 5 x (30 + 5) + 150 = 325 s -> 6 min.
         # Fits: other work 7015 s (run 47242151038) leaves 163 min.
         timeout-minutes: 6
         env:
@@ -601,7 +599,7 @@ jobs:
         run: >-
           .github/scripts/download-retry-proof.sh report stall-gh
           --what "the run's artifact list (gh api, 5 attempts of 30 s)"
-          --outcome ${{ steps.stall-gh.outcome }} --attempts 5 --floor 150 --budget 380
+          --outcome ${{ steps.stall-gh.outcome }} --attempts 5 --floor 150 --budget 405
 
       # --- the dependency the tree carries, which no fault can reach (check #662bc39b) --------
 
@@ -623,7 +621,7 @@ jobs:
       - name: Install the workspace with the dependency's old hosts answering 504
         id: carried
         continue-on-error: true
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7299 s (run 47242151038) leaves 158 min.
         timeout-minutes: 18
         env:
@@ -659,11 +657,11 @@ jobs:
 
       - name: Report ci-ok when this is the run's last job
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Fits: other work 7315 s (run 47242151038) leaves 158 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: download-retry
@@ -849,11 +847,11 @@ jobs:
 
       - name: Report ci-ok when this is the run's last job
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Fits: other work 964 s (run 47321750565) leaves 265 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: download-retry
@@ -950,11 +948,11 @@ jobs:
           fi
       - name: Report ci-ok when this is the run's last job
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Fits: other work 340 s (run 47321750565) leaves 129 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: download-retry
@@ -1077,11 +1075,11 @@ jobs:
 
       - name: Report ci-ok when this is the run's last job
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Fits: other work 769 s (run 46993056591) leaves 343 min.
-        timeout-minutes: 43
+        timeout-minutes: 45
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: download-retry

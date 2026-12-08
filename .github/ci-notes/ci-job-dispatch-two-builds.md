@@ -11,13 +11,13 @@ script's two retried downloads: the build's workspace install, `bun install --fr
 the commit's archive, and the Go modules and toolchain its server's build loads, `go list -deps
 ./cmd/dispatch` under `GOTOOLCHAIN=auto`. Each goes through `.github/scripts/ci-retry.sh` at the
 180 s bound of its kind (the Retries note of `.github/ci-budgets.md`), so each is
-5 x 180 + 150 = 1050 s, and the budget is derived by hand from those two ladders.
+5 x (180 + 5) + 150 = 1075 s, including the kill grace, and the budget is derived by hand from those two ladders.
 
 Beside the two downloads the step holds the build itself, which the step's measured duration
 gives: 116 s, the slowest of the 24 runs of `Build the previous build` among the ci.yaml runs
 created from 2026-11-21T06:57Z to 08:12Z (job 136784988877 of run 44883794202), the same 116 s
-that job 132706600704 measured when the step was first budgeted. 1050 + 1050 + 116 = 2216 s, and
-the step carries the next whole minute above, 37 minutes.
+that job 132706600704 measured when the step was first budgeted. 1075 + 1075 + 116 = 2266 s, and
+the step carries the next whole minute above, 38 minutes.
 
 `Build the first-rollout build` takes the same budget. It runs the same script over an older
 commit, and in every one of those 24 runs it took 1 s at most, because its pinned entry was

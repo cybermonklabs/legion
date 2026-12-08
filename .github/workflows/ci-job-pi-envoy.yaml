@@ -62,7 +62,7 @@ jobs:
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp, which needs no mise and no token).
       # install-omp's own retry arithmetic: its fetch of the release archive,
-      # 5 x 60 + 150 = 450 s -> 8 min.
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
         # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -71,17 +71,17 @@ jobs:
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
       # The action runs no apt where the runner's tmux works, and otherwise retries both apt phases
-      # through .github/scripts/ci-retry.sh, 625 + 775 = 1400 s at most.
+      # through .github/scripts/ci-retry.sh, 650 + 800 = 1450 s at most.
       - name: Install tmux
-        # Its own retry arithmetic: the index read's 5 x 95 + 150 = 625 s and the package download's
-        # 5 x 125 + 150 = 775 s, 1400 s (.github/actions/install-tmux) -> 24 min.
+        # Its own retry arithmetic: the index read's 5 x (95 + 5) + 150 = 650 s and the package download's
+        # 5 x (125 + 5) + 150 = 800 s, 1450 s (.github/actions/install-tmux) -> 25 min.
         # Its floor: 7-day max 118 s (job 142726225585) + ladder 429.5 s -> 10 min, above the 7 min
         # other work 443 s (run 47242151038) leaves.
         timeout-minutes: 10
         uses: ./.github/actions/install-tmux
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Its floor: 7-day max 11 s (job 142113015874) + ladder 429.5 s -> 8 min, above the 7 min
         # other work 443 s (run 47242151038) leaves.
         timeout-minutes: 8
@@ -139,7 +139,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 451 s (run 47242151038) leaves 7 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7

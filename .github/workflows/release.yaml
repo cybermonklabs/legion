@@ -204,7 +204,7 @@ jobs:
       # why: .github/ci-notes/release.md#why-legion_build-downloads-its-go-modules-before-the-build
       - name: Download the Go modules the build compiles
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 2 # 5 x 180 + 150 = 1050 s -> 18 min. cut: other 777 s (run 47190801186) leaves 2m; no measured run, no floor
+        timeout-minutes: 2 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. cut: other 777 s (run 47190801186) leaves 2m; no measured run, no floor
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
@@ -212,7 +212,7 @@ jobs:
       - name: Build legion
         if: steps.version.outputs.skip != 'true'
         # why: .github/ci-notes/release.md#the-legion-build-step-and-its-notices-script
-        timeout-minutes: 13 # 427 + 1050 + 2700 = 4177 s -> 70 min. floor: 7-day max 548 s (job 143472416611) + 188.9 s -> 13m
+        timeout-minutes: 13 # 427 + 1075 + 3325 = 4827 s -> 81 min. floor: 7-day max 548 s (job 143472416611) + 188.9 s -> 13m
         env:
           STEP_TIMEOUT_MINUTES: 13
           VERSION: ${{ steps.version.outputs.version }}
@@ -244,7 +244,7 @@ jobs:
 
       # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
-        timeout-minutes: 3 # 6 x 450 = 2700 s -> 46 min. floor: 7-day max 27 s (job 145468961496) + 151.2 s -> 3m
+        timeout-minutes: 3 # 7 x 475 = 3325 s -> 56 min charged. floor: 7-day max 27 s (job 145468961496) + 151.2 s -> 3m
         id: notes
         if: steps.version.outputs.skip != 'true'
         env:
@@ -346,7 +346,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 10 # 5 x 180 + 150 = 1050 s -> 18 min. floor capped at job 10m: 7-day max 409 s (job 143431254352) + 429.5 s -> 14m
+        timeout-minutes: 10 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. floor capped at job 10m: 7-day max 409 s (job 143431254352) + 429.5 s -> 14m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -477,7 +477,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 8 # 5 x 180 + 150 = 1050 s -> 18 min. floor: 7-day max 12 s (job 144354145947) + 429.5 s -> 8m
+        timeout-minutes: 8 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. floor: 7-day max 12 s (job 144354145947) + 429.5 s -> 8m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -609,7 +609,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 11 # 5 x 180 + 150 = 1050 s -> 18 min. cut: other 208 s (run 47394586065)
+        timeout-minutes: 11 # 5 x (180 + 5) + 150 = 1075 s -> 18 min. cut: other 208 s (run 47394586065)
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2

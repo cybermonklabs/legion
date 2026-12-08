@@ -62,7 +62,7 @@ head_root=$PWD
 
 # The generation took 46 s of the ci-filters job's check in run 44974321862 and 52 s of the changes
 # job in run 45017125244: a run past 300 s is one that has stopped making progress. A child that
-# ignores the TERM is killed 15 s later. The changes job's step timeout of 24 minutes holds this
+# ignores the TERM is killed 15 s later. The changes job's step timeout of 25 minutes holds this
 # tree's run, the base's fetch and its retried install, and the base's run together; the comment
 # above that step in ci.yaml adds them up, and the one above the job's timeout-minutes adds up
 # the job.
@@ -159,7 +159,7 @@ else
   fi
   # The base tree's listing needs its own node_modules, which a frozen install fills from the cache
   # this tree's install just warmed. It retries through retry_fetch
-  # (.github/ci-budgets.md's Retries note): five attempts of 180 s each, 5 x 180 + 150 = 1050 s at
+  # (.github/ci-budgets.md's Retries note): five attempts of 180 s plus 5 s kill grace, 5 x (180 + 5) + 150 = 1075 s at
   # the worst, which the changes job's step budget holds. An install that takes what is left of
   # LIMIT leaves the base's run no time, and the check below makes every filter `'**'` then.
   if [ -f "$scratch/base/package.json" ] && command -v bun >/dev/null; then

@@ -81,7 +81,7 @@ jobs:
       # The modules the builds below compile, downloaded once and retried before them.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 18 # fits: other 314 s (run 47474318758) leaves 84m
         run: |
           . .github/scripts/ci-retry.sh
@@ -163,8 +163,8 @@ jobs:
       # The modules the notices script builds, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules the notices script builds
-        # 3 x (5 x 180 + 150) = 3150 s -> 53 min.
-        timeout-minutes: 53 # fits: other 431 s (run 47451658029) leaves 82m
+        # 3 x (5 x (180 + 5) + 150) = 3225 s -> 54 min.
+        timeout-minutes: 54 # fits: other 431 s (run 47451658029) leaves 82m
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
@@ -179,10 +179,10 @@ jobs:
       # warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         # why: .github/ci-notes/ci-caches.md#the-notices-step-whose-script-the-gate-does-not-read
-        # 674 + 1050 + 2700 = 4424 s -> 74 min.
-        timeout-minutes: 74 # fits: other 297 s (run 47451658029) leaves 85m
+        # 674 + 1075 + 3325 = 5074 s -> 85 min (seven syntactic leak_guard call sites charged).
+        timeout-minutes: 85 # fits: other 297 s (run 47451658029) leaves 85m
         env:
-          STEP_TIMEOUT_MINUTES: 74 # equals timeout-minutes
+          STEP_TIMEOUT_MINUTES: 85 # equals timeout-minutes
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Delete the build cache's entries the builds did not use
@@ -244,7 +244,7 @@ jobs:
       # The module the build below compiles, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 8 # cut: other 83 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
         run: |
           . .github/scripts/ci-retry.sh
@@ -321,7 +321,7 @@ jobs:
       # the restore, which would otherwise unpack over what the download wrote.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 18 # fits: other 322 s (run 47470381066) leaves 24m
         run: |
           . .github/scripts/ci-retry.sh
@@ -417,7 +417,7 @@ jobs:
       # otherwise unpack over what the download wrote.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 2 x (5 x 180 + 150) = 2100 s -> 36 min.
+        # 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         timeout-minutes: 28 # cut: other 92 s (run 47448583042); floor rule: .github/ci-budgets.md#the-budgets-note
         run: |
           . .github/scripts/ci-retry.sh
@@ -490,7 +490,7 @@ jobs:
       # restore, which would otherwise unpack over what the download wrote.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 17 # cut: other 147 s (run 47470381066); floor rule: .github/ci-budgets.md#the-budgets-note
         run: |
           . .github/scripts/ci-retry.sh
@@ -569,7 +569,7 @@ jobs:
       # The modules the vet reads, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 18 # fits: other 247 s (run 47470381066) leaves 25m
         run: |
           . .github/scripts/ci-retry.sh
@@ -651,7 +651,7 @@ jobs:
       # the restore, which would otherwise unpack over what the download wrote.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 18 # fits: other 75 s (run 47451658029) leaves 18m
         run: |
           . .github/scripts/ci-retry.sh
@@ -784,8 +784,8 @@ jobs:
       - name: Delete this ref's entries of the family that the new one supersedes
         if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
-        # is itself a whole number of minutes.
+        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
+        # Each ladder includes its attempts' five-second kill graces.
         timeout-minutes: 4 # cut: other 10 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           GH_TOKEN: ${{ github.token }}
@@ -811,8 +811,8 @@ jobs:
           persist-credentials: false
 
       # Its own retry arithmetic, which is the action's: the Go modules at the module bound,
-      # 5 x 180 + 150 = 1050 s, beside the 13 s the action measured on a cache miss (the job's
-      # comment above says what that figure holds), 13 + 1050 = 1063 s -> 18 min.
+      # 5 x (180 + 5) + 150 = 1075 s, beside the 13 s the action measured on a cache miss (the job's
+      # comment above says what that figure holds), 13 + 1075 = 1088 s -> 19 min.
       - name: Fill the architecture-check action's cache and check main's notes
         uses: ./.github/actions/architecture-check
         timeout-minutes: 14 # cut: other 27 s (run 47470383253); floor rule: .github/ci-budgets.md#the-budgets-note
@@ -829,8 +829,8 @@ jobs:
           persist-credentials: false
 
       # Its own retry arithmetic, which is the action's: the Go modules at the module bound,
-      # 5 x 180 + 150 = 1050 s, beside the 47 s the fetch and the build took on empty caches in a
-      # 2-CPU pod (.github/scripts/build-envoy-command.sh's header), 47 + 1050 = 1097 s -> 19 min.
+      # 5 x (180 + 5) + 150 = 1075 s, beside the 47 s the fetch and the build took on empty caches in a
+      # 2-CPU pod (.github/scripts/build-envoy-command.sh's header), 47 + 1075 = 1122 s -> 19 min.
       - name: Fill the spec-check action's cache and check main's spec files
         uses: ./.github/actions/spec-check
         timeout-minutes: 14 # cut: other 25 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
@@ -893,7 +893,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
-        # 5 x 180 + 150 = 1050 s -> 18 min.
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         timeout-minutes: 18 # fits: other 42 s (run 47437117542) leaves 44m
         run: |
           . .github/scripts/ci-retry.sh
@@ -957,8 +957,8 @@ jobs:
       - name: Delete this ref's go-envoy-infra entries the new one supersedes
         if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
-        # is itself a whole number of minutes.
+        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
+        # Each ladder includes its attempts' five-second kill graces.
         timeout-minutes: 5 # unmeasured job: room is job limit (< arithmetic)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1039,7 +1039,7 @@ jobs:
       - name: Build the previous build
         if: steps.previous-build.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
-        # 1050 + 1050 + 116 = 2216 s -> 37 min.
+        # 1075 + 1075 + 116 = 2266 s -> 38 min.
         timeout-minutes: 26 # cut: other 236 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
@@ -1057,7 +1057,7 @@ jobs:
       - name: Build the first-rollout build
         if: steps.first-rollout-build.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
-        # 1050 + 1050 + 116 = 2216 s -> 37 min.
+        # 1075 + 1075 + 116 = 2266 s -> 38 min.
         timeout-minutes: 23 # cut: other 406 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           FIRST_ROLLOUT_COMMIT: ${{ steps.first-rollout.outputs.commit }}
@@ -1100,8 +1100,8 @@ jobs:
       - name: Delete this Dispatch build's entries older than main's, and every other ref's
         if: needs.dispatch-builds.outputs[matrix.build] != ''
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
-        # is itself a whole number of minutes.
+        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
+        # Each ladder includes its attempts' five-second kill graces.
         timeout-minutes: 4 # cut: other 7 s (run 47472861206); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1142,7 +1142,7 @@ jobs:
       - name: Install the Lean toolchain lean-toolchain names
         if: steps.elan-cache.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-elan-jobs-budget
-        # 5 x 120 + 150 = 750 s -> 13 min.
+        # 5 x (120 + 5) + 150 = 775 s -> 13 min.
         timeout-minutes: 13 # fits: other 23 s (run 47470381066) leaves 29m
         run: |
           . .github/scripts/ci-retry.sh
@@ -1230,13 +1230,13 @@ jobs:
       - name: Delete this ref's bun entries of this architecture and variant under another version
         if: needs.bun.outputs[format('bun-{0}', matrix.arch)] != ''
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
-        # is itself a whole number of minutes.
-        timeout-minutes: 21 # unmeasured job: fits in job limit
+        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
+        # Each ladder includes its attempts' five-second kill graces.
+        timeout-minutes: 22 # unmeasured job: fits in job limit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.bun.outputs[format('bun-{0}', matrix.arch)] }}
           REF: ${{ github.ref }}
-          STEP_TIMEOUT_MINUTES: 21 # equals timeout-minutes
+          STEP_TIMEOUT_MINUTES: 22 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh version bun

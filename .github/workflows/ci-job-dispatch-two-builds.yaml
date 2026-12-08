@@ -199,7 +199,7 @@ jobs:
       # bound kills leaves what it fetched for the next one; the restore above makes the common
       # run cost nothing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 701 s (run 47450933848) leaves 33 min.
         timeout-minutes: 18
         run: |
@@ -214,7 +214,7 @@ jobs:
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 701 s (run 47450933848) leaves 33 min.
         timeout-minutes: 18
         run: |
@@ -254,10 +254,10 @@ jobs:
       # directory names it in its own.
       # The script's two downloads, the previous build's workspace install and the Go modules and
       # toolchain its server loads, retry through .github/scripts/ci-retry.sh at 180 s each
-      # (packages/envoy/scripts/build-dispatch-build.sh says where). check-download-retry.sh reads
-      # no script outside .github/scripts, so this budget is derived by hand: 5 x 180 + 150 =
-      # 1050 s for each download, beside the 116 s this step measured whole in job 132706600704,
-      # 1050 + 1050 + 116 = 2216 s, the whole minute above which is 37.
+      # (packages/envoy/scripts/build-dispatch-build.sh says where). Applying
+      # .github/ci-budgets.md#the-budgets-note gives 5 x (180 + 5) + 150 = 1075 s for each
+      # download, beside the 116 s this step measured whole in job 132706600704:
+      # 1075 + 1075 + 116 = 2266 s, the whole minute above which is 38.
       - name: Build the previous build
         # Cut to fit: other work 621 s (run 47450933848) leaves 34 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -290,12 +290,10 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
-      # The script's two downloads, at 180 s each, as the previous build's step above holds them;
-      # check-download-retry.sh reads no script outside .github/scripts, so this budget is
-      # priced by hand.
+      # The script's two downloads, at 180 s each, carry the previous build's budget above.
       - name: Build the first-rollout build
         # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets
-        # 1050 + 1050 + 116 = 2216 s -> 37 min.
+        # 1075 + 1075 + 116 = 2266 s -> 38 min.
         # Cut to fit: other work 628 s (run 47450933848) leaves 34 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 34
@@ -363,7 +361,7 @@ jobs:
         # with the apt work gone this step's removal of the runner image's chrome-stable apt
         # source goes with it. The download retries as that step's does, at 300 s per attempt,
         # for the reasons its own comment gives.
-        # Its own retry arithmetic: 5 x 300 + 150 = 1650 s -> 28 min.
+        # Its own retry arithmetic: 5 x (300 + 5) + 150 = 1675 s -> 28 min.
         # Fits: other work 700 s (run 47450933848) leaves 33 min.
         timeout-minutes: 28
         run: |
@@ -431,7 +429,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 708 s (run 47450933848) leaves 33 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 33
@@ -564,7 +562,7 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # As the job above's download step: 180 s per attempt, after the same restore.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 432 s (run 47450933848) leaves 37 min.
         timeout-minutes: 18
         run: |
@@ -579,7 +577,7 @@ jobs:
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 435 s (run 47450933848) leaves 37 min.
         timeout-minutes: 18
         run: |
@@ -587,10 +585,10 @@ jobs:
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
       # No cache: the head is a new commit in every run. The script's two downloads retry at 180 s
       # each, so the budget is the job above's previous-build step's, derived the same way by hand:
-      # 1050 + 1050 + 116 = 2216 s, the whole minute above which is 37.
+      # 1075 + 1075 + 116 = 2266 s, the whole minute above which is 38.
       - name: Build this tree as the previous build
         # Fits: other work 377 s (run 47450933848) leaves 38 min.
-        timeout-minutes: 37
+        timeout-minutes: 38
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         run: packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --out "$DISPATCH_PREVIOUS_BUILD"
@@ -623,7 +621,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 441 s (run 47450933848) leaves 37 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 37

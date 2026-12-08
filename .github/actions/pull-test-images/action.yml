@@ -75,7 +75,7 @@ runs:
         # 60 s an attempt: no note measures this action's pulls, so the bound is the one this
         # repository's CI gives a read of ghcr.io elsewhere, crane's manifest, config and digest
         # reads in ci-image-build.yaml and mirror-ci-images.sh. Each image costs at most
-        # 5 x 60 + 150 = 450 s, and a permanent error ends its attempts at once.
+        # 5 x (60 + 5) + 150 = 475 s, and a permanent error ends its attempts at once.
         for image in "${images[@]}"; do
           CI_RETRY_PERMANENT_ERROR=$permanent_error \
             retry_fetch "the image $image" 60 -- bash -c 'pull "$1"' _ "$image" >&2

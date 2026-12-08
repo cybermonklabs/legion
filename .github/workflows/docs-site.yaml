@@ -93,8 +93,8 @@ jobs:
           persist-credentials: false
       # Its own retry arithmetic, which is the action's: .github/scripts/ci-tools.sh is sourced
       # in two of that action's steps - the second source's fetch of Bun and the digest check
-      # after it - and rule 8 of .github/scripts/check-download-retry.sh credits that file's
-      # declared 1708 s `ci_tools_fetch` to each of them, 2 x 1708 = 3416 s -> 57 min.
+      # after it. .github/ci-budgets.md#the-budgets-note prices each `ci_tools_fetch` at
+      # 1708 s, so these two calls cost 2 x 1708 = 3416 s -> 57 min.
       - uses: ./.github/actions/setup-bun
         # Cut to fit: other work 390 s (run 47404721069) leaves 18 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -145,8 +145,7 @@ jobs:
       # far shorter.
       - name: Download the Go modules the site's binaries compile
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number
-        # of minutes, so the budget is the next one strictly above it -> 36 min.
+        # being cut part way by the job: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
@@ -163,7 +162,7 @@ jobs:
       # against at most 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main,
       # so the bound is over eight times the cold reading.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 383 s (run 47404721069) leaves 18 min.
         timeout-minutes: 18
         run: |
@@ -203,8 +202,8 @@ jobs:
         # apt step stands beside the download either: the download below is the whole of this
         # install, and it is the one call here R1 reaches.
         #
-        # Its own retry arithmetic, and nothing unretried is left beside it: 5 x 300 + 150 =
-        # 1650 s -> 28 min, the next whole minute strictly above it.
+        # Its own retry arithmetic, and nothing unretried is left beside it:
+        # 5 x (300 + 5) + 150 = 1675 s -> 28 min.
         # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
@@ -310,8 +309,8 @@ jobs:
       # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
       # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
       - name: Report ci-ok when this job decides a merge-group run
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
-        # report's 2460 s once for every step that runs it.
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
+        # report's 2635 s once for every step that runs it.
         # Cut to fit: other work 392 s (run 47404721069) leaves 18 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18

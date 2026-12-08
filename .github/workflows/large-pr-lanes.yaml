@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
       - name: Wait for the approval-time run's verdict and conclude as it did
         # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
-        # 10800 + 300 = 11100 s -> 186 min.
+        # 10800 + 325 = 11125 s -> 186 min.
         # Cut to fit: other work 7 s (run 47450933848) leaves 179 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 179
@@ -133,7 +133,7 @@ jobs:
       - name: Run the suites, or follow the approval-time run already at this head
         id: lead
         # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
-        # 300 + 32 x 300 = 9900 s -> 166 min.
+        # 325 + 32 x 325 = 10725 s -> 179 min.
         # Cut to fit: other work 5 s (run 47450933848) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

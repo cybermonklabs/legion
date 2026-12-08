@@ -85,8 +85,7 @@ jobs:
       # cache for the next one to resume from. It runs after the restore above, so it fetches
       # only the modules that entry lacks. The image builds below download inside the image.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number of
-        # minutes, so the budget is the next one strictly above it -> 36 min.
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
         # Cut to fit: other work 536 s (run 47450933848) leaves 11 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
@@ -112,7 +111,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Pull test container images
-        # Its own retry arithmetic: 2 image(s) at 5 x 60 + 150 = 450 s each
+        # Its own retry arithmetic: 2 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 16 min.
         # Cut to fit: other work 542 s (run 47450933848) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -281,7 +280,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10

@@ -130,7 +130,7 @@ twelve seconds late, so a bound is a ceiling and not a stopwatch.
 THE JOB CEILING AND STEP LIMITS. `tool-fallback` keeps `main`'s 22-minute limit (R7 of
 `dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). Each retried step carries
 its own retry arithmetic (1708 s -> 29 min for one `ci_tools_fetch`, 3416 s -> 57 min for
-`setup-bun`, 3866 s -> 65 min for `install-jj`, 9161 s -> 153 min and 7573 s -> 127 min for the
+`setup-bun`, 3891 s -> 65 min for `install-jj`, 9161 s -> 153 min and 7573 s -> 127 min for the
 x86_64 and aarch64 blob checks, 4270 s -> 72 min for the control step, and 14091 s -> 235 min for
 `stage`'s eleven staged rows: `6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s`), cut to the most
 that fits inside 22 minutes less the job's other measured work (9 minutes, or 11 minutes for the

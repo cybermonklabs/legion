@@ -114,7 +114,7 @@ jobs:
       # is not enough either: consumers pin the digest named in the row.
       - name: Decide whether to publish
         id: decide
-        # One crane config ladder: 5 x 60 + 150 = 450 s -> 8 min.
+        # One crane config ladder: 5 x (60 + 5) + 150 = 475 s -> 8 min.
         # Floor: 27 s (job 144197862305) + 151.2 s -> 3 min, capped at this job's 2 min.
         timeout-minutes: 2
         env:
@@ -160,7 +160,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
-        # Report arithmetic: 2580 s (.github/ci-budgets.md#the-budgets-note).
+        # Report arithmetic: 2700 s (.github/ci-budgets.md#the-budgets-note).
         # Floor: 1 s (job 141296916309) + 151.2 s -> 3 min, capped at this job's 2 min.
         timeout-minutes: 2
         env:
@@ -270,7 +270,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
-        # Report arithmetic: 2580 s (.github/ci-budgets.md#the-budgets-note).
+        # Report arithmetic: 2700 s (.github/ci-budgets.md#the-budgets-note).
         # Cut to fit: other work 53 s (run 47105859696) leaves 6 min.
         # Its floor is 1 s (job 141296916309) + 151.2 s -> 3 min.
         timeout-minutes: 6
@@ -396,7 +396,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
-        # Report arithmetic: 2580 s (.github/ci-budgets.md#the-budgets-note).
+        # Report arithmetic: 2700 s (.github/ci-budgets.md#the-budgets-note).
         # Floor: 1 s (job 141296916309) + 151.2 s -> 3 min, capped at this job's 2 min.
         timeout-minutes: 2
         env:

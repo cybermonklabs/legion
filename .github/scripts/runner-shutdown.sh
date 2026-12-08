@@ -170,8 +170,8 @@ _runner_shutdown_other_exit_code() {
 # 43821731716, failed six of ci.yaml's jobs, whose check runs (a called workflow's own jobs
 # among them) come to 17 annotations reads; the next worst come to 14. 17 x 4.3 = 73 s, and
 # 180 s is about two and a half times that, so the worst run measured is read whole with room.
-# check-download-retry.sh's DECLARED_LOOPS prices this loop at this figure plus one read's whole
-# ladder, 180 + 5 x 30 + 150 = 480 s, since the last read may start just before the deadline.
+# Under .github/ci-budgets.md#the-budgets-note this loop costs the deadline plus one read's whole
+# ladder, 180 + 5 x (30 + 5) + 150 = 505 s, since the last read may start just before the deadline.
 _runner_shutdown_read_seconds=180
 
 runner_shutdown_kills() {

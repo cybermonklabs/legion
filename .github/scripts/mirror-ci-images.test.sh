@@ -141,13 +141,22 @@ mkdir -p "$work/timeout-bin"
 cat > "$work/timeout-bin/timeout" <<SH
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s %s %s\n' "\${1:-}" "\${2:-}" "\${3:-}" >> "\${CRANE_STATE:?}/timeouts"
-bound=\${1:-}
+if [ "\${1:-}" = --help ]; then exec "$real_timeout" "\$@"; fi
+prefix=()
+while :; do
+  case \${1:-} in
+    --verbose) prefix+=("\$1"); shift ;;
+    -k) prefix+=("\$1" "\$2"); shift 2 ;;
+    *) break ;;
+  esac
+done
+bound=\$1
 shift
-if [ "\$bound" = "60" ]; then
-  bound=1
-fi
-exec "$real_timeout" "\$bound" "\$@"
+command=("\$@")
+if [ "\${1:-} \${5:-}" = "bash retry-fetch" ]; then command=("\${@:10}"); fi
+printf '%s %s %s\n' "\$bound" "\${command[0]:-}" "\${command[1]:-}" >> "\${CRANE_STATE:?}/timeouts"
+if [ "\$bound" = "60" ]; then bound=1; fi
+exec "$real_timeout" "\${prefix[@]}" "\$bound" "\$@"
 SH
 chmod +x "$work/timeout-bin/timeout"
 

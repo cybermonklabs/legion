@@ -157,7 +157,7 @@ jobs:
       # The browser suite's jobs of these names, at the bounds their own comments derive
       # (.github/ci-budgets.md's Retries note): two `ci_tools_fetch` calls for the Bun install,
       # 2 x 1708 = 3416 s -> 57 min, and one `retry_fetch` call at 180 s per attempt for the
-      # workspace install, 5 x 180 + 150 = 1050 s -> 18 min.
+      # workspace install, 5 x (180 + 5) + 150 = 1075 s -> 18 min.
       - uses: ./.github/actions/setup-bun
         # Cut to fit: other work 1232 s (run 47430469445) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
@@ -182,7 +182,7 @@ jobs:
       # Rule 11 of .github/scripts/check-download-retry.sh requires this step of any job that
       # compiles Go, and refused this one by name while it was missing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 1234 s (run 47430469445) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
@@ -200,7 +200,7 @@ jobs:
       # Chromium alone: both stub projects launch it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         # Its own retry arithmetic: one `retry_fetch` call at the 300 s bound the browser
-        # suite's own installs carry, 5 x 300 + 150 = 1650 s -> 28 min.
+        # suite's own installs carry, 5 x (300 + 5) + 150 = 1675 s -> 28 min.
         # Cut to fit: other work 1226 s (run 47430469445) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

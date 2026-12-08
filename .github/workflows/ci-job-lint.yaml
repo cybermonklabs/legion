@@ -101,7 +101,7 @@ jobs:
       # attempt (dispatch://INFRA-1545): this install measured 20.70 s cold on a pod, against at most
       # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
       - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Its floor: 7-day max 10 s (job 141806039396) + ladder 429.5 s -> 8 min, above the 5 min
         # other work 1446 s (run 46694859222) leaves.
         timeout-minutes: 8
@@ -115,7 +115,7 @@ jobs:
       # before the pool's first command starts: it rewrites bun.lock, which
       # check-playwright-version.sh and the tree-wide scans below read.
       - name: Check bun.lock agrees with the workspace manifests
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Its floor: 7-day max 5 s (job 143139091468) + ladder 429.5 s -> 8 min, above the 5 min
         # other work 1454 s (run 46694859222) leaves.
         timeout-minutes: 8
@@ -458,7 +458,7 @@ jobs:
       - name: Download the Go modules this job builds
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: three calls, 3 x (5 x 180 + 150) = 3150 s -> 53 min.
+        # being cut part way by the job: three calls, 3 x (5 x (180 + 5) + 150) = 3225 s -> 54 min.
         # Cut to fit: other work 1441 s (run 46694859222) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
@@ -477,7 +477,7 @@ jobs:
       # the workspace `natsfloor` builds in. A plain step, which ends before that test is queued.
       # 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: Download the Go modules the NATS floor's command builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 1445 s (run 46694859222) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
@@ -506,7 +506,7 @@ jobs:
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
-        # The entry's own bound, the pool's `--minutes`: 132 + 1050 + 2700 = 3882 s -> 65 min.
+        # The entry's own bound, the pool's `--minutes`: 132 + 1075 + 3325 = 4532 s -> 76 min.
         # Its floor: 7-day max 721 s (job 145092780015) + ladder 188.9 s -> 16 min, above the 7 min
         # other work 1348 s (run 46694859222) leaves.
         run: .github/scripts/harness-pool.sh start --minutes 16 go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
@@ -532,7 +532,7 @@ jobs:
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # why: .github/ci-notes/ci-job-lint.md#the-version-path-check-and-its-two-runs-of-release-pushsh
-        # The entry's own bound, the pool's `--minutes`: 2 x 2700 = 5400 s -> 91 min.
+        # The entry's own bound, the pool's `--minutes`: 2 x 3325 = 6650 s -> 111 min.
         # Cut to fit: other work 1452 s (run 46694859222) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         run: .github/scripts/harness-pool.sh start --minutes 5 check-legion-release-paths .github/scripts/check-legion-release-paths.sh
@@ -732,7 +732,7 @@ jobs:
       - name: Post the quality-report check on the pull request's head
         if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
-        # 5 x 30 + 150 = 300 s -> 6 min.
+        # 5 x (30 + 5) + 150 = 325 s -> 6 min.
         # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
@@ -776,7 +776,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 1454 s (run 46694859222) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
@@ -810,7 +810,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 31 s (run 47321750565) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9

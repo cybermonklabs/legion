@@ -44,4 +44,4 @@ its install:
 download is one stream that starts over after a kill, so the bound is set wider than the module
 bound's 1.6 times: a `go mod download` resumes from what the attempt before it fetched, and this
 does not. Five attempts at that bound with the helper's sleeps between them are
-5 x 120 + 150 = 750 s, and the step carries the next whole minute above, 13 minutes.
+5 x (120 + 5) + 150 = 775 s, including the five-second kill graces, and the step carries the next whole minute above, 13 minutes.

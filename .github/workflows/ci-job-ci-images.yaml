@@ -48,7 +48,7 @@ jobs:
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 1 of 3)
-        # Rows 1-9 of .github/ci-images.yaml (mirror_part_rows), 8 copied and 1 built: 8 x 2160 = 17280 s, a whole 288 min -> 289 min.
+        # Rows 1-9 of .github/ci-images.yaml (mirror_part_rows), 8 copied and 1 built: 8 x 2210 = 17680 s -> 295 min.
         # Cut to fit: other work 76 s (run 47242151038) leaves 23 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23
@@ -56,7 +56,7 @@ jobs:
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 2 of 3)
-        # Rows 10-18 of .github/ci-images.yaml (mirror_part_rows), 9 copied, one of them the tagged library/golang row with its crane config ladder: 9 x 2160 + 450 = 19890 s -> 332 min.
+        # Rows 10-18 of .github/ci-images.yaml (mirror_part_rows), 9 copied, one of them the tagged library/golang row with its crane config ladder: 9 x 2210 + 475 = 20365 s -> 340 min.
         # Cut to fit: other work 76 s (run 47242151038) leaves 23 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23
@@ -64,7 +64,7 @@ jobs:
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 3 of 3)
-        # Rows 19-26 of .github/ci-images.yaml (mirror_part_rows), 7 copied and 1 built: 7 x 2160 = 15120 s, a whole 252 min -> 253 min.
+        # Rows 19-26 of .github/ci-images.yaml (mirror_part_rows), 7 copied and 1 built: 7 x 2210 = 15470 s -> 258 min.
         # Cut to fit: other work 77 s (run 47242151038) leaves 23 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23
@@ -152,7 +152,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
         # Cut to fit: other work 80 s (run 47242151038) leaves 23 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23

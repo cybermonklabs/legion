@@ -30,8 +30,8 @@
 # whole script took in the job above; the listing was 2,279,774 bytes, fetched in 0.47 s from a
 # pod on 2026-11-26. The archive's bound is 60 s an attempt, the one the Retries note gives a
 # release archive: go1.27.3's was 67,076,044 bytes for linux-arm64 and 70,588,678 for
-# linux-amd64, read the same day. So the listing takes at most 5 x 15 + 150 = 225 s and the
-# archive 5 x 60 + 150 = 450 s, 675 s together, which each step that runs this holds in its own
+# linux-amd64, read the same day. So the listing takes at most 5 x (15 + 5) + 150 = 250 s and the
+# archive 5 x (60 + 5) + 150 = 475 s, 725 s together, which each step that runs this holds in its own
 # limit.
 set -euo pipefail
 
