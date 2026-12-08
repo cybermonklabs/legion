@@ -18,9 +18,9 @@ import (
 // ErrRequestLostWithConnection and reports each read through the returned counter and channel.
 func injectRestartLosses(t *testing.T, rig *relayRig, sessionID string, losses int32) (*atomic.Int32, <-chan int32) {
 	t.Helper()
-	name, err := bus.SessionConsumerName(sessionID)
-	if err != nil {
-		t.Fatalf("session consumer name for %s: %v", sessionID, err)
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("%s names no session consumer", sessionID)
 	}
 	var attempts atomic.Int32
 	calls := make(chan int32, 16)
@@ -77,7 +77,9 @@ func TestARelayBacksOffAQuickSecondInjectedLoss(t *testing.T) {
 
 		attempts, calls := injectRestartLosses(t, rig, sessionID, 3)
 
-		// Start a fresh relay run whose consumer info reads inject ErrRequestLostWithConnection.
+		// A new epoch registered after the run's last restart replaces the running run
+		// (sessionRelays.apply, relayRun.restartedBefore): the run in its place has no loss behind
+		// it, and its restart's consumer info read is its first injected loss.
 		rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
 
 		// First loss restarts at once without waiting on the fake clock.
