@@ -138,7 +138,10 @@ const (
 	// keyedBookkeeping bounds the layer's work around the handler - the claim before it, and each
 	// statement recording its answer after it - which runs on past a client that went away, since
 	// its retry needs the key claimed and the answer recorded. The claim, settlement and release
-	// deadlines run on the server's clock (server.clock), as the handler's own bound does.
+	// deadlines run on the server's clock (server.clock), as the handler's own bound does. Three
+	// other statements take the same bound on the process's clock (context.WithTimeout): the lease
+	// renewal (renewRequestKey), the drained repeat's read of its key (answerFromKeyAlone), and the
+	// read of the key's recovery point for an unjudged KEY_IN_FLIGHT (writeUnjudgedKeyInFlight).
 	keyedBookkeeping = 10 * time.Second
 	// keyedClaimTries bounds how often one request goes round the claim's insert, read and takeover
 	// when another request moves the row between them; each pass is one such move.
