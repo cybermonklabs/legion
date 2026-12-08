@@ -393,7 +393,11 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // 2's, which states the mentions (TestALowerRulesDrainLeavesAHigherRulesMark,
 // TestAHigherRulesPassListsAndClearsALowerRulesMark,
 // TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States, graphcensus'
-// TestTheBackfillMarksADocumentAnOlderBuildStatedWithoutItsIdentityMentions).
+// TestTheBackfillMarksADocumentAnOlderBuildStatedWithoutItsIdentityMentions). Its statements, the
+// block identity pass's mark among them, also leave out every row of a retired document
+// (refs.DocumentRetired), which takes no new version, so that filter moves no document that is not
+// retired (graphcensus' TestTheBackfillsIdentityPassLeavesARetiredDocumentUnmarked,
+// TestAnIdentityBatchThatWaitedOnARetirementMarksNothingOfTheRetiredDocument).
 var markingStatementDigests = map[int]string{
 	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
 	2: "0d9f12e215065b5869be0116686fb1e32f347eab17c1b75895e2f3211b17bbde",

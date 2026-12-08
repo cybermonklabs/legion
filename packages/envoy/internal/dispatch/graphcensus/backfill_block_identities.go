@@ -25,20 +25,40 @@ import (
 // version it stands at under one), and states the mentions as it states them of a version it
 // indexes first: this pass states no tuple itself, so the mentions are the pass's own, read off the
 // render through the one reading of a document's text.
+//
+// A retired document (refs.DocumentRetired) is no document of this pass: it takes no new version
+// (docs' retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a mark would
+// owe it an index that the block index's owed pass is to leave undone for it. The pass leaves its
+// document_block_versions row as it stands, unmarked and its identities_stated as it was: the
+// pass's reads of what it owes leave the document out (blockIdentitiesOwed), and its mark reads the
+// retirement again under the document's owner lock (BlockIdentitiesMarkStatement).
 
 // blockIdentitiesKind is the block identity pass's kind.
 const blockIdentitiesKind = "block_identities"
 
 // blockIdentitiesOwed is the document_block_versions rows the pass owes: each whose
-// identities_stated is false and whose blocks the store states at a version (store_version), read
-// through the partial index migration 20261122100125 adds. A row a build before this release
-// inserted owed an index and stands at none is the block index's, whose pass states the mentions
-// with the rest; the row is read once a pass has stated it.
+// identities_stated is false, whose blocks the store states at a version (store_version) and whose
+// document is not retired (refs.DocumentRetired), read through the partial index migration
+// 20261122100125 adds. A row a build before this release inserted owed an index and stands at none
+// is the block index's, whose pass states the mentions with the rest; the row is read once a pass
+// has stated it.
+//
+// A retired document's row is left out because the pass marks nothing of it and leaves its
+// identities_stated false (BlockIdentitiesMarkStatement): the pass's batch, its count of what it
+// still owes and the block-index tick's probe of whether it owes its catch-up (rollOwedByEvents)
+// would otherwise read that row on every run, the backfill would never read the kind complete, and
+// the tick would owe its catch-up for as long as the document stands retired. The filter decides
+// nothing of what the batch marks: the batch's read comes before the batch holds any owner lock, so
+// a retirement can commit after it, and the mark's read under the locks is the one that leaves out
+// a document retired meanwhile. The clause probes artifact_retirements' primary key by each row's
+// document, so the batch still reads its rows through the partial index
+// (TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes).
 //
 // kept for one release: block-identities-stated
-const blockIdentitiesOwed = `
+var blockIdentitiesOwed = `
 	from document_block_versions v
-	where not v.identities_stated and v.store_version is not null`
+	where not v.identities_stated and v.store_version is not null
+	  and not ` + refs.DocumentRetired(`v.artifact_id`)
 
 // identityAddressPattern is the start of every address that names an identity in a text: a
 // person's, an agent's session's and a role's `dispatch://` forms (text's parseDispatch), as a SQL
@@ -68,8 +88,8 @@ const blockNamesIdentity = `exists (
 
 // blockIdentitiesPass marks owed this release's block index each document a build before this
 // release stated the blocks of without their identity mentions that holds a block whose text names
-// an identity (blockNamesIdentity), and sets identities_stated on every row it reads
-// (writeBlockIdentities).
+// an identity (blockNamesIdentity), and sets identities_stated on every row it reads, a retired
+// document's row aside (writeBlockIdentities).
 func blockIdentitiesPass() inboxPass {
 	return inboxPass{
 		kind:      blockIdentitiesKind,
@@ -92,6 +112,19 @@ func blockIdentitiesPass() inboxPass {
 // this one, which states no identity mention, neither drains its mark at the version a document
 // stands at nor reads it as its own (refs.OwedMarkListed).
 //
+// It leaves the row of a retired document as it stands (refs.DocumentRetired): no mark, and
+// identities_stated left false. It is the read that decides: it runs after lockBlockDocuments took
+// the documents' owner locks, the lock docs' RetireDocument takes (lockArtifactOwner), in a
+// statement of its own, whose snapshot is taken once those locks are held, so a retirement that
+// committed before it is read, and one that has not waits for the batch's transaction to end. The
+// batch's read (blockIdentitiesOwed) came before the locks, so a document retired since passes it,
+// and this read is what leaves it out. The backfill's stale mark does not read the retirement
+// again (StaleBatchMarkStatement), since it writes only a mark; this statement writes
+// identities_stated too, the row's record of whether the store states its blocks' mentions, and a
+// retired document keeps that record as it stood. The clause moves only retired documents, which
+// take no new version, out of what it marks, so the marking rule stays, with its digest recorded
+// anew (docs' markingStatementDigests).
+//
 // kept for one release: block-identities-stated
 var BlockIdentitiesMarkStatement = `
 	update document_block_versions v set identities_stated = true,
@@ -100,13 +133,14 @@ var BlockIdentitiesMarkStatement = `
 			       case when owed.named then ` + refs.OwedRuleKept("v", "$2::integer") + ` else v.store_owed_rule end
 			from (select ` + blockNamesIdentity + ` as named) owed)
 	where v.artifact_id = any($1::uuid[]) and not v.identities_stated and v.store_version is not null
+	  and not ` + refs.DocumentRetired(`v.artifact_id`) + `
 `
 
 // writeBlockIdentities takes the documents keys names under the revision fence's locks, the
 // owner and then the document's document_block_versions row (lockBlockDocuments), the order every
 // writer of a document's blocks takes them in, so a version write or a pass of the document waits
-// for the batch or the batch for it, and then marks those still owed at this build's marking rule
-// (BlockIdentitiesMarkStatement).
+// for the batch or the batch for it, and then marks those still owed and not retired at this
+// build's marking rule (BlockIdentitiesMarkStatement).
 func writeBlockIdentities(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error) {
 	documents := column(keys, 0)
 	if err := lockBlockDocuments(ctx, tx, documents); err != nil {
