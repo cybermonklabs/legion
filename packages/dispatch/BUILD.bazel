@@ -411,8 +411,8 @@ step_test(
     ],
 )
 
-# The ask card's rows run beside e2e_embedder in the embedder job's pull-request unit.
-# Both write e2e/test-results in the checkout, so this target runs alone.
+# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
     name = "e2e_ask_card",
     timeout = "moderate",
