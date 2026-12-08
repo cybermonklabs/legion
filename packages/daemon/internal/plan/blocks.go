@@ -118,11 +118,18 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 }
 
 // taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` is kept whole as ParentRef; `merges` is read by its presence,
-// and only the word false says the task does not merge.
+// words, each kept whole; `parent` and `issue` are kept whole as ParentRef and IssueRef;
+// `merges` is read by its presence, and only the word false says the task does not merge.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), Text: block.Text}
+	issueRef, named := attributes["issue"]
+	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	if named {
+		issue := issueOf(task.IssueRef)
+		if issue == "" || task.IssueRef != "dispatch://"+issue {
+			return Task{}, fmt.Errorf("task %s: issue %s must be a canonical issue reference, dispatch://<KEY>", block.ID, quoted(task.IssueRef))
+		}
+	}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
@@ -141,9 +148,10 @@ func taskOf(block Block) (Task, error) {
 
 // elementOf is task, read from block, as an element of a task (place): under, the block it stands
 // directly under, and each attribute it names that only a task carries out, read as taskOf reads
-// each one, `steps` with a step, `owner` with a role and `merges` by its presence.
+// each one, `steps` with a step, `owner` with a role, `merges` by its presence and `issue` with
+// its qualified source.
 func elementOf(block Block, task Task, place Place, under string) Element {
-	element := Element{ID: task.ID, Of: place.Task, Under: under}
+	element := Element{ID: task.ID, Of: place.Task, Under: under, IssueRef: task.IssueRef}
 	if task.NamesSteps() {
 		element.Names = append(element.Names, "steps")
 	}
@@ -152,6 +160,9 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 	}
 	if _, merges := block.Attributes["merges"]; merges {
 		element.Names = append(element.Names, "merges")
+	}
+	if task.IssueRef != "" {
+		element.Names = append(element.Names, "issue")
 	}
 	return element
 }
@@ -311,7 +322,7 @@ func neededID(word string) string {
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
-// task whose block says anything else (its steps, its text, `needs`, `owner`, `merges`, the block
+// task whose block says anything else (its steps, its text, `needs`, `owner`, `issue`, `merges`, the block
 // its `parent` names, or the task it is a part of, which its `parent` gives), each task held has and
 // next does not, and each task next adds. A change of the prose outside the task blocks changes no
 // task, and neither does a change of `serves`, which says what a task is for and nothing Legion
@@ -423,8 +434,8 @@ func sameBlock(a, b Task) bool {
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner` and `merges`, the same task they are a part of, and the same parent
-// (sameParent). It is the one rule of a change that is only text: the change a running task takes
+// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
+// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that
@@ -432,7 +443,7 @@ func sameBlock(a, b Task) bool {
 // stored rows, holds none, so in Legion the three compare empty with empty; a caller of
 // RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }

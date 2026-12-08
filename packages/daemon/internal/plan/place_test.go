@@ -206,7 +206,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 	// elementReason is Validate's reason for id, an element directly under a, which names names.
 	elementReason := func(id, names string) string {
 		return "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
-			"Legion does not carry out an element, so an element names no steps, owner or merges, and " + id + " names " + names + "."
+			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names " + names + "."
 	}
 	// missingReason is Validate's reason for id, whose Parent no block of version holds.
 	missingReason := func(id, parent string, version int) string {
@@ -278,7 +278,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		{name: "an element under an element", blocks: []Block{under("a", "", ""), withParent(Block{ID: "a1", Type: TaskBlockType}, "a"), merging(under("a1x", "a1", ""))},
 			placed: map[string]string{"a": ""}, elements: []Element{{ID: "a1", Of: "a", Under: "a"}, {ID: "a1x", Of: "a", Under: "a1", Names: []string{"owner", "merges"}}},
 			refused: []Refusal{{Task: "a1x", Reason: "task block a1x is an element of task a: it stands under a1, an element of a. " +
-				"Legion does not carry out an element, so an element names no steps, owner or merges, and a1x names owner and merges."}}},
+				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and a1x names owner and merges."}}},
 		{name: "a task that needs an element", blocks: []Block{under("a", "", ""), withParent(Block{ID: "t1", Type: TaskBlockType}, "a"), needsAnElement},
 			placed: map[string]string{"a": "", "b": ""}, elements: []Element{{ID: "t1", Of: "a", Under: "a"}},
 			refused: []Refusal{{Task: "b", Reason: "task b needs " + needWord("t1") + ", which is an element of task a. " +
