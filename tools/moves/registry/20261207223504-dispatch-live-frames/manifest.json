@@ -1,0 +1,30 @@
+{
+  "id": "20261207223504-dispatch-live-frames",
+  "kind": "go_decl_extract",
+  "sources": ["packages/envoy/internal/dispatch/api"],
+  "destinations": ["packages/envoy/dispatchwire/live/frames.go"],
+  "source_package": "github.com/sjawhar/envoy/internal/dispatch/api",
+  "dest_package": "github.com/sjawhar/envoy/dispatchwire/live",
+  "types": [
+    "DeliveryLiveWindow",
+    "DeliveryLiveView",
+    "DeliveryLiveRevs",
+    "DeliveryLiveRevChanges",
+    "LiveView",
+    "LiveSubscribe",
+    "DeliveryLiveResume",
+    "EventsLiveResume",
+    "LiveUnsubscribe",
+    "DeliveryLiveSnapshot",
+    "DeliveryLiveItemChanges",
+    "DeliveryLiveDelta",
+    "LiveEventsStart",
+    "LiveEventFrame",
+    "LiveEnded",
+    "LiveError",
+    "LiveHeartbeat"
+  ],
+  "aliases": true,
+  "reads": ["packages/envoy/internal/dispatch/api"],
+  "writes": ["packages/envoy/internal/dispatch/api", "packages/envoy/dispatchwire/live"]
+}
