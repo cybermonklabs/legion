@@ -1,20 +1,17 @@
 kind: Changed
 body: |-
-  Wake pacing gives P0 issues three turns in four while wakes of both priority classes wait.
-  Wakes below P0 keep the fourth turn, and a class that waits alone takes every turn.
-  Each class keeps the existing share between its message and other queues, with no change to the configured rate or burst.
-  A committed priority change moves waiting launches, plugin refreshes and catch-ups to their new class.
-
-  A waiting launch keeps its place across suspend/resume, stop/retry and fresh-session operations.
-  Its return uses the current priority class and keeps its original join time and its position before later joins.
+  A waiting launch keeps its queue position across suspend/resume, stop/retry and fresh-session operations.
+  It keeps its original join time and turn, and returns before later joins of its queue.
   The operator's direct retry of a launch that still waits runs immediately.
 
-  Wake logs record the release's class, waiting counts, P0 run count, applied priority and original join time.
-  Catch-up logs keep that release record when publication is delayed or retried.
-  On publications soon after an upgrade, `legacyPacing` marks catch-ups released by the previous daemon.
-  These lines keep the stored release time and turn count and omit the class and priority fields that the previous daemon did not store.
-  A missing turn count means zero, as in the previous release, so an old re-held zero-turn catch-up logs no wait.
-  Legacy catch-up lines keep `turnLate`, calculated from the stored turn delay and the time until publication.
+  A first-queue wake's bound is k + 2 + floor(k/3) turns from its latest entry into that queue.
+  The entry is its join, a later message mark or the return of a kept place.
+  The bound holds while it stays in that queue until release.
+  k counts first-queue let-outs ahead of it during that interval, including returned kept places.
+
+  Paced release lines name `letOutAt`.
+  Paced supervisor releases also name `joinedAt`, and restored launches name `keptPlace`.
+  Catch-up lines name no `joinedAt`, since their notices record no join.
 time: 2026-12-06T16:10:22Z
 custom:
   Issue: pr7580
