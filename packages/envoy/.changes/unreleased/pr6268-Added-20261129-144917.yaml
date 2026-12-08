@@ -23,13 +23,24 @@ body: |-
   project is unknown; a copy no route refuses takes the project's private form, and the relay holds
   the project's messages unacknowledged until it can tell. A listener whose copy held a key of the
   bucket when the hub lost the bucket, or refused it under a new grant, fails closed the same way,
-  logged at WARN, until it has read the bucket again. Dispatch creates it empty and then puts each
-  key, so for 15 seconds after the listener finds the new bucket — or after its watch reads a
-  bucket lost and created again before a probe finds it gone — a project whose key it held and the
-  new bucket does not hold stays unknown, and one the new bucket holds is private. A listener whose
-  copy never held a key reads a missing bucket, and a refusal of the bucket under its NATS grant, an
-  edge listener's among them, as no project being closing or private, and logs a refusal at WARN. A
-  start answers `/v1` and the webhooks `503 service starting` until the bucket's first answer. A
+  logged at WARN, until it has read the bucket again. Dispatch creates it and then puts its key
+  list and each key, so for 15 seconds after the listener finds the new bucket — or after its watch
+  reads a bucket lost and created again before a probe finds it gone — a project whose key it held
+  and the new bucket does not hold stays unknown, and one the new bucket holds is private; past
+  that, such a project stays unknown until the new bucket's key list leaves it out. Dispatch also
+  writes the key `key-list`, which names every other key it holds in the bucket, from its first
+  write of the bucket on. A purge of the bucket's stream leaves no delete marker, so a key the
+  listener held that a complete read of the bucket no longer finds is lost, not removed: it answers
+  unknown, a lost `limited-members` makes every person's limitation unknown, and the read logs it
+  at WARN, until Dispatch writes the key again, its delete reaches the listener, or a key list
+  written after the loss leaves it out. While the bucket's stream has stored a message and the
+  listener holds no valid key list, at its start as after any complete read, every project answers
+  unknown and no person is taken as unlimited; a key the list names that the listener lacks answers
+  unknown, a list value that is no record keeps the last valid list, and a bucket whose stream has
+  stored nothing answers as before. A listener whose copy never held a key reads a missing bucket,
+  and a refusal of the bucket under its NATS grant, an edge listener's among them, as no project
+  being closing or private, and logs a refusal at WARN. A start answers `/v1` and the webhooks
+  `503 service starting` until the bucket's first answer. A
   send's `project` must be a project key as Dispatch creates it, or empty: one in another case or
   in its private form, such as `priv` or `private.PRIV`, is refused `400` with
   `expected: ["project"]` and nothing stored, so no such spelling stores a closing or private
