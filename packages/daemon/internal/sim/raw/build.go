@@ -319,9 +319,10 @@ func readRemovalReasons(path string) ([]RemovalReasonEntry, string, error) {
 	return entries, hex.EncodeToString(sum[:]), nil
 }
 
-// resolveParts snaps each configured RawPart's start to the first `legion daemon started` boot
-// line at or after part.Start within the window's reach [Start, End], refusing any part that has
-// no matching boot line in the reach.
+// resolveParts matches each configured RawPart to the first completed boot at or after its start
+// within the window's reach. Its boundary is the trace's Boot.At: the first ProcessStart or
+// prompts BootStage, before admission reconciliation, not DaemonStarted readiness. A boot with
+// no process-start marker keeps its readiness boundary. A part with no matching boot is refused.
 func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, error) {
 	if len(manifest.Parts) == 0 {
 		return nil, errors.New("raw.json names no parts")
@@ -329,16 +330,33 @@ func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, erro
 	reachStart := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
 	reachEnd := manifest.To.Add(time.Duration(manifest.After)).UTC()
 
-	var startedAt []time.Time
-	for _, line := range logLines {
-		if ds, ok := line.(DaemonStarted); ok {
-			t := ds.Time.UTC()
-			if !t.Before(reachStart) && !t.After(reachEnd) {
-				startedAt = append(startedAt, t)
-			}
+	ordered := logLines
+	byTime := func(a, b LogLine) int { return a.Head().Time.Compare(b.Head().Time) }
+	if !slices.IsSortedFunc(ordered, byTime) {
+		ordered = slices.Clone(logLines)
+		slices.SortStableFunc(ordered, byTime)
+	}
+	// A zero start distinguishes the trace's inferred first boot from a logged process start.
+	reader := traceBuilder{t: &traceResult{}}
+	type partBoot struct{ at, ready time.Time }
+	var boots []partBoot
+	matched := -1
+	for _, line := range ordered {
+		reader.readBoot(line)
+		if _, ready := line.(DaemonStarted); !ready {
+			continue
+		}
+		index := len(reader.t.boots) - 1
+		boot := &reader.t.boots[index]
+		at := boot.At.UTC()
+		if at.IsZero() || index == matched {
+			at = boot.Started.UTC()
+		}
+		matched = index
+		if !boot.Started.Before(reachStart) && !boot.Started.After(reachEnd) {
+			boots = append(boots, partBoot{at: at, ready: boot.Started.UTC()})
 		}
 	}
-	slices.SortFunc(startedAt, time.Time.Compare)
 
 	parts := make([]window.Part, len(manifest.Parts))
 	for i, rp := range manifest.Parts {
@@ -349,14 +367,14 @@ func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, erro
 		if i > 0 && target.Before(parts[i-1].From) {
 			target = parts[i-1].From
 		}
-		idx := slices.IndexFunc(startedAt, func(t time.Time) bool { return !t.Before(target) })
+		idx := slices.IndexFunc(boots, func(boot partBoot) bool { return !boot.ready.Before(target) })
 		if idx < 0 {
 			return nil, fmt.Errorf("part %d (%s, rule %s) starting at %s has no boot line in the window's reach [%s, %s]",
 				i+1, rp.Release, rp.Rule, rp.Start.UTC().Format(time.RFC3339),
 				reachStart.Format(time.RFC3339), reachEnd.Format(time.RFC3339))
 		}
 		parts[i] = window.Part{
-			From:    startedAt[idx],
+			From:    boots[idx].at,
 			Release: rp.Release,
 			Commit:  rp.Commit,
 			Rule:    rp.Rule,

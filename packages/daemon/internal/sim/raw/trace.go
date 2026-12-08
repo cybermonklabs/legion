@@ -807,6 +807,35 @@ func (b *traceBuilder) boot(at time.Time) {
 	b.t.boots = append(b.t.boots, window.Boot{At: at})
 }
 
+// readBoot is the shared reading of a process's start and readiness. A zero trace start leaves
+// Boot.At zero when the log holds no process-start marker, so a parts reader can use readiness
+// instead of the trace's inferred beginning of reach.
+func (b *traceBuilder) readBoot(line LogLine) {
+	switch line.(type) {
+	case StartFailure, GuardKill, MergeStateRead:
+		return
+	}
+	at := line.Head().Time
+	starts := false
+	switch l := line.(type) {
+	case ProcessStart:
+		starts = true
+	case BootStage:
+		starts = l.Stage == firstBootStage
+	}
+	switch {
+	case starts && (!b.starting || len(b.t.boots) == 0):
+		b.boot(at)
+	case !starts && len(b.t.boots) == 0:
+		b.boot(b.t.start)
+	}
+	b.starting = starts
+	b.last = at
+	if _, ready := line.(DaemonStarted); ready {
+		b.t.boots[len(b.t.boots)-1].Started = at
+	}
+}
+
 func (b *traceBuilder) onLine(line LogLine) {
 	at := line.Head().Time
 	if _, ok := line.(StartFailure); ok {
@@ -825,26 +854,10 @@ func (b *traceBuilder) onLine(line LogLine) {
 		return
 	}
 
-	starts := false
-	switch l := line.(type) {
-	case ProcessStart:
-		starts = true
-	case BootStage:
-		starts = l.Stage == firstBootStage
-	}
-	switch {
-	case starts && (!b.starting || len(b.t.boots) == 0):
-		b.boot(at)
-	case !starts && len(b.t.boots) == 0:
-		b.boot(b.t.start)
-	}
-	b.starting = starts
-	b.last = at
+	b.readBoot(line)
 
 	switch l := line.(type) {
 	case DaemonStarted:
-		boot := &b.t.boots[len(b.t.boots)-1]
-		boot.Started = at
 		b.noteCap(at, l.AdmissionCap)
 	case ProcessStop:
 		if boot := &b.t.boots[len(b.t.boots)-1]; boot.Stopped.IsZero() {
@@ -905,10 +918,16 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case WaitsForChildren:
 		iss := b.issue(l.Issue)
 		b.reenter(iss)
+		if e := iss.entry(); e != nil && (at.Before(e.At) || l.Generation > 0 && l.Generation < e.Generation) {
+			break
+		}
 		b.generationIs(iss, l.Generation)
+		iss.movedInto(l.Tree, at)
 		iss.waits = append(iss.waits, window.Wait{Kind: window.WaitChildren, Start: at, Told: true})
 	case WaitsOnPerson:
 		iss := b.issue(l.Issue)
+		b.reenter(iss)
+		iss.movedInto(l.Tree, at)
 		wait := window.Wait{Kind: window.WaitPerson, Start: at, SinceSeq: l.SinceSeq, Reason: l.Reason}
 		wait.Ask, wait.Version = personWaitSubject(l.Reason)
 		if wait.Version > 0 {
@@ -1667,12 +1686,14 @@ func (b *traceBuilder) childrenAt(parent string, candidates []string, at time.Ti
 		if st.Status == "done" || st.Status == "icebox" {
 			continue
 		}
-		// ChildOpen reads a child that is a tree of its own from its record at every status.
-		// An ordinary child is read from its record only at backlog or triage.
-		if entry := child.entryAt(at); entry != nil &&
-			(entry.TreeAt(at) == key || st.Status == "backlog" || st.Status == "triage") &&
-			(child.visitAt(at) == nil || OutOfWorkflow(st.Status)) {
-			continue
+		// Phase moves establish an entry, but a leave also proves a daemon record where
+		// admission predates the reach. A Dispatch-only backlog child still holds its parent.
+		entry := child.entryAt(at)
+		if entry != nil && entry.TreeAt(at) == key || st.Status == "backlog" || st.Status == "triage" {
+			recorded := entry != nil || slices.ContainsFunc(child.leaves, func(l window.Leave) bool { return !l.At.After(at) })
+			if recorded && (entry == nil || child.leftAt(at)) {
+				continue
+			}
 		}
 		open = append(open, key)
 	}
@@ -1691,9 +1712,10 @@ func treeOf(iss *issueTrace, at time.Time) string {
 // movedInto records that a daemon line names tree as the tree iss stands in at at: where its
 // latest entry stood in another then, the entry keeps the tree it named and moves into tree
 // from at (window.Entry.Trees), so that no work of the entry before at reads the tree it moved
-// into. A line that names no tree, or an issue with no entry yet, records nothing.
+// into. A line that names no tree, or an issue with no entry yet, records nothing. An older line
+// cannot change the ownership of a later entry.
 func (iss *issueTrace) movedInto(tree string, at time.Time) {
-	if e := iss.entry(); e != nil && tree != "" && e.TreeAt(at) != tree {
+	if e := iss.entry(); e != nil && !at.Before(e.At) && tree != "" && e.TreeAt(at) != tree {
 		e.Trees = append(e.Trees, window.TreeAt{At: at, Tree: tree})
 	}
 }

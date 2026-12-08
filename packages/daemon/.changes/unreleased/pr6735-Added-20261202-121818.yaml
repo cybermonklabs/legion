@@ -19,6 +19,11 @@ body: |-
     window, how to run, fit and forecast it, what each measure means, and what each assumption is,
     with the evidence for it, the direction it moves each measure in if it is wrong, and the reading
     of a window that would test it.
+    Release parts begin at the trace's process-start marker, before boot-time admission
+    reconciliation, with readiness as the fallback where no marker was logged. Children waits
+    recognize a parked child's daemon leave without an admission entry, follow explicit tree
+    ownership in wait notices, and end at the root's authoritative exit even if its admitted
+    visit remains open.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

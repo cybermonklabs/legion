@@ -52,6 +52,14 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	for tree := range trees {
 		if root := b.t.issues[tree]; root != nil {
 			addVisits(root)
+			for _, ev := range root.dispatch {
+				if ev.Issue != nil {
+					add(ev.At)
+				}
+			}
+			for _, leave := range root.leaves {
+				add(leave.At)
+			}
 			for _, g := range root.gates {
 				add(g.At)
 			}
@@ -67,6 +75,9 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	for _, key := range candidates {
 		child := b.t.issues[key]
 		addVisits(child)
+		for _, leave := range child.leaves {
+			add(leave.At)
+		}
 		for _, ev := range child.dispatch {
 			if ev.Issue != nil {
 				add(ev.At)
@@ -85,15 +96,7 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 		admitted := v != nil && v.phase == PhaseAdmitted
 		awaiting := v != nil && v.phase == PhaseAwaitingChildren
 		root := b.t.issues[treeOf(iss, at)]
-		live := root != nil && root.visitAt(at) != nil
-		if live {
-			for _, linger := range root.lingers {
-				if standsAt(linger.At, linger.Closed, at) {
-					live = false
-					break
-				}
-			}
-		}
+		live := root != nil && root.visitAt(at) != nil && !root.leftAt(at)
 		if shown := b.dispatchStateAt(iss, at); shown != nil && OutOfWorkflow(shown.Status) {
 			live = false
 		}
@@ -147,6 +150,49 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	if waiting != nil {
 		iss.waits = append(iss.waits, *waiting)
 	}
+}
+
+// leftAt follows sim.leftByRecord for a recorded generation: daemon leaves, done moves and
+// lingers are authoritative even where Dispatch moved out of the workflow earlier. Only a
+// generation with no such exit uses Dispatch's first out-of-workflow status. The next entry
+// fences the reading, so an old exit cannot stop a reopened tree.
+func (iss *issueTrace) leftAt(at time.Time) bool {
+	entry := iss.entryAt(at)
+	if entry == nil {
+		return false
+	}
+	var until time.Time
+	for _, next := range iss.entries {
+		if next.At.After(at) {
+			until = next.At
+			break
+		}
+	}
+	var exit time.Time
+	first := func(moment time.Time) {
+		if moment.After(entry.At) && (until.IsZero() || moment.Before(until)) && (exit.IsZero() || moment.Before(exit)) {
+			exit = moment
+		}
+	}
+	for _, leave := range iss.leaves {
+		first(leave.At)
+	}
+	for _, linger := range iss.lingers {
+		first(linger.At)
+	}
+	for _, v := range iss.visits {
+		if v.out != nil && v.out.to == PhaseDone {
+			first(v.out.at)
+		}
+	}
+	if exit.IsZero() {
+		for _, ev := range iss.dispatch {
+			if ev.Issue != nil && OutOfWorkflow(ev.Issue.Status) {
+				first(ev.At)
+			}
+		}
+	}
+	return !exit.IsZero() && !exit.After(at)
 }
 
 // childrenGateOpen reads the generation's registered steps. A notice proves the aggregate gate

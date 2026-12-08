@@ -59,6 +59,8 @@ to: given apart from the slots (assumption 11).
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
   It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
+  A root's Dispatch-only exit stops the tree even when an earlier admitted visit remains open.
+  An authoritative daemon exit in the same generation takes precedence over an earlier Dispatch status, and an earlier generation's exit stops no reopened tree.
   The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
   A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.

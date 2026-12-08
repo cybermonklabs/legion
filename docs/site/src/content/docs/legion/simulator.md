@@ -316,6 +316,10 @@ What each flag of the window means:
 - `--before` and `--after` are how far the inputs reach before it and past it: `--before` gives the state the window opens in, and `--after` the run-out in which its last work ends.
 
 - `--part` names each stretch the window ran under one release of the daemon, as `<start>,<release>,<commit>,<rule>`: the rule is the admission rule that release ran, which a forecast of the window runs under.
+  The reader matches the configured start to the first completed boot at or after it within the reach, but starts the part at that boot's process-start marker, before admission reconciliation.
+  This is the trace's `Boot.At`: the first deployment leak-check, stale-plugin-install or store-opening line (`ProcessStart`), or the first `legion workflow boot stage` at `prompts` when those lines are absent.
+  A boot with no process-start marker keeps its `legion daemon started` readiness boundary.
+  That boundary ends the preceding part, so boot-time slot releases belong to the release that wrote them.
 
 - `--tick-interval` is the deployment's controller wake interval, `--gate-step` a step of its design gate, and `--default-assignee` the project's default assignee where the record names none.
 
@@ -492,6 +496,10 @@ It prints that file's sha256 and its size.
 The reader reconstructs admitted parents' children waits from their live tree, gate and open-child state.
 A notice proves a wait but is not required to begin one, and a renewed notice is no phase move.
 A notice proves the tree's gate open at its moment, and each later line that closes or opens that gate closes or opens it again.
+The tree named by a children-wait or person-wait notice also moves the entry's ownership from that moment, without rewriting its earlier tree or letting an old-generation children notice rename a later generation.
+An earlier daemon leave proves a child's record even where its admission entry is outside the reach: a parked backlog or triage child holds nothing, but a Dispatch-only child at those statuses still holds its parent.
+An open visit alone does not keep a tree live after its root's authoritative exit.
+Daemon leaves, moves to `done` and lingers supply that exit within each generation; only where none exists does Dispatch's first out-of-workflow status supply it.
 A root that enters the workflow again ends its tree's linger there, since the recorded releases clear a linger at such a readmission and write no line of it.
 Link waits start with the issue's first work segment, including an architect at work without a slot.
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
@@ -720,6 +728,8 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
   It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
+  A root's Dispatch-only exit stops the tree even when an earlier admitted visit remains open.
+  An authoritative daemon exit in the same generation takes precedence over an earlier Dispatch status, and an earlier generation's exit stops no reopened tree.
   The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
   A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
