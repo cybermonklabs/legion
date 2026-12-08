@@ -59,7 +59,8 @@ go_test(
         "cmdtest_test.go",
         "parallel_rule_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # The hello fixture has no module of its own, so its build loads the checkout's workspace.
+    data = glob(["testdata/**"]) + ["//:go_work"],  # keep
     embed = [":cmdtest"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
     # in the checkout (testcheckout), with the runner's module cache.

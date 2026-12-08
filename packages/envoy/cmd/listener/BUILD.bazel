@@ -417,6 +417,7 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep

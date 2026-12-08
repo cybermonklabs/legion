@@ -17,6 +17,8 @@ harness_test(
     data = [
         "testdata/with-tools_test.go",
         "with-tools.sh",
+        # The file-only go test still loads the checkout's workspace.
+        "//:go_work",
         "//.github/scripts:check-bun-version.sh",
         "//.github/scripts:ci_images.py",
     ],

@@ -35,6 +35,7 @@ go_test(
         "stored_principals_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],

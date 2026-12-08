@@ -377,6 +377,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "storetest",
@@ -35,6 +36,8 @@ go_test(
     ],
     data = [
         ":storetest",  # keep
+        ":library_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
@@ -54,4 +57,11 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The library TestStoretestLinksNoContainerRuntime lists in the checkout.
+# keep
+go_srcs(
+    name = "library_go_srcs",
+    deps = [":storetest"],
 )

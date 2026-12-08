@@ -10,6 +10,7 @@ go_test(
     ],
     data = [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         # The image the tests run (ENVOY_SMOKE_IMAGE), which the envoy-smoke job builds before
         # them (//packages/envoy:smoke_image, in its smoke-image unit): a change to an input of the

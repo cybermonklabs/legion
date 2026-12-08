@@ -345,14 +345,15 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/cipher-client:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
-        # internal/dispatch/api, whatever its build constraint, which :commands_go_srcs leaves out
-        # where Gazelle reads it as false.
+        # internal/dispatch/api, including files no go_library compiles; :commands_go_srcs holds
+        # those as directory metadata too.
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
@@ -508,6 +509,8 @@ go_test_part(
     name = "dispatch_benchdb_build",
     of = "dispatch_test",
     args = [],
+    data = [],
+    env = {},
     gotags = ["benchdb"],
     tags = ["manual"],
 )
@@ -567,13 +570,14 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The command served_addresses_e2e_test.go builds with the target's go (cmd/dev-oidc-issuer,
-# through cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel
-# built, so a run of dispatch_test compiles nothing of it.
+# The commands cmdtest builds in the checkout: this command, including its stamped and
+# multiprocess builds, and cmd/dev-oidc-issuer for served_addresses_e2e_test.go. No test runs a
+# binary Bazel built, so these are source-only inputs (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        ":dispatch",
         "//packages/envoy/cmd/dev-oidc-issuer",
     ],
 )

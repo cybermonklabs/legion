@@ -155,8 +155,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
-# `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
+# The workspace and module files a host go reads in this checkout. A target that builds or lists
+# checkout packages holds these beside their go_srcs; a module-directory query holds these alone.
 filegroup(
     name = "go_work",
     srcs = [

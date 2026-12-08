@@ -27,6 +27,14 @@ The macro adds the tool's files to `data`, and `//bazel/tools:with_tools` puts i
 A Bun target already holds Bun and puts both `bun` and `bunx` on its own `PATH`.
 A shell or Go target that holds `"bun"` runs `bun x` rather than `bunx`, since `@bun//:bun` supplies the `bun` executable alone.
 A helper's subprocesses need the same declarations as a test's own commands, including tests in suites held back from pull requests.
+A target that builds or lists checkout Go packages also holds `//:go_work` and their `go_srcs` (`bazel/go/srcs.bzl`).
+This includes helpers that invoke Go through `packages.Load`, `go/build`'s source importer, `cmdtest` or `testtypes`.
+Use the existing source group for those roots; a test that compiles its own test package holds `go_test_srcs` instead, so its data do not depend on itself.
+These groups hold each imported package's Go directory headers as well as its compilation sources and embeds.
+Keep a plain-only reader's data conditional on `//bazel/go:race`, and give a part that runs no reader its own data and tool environment rather than the parent's source closure.
+A configured prebuilt-binary branch needs no host-build inputs for its unexecuted fallback.
+Fixture-only builds and `GOWORK=off` commands keep their own module boundaries; a workspace module-directory query needs the workspace files but no checkout package closure.
+External module files that the query then opens need declared pinned-source inputs too: neither `//:go_work` nor checkout `go_srcs` supplies them.
 A checkout target that holds `bun_checkout` keeps an existing developer `node_modules`.
 Where none exists, `with-tools.sh` stages the root install beside the checkout, on the same filesystem, then renames it into `node_modules` under the checkout-install lock.
 The checkout's parent must be writable and share its filesystem; a mount boundary is refused rather than copied across.

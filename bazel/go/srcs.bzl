@@ -1,8 +1,9 @@
-"""go_srcs: the repository's own Go files a host `go build` of some Go packages reads.
+"""go_srcs: the repository's own Go files a host package loader reads.
 
-A Bun or shell test that runs `go build`, `go run` or `go test -c` itself names in its data a
-go_srcs over the go_binary, go_library or go_test targets of the packages it builds. The target's
-deps are those targets, so a change to any package they import reaches the test; its files are
+A Go, Bun or shell test that builds or lists checkout packages names in its data a go_srcs over
+their go_binary, go_library or go_test targets. This includes go list through packages.Load or
+go/build's source importer, as well as go build, go run and go test -c. The target's deps are those
+targets, so a change to any package they import reaches the test; its files are
 the sources of each of them and of every package of this repository they import (each package's
 srcs and embedsrcs, as rules_go holds them), which the test's copy of its declared files must hold
 for the host go to build them, and every .go file of each such package's directory. The host go's

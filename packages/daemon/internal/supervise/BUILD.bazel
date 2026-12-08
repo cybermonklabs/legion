@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
 # keep
@@ -218,6 +219,9 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        # The export-data checks list these libraries; the table's source importer reads them too.
+        ":libraries_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
@@ -270,6 +274,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored(TABLE_PINS),
+    ],
+)
+
+# The checked packages and their imports: compiledDependencies lists supervise, stream and
+# claudebridge, and the table pins' source importer follows supervise's imports through go/build.
+# keep
+go_srcs(
+    name = "libraries_go_srcs",
+    deps = [
+        ":supervise",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/stream",
     ],
 )
 

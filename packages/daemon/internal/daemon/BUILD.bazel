@@ -820,6 +820,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -1068,6 +1069,7 @@ go_test_part(
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
+        "//:go_work",
         "//packages/claude-envoy:tree",
         "//packages/envoy:envoy_stack_go_srcs",
         "//scripts:e2e/step-models-check.sh",

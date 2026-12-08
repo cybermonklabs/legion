@@ -230,6 +230,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
     ],
     embed = [":loadtest_lib"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
@@ -280,6 +281,9 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    # The sampler row neither builds the listener nor starts the Go command.
+    data = glob(["testdata/**"]),
+    env = {},
     tags = [
         "exclusive",
         "no-sandbox",

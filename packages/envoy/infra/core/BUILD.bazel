@@ -56,6 +56,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
     ],

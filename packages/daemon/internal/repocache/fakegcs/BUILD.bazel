@@ -15,7 +15,8 @@ go_library(
 go_test(
     name = "fakegcs_test",
     srcs = ["fake_test.go"],
-    data = glob(["testdata/**"]),
+    # storageModuleDir queries the workspace's selected storage module, not a checkout package.
+    data = glob(["testdata/**"]) + ["//:go_work"],  # keep
     embed = [":fakegcs"],
     # Its tests start NATS containers through the runner's Docker (testnats), and run the go of the
     # Go SDK the target holds in the checkout (testcheckout) with the runner's module cache.

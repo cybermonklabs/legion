@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "claudebridge",
@@ -36,7 +37,11 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # wallClockWaits asks testtypes for this library's compiled dependencies.
+        ":library_go_srcs",  # keep
+        "//:go_work",  # keep
+    ],
     embed = [":claudebridge"],
     # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
     # runner's module cache.
@@ -66,4 +71,11 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
+)
+
+# The checkout package testtypes.CompiledDependencies lists.
+# keep
+go_srcs(
+    name = "library_go_srcs",
+    deps = [":claudebridge"],
 )

@@ -156,6 +156,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
         # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file no

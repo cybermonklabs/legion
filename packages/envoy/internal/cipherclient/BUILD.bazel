@@ -77,7 +77,8 @@ go_test(
         "wire_test.go",
         "x509tls_linux_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # The mirrored-type check queries the workspace's selected auth module, not a package.
+    data = glob(["testdata/**"]) + ["//:go_work"],  # keep
     embed = [":cipherclient"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
     # in the checkout (testcheckout), with the runner's module cache.
