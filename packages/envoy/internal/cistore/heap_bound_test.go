@@ -124,6 +124,168 @@ func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	}
 }
 
+// A completed CI-store read leaves one retained barrier, not one more application record.
+// Compare bytes with another child that receives the same fills but never opens a store.
+func TestTheCIHeapFillCountsApplicationRecordsAcrossACompletedRead(t *testing.T) {
+	reference := startHeapServer(t)
+	reference.fill(t, 3)
+	referenceFill := reference.fill(t, 6)
+	_, referenceJS := heapTestConnection(t, reference)
+	referenceInfo := heapBucketInfo(t, referenceJS)
+	if referenceInfo.State.Msgs != 6 || referenceFill.values != 6 || uint64(referenceFill.bytes) != referenceInfo.State.Bytes {
+		t.Fatalf("the watcher-free reference reports %+v for native state %+v, want six application records", referenceFill, referenceInfo.State)
+	}
+	if _, err := referenceJS.GetLastMsg("KV_"+bus.CIStateBucket, "$KV."+bus.CIStateBucket+"."+bus.BarrierKey); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the watcher-free reference's reserved subject: %v, want no marker", err)
+	}
+
+	server := startHeapServer(t)
+	server.fill(t, 3)
+	conn, js := heapTestConnection(t, server)
+	barrier := completeHeapRead(t, conn, js)
+	fill := server.fill(t, 6)
+	info := heapBucketInfo(t, js)
+	retained, err := js.GetLastMsg("KV_"+bus.CIStateBucket, barrier.Subject)
+	if err != nil || retained == nil || retained.Sequence != barrier.Sequence {
+		t.Fatalf("the completed read's barrier was not retained: %+v, %v; want sequence %d", retained, err, barrier.Sequence)
+	}
+	if info.State.Msgs != 7 {
+		t.Fatalf("the marker-bearing bucket holds %d native messages, want six application records and one retained marker", info.State.Msgs)
+	}
+	t.Logf("native marker-bearing messages=%d bytes=%d; watcher-free reference messages=%d bytes=%d; report=%+v",
+		info.State.Msgs, info.State.Bytes, referenceInfo.State.Msgs, referenceInfo.State.Bytes, fill)
+	if fill.values != 6 {
+		t.Errorf("the completed-read fill reports %d application records, want 6 (native messages %d)", fill.values, info.State.Msgs)
+	}
+	if uint64(fill.bytes) != referenceInfo.State.Bytes {
+		t.Errorf("the completed-read fill reports %d application bytes, want the independent watcher-free child's %d (native bytes %d)",
+			fill.bytes, referenceInfo.State.Bytes, info.State.Bytes)
+	}
+
+	for _, row := range []struct {
+		name      string
+		operation string
+		reserved  bool
+	}{
+		{name: "extra ordinary PUT"},
+		{name: "extra ordinary DEL", operation: "DEL"},
+		{name: "extra ordinary PURGE", operation: "PURGE"},
+		{name: "malformed reserved marker", operation: "DEL", reserved: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server := startHeapServer(t)
+			server.fill(t, 3)
+			conn, js := heapTestConnection(t, server)
+			barrier := completeHeapRead(t, conn, js)
+			key := "extra-application-record"
+			if row.reserved {
+				key = bus.BarrierKey
+			}
+			msg := natsgo.NewMsg("$KV." + bus.CIStateBucket + "." + key)
+			if row.operation != "" {
+				msg.Header.Set("KV-Operation", row.operation)
+			}
+			if row.operation == "" || row.reserved {
+				msg.Data = []byte("not a read barrier")
+			}
+			ack, err := js.PublishMsg(msg, natsgo.ExpectStream("KV_"+bus.CIStateBucket))
+			if err != nil {
+				t.Fatalf("store %s: %v", row.name, err)
+			}
+			stored, err := js.GetLastMsg("KV_"+bus.CIStateBucket, msg.Subject)
+			if err != nil || stored == nil || stored.Sequence != ack.Sequence || stored.Header.Get("KV-Operation") != row.operation || string(stored.Data) != string(msg.Data) {
+				t.Fatalf("the planted record was not stored: %+v, %v; publish acknowledgment %+v", stored, err, ack)
+			}
+			fill, reportErr := server.tryFill(t, 6)
+			info := heapBucketInfo(t, js)
+			wantRaw := uint64(8)
+			if row.reserved {
+				// History 1 replaces the valid barrier; there are not two reserved records.
+				wantRaw = 7
+			} else {
+				retained, err := js.GetLastMsg("KV_"+bus.CIStateBucket, barrier.Subject)
+				if err != nil || retained == nil || retained.Sequence != barrier.Sequence {
+					t.Fatalf("the ordinary record replaced the read's barrier: %+v, %v", retained, err)
+				}
+			}
+			if info.Config.MaxMsgsPerSubject != 1 || info.State.Msgs != wantRaw {
+				t.Fatalf("the plant's native state is %+v with history %d, want %d messages under History 1", info.State, info.Config.MaxMsgsPerSubject, wantRaw)
+			}
+			if reportErr != nil {
+				if !strings.HasPrefix(reportErr.Error(), "error invalid fixture: ") {
+					t.Fatalf("unexpected child error: %v", reportErr)
+				}
+				t.Logf("native messages=%d bytes=%d; rejected: %v", info.State.Msgs, info.State.Bytes, reportErr)
+				return
+			}
+			if row.reserved {
+				t.Errorf("%s was not refused as an invalid fixture: report %+v, native state %+v", row.name, fill, info.State)
+			} else if fill.values == 6 {
+				t.Errorf("%s was accepted as six application records: report %+v, native state %+v", row.name, fill, info.State)
+			}
+			t.Logf("native messages=%d bytes=%d; report=%+v", info.State.Msgs, info.State.Bytes, fill)
+		})
+	}
+}
+
+func heapTestConnection(t *testing.T, server *heapServer) (*natsgo.Conn, natsgo.JetStreamContext) {
+	t.Helper()
+	conn, err := natsgo.Connect(server.url, natsgo.Name(t.Name()), natsgo.Timeout(10*time.Second))
+	if err != nil {
+		t.Fatalf("connect to the server child: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("the server child's JetStream: %v", err)
+	}
+	return conn, js
+}
+
+func heapBucketInfo(t *testing.T, js natsgo.JetStreamContext) *natsgo.StreamInfo {
+	t.Helper()
+	info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("read the CI bucket's native state: %v", err)
+	}
+	return info
+}
+
+func completeHeapRead(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContext) *natsgo.RawStreamMsg {
+	t.Helper()
+	logs := &logtest.Buffer{}
+	ctx := testwait.Context(t)
+	store, err := Open(ctx, conn, logging.NewWithWriter("cistore-heap-count", logs),
+		WithReplicas(1), WithTTL(7*24*time.Hour))
+	if err != nil {
+		t.Fatalf("open the CI store: %v", err)
+	}
+	t.Cleanup(store.StopWatch)
+	if err := store.watcher.WaitFollowing(ctx); err != nil {
+		t.Fatalf("the real CI-store read did not reach Following: %v; its log:\n%s", err, logs.String())
+	}
+	if !store.watcher.Following() || warmUpEntries(t, logs) != 3 || logs.Lines("evicted malformed value") != "" {
+		t.Fatalf("the real CI-store read did not complete with three valid application records; its log:\n%s", logs.String())
+	}
+	subject := "$KV." + bus.CIStateBucket + "." + bus.BarrierKey
+	marker, err := js.GetLastMsg("KV_"+bus.CIStateBucket, subject)
+	if err != nil || marker == nil {
+		t.Fatalf("read the completed read's stored barrier: %v", err)
+	}
+	info := heapBucketInfo(t, js)
+	if marker.Subject != subject || marker.Header.Get("KV-Operation") != "DEL" || len(marker.Data) != 0 ||
+		marker.Header.Get(natsgo.ExpectedStreamHdr) != info.Config.Name || marker.Sequence != info.State.LastSeq || info.State.Msgs != 4 {
+		t.Fatalf("the completed read's last message is not its canonical retained barrier: %+v; native state %+v", marker, info.State)
+	}
+	t.Logf("completed real read: Following=true, application records=3, native messages=%d bytes=%d, barrier sequence=%d subject=%s headers=%v payload bytes=%d",
+		info.State.Msgs, info.State.Bytes, marker.Sequence, marker.Subject, marker.Header, len(marker.Data))
+	store.EndWatch(ctx)
+	if logs.Lines("cistore watcher ended") == "" {
+		t.Fatalf("EndWatch did not finish; its log:\n%s", logs.String())
+	}
+	return marker
+}
+
 type heapRead struct {
 	records, stored  int64
 	heap, resident   int64
@@ -350,34 +512,62 @@ func startHeapServer(t *testing.T) *heapServer {
 }
 
 type heapFill struct {
-	values, bytes        int64
-	checks, suites       int
-	nameChars, linkChars float64
+	values, bytes                         int64
+	checks, suites                        int
+	nameChars, linkChars                  float64
+	rawValues, rawBytes, markers          int64
+	markerBytes                           int64
+	markerSubjectBytes, markerHeaderBytes int
 }
 
 func (s *heapServer) fill(t *testing.T, records int64) heapFill {
 	t.Helper()
+	fill, err := s.tryFill(t, records)
+	if err != nil {
+		t.Fatalf("the server child could not fill %d records: %v; its output:\n%s", records, err, s.output.String())
+	}
+	return fill
+}
+
+// tryFill lets the small regression inspect an expected invalid-fixture refusal.
+// fill keeps every error fatal for the full memory measurement.
+func (s *heapServer) tryFill(t *testing.T, records int64) (heapFill, error) {
+	t.Helper()
 	if _, err := fmt.Fprintf(s.stdin, "fill %d\n", records); err != nil {
 		t.Fatalf("ask the server child to fill %d records: %v; its output:\n%s", records, err, s.output.String())
 	}
-	reply := s.reply(t, fmt.Sprintf("the server child to fill %d records", records))
+	reply, err := s.replyResult(t, fmt.Sprintf("the server child to fill %d records", records))
+	if err != nil {
+		return heapFill{}, err
+	}
+	t.Logf("the server child's fill reply: %s", reply)
 	var fill heapFill
-	if _, err := fmt.Sscanf(reply, "filled values=%d bytes=%d checks=%d suites=%d name_chars=%f link_chars=%f",
-		&fill.values, &fill.bytes, &fill.checks, &fill.suites, &fill.nameChars, &fill.linkChars); err != nil {
+	if _, err := fmt.Sscanf(reply, "filled values=%d bytes=%d checks=%d suites=%d name_chars=%f link_chars=%f raw_values=%d raw_bytes=%d markers=%d marker_bytes=%d marker_subject_bytes=%d marker_header_bytes=%d",
+		&fill.values, &fill.bytes, &fill.checks, &fill.suites, &fill.nameChars, &fill.linkChars,
+		&fill.rawValues, &fill.rawBytes, &fill.markers, &fill.markerBytes, &fill.markerSubjectBytes, &fill.markerHeaderBytes); err != nil {
 		t.Fatalf("the server child's fill reply %q: %v; its output:\n%s", reply, err, s.output.String())
 	}
-	return fill
+	return fill, nil
 }
 
 // reply waits for the child's next line for the parent, and fails the test with the child's output
 // when the child ends first: a reply is never empty, so an empty one is the channel's close.
 func (s *heapServer) reply(t *testing.T, what string) string {
 	t.Helper()
-	line := testwait.Receive(t, what, s.replies)
-	if line == "" || strings.HasPrefix(line, "error ") {
-		t.Fatalf("%s: the child answered %q; its output:\n%s", what, line, s.output.String())
+	line, err := s.replyResult(t, what)
+	if err != nil {
+		t.Fatalf("%s: %v; its output:\n%s", what, err, s.output.String())
 	}
 	return line
+}
+
+func (s *heapServer) replyResult(t *testing.T, what string) (string, error) {
+	t.Helper()
+	line := testwait.Receive(t, what, s.replies)
+	if line == "" || strings.HasPrefix(line, "error ") {
+		return "", errors.New(line)
+	}
+	return line, nil
 }
 
 func TestTheCIStoreHeapServer(t *testing.T) {
@@ -389,10 +579,11 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir, creates the CI bucket on it as the
-// listener's store does, writes the server's address and this process's id to out, and then fills
-// the bucket at each `fill <records>` line in, answering each with what the bucket holds. It
-// returns when in ends, with the server shut down.
+// serveHeapBucket runs a NATS server with its store in storeDir and creates the CI bucket as the
+// listener's store does. Before exposing its address, it calibrates and purges one real FileStorage
+// barrier. Each `fill <records>` command reports observed application totals, excluding only a
+// witnessed canonical marker of that calibrated shape. It returns when in ends, with the server
+// shut down.
 func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:      testport.LoopbackIP().String(),
@@ -428,10 +619,14 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	// The bucket as the listener's store makes it (Open, WithReplicas(1), WithTTL of seven
 	// days), so the store's open finds it as it is.
 	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.EnsureKeyValue(create, conn, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	kv, err := bus.EnsureKeyValue(create, conn, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
+	}
+	calibration, err := calibrateHeapMarker(conn, js, kv)
+	if err != nil {
+		return fmt.Errorf("invalid fixture: calibrate the FileStorage read marker: %w", err)
 	}
 	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
 
@@ -467,17 +662,155 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 			continue
 		}
 		filled = target
-		info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+		totals, err := calibration.applicationTotals(conn, js, target)
 		if err != nil {
-			return fmt.Errorf("read the CI bucket's stream: %w", err)
+			fmt.Fprintf(out, "%serror invalid fixture: raw_values=%d raw_bytes=%d: %v\n", heapServerLine,
+				totals.rawValues, totals.rawBytes, err)
+			continue
 		}
-		fmt.Fprintf(out, "%sfilled values=%d bytes=%d checks=%d suites=%d name_chars=%.2f link_chars=%.2f\n", heapServerLine,
-			info.State.Msgs, info.State.Bytes, shape.checks(), shape.suites(), shape.nameChars(), shape.linkChars())
+		fmt.Fprintf(out, "%sfilled values=%d bytes=%d checks=%d suites=%d name_chars=%.2f link_chars=%.2f raw_values=%d raw_bytes=%d markers=%d marker_bytes=%d marker_subject_bytes=%d marker_header_bytes=%d\n", heapServerLine,
+			totals.values, totals.bytes, shape.checks(), shape.suites(), shape.nameChars(), shape.linkChars(),
+			totals.rawValues, totals.rawBytes, totals.markers, totals.markerBytes, totals.markerSubjectBytes, totals.markerHeaderBytes)
 	}
 	if err := commands.Err(); err != nil {
 		return fmt.Errorf("read the parent's commands: %w", err)
 	}
 	return nil
+}
+
+const (
+	heapStream        = "KV_" + bus.CIStateBucket
+	heapMarkerSubject = "$KV." + bus.CIStateBucket + "." + bus.BarrierKey
+)
+
+type heapMarkerCalibration struct {
+	bytes                     uint64
+	subjectBytes, headerBytes int
+}
+
+// Calibrate the actual retained-message delta on this fresh FileStorage bucket. Its sequence
+// and timestamp occupy fixed-width fields, so later canonical markers of the same stored shape
+// cost the same bytes. No MemoryStorage size formula describes a FileStorage message.
+func calibrateHeapMarker(conn *natsgo.Conn, js natsgo.JetStreamContext, kv bus.KeyValue) (heapMarkerCalibration, error) {
+	var calibration heapMarkerCalibration
+	baseline, err := heapFixtureInfo(js)
+	if err != nil {
+		return calibration, err
+	}
+	if baseline.State.Msgs != 0 || baseline.State.Bytes != 0 {
+		return calibration, fmt.Errorf("the initial bucket is not empty: messages=%d bytes=%d", baseline.State.Msgs, baseline.State.Bytes)
+	}
+	sequence, err := kv.WriteBarrier(context.Background())
+	if err != nil {
+		return calibration, fmt.Errorf("write and await the calibration marker: %w", err)
+	}
+	info, err := heapFixtureInfo(js)
+	if err != nil {
+		return calibration, err
+	}
+	marker, err := readHeapMarker(conn)
+	if err != nil {
+		return calibration, err
+	}
+	if marker == nil || marker.Sequence != sequence || info.State.LastSeq != sequence ||
+		info.State.Msgs != baseline.State.Msgs+1 || info.State.Subjects[heapMarkerSubject] != 1 || info.State.Bytes <= baseline.State.Bytes {
+		return calibration, fmt.Errorf("the acknowledged marker at %d is not the bucket's one stored message: marker=%+v state=%+v", sequence, marker, info.State)
+	}
+	calibration = heapMarkerCalibration{
+		bytes:        info.State.Bytes - baseline.State.Bytes,
+		subjectBytes: len(marker.Subject),
+		headerBytes:  len(marker.Header),
+	}
+	if err := js.PurgeStream(heapStream, &natsgo.StreamPurgeRequest{Subject: heapMarkerSubject}); err != nil {
+		return calibration, fmt.Errorf("purge only the calibration marker's subject: %w", err)
+	}
+	purged, err := heapFixtureInfo(js)
+	if err != nil {
+		return calibration, err
+	}
+	if purged.State.Msgs != baseline.State.Msgs || purged.State.Bytes != baseline.State.Bytes {
+		return calibration, fmt.Errorf("the marker-only purge did not restore the baseline: messages=%d bytes=%d, want %d and %d",
+			purged.State.Msgs, purged.State.Bytes, baseline.State.Msgs, baseline.State.Bytes)
+	}
+	return calibration, nil
+}
+
+func heapFixtureInfo(js natsgo.JetStreamContext) (*natsgo.StreamInfo, error) {
+	info, err := js.StreamInfo(heapStream, &natsgo.StreamInfoRequest{SubjectsFilter: heapMarkerSubject})
+	if err != nil {
+		return nil, fmt.Errorf("read the CI bucket's stream: %w", err)
+	}
+	if info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 {
+		return nil, fmt.Errorf("the bucket uses storage %v and history %d, want FileStorage and History 1", info.Config.Storage, info.Config.MaxMsgsPerSubject)
+	}
+	return info, nil
+}
+
+// Read the raw native message-get response: GetLastMsg decodes the header and loses its exact
+// stored byte length. Only the reserved subject's canonical DEL may receive marker credit.
+func readHeapMarker(conn *natsgo.Conn) (*natsserver.StoredMsg, error) {
+	request, err := json.Marshal(natsserver.JSApiMsgGetRequest{LastFor: heapMarkerSubject})
+	if err != nil {
+		return nil, err
+	}
+	answer, err := conn.Request("$JS.API.STREAM.MSG.GET."+heapStream, request, bus.RequestTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("read the retained marker: %w", err)
+	}
+	var response natsserver.JSApiMsgGetResponse
+	if err := json.Unmarshal(answer.Data, &response); err != nil {
+		return nil, fmt.Errorf("decode the retained marker's native response: %w", err)
+	}
+	if response.Error != nil {
+		if response.Error.ErrCode == uint16(natsserver.JSNoMessageFoundErr) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("the retained marker's native read: %w", response.Error)
+	}
+	marker := response.Message
+	if marker == nil {
+		return nil, errors.New("the retained marker's native read supplied no message")
+	}
+	header, err := natsgo.DecodeHeadersMsg(marker.Header)
+	if err != nil || marker.Subject != heapMarkerSubject || len(marker.Data) != 0 ||
+		len(header) != 2 || len(header.Values("KV-Operation")) != 1 || header.Get("KV-Operation") != "DEL" ||
+		len(header.Values(natsgo.ExpectedStreamHdr)) != 1 || header.Get(natsgo.ExpectedStreamHdr) != heapStream {
+		return nil, fmt.Errorf("malformed reserved marker: subject=%q headers=%q payload_bytes=%d header_error=%v",
+			marker.Subject, marker.Header, len(marker.Data), err)
+	}
+	return marker, nil
+}
+
+func (calibration heapMarkerCalibration) applicationTotals(conn *natsgo.Conn, js natsgo.JetStreamContext, requested int) (heapFill, error) {
+	info, err := heapFixtureInfo(js)
+	if err != nil {
+		return heapFill{}, err
+	}
+	totals := heapFill{
+		rawValues: int64(info.State.Msgs), rawBytes: int64(info.State.Bytes),
+		markerBytes:        int64(calibration.bytes),
+		markerSubjectBytes: calibration.subjectBytes, markerHeaderBytes: calibration.headerBytes,
+	}
+	marker, err := readHeapMarker(conn)
+	if err != nil {
+		return totals, err
+	}
+	if marker != nil {
+		if len(marker.Subject) != calibration.subjectBytes || len(marker.Header) != calibration.headerBytes || info.State.Bytes < calibration.bytes {
+			return totals, fmt.Errorf("the retained marker does not match its FileStorage byte calibration: subject_bytes=%d header_bytes=%d, calibration=%+v",
+				len(marker.Subject), len(marker.Header), calibration)
+		}
+		totals.markers = 1
+	}
+	if info.State.Subjects[heapMarkerSubject] != uint64(totals.markers) {
+		return totals, fmt.Errorf("the native reserved-subject count %d does not match the %d witnessed markers", info.State.Subjects[heapMarkerSubject], totals.markers)
+	}
+	totals.values = totals.rawValues - totals.markers
+	totals.bytes = totals.rawBytes - totals.markers*totals.markerBytes
+	if totals.rawValues != int64(requested)+totals.markers {
+		return totals, fmt.Errorf("the bucket holds %d application records, not the requested %d (%d witnessed markers)", totals.values, requested, totals.markers)
+	}
+	return totals, nil
 }
 
 type heapShape struct {
