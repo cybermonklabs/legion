@@ -187,11 +187,10 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	}
 
 	// The roll forward inserts this file's forty-one kinds alone, and a pending row of any other kind
-	// would fail it. The delete stands in for the way back of the later migration that inserted the
-	// kind, which deletes the queued rows of that kind before it deletes the kind. The test runs it
-	// after this way back, out of the order of docs/rollbacks/README.md#rollback-order, on purpose:
-	// the pending row of the later kind is what shows above that the check this way back writes
-	// admits each kind the table holds, as this migration's header says.
+	// would fail it. The delete stands in for the later migration's way back, whose own steps delete
+	// queued rows of the kind and its outbox_kinds row. This test deliberately retains the pending
+	// row to show that the restored check admits each kind the table holds, as the header says.
+	// This is test setup, not the rollback order in docs/rollbacks/README.md#rollback-order.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {

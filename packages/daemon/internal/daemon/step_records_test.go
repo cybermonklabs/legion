@@ -261,8 +261,7 @@ var stepRecordsSeven = []stepWant{
 // docs/rollbacks/README.md#rollback-order, which the calls keep. The roll forward's way back is
 // the one its header carries (internal/textcheck holds it to docs/kubernetes.md). The test runs no
 // way back of the cap prompt. The step key's way back and the step records' each leave every
-// outbox row as they find it, and every count of starts stands after the step records' way back
-// as it stood before the first way back.
+// outbox row as they find it, and every count of starts still equals the value the test captured.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes the outbox kinds' way back, which writes the outbox's kind check again in place of its
 // foreign key, the other related rollbacks
@@ -309,19 +308,18 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run in the order of docs/rollbacks/README.md#rollback-order, which these calls
-	// keep, and each helper's comment says what its ways back do. The production check of each
-	// merge's restores one check per issue and strips openedAt from the bound rows it keeps. The
-	// tree run's writes step_run_witness back as the step records' release wrote it, so the witness
-	// that the step records' way back keeps is that release's. Apart from the step key's, which
-	// folds the phases rows of a role into one, no way back before the step records' touches a
-	// phases row, a count of starts or a step record.
+	// These calls use docs/rollbacks/README.md#rollback-order, and each helper's comment says what
+	// its ways back do. The production check of each merge's restores one check per issue and
+	// strips openedAt from the bound rows it keeps. The tree run's writes step_run_witness back as
+	// the step records' release wrote it, so the witness that the step records' way back keeps is
+	// that release's. Of the setup helpers here, rollBackStepKey folds the phases rows of a role
+	// into one; the others leave phases rows, counts of starts and step records unchanged.
 	// The witness that the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), and the step key's way back keeps one: this issue has one row of each
 	// role, but the database is the whole run's, whose other issues can hold a role at two steps.
-	// The test reads the outbox before the step key's way back and before the step records', and
-	// each of the two must leave it as it finds it. The ways back between them may change it: the
-	// task copies' deletes each task_branch row.
+	// The test snapshots the outbox separately around rollBackStepKey and rollBackStepRecords,
+	// and each must leave it as it finds it. rollBackOutboxKindsAndLaterPlanMigrations also runs
+	// the task copies' way back, which deletes each task_branch row.
 	r.rollBackClaimTokens()
 	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
 	r.rollBackClaimLaunchFailureTimes()

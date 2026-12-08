@@ -100,8 +100,10 @@
 -- A rollback below contract 144 takes the steps of each release it crosses as well
 -- (docs/kubernetes.md).
 --
--- The first drop and the first delete are 20261114061900_phase_entry_verbatim's way back, and the
--- four drops after them and the second delete are 20261114020537_claim_entry_handshake's.
+-- The drop of phases.entry_verbatim and the delete of version 20261114061900 are
+-- 20261114061900_phase_entry_verbatim's way back. The drops of claims.handshake_entry,
+-- claims.handshake_generation, claims.handshake_queued_at and claims.handshake_confirmed_at and
+-- the delete of version 20261114020537 are 20261114020537_claim_entry_handshake's way back.
 -- Each header says why its statements go together.
 --
 -- This migration writes into three of the six columns the phase entry's block drops:

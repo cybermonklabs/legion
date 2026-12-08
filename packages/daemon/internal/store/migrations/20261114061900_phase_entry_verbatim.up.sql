@@ -49,10 +49,11 @@
 --   commit;
 --   SQL
 --
--- The drop and the delete of this migration's row go together, and they come first because this
--- is the newest of the four migrations. The release before this one needs neither: its phases read
--- and its phases write name each column they touch (record's Phases and PutPhase), so the column
--- would stand there unread, and every row that release inserts would take the default. Both are
+-- The drop and the delete of this migration's row go together.
+-- Use docs/rollbacks/README.md#rollback-order for their place among the ways back.
+-- The release before this one needs neither: its phases read and its phases write name each
+-- column they touch (record's Phases and PutPhase), so the column would stand there unread, and
+-- every row that release inserts would take the default. Both are
 -- owed to the roll-forward. With the column dropped and the row deleted, store.apply finds no row
 -- of this version and runs this file again, which adds the column again at its default. The drop
 -- is also what lets this file run again at all, since an add of a column that stands fails.

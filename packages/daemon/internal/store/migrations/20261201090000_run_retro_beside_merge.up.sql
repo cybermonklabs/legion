@@ -48,7 +48,7 @@
 -- and then the issue is held from retro. The move writes neither the state nor the hold's reason,
 -- so it meets plan_tasks_hold_reason_held_check, which holds a task's hold reason to the state held,
 -- as the task stood. Where the rollback also crosses 20261204000100_task_held, use the
--- order in docs/rollbacks/README.md#rollback-order for both ways back.
+-- order in docs/rollbacks/README.md#rollback-order.
 -- The held-task way back writes each held task running with no hold reason, which this move
 -- preserves too. A hold from merging for another reason, escalated, task-stopped or a failed
 -- worker's, which names no reason, is one the release before writes itself, and keeps its place.

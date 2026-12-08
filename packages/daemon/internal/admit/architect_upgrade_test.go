@@ -534,7 +534,7 @@ const (
 	entryVerbatimVersion  = 20261114061900
 )
 
-// wayBackVersions is every version the three ways back delete: the key by step's block deletes its
+// wayBackVersions is every version the test's rollback calls delete: the key by step's block deletes its
 // own, this migration's block deletes its own, the marks' table's, the handshake's and the mark's,
 // and the phase entry's block deletes its own. Written here, not read from the blocks' text, so a
 // block that stops deleting one of them fails the test rather than moving what it expects.

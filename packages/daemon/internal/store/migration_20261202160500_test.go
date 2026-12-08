@@ -24,11 +24,11 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
 // kinds, and a branch row. The store is migrated through the outbox kinds and no migration above
-// them, so of the migrations above this one it holds 20261203030000_merged_into_issue_base and the
-// outbox kinds' 20261203030347. The test runs their ways back in the order of
-// docs/rollbacks/README.md#rollback-order, which the calls keep. This way back then deletes the
-// two branch-refused notices, which the release before does not decode, keeps every other row of
-// the outbox and every issue, drops the table and deletes the migration's version row. The store
+// them, so it holds 20261203030000_merged_into_issue_base and the outbox kinds' 20261203030347.
+// The calls run their ways back using docs/rollbacks/README.md#rollback-order.
+// The branch refusals' block under test deletes the two branch-refused notices, which the release
+// before does not decode, keeps every other outbox row and every issue, drops the table and
+// deletes the migration's version row. The store
 // is then the store the release before migrated, every migration below this one, which is the
 // store that release boots on, but for the order of the outbox's kind check, which the outbox
 // kinds' way back writes from

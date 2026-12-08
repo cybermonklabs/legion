@@ -41,7 +41,7 @@
 -- too.
 --
 -- The release before this one is the release before 20261204000200_step_wait too, since the two
--- migrations ship in one release, so a rollback to it runs both ways back using the
+-- migrations ship in one release, so a rollback to it runs the required ways back using the
 -- order in docs/rollbacks/README.md#rollback-order.
 -- That release names each column of plan_tasks in every statement it runs
 -- (its record's PutPlan, CarryPlan and planTaskColumns) and names none of
@@ -50,7 +50,7 @@
 -- clears them, so a value written before the rollback would stand through every move that release
 -- makes and be read by this release after a roll forward. With the columns of both dropped and
 -- both rows deleted, store.apply runs both files again at the roll forward, which adds the columns
--- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
+-- again, with no wait and nothing kept on any task. What the rollback costs: a step that waits
 -- for its agent at the rollback reads under the release before as a running step whose start is
 -- due, and it starts with no phase its move left, no report and no move back.
 --

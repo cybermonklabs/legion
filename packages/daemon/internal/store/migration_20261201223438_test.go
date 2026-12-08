@@ -154,20 +154,19 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 }
 
-// This test runs this release's way back out of the order of docs/rollbacks/README.md#rollback-order
-// on purpose: after the two blocks of the done-by-checks way back, where the list puts it before
-// them. It holds the guard that the migration's header gives for that case: the guarded
-// statements tolerate a missing defects table and schema_version row of
+// This test deliberately exercises missing-prerequisite handling rather than a normal rollback.
+// For rollback order, use docs/rollbacks/README.md#rollback-order.
+// The calls run the done-by-checks blocks and exercise this migration's guarded statements with
+// no defects table or schema_version row of
 // 20261201223437_done_by_checks. So this release's way back still ends the store at the release
 // before done-by-checks and leaves neither version row, rather than failing on the defects table
 // block B dropped and stranding its own version. Block B has taken the done-by-checks version row,
 // so the statements that read the defects table and restore the two kind checks are guarded off,
 // and the unconditional deletes, the column drop and the version-row delete still run. The store
-// is migrated through 20261204000400_tree_run and no migration above it. The test runs the ways
-// back of the other migrations above this one that the store holds through
-// runTheClaimTokenWaysBack and runTheWaysBackFromTheTreeRunThroughTheTaskCopies, in the list's
-// order. So the release before done-by-checks is the database of every migration below
-// 20261201223437.
+// is migrated through 20261204000400_tree_run and no migration above it. The calls to
+// runTheClaimTokenWaysBack and runTheWaysBackFromTheTreeRunThroughTheTaskCopies run the required
+// header blocks using the linked order. So the release before done-by-checks is the database of
+// every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

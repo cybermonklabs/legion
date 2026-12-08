@@ -51,13 +51,12 @@
 --   commit;
 --   SQL
 --
--- The four drops and the delete of this migration's row go together. They come second, after the
--- drop of 20261114061900_phase_entry_verbatim's column and the delete of its row, because that
--- migration is the newest of the four and this one the next, and the header of
--- 20261114061900_phase_entry_verbatim says why its own two go first. The release before this one
--- needs neither of these: its claim read and its claim write name each column they touch
--- (internal/store's claimSelect and putClaim), so the four columns would stand there unread and
--- unwritten. Both are owed to the roll-forward. That release queues tasks and writes no handshake,
+-- The four drops and the delete of this migration's row go together.
+-- Use docs/rollbacks/README.md#rollback-order for their place among the ways back.
+-- The release before this one needs neither of these: its claim read and its claim write name
+-- each column they touch (internal/store's claimSelect and putClaim), so the four columns would
+-- stand there unread and unwritten. Both are owed to the roll-forward. That release queues tasks
+-- and writes no handshake,
 -- so a handshake left standing would name an entry that release has since replaced, and after the
 -- roll-forward the state of a root still at the same generation would show the times of that
 -- older entry. With the columns dropped and the row deleted, store.apply finds no row of this

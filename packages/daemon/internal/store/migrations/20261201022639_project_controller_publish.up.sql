@@ -7,9 +7,10 @@
 -- authorized PUT and confirm GET returns a null session before restarting the project.
 -- The older daemon cannot maintain that registration. It ignores the unknown outbox kind.
 -- The additive schema can stay. If removing pending publications, delete only that project's
--- project_controller_publish row, whose issue column is its bare project key. Remove all
--- such rows before restoring an older outbox_kind_check. A broker-enabled boot queues the
--- current controller again, even if the project had no pending row.
+-- project_controller_publish row, whose issue column is its bare project key.
+-- An older outbox_kind_check can exclude this kind.
+-- Use docs/rollbacks/README.md#rollback-order when deleting all such rows, with publishers stopped.
+-- A broker-enabled boot queues the current controller again, even if the project had no pending row.
 
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (

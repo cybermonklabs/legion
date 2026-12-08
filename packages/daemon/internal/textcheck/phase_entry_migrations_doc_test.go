@@ -21,7 +21,8 @@ import (
 // The way back of store migration 20261111225552_phase_entry in docs/kubernetes.md drops six
 // columns and deletes that migration's own version row, and the lines after its block name each
 // migration recorded above it and say what the block does to it: it holds over the migration, or
-// the migration is reversed first. An operator rolls a store back by that list. A migration the
+// the migration needs its own way back. An operator uses docs/rollbacks/README.md#rollback-order
+// to run a rollback. A migration the
 // list leaves out is one nobody told them about, and a name it carries that no migration has
 // sends them looking for a way back that does not exist. Every change that adds a migration of the
 // daemon puts one more above the phase entry, so these tests hold the list to the embedded

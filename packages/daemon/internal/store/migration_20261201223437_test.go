@@ -311,8 +311,10 @@ func doneByChecksRow(kind, issue, payload string) string {
 // child that name the tree's generation 2. Its notices are one of each kind of the close on checks
 // this release writes, in each outbox kind that carries it: the architect's notice of each,
 // next-change-count's controller notice too, and closed-check-failed, the controller's alone. It
-// queues no branch-refused notice, which the way back of 20261202160500_branch_refusals deletes
-// before block A runs in these tests (TestTheWayBackOfDoneByChecks queues one after it).
+// queues no branch-refused notice. The test calls run the way back of
+// 20261202160500_branch_refusals, which deletes those notices, using
+// docs/rollbacks/README.md#rollback-order. TestTheWayBackOfDoneByChecks queues both notice kinds
+// itself so block A must delete them too.
 func seedTheWait(t *testing.T, store *Store, project string) {
 	t.Helper()
 	root, child := project+"-1", project+"-2"
