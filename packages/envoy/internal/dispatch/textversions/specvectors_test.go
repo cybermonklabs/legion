@@ -16,8 +16,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -661,8 +664,8 @@ func keywordTableSizes(t *testing.T, database *store.Store) tableSizes {
 }
 
 // TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes fills three issues' events with
-// every row whole and runs the fill and its pass under Run while a live server_processes row stands
-// at keyword_spec_vectors 0 (textversionstest.HoldSpecVectors), a process of a build that reads a
+// every row whole and runs the fill and its pass under Run while a live server_processes row has
+// no keyword registration (textversionstest.HoldSpecVectors), a process of a build that reads a
 // narrowed row's stored vector as its whole one: the pass says it writes nothing, and every issue
 // row stays whole and unmarked, replaced rows that recompose among them. Once that row is gone and
 // the fill is woken, the pass's first sweep narrows and marks each replaced row as the rule
@@ -711,6 +714,105 @@ func TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes(t *testing.T) {
 	requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the process of the earlier build is gone")
 	if marks := countMarks(t, database); marks == 0 {
 		t.Fatal("the pass marked no row once the process of the earlier build was gone")
+	}
+}
+
+// The spec-vector pass stays held by a process with no keyword registration on fresh and upgraded
+// schemas. Main's old keyword column at 1 does not release the pass; only removing its live
+// process lets the head process narrow and mark the versions that recompose from their specs.
+func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas(t *testing.T) {
+	t.Parallel()
+	for _, sc := range []struct {
+		name     string
+		upgraded bool
+		open     func(*testing.T) *store.Store
+	}{
+		{name: "fresh head schema", open: func(t *testing.T) *store.Store {
+			t.Helper()
+			return storetest.Open(t)
+		}},
+		{name: "upgraded from main 8e961beb", upgraded: true, open: func(t *testing.T) *store.Store {
+			t.Helper()
+			return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, processestest.MigrateUpgradedFromMain8e961beb)
+		}},
+	} {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := sc.open(t)
+			textversionstest.SeedProject(t, database)
+			broker := events.NewBroker()
+			for n := 1; n <= 3; n++ {
+				textversionstest.WriteIssue(t, database, broker, n)
+			}
+			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+				t.Fatalf("fill the fixture: %v", err)
+			}
+			keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
+			if err != nil {
+				t.Fatalf("parse signing key: %v", err)
+			}
+			if sc.upgraded {
+				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
+			}
+			head, err := processes.Register(ctx, database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()})
+			if err != nil {
+				t.Fatalf("register head: %v", err)
+			}
+			t.Cleanup(func() { _ = head.Deregister(context.Background()) })
+			requireEarlier := func(what string, want bool) {
+				t.Helper()
+				got, err := processes.EarlierKeywordSpecVectors(ctx, database.Pool)
+				if err != nil || got != want {
+					t.Fatalf("EarlierKeywordSpecVectors (%s) = %t, %v; want %t, nil", what, got, err, want)
+				}
+			}
+			narrowable := 0
+			for _, row := range issueRowsUnderTheRule(t, database) {
+				if !row.latest && row.expected == "version" {
+					narrowable++
+				}
+			}
+			if narrowable == 0 {
+				t.Fatal("no replaced issue version recomposes, so the held pass check cannot fail")
+			}
+			requireHeld := func(what string) {
+				t.Helper()
+				requireEarlier(what, true)
+				swept, err := SweepToEnd(ctx, database)
+				if !errors.Is(err, ErrSpecVectorsHeld) || swept != (SpecVectorSweep{}) {
+					t.Fatalf("%s: sweep = %+v, %v; want nothing written and ErrSpecVectorsHeld", what, swept, err)
+				}
+				if marks := countMarks(t, database); marks != 0 {
+					t.Fatalf("%s: %d marks, want none", what, marks)
+				}
+				for _, row := range issueRowsUnderTheRule(t, database) {
+					if !row.storedWhole || row.mark != "" {
+						t.Errorf("%s: %s/%d whole=%t mark=%q, want whole and unmarked", what, row.id, row.seq, row.storedWhole, row.mark)
+					}
+				}
+			}
+			release := textversionstest.HoldSpecVectors(t, database)
+			requireHeld("held by the fixture")
+			release()
+			if sc.upgraded {
+				requireHeld("still held by main after the fixture is released")
+				processestest.DeregisterMainProcess(t, database)
+			}
+			requireEarlier("head process alone", false)
+			live, err := processes.Live(ctx, database.Pool)
+			if err != nil {
+				t.Fatalf("Live with head process alone: %v", err)
+			}
+			if len(live) != 1 || live[0].ID != head.ID || live[0].KeywordSpecVectors != processes.KeywordSpecVectors {
+				t.Fatalf("Live = %+v, want head %s with keyword spec vectors %d", live, head.ID, processes.KeywordSpecVectors)
+			}
+			swept, err := SweepToEnd(ctx, database)
+			if err != nil || swept.Narrowed != narrowable {
+				t.Fatalf("head-only sweep = %+v, %v; want %d replaced versions narrowed", swept, err, narrowable)
+			}
+			requireSweptRows(t, issueRowsUnderTheRule(t, database), "head process alone")
+		})
 	}
 }
 
