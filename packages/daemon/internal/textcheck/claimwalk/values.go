@@ -1125,16 +1125,6 @@ func (r *ssaValueReader) load(address ssa.Value, frame *ssaReadFrame, at ssa.Ins
 		index := slices.Index(address.Parent().FreeVars, address)
 		var out []ssaAlternative
 		for _, closure := range r.program.flow.closures[address.Parent()] {
-			if allocation, ok := closure.Bindings[index].(*ssa.Alloc); ok {
-				values, applicable, err := r.capturedSnapshot(allocation, closure, r.root(closure.Parent()))
-				if applicable {
-					if err != nil {
-						return nil, err
-					}
-					out = append(out, values...)
-					continue
-				}
-			}
 			values, err := r.load(closure.Bindings[index], r.root(closure.Parent()), closure)
 			if err != nil {
 				return nil, err

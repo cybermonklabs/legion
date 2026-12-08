@@ -105,6 +105,28 @@ func TestSSALoadBeforeEveryStoreReadsTheZeroValue(t *testing.T) {
 	holdsEveryText(t, texts, "select token from claims")
 }
 
+// A captured cell is shared with its closure, not copied at creation. Each
+// call can send the zero value or either later stored text.
+func TestSSACapturedCellReadsEveryStoreAndTheZeroValue(t *testing.T) {
+	t.Parallel()
+	_, texts, err := walkSupersetTexts(t, supersetSource("", `func Send(ctx context.Context, tx querier) {
+	var suffix string
+	send := func() { tx.Query(ctx, "select token from claims"+suffix) }
+	send()
+	suffix = " where a"
+	send()
+	suffix = " where b"
+	send()
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdsEveryText(t, texts,
+		"select token from claims",
+		"select token from claims where a",
+		"select token from claims where b")
+}
+
 // Finite execution does not run a call outside the input, an interface call
 // or a call of an unread function value, so memory such a call can reach
 // through its arguments is unread after it, and a text that reads it refuses

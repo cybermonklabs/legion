@@ -1,85 +1,10 @@
 package claimwalk
 
 import (
-	"fmt"
-	"go/token"
-	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
-
-// A read-only closure may take the memory value at its creation when its
-// enclosing function can make no later store to that cell. This reads the
-// value each path to the creation stores last, which SSA cannot lift while the
-// address is captured.
-func (r *ssaValueReader) capturedSnapshot(allocation *ssa.Alloc, closure *ssa.MakeClosure, frame *ssaReadFrame) ([]ssaAlternative, bool, error) {
-	typ := allocation.Type().Underlying().(*types.Pointer).Elem()
-	if !isStringTypeSSA(typ) {
-		return nil, false, nil
-	}
-	stores := map[*ssa.Store]bool{}
-	for _, reference := range r.program.references(allocation) {
-		switch reference := reference.(type) {
-		case *ssa.Store:
-			if reference.Addr != allocation || reference.Parent() != closure.Parent() {
-				return nil, false, nil
-			}
-			stores[reference] = true
-		case *ssa.UnOp:
-			if reference.Op != token.MUL {
-				return nil, false, nil
-			}
-		case *ssa.DebugRef:
-		case *ssa.MakeClosure:
-			for i, binding := range reference.Bindings {
-				if binding == allocation && !r.readOnlyAddress(reference.Fn.(*ssa.Function).FreeVars[i], map[ssa.Value]bool{}) {
-					return nil, false, nil
-				}
-			}
-		default:
-			return nil, false, nil
-		}
-	}
-	at := slices.Index(closure.Block().Instrs, ssa.Instruction(closure))
-	if at < 0 {
-		return nil, false, nil
-	}
-	later := laterPointsSSA(closure, nil)
-	for store := range stores {
-		if later.runs(store.Block(), slices.Index(store.Block().Instrs, ssa.Instruction(store))) {
-			return nil, false, nil
-		}
-	}
-	open := map[*ssa.BasicBlock]bool{}
-	var before func(*ssa.BasicBlock, int) ([]ssaAlternative, error)
-	before = func(block *ssa.BasicBlock, end int) ([]ssaAlternative, error) {
-		for i := end - 1; i >= 0; i-- {
-			if store, ok := block.Instrs[i].(*ssa.Store); ok && stores[store] {
-				return r.read(store.Val, frame)
-			}
-		}
-		if len(block.Preds) == 0 {
-			return oneSSAData(zeroSSAData(typ)), nil
-		}
-		if open[block] {
-			return nil, fmt.Errorf("%w: a captured memory value crosses a loop", needSSAExecution)
-		}
-		open[block] = true
-		defer delete(open, block)
-		var out []ssaAlternative
-		for _, predecessor := range block.Preds {
-			values, err := before(predecessor, len(predecessor.Instrs))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, values...)
-		}
-		return boundedSSAAlternatives(out)
-	}
-	values, err := before(closure.Block(), at)
-	return values, true, err
-}
 
 // ssaLaterPoints are the program points that can run after one instruction in
 // the same activation of its function, before the block stop runs again. stop
