@@ -226,7 +226,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
-71. A task item's first line read from its checkbox.
+71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
+
+72. A task item's first line read from its checkbox.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` refuses nothing on the first line of a task item's first paragraph where that line is the checkbox's, since the document service reads it from the checkbox (pmdoc's `paragraphDirectiveReason`).
     mdast-util-gfm-task-list-item starts that paragraph past the checkbox's `]` and one following source character, so the line is the checkbox's where the two characters before the paragraph's start are a `]` and a space or a tab; where no text follows the checkbox on its line (trailing spaces there read as a hard break), it leaves the start at the checkbox's `[`.
     Where the checkbox ends its line, the function also judges only the first line under it as Go's block parser does, through `taskContinuationDirectiveLine` from `./task-continuation-line`, Legion's own module, which finds that line past a blank rest of the checkbox's line: past the checkbox where the paragraph starts at it, only spaces and tabs, and a CR before the LF.
@@ -236,7 +238,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Later lines and paragraphs keep their existing reading.
     Its `MarkdownNode` carries the list item's `checked`, and its comments say why.
 
-72. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
+73. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
 ## The two micromark copies
 
