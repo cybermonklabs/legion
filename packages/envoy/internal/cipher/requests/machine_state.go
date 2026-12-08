@@ -501,9 +501,9 @@ type Machine struct {
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
-	// nothing for Judge (config.Load refuses a judge beside it), and the sweep denies what a
-	// broker with sign-in on left or leaves pending (denyUndecidable); every name the policy
-	// grants at once is granted as ever.
+	// nothing for Judge (config.Load refuses a judge beside it), and, when this pod holds the
+	// committed policy head, the sweep denies what a broker with sign-in on left or leaves pending
+	// (denyUndecidable); every name the policy grants at once is granted as ever.
 	SignInOff bool
 	// GitHubAppFieldOff is BROKER_GITHUB_APP_FIELD=off: the github_app field of an earlier
 	// agent-secrets is refused (ErrGitHubAppFieldRefused) rather than answered (github_app.go).
@@ -866,9 +866,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // Two sweeps fall outside that order: each takes no enrollment lock and ends many pending
 // requests in one statement, in whatever order that statement reaches them. One is the sweep's
 // expiry (expirePending, requestsPastDeadline). The other is the sweep's denyUndecidable
-// (requestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: it ends
-// the pending requests that verify for that broker, the very requests this broker ends as signed
-// for another broker. An end here takes the rows one at a time in (created_at, id) order
+// (requestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: when that broker
+// holds the committed policy head, it ends the pending requests that verify for it, the very
+// requests this broker ends as signed for another broker. An end here takes the rows one at a time
+// in (created_at, id) order
 // (endSignedForAnotherBroker), so when such a sweep ends two stale requests of one session while
 // that session's ask ends them, the two transactions can lock the rows in opposite orders, and
 // Postgres ends one of them with a deadlock error: the sweep's, which its next tick runs again, or
@@ -2065,18 +2066,19 @@ const SignInOffActor = "broker:signin-off"
 // BROKER_SIGNIN=off whose denial (denyUndecidable) found the pod's published set behind the
 // committed policy head, or of a profile generation or configuration that cannot reach it,
 // followed by requests=, how many pending requests it would have denied, and detail=, the fence's
-// answer. That sweep denied nothing, took no policy load and counts no failure: the requests stay
-// pending, left to the pods at the head.
+// answer. That sweep's denial wrote nothing, took no policy load and added no failure of
+// pending-requests. The requests stay pending, left to the pods at the head.
 const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head"
 
 // denyUndecidable is the sweep's half of SignInOff: Create writes no request pending on a broker
 // that signs nobody in, but the database can hold ones a broker with sign-in on wrote, before a
 // restart with sign-in off or in a roll between the two settings. Each one this broker would list
 // for its approver (PendingForApprover: its signed request verifies for this broker's own
-// audience) is denied here, policy.ReasonSignInOff, with its record's denied event and its
-// request.denied audit row in one statement, rather than left on the approver's list behind a page
-// that is gone until its deadline. The sweep runs expirePending first, so an overdue request is
-// normally expired, not denied; if that expiry fails, this still denies it. No time bounds the
+// audience) is denied here on a pod at the committed policy head, policy.ReasonSignInOff, with its
+// record's denied event and its request.denied audit row in one statement, rather than left on the
+// approver's list behind a page that is gone until its deadline. The sweep runs expirePending
+// first, so an overdue request is normally expired, not denied; if that expiry fails, a pod at the
+// committed policy head still denies it. No time bounds the
 // selection: the database's clock hides no request from it, and one written after this pod
 // started is denied as one written before, since a bound taken per process cannot tell the two
 // apart: a later or restarted pod with sign-in off takes a later one.
@@ -2090,8 +2092,8 @@ const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, 
 // finds this pod behind the head (errPolicyBehind), or of a profile generation or configuration
 // that cannot reach it (policy.ErrPolicyStale), as a pod with sign-in off is once a roll has
 // turned sign-in back on at a greater generation, the transaction has rolled back with nothing
-// written: the sweep denies nothing, takes no catch-up load (it does not run through fenced),
-// answers no ended request and no error, so it counts no failure, and logs
+// written: the denial writes nothing, takes no catch-up load (it does not run through fenced),
+// answers no ended request and no error, so it adds no failure of pending-requests, and logs
 // SignInOffSweepBehindMessage. The requests stay pending, left to the pods at the head: one with
 // sign-in off denies them at its own sweep, and one with sign-in on lists them for their
 // approvers.
