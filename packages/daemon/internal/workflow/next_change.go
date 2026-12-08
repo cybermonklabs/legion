@@ -92,10 +92,12 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
 		return err
 	}
-	// The status write is read against the status the record holds now, before the field below
-	// moves it: Dispatch's echo of that write then carries the status the record holds, so it
-	// re-enters nothing (dispatchIssue).
-	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
+	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
+	// at the status the record holds now, before the field below moves it. The outbox commits a
+	// UUID of the row before it sends the write, and Dispatch stores that UUID on the write's own
+	// event, so dispatchIssue matches the event by it and records it with no move, however far
+	// the record has gone on by the time the event comes back.
+	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
 		return err
 	}
 	// The merge the change's branch starts from is read here, on the run the change leaves, before
@@ -194,6 +196,18 @@ func (e *Engine) followKeptMerge(ctx context.Context, tx pgx.Tx, key string) err
 	}
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
 	return e.WriteIssue(ctx, tx, *issue)
+}
+
+// nextChangeStatus queues the Dispatch write of the todo that starts issue's next change, as status
+// queues an ordinary move: none where the record already reads todo, and otherwise one row
+// observed at the status the record holds. The row is of its own kind
+// (record.NextChangeStatusWrite), so its event is told apart from any other todo by the UUID the
+// outbox gives it, whatever start of a change queued it.
+func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Status == "todo" {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and

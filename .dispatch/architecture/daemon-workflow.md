@@ -88,6 +88,11 @@ The engine's `basePush` lists the open pull requests on a base under the push's 
 The engine's `merged` lists, through the same lookup, the open pull requests on the merged pull request's head branch under the record's name of the repository, and writes a `base-merged` notice on the issue of each whose issue is the daemon's own on that repository and project (`tellBaseMerged`, through `ownPullRequest`), after its guard for a merge that is already recorded, so a redelivered merge writes none, and before the close and the `pr-merged` notice; the notice changes no phase, slot or hold.
 An issue's pull requests are the own pull request of its task and each pull request it links in Dispatch by its URL, in any repository, each one row of `pull_requests` keyed by its repository and its number with the issue as a column (migration `20261204192929_pull_requests_by_repository_and_number`), so a second pull request from one branch replaces none; a pull request whose head is in a fork is in no issue's set.
 The engine takes an issue's links from its Dispatch events and from the boot's read of the links of each issue in the workflow (`takeLinks`).
+That includes a fresh observation of a next change's own marked `todo` write (`ownNextChangeWrite`).
+Matching the write suppresses its status reaction, not its known links (`intake.DispatchIssue.LinksKnown`).
+`recordOwnWrite` takes those links before `keepStatus` records the observation and its sequence.
+Older events remain behind the sequence fence and cannot supply links that the marked event omitted.
+`recordOwnWrite` rereads the issue after `takeLinks`, preserving any merge or stored-wait changes that applying the links wrote.
 Until a transaction finds this process's boot fact applied, a merge is recorded but moves no issue out of `merging`, an issue in `verifying` does not close, and no production check of it opens (`awaitsBoot`, read in `closeMerged`, `judgeCloseNoting` and `openChecksInVerifying`).
 When boot alone holds the close, `judgeVerifyingSet` returns `judgedMerge.waits`, so the final linked close sends no `pr-closed-unmerged` notice.
 The stored wait keeps its last terms and pending withdrawals, including new withdrawals, without queuing an empty non-closed publication.
