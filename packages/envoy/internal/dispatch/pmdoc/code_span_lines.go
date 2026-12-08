@@ -6,9 +6,9 @@ import "strings"
 // browser editor's writer's `atBreak` patterns matches. Markdown reads each line ending in a code
 // span as a space, so that writer writes such a line ending as a space, and a CRLF as one space
 // (mdast-util-to-markdown's inlineCode, as the root patch of mdast-util-to-markdown@2.1.2 has it).
-// This writer does the same in the tree asWritten gives (writtenLineBreaks), so both write the same
-// bytes of the span, and it reads back in its paragraph and its containers with a space in its text
-// at each such line ending.
+// This writer does the same in the tree asWritten gives (writtenLineBreaks), so both join the same
+// line endings of the span, and it reads back in its paragraph and its containers with a space in
+// its text at each such line ending.
 //
 // A line is one that writer joins to the line before when one of the `atBreak` patterns of its
 // unsafe list matches it, after any spaces and tabs it opens with: those of
