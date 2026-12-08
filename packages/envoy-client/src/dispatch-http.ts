@@ -157,6 +157,7 @@ import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
+import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 /** What names the Dispatch URL in a text where the URL does not parse (`urlForText`,
@@ -1792,15 +1793,18 @@ class AirlockOutcomeUnknownError extends Error {
 }
 
 /**
- * Dispatch's two answers of its check of a broker token that judged nothing, before any handler
- * ran (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
+ * Dispatch's answers of its check of a broker token that judged nothing, before any handler ran
+ * (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
  * BROKER_TOKEN_RATE_LIMITED`, the address's bucket of checks is spent and nothing was asked of
- * the broker, and `503 BROKER_UNAVAILABLE`, the broker answered nothing. A request answered so did
- * nothing, so a write answered so stored nothing, though one of them is a 5xx.
+ * the broker; `503 BROKER_UNAVAILABLE`, the broker answered nothing; and `503
+ * PROOF_STORE_UNAVAILABLE`, Dispatch's own DPoP proof store did not record the request's proof,
+ * failing or not answering within its bound. A request answered so did nothing, so a write
+ * answered so stored nothing, though two of them are 5xx.
  */
 const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
   BROKER_TOKEN_RATE_LIMITED: 429,
   BROKER_UNAVAILABLE: 503,
+  PROOF_STORE_UNAVAILABLE: 503,
 };
 
 /** Whether status and code are one of {@link TOKEN_NOT_CHECKED}'s answers. */
@@ -1845,6 +1849,52 @@ export function writeOutcomeUnknown(error: unknown): boolean {
  */
 function keyNamedBack(response: Response): string {
   return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
+}
+
+/**
+ * The header on each answer Dispatch gives a request made with a personal token: that token's
+ * `expires_at`, an RFC 3339 time in UTC, as the token lists answer it (`tokenExpiresHeader`,
+ * packages/envoy/internal/dispatch/api/agent_tokens.go), as GitHub's
+ * `GitHub-Authentication-Token-Expiration` names a token's. No answer to any other credential
+ * carries it.
+ */
+export const TOKEN_EXPIRES_HEADER = "Dispatch-Token-Expires";
+
+/** A personal token's expiry as an answer names it (`TOKEN_EXPIRES_HEADER`): the text Dispatch
+ *  wrote, and the instant it names, in epoch milliseconds. */
+export interface TokenExpiry {
+  readonly text: string;
+  readonly at: number;
+}
+
+/** The expiry `answer` names, or undefined where it carries no `TOKEN_EXPIRES_HEADER` or one
+ *  whose value is not an RFC 3339 time (`rfc3339Millis`). */
+export function tokenExpiryOf(answer: Response): TokenExpiry | undefined {
+  const text = answer.headers.get(TOKEN_EXPIRES_HEADER)?.trim() ?? "";
+  const at = rfc3339Millis(text);
+  return at === undefined ? undefined : { text, at };
+}
+
+/**
+ * `fetchImpl`, telling `told` the expiry each answer names (`tokenExpiryOf`) before it hands the
+ * answer on unchanged. A `DispatchClient` built on it reads every answer through it, since every
+ * request of the client goes through its fetch (`DispatchClient`'s `#fetch`): the `dispatch`
+ * command builds each client of a run on one such fetch, and warns of the run's personal token's
+ * expiry from it (`dispatch-cli.ts`).
+ */
+export function readingTokenExpiry(
+  fetchImpl: typeof fetch,
+  told: (expiry: TokenExpiry) => void
+): typeof fetch {
+  return Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      const answer = await fetchImpl(input, init);
+      const expiry = tokenExpiryOf(answer);
+      if (expiry !== undefined) told(expiry);
+      return answer;
+    },
+    { preconnect: fetchImpl.preconnect }
+  );
 }
 
 /** What a `DispatchClient` is built with beside its URL, its credential and its fetch. */

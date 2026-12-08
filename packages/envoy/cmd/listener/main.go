@@ -1374,6 +1374,9 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	if brokerTokenAuth != nil {
+		brokerTokenAuth.logger = logger.Slog()
+	}
 	apiAuthConfig := listenerAPIAuth{
 		token:        apiToken,
 		verifier:     apiVerifier,

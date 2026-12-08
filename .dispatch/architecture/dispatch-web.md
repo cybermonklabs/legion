@@ -1,6 +1,7 @@
 ---
 title: Dispatch web
 parent: legion
-depends_on: [dispatch-server, contracts]
+depends_on: [dispatch-server, contracts, dispatch-pmdoc]
 paths: [packages/dispatch]
 ---
+

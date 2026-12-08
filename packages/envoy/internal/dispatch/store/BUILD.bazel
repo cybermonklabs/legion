@@ -70,6 +70,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "agent_artifacts_migration_test.go",
+        "agent_token_expiry_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",

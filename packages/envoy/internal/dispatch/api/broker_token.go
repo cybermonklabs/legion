@@ -3,11 +3,11 @@ package api
 // broker_token.go is the credential that is not a bearer: an access token the secrets broker
 // issued, presented under RFC 9449's DPoP scheme. internal/ciphertoken decides it; what is here
 // is where that decision is made on a request, how it is carried to every layer that resolves
-// the caller, what each refusal says, and what an open connection's heartbeat asks instead.
+// the caller, what each refusal says, and what an open connection's check asks instead.
 //
 // A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
-// times its handler resolves the caller, and callerStillResolves asks a connection's broker only
+// times its handler resolves the caller, and callerStillResolves asks at a connection's check only
 // whether the token is still live, never checking the proof the upgrade already spent.
 
 import (
@@ -15,10 +15,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -41,34 +46,146 @@ import (
 // results list does not name, and an approve-only token on every route the approve list does not
 // name. A personal token is the gate's own to resolve, and the gate carries that result, its
 // refusal included, as this carries its decision.
+//
+// The decision, the broker's introspection and the proof's spend among it, is the request's
+// time on authentication (authTime), labelled as a broker-issued token's.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
 			handler(w, r)
 			return
 		}
+		timed := authTimeOf(r.Context())
+		timed.start()
+		timed.name(credentialBrokerToken, nil, r)
 		actor, human, err := s.brokerTokenActor(r)
+		timed.stop()
 		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
 	}
 }
 
+// brokerSocketKeptKey carries a broker-token live socket's *brokerSocketKept on the request's
+// context, shared between the upgrade (seedBrokerSocketKept, just inside decideBrokerToken) and
+// each check (callerStillResolves, which runs on a copy detached from the access-log line only,
+// keeping every other context value).
+type brokerSocketKeptKey struct{}
+
+// brokerSocketKept is one broker-token live socket's record of the verifier's kept answer for its
+// token. until is when the last kept answer ends, so whileCallerResolves can wake at that end
+// (rather than up to CredentialCheck after it) and each check bounds its wait at CredentialCheck
+// past that end on the server's clock. verified closes once the upgrade's own verification has
+// returned (seedBrokerSocketKept), and whileCallerResolves arms the socket's first check only
+// then, so no check runs while the upgrade still waits for the broker.
+type brokerSocketKept struct {
+	mu       sync.Mutex
+	until    time.Time
+	verified chan struct{}
+}
+
+func newBrokerSocketKept() *brokerSocketKept {
+	return &brokerSocketKept{verified: make(chan struct{})}
+}
+
+func (k *brokerSocketKept) get() time.Time {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.until
+}
+
+func (k *brokerSocketKept) set(until time.Time) {
+	k.mu.Lock()
+	k.until = until
+	k.mu.Unlock()
+}
+
+// trackBrokerSocketKept attaches a per-socket brokerSocketKept to the request's context outside
+// whileCallerResolves whenever the upgrade carries a DPoP token and a broker verifier is mounted.
+// Non-broker upgrades pass straight through without allocating.
+func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, presented := ciphertoken.Presented(r); presented && s.deps.BrokerTokens != nil {
+			r = r.WithContext(context.WithValue(r.Context(), brokerSocketKeptKey{}, newBrokerSocketKept()))
+		}
+		handler(w, r)
+	}
+}
+
+// seedBrokerSocketKept records the end of the kept answer the upgrade's verification left (the
+// zero time where it left none, for instance on a full verifier cache) in the request's
+// brokerSocketKept and closes its verified, on every path decideBrokerToken hands on, admitted or
+// refused. It runs once per upgrade. The socket's first check waits for that close, so it counts
+// from the answer the upgrade left and never joins the introspection the upgrade waits on.
+func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
+			kept.set(s.deps.BrokerTokens.KeptUntil(r))
+			close(kept.verified)
+		}
+		handler(w, r)
+	}
+}
+
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
-// which is what whileCallerResolves asks on that socket's every heartbeat. For every credential
+// which is what whileCallerResolves asks at each of that socket's checks. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
 // narrower, the sign-in cookie alone, which is all it is admitted by (signInStillResolves).
 //
-// The exception is a broker-issued token. The heartbeat's copy of the request still carries the
+// The exception is a broker-issued token. The check's copy of the request still carries the
 // proof that opened the connection, and that proof is spent: checking it again would be the
-// replay it looks like and would close a sound socket on its first heartbeat. It authenticated
-// the upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.Live. Nothing is admitted through this, only kept.
+// replay it looks like and would close a sound socket at its first check. It authenticated the
+// upgrade, so what is left to ask is whether the broker still holds the token live, which is
+// ciphertoken.Verifier.LiveKeptUntil: Verify spends the source address's rate bucket, whereas
+// LiveKeptUntil reads the same kept answer (or introspects fresh once it ends) and spends none of
+// that bucket. The upgrade spent it, and a check each second would otherwise spend it at each kept
+// answer's end, so a stranger who empties an address's bucket would close every socket opened
+// from that address at its next introspection. Nothing is admitted through this, only kept.
+//
+// The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
+// kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
+// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
+// cache). On the live socket whileCallerResolves asks this only once the upgrade's own
+// verification has returned, so the first check's kept end is the one that verification left
+// (seedBrokerSocketKept), and no check's deadline ends the context the upgrade's verification
+// waits on. A fresh live answer by then updates the kept end and keeps the socket open; no answer
+// by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
+// when joined to another caller's singleflight) returns identity.ErrCredentialExpired so
+// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
+// answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
+// refused asks the broker again, spending nothing, within the same deadline
+// (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
+// the broker's answer and is returned as it is (close 1008).
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		if s.deps.BrokerTokens == nil {
 			return errNoBrokerConfigured()
 		}
-		_, err := s.deps.BrokerTokens.Live(r.Context(), r)
+		window := s.deps.CredentialCheck
+		if window <= 0 {
+			window = defaultCredentialCheck
+		}
+		kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+		var lastKept time.Time
+		if kept != nil {
+			lastKept = kept.get()
+		}
+		deadline := s.clock().Now().Add(window)
+		if !lastKept.IsZero() {
+			deadline = lastKept.Add(window)
+		}
+		checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
+		defer cancel()
+
+		_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+		if err == nil {
+			if kept != nil {
+				kept.set(nextKept)
+			}
+			return nil
+		}
+		if errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+			return identity.ErrCredentialExpired
+		}
 		return err
 	}
 	_, _, err := s.optionalActor(r)
@@ -188,12 +305,20 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
 //     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
 //     its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
+//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged
+//     (ciphertoken.ErrBrokerUnreachable, which every failure of the introspection wraps). It
 //     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
 //     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
 //     the broker answered 503 naming a wait (ciphertoken.RetryAfter), as it does when it could not
 //     check Dispatch's own account token because the key set of that token's issuer could not be
 //     read, it carries that wait in Retry-After, rounded up to whole seconds; otherwise none.
+//   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (store.DPoPProofs) did not
+//     record the proof: it failed, or did not answer within its bound. The broker had answered,
+//     so the answer names the store and never the broker, and it is a 503 with Retry-After: 1
+//     for the reason BROKER_UNAVAILABLE is: nothing was judged and nothing ran, and a client does
+//     not retry a 401. Its log line names the store and the failure's class alone
+//     (proofStoreFault), as the Envoy listener logs the same failure of its own store
+//     (cmd/listener, brokerTokenReason's check_failed).
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -221,15 +346,26 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// own 429s included, so a caller reads one wait the same way whichever refused it.
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		return model.Actor{}, false, refusal
-	default:
-		// The class only, as serviceTokenActor logs one: this runs before any authorization, so
-		// anything the caller chose would be theirs to write into the operator's log.
+	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
+		// The introspection's error names the broker and how it failed, never the token or the
+		// proof (ciphertoken's introspect).
 		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
 		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
+		return model.Actor{}, false, refusal
+	default:
+		// The residue is Dispatch's own failure to run the check: the replay store did not record
+		// the proof, which ciphertoken reports as neither the broker's nor the caller's (its
+		// refused, the library's server_error). The class only, as serviceTokenActor logs one:
+		// this runs before any authorization, so anything the caller chose, the proof's jti and
+		// htu among it, would be theirs to write into the operator's log.
+		slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+		refusal := errorf(apicode.ProofStoreUnavailable,
+			"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
+		refusal.retryAfter = 1
 		return model.Actor{}, false, refusal
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
@@ -389,3 +525,26 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 // ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"
+
+// proofStoreFault is the class a failure of the DPoP proof store goes into the log under, the
+// vocabulary an operator filters on: timeout (the spend's bound, store.DPoPProofs'
+// proofSpendTimeout, or the request's own deadline, ran out), canceled (the request went away),
+// unreachable (no connection to the primary), sqlstate <code> (Postgres refused the statement), or
+// failed for anything else. It names what went wrong and never what was presented: the error
+// itself is left out, since a store's error may quote what its statement was given, the proof's
+// jti and htu, which the caller chose.
+func proofStoreFault(err error) string {
+	var refused *pgconn.PgError
+	var unconnected *pgconn.ConnectError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
+		return "timeout"
+	case errors.As(err, &unconnected):
+		return "unreachable"
+	case errors.As(err, &refused):
+		return "sqlstate " + refused.Code
+	}
+	return "failed"
+}

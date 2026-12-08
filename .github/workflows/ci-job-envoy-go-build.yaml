@@ -84,11 +84,16 @@ jobs:
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
-    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    timeout-minutes: 15
+    # 9.6 at most over 695 successful pull-request runs of 2026-11-22. A pull request that changes a
+    # package most of the module imports takes longer, since the darwin vet below compiles each of
+    # its dependents once per tag set, which the cache from main does not hold: for a change that
+    # reaches internal/dispatch/model, the vet step took 604 s of a 14.9-minute job (8 tag sets,
+    # 46 s to 143 s each), and a run was cancelled at 15 minutes during its upload. Half again over
+    # that run's 15 is 23; 25 leaves the change room, and the pmdoc differential's 3-minute limit
+    # after it, and stays under the 45-minute bar.
+    timeout-minutes: 25
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
