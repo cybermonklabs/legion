@@ -545,12 +545,20 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 		t.Fatalf("the send armed %v, want its %s budget beside the probe's deadline", armed, sendRequestBudget)
 	}
 	msg := testwait.Receive(t, "the silent subscriber to hear the probe before its deadline", heard)
+	// One nanosecond short of the probe's deadline the send must still wait on it: its deadline is
+	// still armed and no answer has come. A route that skipped the probe's wait would have answered
+	// and released that deadline by now.
+	probeEnds := started.Add(connectionProbeTimeout)
+	routes.Set(probeEnds.Add(-time.Nanosecond))
+	if still := routes.Armed(); !slices.Contains(still, probeEnds) {
+		t.Fatalf("the send no longer waited on the probe's deadline one nanosecond short of it, at %v: %v", probeEnds, still)
+	}
 	select {
 	case premature := <-answered:
 		t.Fatalf("the silent subscriber's send answered %d %s before the probe's deadline", premature.Code, premature.Body.String())
 	default:
 	}
-	routes.Advance(connectionProbeTimeout)
+	routes.Set(probeEnds)
 	answer := readSendAnswer(t, testwait.Receive(t, "the send to answer after the probe's deadline and before its budget", answered))
 	elapsed := routes.Now().Sub(started)
 
