@@ -93,8 +93,6 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - Version control is jj (Jujutsu).
 
-- Merge the base forward into a branch only as `tools/moves/README.md` says in "Carry a branch across the moves".
-
 ## Documentation
 
 - `docs/testing.md`: the rules a test must follow that the code does not show.
