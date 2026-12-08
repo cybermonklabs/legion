@@ -637,7 +637,8 @@ job and in no other, so that read is this gate's (ci_job_reads.py's dispatch_ui)
 
 The browser suite (dispatch-browser), which .github/workflows/dispatch-browser.yaml
 holds: the shards, the three `-alone` projects, the two-process job, the
-fake-embedder job, the visual review and the merge job. Every entry is something a
+fake-embedder job, the ask-card job, the visual review and the merge job.
+Every entry is something a
 browser row reads: the dashboard and its contracts, the Dispatch server its harness
 builds, and the two workflow files that hold the steps. The retired `dispatch` job's
 filter also held three fixture sets whose only readers are the dashboard's and the
@@ -3607,7 +3608,8 @@ Every browser row of the Dispatch suite, which .github/workflows/dispatch-browse
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
 `-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
+pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
+containerised visual review, and the merge job that joins the
 shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
 call it.
 
@@ -3676,6 +3678,7 @@ a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run, and on the references lane those three and the embedder job.
+The ask-card job's `if:` skips it on the full lane, whose shard job runs its rows, and on the references lane.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job
 that held a slow suite beside steps a pull request runs is two jobs now
 (.github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push).
@@ -3978,12 +3981,14 @@ judges a document of 1 MB in bounded work
 of the judging thread's CPU time and of the process's heap allocation between a broken document and
 a clean one, which the detector's shadow memory and instrumentation change; and the documents
 package measures the heap a room keeps, which the detector's shadow memory and instrumentation
-move, and holds two regressions at a size that cannot shrink: an upload past the decode cap of
+move, and holds three regressions at a size that cannot shrink: an upload past the decode cap of
 1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
-1.6 GiB under the detector, and a settlement that stamps 150,000 blocks, more than ygo's default
-pending queue of 100,000 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the
-binary by about 2.7 GB under it. Neither of the two starts a goroutine of its own, and the parallel
-tests of their code stay in the race build. Those are out of the race build altogether
+1.6 GiB under the detector; the decisions step's write past that same cap
+(TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap); and a settlement
+that stamps 150,000 blocks, more than ygo's default pending queue of 100,000
+(TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the binary by about 2.7 GB under
+it. None starts a goroutine of its own, and the parallel tests of
+their shared code stay in the race build. Those are out of the race build altogether
 (//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
 (raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
