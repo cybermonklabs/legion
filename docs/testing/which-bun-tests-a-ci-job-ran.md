@@ -55,6 +55,16 @@
   its job and the attempt that ran it, its report, its file from the repository's root, its name with its describe blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo, unselected), bun's seconds and its line.
   Where a record is not whole it prints an `unknown` line and exits 1; its docstring lists every such line.
   `--store DIR` keeps what it downloads, and `--store DIR --offline` reads only what `DIR` holds.
+  The store also keeps `artifacts.json`, a map of known artifact names to their ids and any download or unpack refusal.
+  The reader publishes that inventory atomically on the store's filesystem.
+  Offline reads report a refused or missing known artifact as `unknown` and exit 1, even if another artifact holds every required file.
+  A pending artifact from a stopped read is `unknown` with `has not been unpacked`; a known artifact whose cached directory is absent is `unknown` with `is missing from the store`.
+  Both live and offline reads refuse malformed or unreadable `artifacts.json` with a run-level `unknown` line and exit 1, rather than ignoring it.
+  Successful cached files remain usable when the live artifact listing marks them expired or omits them.
+  This includes stores without `artifacts.json` and successful inventory records with an unknown id.
+  A live read replaces a cached artifact when its known id changes; a failed replacement never falls back to the old reports.
+  A prior refusal, absent cached files, or an expired artifact that was never cached remains `unknown`.
+  Stores without `artifacts.json` cannot recover the names of artifacts an older reader failed to save.
 
 - For a Bazel leg, the reader takes each `testResult` event of a `bun_test` target from `bep.json`, and the `test.xml` that result names, which the action keeps under the artifact's `testlogs/`.
   A `bun_test` target is one named `bun_test` or `bun_test_<lane>`, the names `defs.bzl` gives that macro's targets: the build events give every target of the Bun macros the kind `sh_test rule`, and hold none of the runner's arguments.
@@ -86,8 +96,13 @@
 
 - A run's own tests can write into its artifact, so the reader treats it as untrusted input.
   It matches a `.t` only as a literal substring and refuses a report with more than 100 nested `<testsuite>` levels under clause 2.
-  It names an artifact above 64 MiB without downloading it if GitHub lists its size above that bound.
-  It names an artifact without unpacking any member if its members unpack to more than 64 MiB or it holds more than 10,000 zip members.
+  It refuses a compressed artifact above 64 MiB, whether GitHub lists that size or the downloaded zip exceeds it.
+  Before extracting any member it refuses an archive with more than 10,000 zip members.
+  It bounds the sum of extracted file sizes to 64 MiB per artifact.
+  For a wrapper artifact this includes every member.
+  For a Bazel artifact it first extracts the bounded `bep.json` and `targets.txt`, then only the reports its `bun_test` results name and any `<report>.t` pattern sidecars, using the same target, testlogs-path and sidecar rules as the report reader.
+  The bound includes those metadata files, all selected reports and their pattern sidecars together.
+  Unrelated Go logs, Go reports and other test outputs are neither extracted nor read.
 
 - What the record cannot see: a step that never started (an earlier step failed, or its `if:` was false) writes nothing, and nothing of it is printed.
   A file that did not load, a file or describe whose hook threw, or a crashed worker can leave tests out of the report.

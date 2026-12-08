@@ -1528,4 +1528,272 @@ set -e
 check "no gh on PATH: exits 1 with the run line, and no traceback" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh could not start: '):$(contains "$out" Traceback)" 1:true:false)"
 
+# Archive/cache regressions use only the existing gh stand-in and isolated stores.
+answer "actions/runs/9" '{"id": 9, "run_attempt": 1}'
+answer "actions/runs/9/attempts/1/jobs?per_page=30" "$(cat "$(answer_file 'actions/runs/8/attempts/1/jobs?per_page=30')")"
+archive_source="$work/archive-source"
+archive_zip="$(answer_file actions/artifacts/20/zip)"
+archive_with_go_log() {
+  zipped "$1" "$2"
+  "$python" - "$2" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a", zipfile.ZIP_DEFLATED) as z:
+    with z.open("testlogs/packages/go/go_test/test.log", "w") as log:
+        for _ in range(65):
+            log.write(b"x" * (1024 * 1024))
+    z.writestr("testlogs/packages/go/go_test/test.xml", "<not-a-bun-report/>")
+EOF
+}
+archive_refusal() { # archive_refusal <reason> <artifact id>: the shared failed-artifact fixture
+  case "$1" in
+    download) rm -f "$(answer_file "actions/artifacts/$2/zip")"; expired=false; listed=4096; reason='could not be downloaded: gh: Server Error' ;;
+    unpack) printf 'not a zip' > "$(answer_file "actions/artifacts/$2/zip")"; expired=false; listed=4096; reason='could not be unpacked: File is not a zip file' ;;
+    expired) expired=true; listed=4096; reason='is expired' ;;
+    listed) expired=false; listed=67108865; reason='is not downloaded: the run lists it at 67,108,865 bytes' ;;
+  esac
+}
+
+echo "case: a bounded Go-only BEP reads without unpacking its oversized unrelated testlogs"
+bazel_store "$archive_source/go" //packages/go:go_test=PASSED
+archive_with_go_log "$archive_source/go/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 20, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$archive_zip")}]}"
+read_run_of 9 --store "$work/s-archive-go" --root "$ws"
+check "Go-only archive: exits 0 without extracting unrelated testlogs" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true):$([ ! -e "$work/s-archive-go/bazel-bep-bz-bz-1/testlogs" ] && echo absent || echo extracted)" 0:0:absent)"
+
+echo "case: a mixed leg reads Bun's bounded report beside oversized Go logs"
+bazel_store "$archive_source/mixed" //scripts/bz:bun_test=PASSED //packages/go:go_test=PASSED
+archive_with_go_log "$archive_source/mixed/bazel-bep-bz-bz-1" "$archive_zip"
+read_run_of 9 --store "$work/s-archive-mixed" --root "$ws" --require-file scripts/bz/c.test.ts
+check "mixed archive: reads Bun rows beside oversized Go logs" \
+  "$(is "$status:$(unknowns):$(contains "$(row 'c passes')" '"file": "scripts/bz/c.test.ts".*"status": "pass"'):$([ ! -e "$work/s-archive-mixed/bazel-bep-bz-bz-1/testlogs/packages/go" ] && echo absent || echo extracted)" 0:0:true:absent)"
+
+echo "case: discarding unrelated logs never hides a missing Bun report or missing BEP"
+bazel_store "$archive_source/no-report" //scripts/bz:bun_test=PASSED //packages/go:go_test=PASSED
+rm "$archive_source/no-report/bazel-bep-bz-bz-1/testlogs/scripts/bz/bun_test/test.xml"
+archive_with_go_log "$archive_source/no-report/bazel-bep-bz-bz-1" "$archive_zip"
+read_run_of 9 --store "$work/s-archive-no-report" --root "$ws" --require-file scripts/bz/c.test.ts
+check "selected report absent: exits 1 for the report and required file" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'clause 2: it has no report: the artifact holds no testlogs/scripts/bz/bun_test/test.xml'):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:2:true:true)"
+rm "$archive_source/no-report/bazel-bep-bz-bz-1/bep.json"
+archive_with_go_log "$archive_source/no-report/bazel-bep-bz-bz-1" "$archive_zip"
+read_run_of 9 --store "$work/s-archive-no-bep" --root "$ws"
+check "selected BEP absent: exits 1 naming the artifact" \
+  "$(is "$status:$(contains "$out" 'the artifact bazel-bep-bz-bz-1 holds no bep.json')" 1:true)"
+
+echo "case: Bazel metadata and selected reports share the extraction bound"
+metadata_zip="$(answer_file actions/artifacts/21/zip)"
+"$python" - "$metadata_zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    with z.open("bep.json", "w") as bep:
+        for _ in range(64):
+            bep.write(b" " * (1024 * 1024))
+        bep.write(b"\n")
+EOF
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 21, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-metadata-bound" --root "$ws"
+check "oversized BEP: exits 1 before reading it" \
+  "$(is "$status:$(contains "$out" 'its members unpack to 67,108,865 bytes, above the bound of 67,108,864 bytes'):$(contains "$out" Traceback)" 1:true:false)"
+bazel_store "$archive_source/aggregate" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+"$python" - "$archive_source/aggregate/bazel-bep-bz-bz-1" "$archive_zip" <<'EOF'
+import sys, zipfile
+from pathlib import Path
+source = Path(sys.argv[1])
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        with z.open(path.relative_to(source).as_posix(), "w") as member:
+            data = path.read_bytes()
+            member.write(data)
+            if path.suffix == ".xml":
+                remaining = 32 * 1024 * 1024 - len(data)
+                while remaining:
+                    chunk = min(remaining, 1024 * 1024)
+                    member.write(b" " * chunk)
+                    remaining -= chunk
+EOF
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-aggregate-bound" --root "$ws"
+check "selected files together exceed the bound: exits 1 without publishing reports" \
+  "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+read_bazel "$work/s-archive-aggregate-bound"
+check "selected files refused by the bound: still UNKNOWN offline" \
+  "$(is "$status:$(contains "$out" 'the artifact bazel-bep-bz-bz-1 is not unpacked: its members unpack to .*above the bound of 67,108,864 bytes')" 1:true)"
+
+echo "case: unrelated Bazel members still count toward the zip member bound"
+"$python" - "$archive_zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for number in range(10_001):
+        z.writestr(f"testlogs/unrelated/{number}", b"")
+EOF
+read_run_of 9 --store "$work/s-archive-member-bound" --root "$ws"
+check "Bazel member bound: exits 1 before selecting reader files" \
+  "$(is "$status:$(contains "$out" 'it holds 10,001 members, above the bound of 10,000')" 1:true)"
+
+echo "case: known failed legs stay UNKNOWN offline even when another leg has the required file"
+answer "actions/runs/10" '{"id": 10, "run_attempt": 1}'
+answer "actions/runs/10/attempts/1/jobs?per_page=30" "$(cat "$(answer_file 'actions/runs/8/attempts/1/jobs?per_page=30')")"
+zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/22/zip)"
+for refusal in download unpack expired listed; do
+  archive_refusal "$refusal" 23
+  answer "actions/runs/10/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 22, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": 4096}, {\"id\": 23, \"name\": \"bazel-bep-bz-bz-2\", \"expired\": $expired, \"size_in_bytes\": $listed}]}"
+  refused_store="$work/s-archive-refused-$refusal"
+  read_run_of 10 --store "$refused_store" --root "$ws" --require-file scripts/bz/c.test.ts
+  check "known leg $refusal: live UNKNOWN despite another leg's required-file row" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(contains "$(row 'c passes')" '"status": "pass"')" 1:1:true:true)"
+  read_bazel "$refused_store" --require-file scripts/bz/c.test.ts
+  check "known leg $refusal: offline preserves its refusal despite another leg's row" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(contains "$(row 'c passes')" '"status": "pass"')" 1:1:true:true)"
+done
+
+echo "case: a known successful leg that disappears or leaves only a partial directory is UNKNOWN offline"
+zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/23/zip)"
+answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 23, "name": "bazel-bep-bz-bz-2", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 10 --store "$work/s-archive-disappeared" --root "$ws"
+seed_status=$status
+mv "$work/s-archive-disappeared/bazel-bep-bz-bz-2" "$work/s-archive-disappeared/bazel-bep-bz-bz-2.partial"
+read_bazel "$work/s-archive-disappeared" --require-file scripts/bz/c.test.ts
+check "known leg missing offline: partial reports do not replace its missing evidence" \
+  "$(is "$seed_status:$status:$(unknowns):$(contains "$out" 'the artifact bazel-bep-bz-bz-2 is missing from the store'):$(grep -c '"name": "c passes"' <<<"$out")" 0:1:1:true:1)"
+
+echo "case: an unsuccessful replacement cannot reuse a formerly successful artifact"
+for refusal in download unpack expired listed; do
+  replacement_store="$work/s-archive-replacement-$refusal"
+  answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 23, "name": "bazel-bep-bz-bz-2", "expired": false, "size_in_bytes": 4096}]}'
+  read_run_of 10 --store "$replacement_store" --root "$ws"
+  seed_status=$status
+  archive_refusal "$refusal" 24
+  answer "actions/runs/10/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 22, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": 4096}, {\"id\": 24, \"name\": \"bazel-bep-bz-bz-2\", \"expired\": $expired, \"size_in_bytes\": $listed}]}"
+  read_run_of 10 --store "$replacement_store" --root "$ws" --require-file scripts/bz/c.test.ts
+  check "replacement $refusal: live refuses the new artifact instead of reading old rows" \
+    "$(is "$seed_status:$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 0:1:1:true:1)"
+  # Stale files may survive a refusal or be restored by a user; they are still not evidence.
+  mkdir -p "$replacement_store/bazel-bep-bz-bz-2"
+  cp -r "$replacement_store/bazel-bep-bz-bz-1/." "$replacement_store/bazel-bep-bz-bz-2/"
+  read_bazel "$replacement_store" --require-file scripts/bz/c.test.ts
+  check "replacement $refusal: offline refusal wins over stale complete reports" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 1:1:true:1)"
+done
+
+echo "case: wrapper artifact download failures also remain UNKNOWN offline"
+answer "actions/runs/11" '{"id": 11, "run_attempt": 1}'
+answer "actions/runs/11/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/11/artifacts?per_page=100" '{"artifacts": [{"id": 25, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 11 --store "$work/s-archive-wrapper-refusal"
+read_store "$work/s-archive-wrapper-refusal"
+check "wrapper refusal offline: keeps the failed download reason for its job" \
+  "$(is "$status:$(contains "$out" '"job_id": 101, .*the artifact bun-test-reports-101 could not be downloaded: gh: Server Error'):$(contains "$out" Traceback)" 1:true:false)"
+
+echo "case: the downloaded bytes are bounded even when the listed compressed size is wrong"
+"$python" - "$(answer_file actions/artifacts/26/zip)" <<'EOF'
+import sys
+with open(sys.argv[1], "wb") as archive:
+    archive.truncate(64 * 1024 * 1024 + 1)
+EOF
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 26, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-download-bound" --root "$ws"
+check "compressed download bound: exits 1 when the bytes exceed the listed size and bound" \
+  "$(is "$status:$(contains "$out" 'its download holds more than the bound of 67,108,864 bytes'):$(contains "$out" Traceback)" 1:true:false)"
+
+echo "case: successful legacy and tracked caches outlive remote expiry and omission"
+answer "actions/runs/12" '{"id": 12, "run_attempt": 1}'
+answer "actions/runs/12/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), {\"id\": 301, \"name\": \"bz / bz\", \"conclusion\": \"success\", \"started_at\": \"2026-11-27T10:00:00Z\", \"completed_at\": \"2026-11-27T10:10:00Z\", \"steps\": []}]}"
+for cache in legacy tracked; do
+  for remote in expired omitted; do
+    retained_store="$work/s-archive-retained-$cache-$remote"
+    if [ "$cache" = legacy ]; then
+      mkdir -p "$retained_store"
+      cp -r "$archive_source/mixed/bazel-bep-bz-bz-1" "$retained_store/"
+      cp -r "$work/t-ok/bun-test-reports" "$retained_store/bun-test-reports-101"
+    else
+      zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/27/zip)"
+      zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/28/zip)"
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 27, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 28, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+      read_run_of 12 --store "$retained_store" --root "$ws" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+      check "tracked $remote: seed both successful cached artifacts" \
+        "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+    fi
+    rm -f "$(answer_file actions/artifacts/27/zip)" "$(answer_file actions/artifacts/28/zip)"
+    if [ "$remote" = expired ]; then
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 27, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}, {"id": 28, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+    else
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": []}'
+    fi
+    read_run_of 12 --store "$retained_store" --root "$ws" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+    check "$cache $remote: cached wrapper and Bazel rows remain usable live" \
+      "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+    read_bazel "$retained_store" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+    check "$cache $remote: cached wrapper and Bazel rows remain usable offline" \
+      "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+    if [ "$remote" = omitted ]; then
+      if [ "$cache" = legacy ]; then
+        answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 27, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}, {"id": 28, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+        read_run_of 12 --store "$retained_store" --root "$ws" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+        check "legacy omission: a saved unknown id remains a usable cache when listed again" \
+          "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+      fi
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 29, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}, {"id": 30, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+      read_run_of 12 --store "$retained_store" --root "$ws"
+      check "$cache omission: a later changed id cannot reuse retained files" \
+        "$(is "$status:$(unknowns):$(contains "$out" 'the artifact bun-test-reports-101 is expired'):$(contains "$out" 'the artifact bazel-bep-bz-bz-1 is expired'):$(grep -c '"status"' <<<"$out" || true)" 1:2:true:true:0)"
+    fi
+  done
+done
+
+echo "case: a remote expiry or omission never clears a prior refusal to reuse stale files"
+for remote in expired omitted; do
+  if [ "$remote" = expired ]; then
+    answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 24, "name": "bazel-bep-bz-bz-2", "expired": true, "size_in_bytes": 4096}]}'
+    reason='is expired'
+  else
+    answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+    reason='is missing (the run lists no such artifact)'
+  fi
+  read_run_of 10 --store "$work/s-archive-replacement-expired" --root "$ws" --require-file scripts/bz/c.test.ts
+  check "prior refusal $remote: live does not reuse stale complete reports" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 1:1:true:1)"
+  read_bazel "$work/s-archive-replacement-expired" --require-file scripts/bz/c.test.ts
+  check "prior refusal $remote: offline does not reuse stale complete reports" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 1:1:true:1)"
+done
+
+echo "case: selective extraction preserves the report reader's pattern sidecar"
+bazel_store "$archive_source/pattern" //packages/bz:bun_test=FAILED
+printf '%s' 'not selected' > "$archive_source/pattern/$bz_xml.t"
+zipped "$archive_source/pattern/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-pattern" --root "$ws"
+check "selected pattern sidecar: preserves unselected and todo classifications live" \
+  "$(is "$status:$(unknowns):$(contains "$(row 'outer > is skipped')" '"status": "unselected"'):$(contains "$(row 'is to do')" '"status": "todo"')" 0:0:true:true)"
+read_bazel "$work/s-archive-pattern"
+check "selected pattern sidecar: preserves unselected and todo classifications offline" \
+  "$(is "$status:$(unknowns):$(contains "$(row 'outer > is skipped')" '"status": "unselected"'):$(contains "$(row 'is to do')" '"status": "todo"')" 0:0:true:true)"
+"$python" - "$archive_source/pattern/bazel-bep-bz-bz-1" "$archive_zip" <<'EOF'
+import sys, zipfile
+from pathlib import Path
+source = Path(sys.argv[1])
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        with z.open(path.relative_to(source).as_posix(), "w") as member:
+            data = path.read_bytes()
+            member.write(data)
+            if path.name in ("test.xml", "test.xml.t"):
+                remaining = 32 * 1024 * 1024 - len(data)
+                while remaining:
+                    chunk = min(remaining, 1024 * 1024)
+                    member.write(b" " * chunk)
+                    remaining -= chunk
+EOF
+read_run_of 9 --store "$work/s-archive-pattern-bound" --root "$ws"
+check "pattern sidecar and report share the bound: refuses before publishing rows" \
+  "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+read_bazel "$work/s-archive-pattern-bound"
+check "pattern sidecar bound refusal: remains UNKNOWN offline" \
+  "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+
 summary "bun_test_record.py, bun_test_run.py and bun_test_reports.py"

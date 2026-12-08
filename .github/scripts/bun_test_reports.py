@@ -72,22 +72,28 @@ These are every such line:
   {"job_id", "job", "attempt", "report": null, "unknown"}, for a job's whole record:
     - the job ended cancelled or timed out (beside the runs it has): its steps after the cancel
       did not run;
-    - its artifact is missing or expired, or, with --offline, the store holds none for it;
-    - the artifact could not be downloaded or unpacked, the run lists no size for it, or it
-      exceeds ARTIFACT_LIMIT as GitHub lists it or as its members unpack (a run's own tests can
-      write into it);
+    - its artifact is missing or expired and has no usable cached files, or, with --offline, the
+      store holds none for it;
+    - the artifact could not be downloaded or unpacked, the run lists no size for it, or its
+      compressed download or the files this reader extracts exceed ARTIFACT_LIMIT (a run's own
+      tests can write into it);
     - its artifact is not unpacked because it holds more than MEMBER_LIMIT zip members;
+    - its known artifact has not been unpacked (a stopped read left it pending), or its cached
+      directory is missing from the offline store;
     - its artifact holds no run.
   {"run", "unknown"}, `run` null with --offline:
     - the run's job list or artifact list could not be read, or gh could not start;
     - with --offline, the store holds no jobs.json, or one this reader did not write;
+    - with or without --offline, the store holds an artifacts.json that is malformed, unreadable,
+      or not an artifact id/refusal map this reader accepts;
     - an artifact of the run (or a directory of the store) is named for no job that has a step
       named "Keep the bun test reports";
-    - a bazel-bep-* artifact is expired or cannot be downloaded or unpacked, as above; holds no
-      bep.json, but for a leg that took no target (its targets.txt is empty), or one that does not
-      parse or has no started event; or holds a bep.json with no buildFinished event (Bazel was
-      stopped before its build ended) and no targets.txt it can read, which would name the targets
-      Bazel had not reached;
+    - a bazel-bep-* artifact is missing or expired with no usable cached files, cannot be downloaded
+      or unpacked, exceeds a bound above, has not been unpacked, or is known but missing from the
+      offline store; holds no bep.json, but for a leg that took no target (its targets.txt is empty),
+      or one that does not parse or has no started event; or holds a bep.json with no buildFinished
+      event (Bazel was stopped before its build ended) and no targets.txt it can read, which would
+      name the targets Bazel had not reached;
     - a bazel-bep-* artifact's tests match no job of the run: they are printed with a null
       job_id, job and attempt;
     - a required file has no entry in any record.
@@ -98,10 +104,20 @@ is read from its bazel-bep-* artifact. A leg whose job uploaded no artifact (the
 first, or its step never started) leaves nothing to read: name the files a caller needs with
 --require-file.
 
---store DIR keeps each artifact it downloads, unpacked, under DIR/<artifact name>/, with the run's
-job list (each job's start and end among it) as DIR/jobs.json, and reads a kept one before it
-downloads, so a second read of a run costs no download. --offline reads DIR alone. Its tests are
-in bun_test_reports.test.sh.
+--store DIR keeps each artifact it downloads under DIR/<artifact name>/, with the run's job list
+(each job's start and end among it) as DIR/jobs.json. DIR/artifacts.json keeps known artifact ids
+and any download/unpack refusal, so missing evidence stays UNKNOWN offline, even beside other
+reports of a required file. The inventory is published atomically on the store's filesystem.
+Successful cached files remain usable after remote expiry or omission, including legacy stores
+with no inventory or no known id. A known changed artifact id replaces its cached files; an
+unsuccessful replacement cannot reuse the old files. A refusal or absent cached files remains
+UNKNOWN. Malformed or unreadable inventories are refused in both live and offline reads.
+--offline reads DIR alone. Its tests are in bun_test_reports.test.sh.
+
+Each compressed artifact is bounded to 64 MiB and 10,000 zip members. A wrapper artifact's entire
+unpacked size is bounded to 64 MiB. For a Bazel artifact that bound covers only bep.json,
+targets.txt, the reports its bun_test results name, and their .t pattern sidecars if present:
+unrelated logs and outputs are not unpacked.
 """
 import argparse
 import ast
@@ -122,18 +138,19 @@ from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bun_test_record import PREFIX, UPLOAD_STEP, read_report, read_run, runs  # noqa: E402
+from bun_test_record import PATTERN, PREFIX, UPLOAD_STEP, beside, read_report, read_run, runs  # noqa: E402
 
 # A job that ended so: its steps after the cancel did not run.
 CUT_SHORT = ("cancelled", "timed_out")
-# An artifact is written by the run's own tests too, so one above this is refused by name, never
-# downloaded or unpacked in part: the largest of the 17 artifacts of run 46075808979, dispatch-ui's,
-# is 415,736 bytes, and the largest of the 91 bazel-bep artifacts of run 47905595987,
-# claude-envoy's, is 4,627,382 bytes.
+# A job's own tests can write into its artifact. Bound each compressed download and the total
+# files extracted for this reader; a Bazel leg's unrelated logs and outputs are not extracted.
 ARTIFACT_LIMIT = 64 * 1024 * 1024
-# The most members one of those 17 artifacts holds is 38, envoy-session-stall's.
+# All zip entries count, including the unrelated files a Bazel reader does not extract.
 MEMBER_LIMIT = 10_000
 PARTIAL = ".partial"
+MISSING = "is missing (the run lists no such artifact)"
+EXPIRED = "is expired"
+PENDING = "has not been unpacked"
 # .github/actions/bazel-test's artifact of one leg, the Build Event Protocol file it holds, and the
 # leg's list of targets, empty for a leg that took none (which then runs nothing and writes no BEP).
 BAZEL_PREFIX = "bazel-bep-"
@@ -213,10 +230,12 @@ def run_artifacts(repo: str, run: str) -> dict:
             for a in page["artifacts"] if a["name"].startswith((PREFIX, BAZEL_PREFIX))}
 
 
-def download(repo: str, artifact: dict, into: Path):
-    """Unpacks the artifact into `into`, or gives the reason it could not. Its size as GitHub lists
-    it, and the size its members unpack to, are each held to ARTIFACT_LIMIT. The zip's member
-    count must be at most MEMBER_LIMIT before any member is unpacked."""
+def download(repo: str, artifact: dict, into: Path, root: Path = ROOT):
+    """Unpacks the files this reader needs, or gives the reason it could not. The compressed
+    download and the sum of extracted file sizes are each bounded to ARTIFACT_LIMIT. A Bazel leg
+    needs only BEP, TARGETS, the reports its bun_test results name and their pattern sidecars;
+    wrapper artifacts keep the whole archive's bound. Every zip is held to MEMBER_LIMIT before
+    any extraction."""
     bound = f"the bound of {ARTIFACT_LIMIT:,} bytes"
     listed = artifact.get("size_in_bytes")
     if not isinstance(listed, int):
@@ -224,10 +243,18 @@ def download(repo: str, artifact: dict, into: Path):
     if listed > ARTIFACT_LIMIT:
         return f"is not downloaded: the run lists it at {listed:,} bytes, above {bound}"
     try:
-        data = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
-                              check=True, capture_output=True).stdout
-    except subprocess.CalledProcessError as error:
-        return f"could not be downloaded: {error.stderr.decode(errors='replace').strip() or error}"
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                ["gh", "api", f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
+                stdout=subprocess.PIPE, stderr=errors) as process:
+            data = process.stdout.read(ARTIFACT_LIMIT + 1)
+            if len(data) > ARTIFACT_LIMIT:
+                process.kill()
+                return f"is not unpacked: its download holds more than {bound}"
+            status = process.wait()
+            if status:
+                errors.seek(0)
+                error = subprocess.CalledProcessError(status, process.args)
+                return f"could not be downloaded: {errors.read().decode(errors='replace').strip() or error}"
     except OSError as error:
         return f"could not be downloaded: gh could not start: {error}"
     # A download cut short leaves its .partial directory behind; the next one starts it again.
@@ -238,10 +265,28 @@ def download(repo: str, artifact: dict, into: Path):
             members = zipped.infolist()
             if len(members) > MEMBER_LIMIT:
                 return f"is not unpacked: it holds {len(members):,} members, above the bound of {MEMBER_LIMIT:,}"
-            unpacked = sum(member.file_size for member in members)
+            bazel = into.name.startswith(BAZEL_PREFIX)
+            if bazel:
+                needed = [member for member in members if member.filename in (BEP, TARGETS)]
+            else:
+                needed = members
+            unpacked = sum(member.file_size for member in needed)
             if unpacked > ARTIFACT_LIMIT:
                 return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
-            zipped.extractall(partial)
+            partial.mkdir(parents=True, exist_ok=True)
+            zipped.extractall(partial, needed)
+            if bazel and (partial / BEP).is_file():
+                leg, why = read_bep(partial / BEP, functools.partial(is_bun_target, root))
+                if not why:
+                    reports = {selected.relative_to(partial).as_posix()
+                               for _, _, _, outputs in leg["results"]
+                               if (path := kept(partial, outputs.get("test.xml"))) is not None
+                               for selected in (path, beside(path, PATTERN))}
+                    needed = [member for member in members if member.filename in reports]
+                    unpacked += sum(member.file_size for member in needed)
+                    if unpacked > ARTIFACT_LIMIT:
+                        return f"is not unpacked: its members unpack to {unpacked:,} bytes, above {bound}"
+                    zipped.extractall(partial, needed)
     except (zipfile.BadZipFile, OSError) as error:
         return f"could not be unpacked: {error}"
     partial.rename(into)
@@ -253,6 +298,12 @@ def bun_target(label):
     else None."""
     found = LABEL.fullmatch(label)
     return (found[1], found[2]) if found and BUN_TARGET.fullmatch(found[2]) else None
+
+
+def is_bun_target(root: Path, label) -> bool:
+    # A name given to another function's call (a harness_test) is no bun_test target.
+    found = bun_target(label)
+    return found is not None and not other_target(root, *found)
 
 
 def read_bep(path: Path, bun):
@@ -430,11 +481,7 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     def leg_unknown(why: str) -> dict:
         return {"run": run, "unknown": f"the artifact {name} {why}"}
 
-    def bun(label) -> bool:
-        # A target named as a bun_test's that its BUILD file under --root gives to another
-        # function's call (a harness_test) is no bun_test, and is left out as any other target is.
-        found = bun_target(label)
-        return found is not None and not other_target(root, *found)
+    bun = functools.partial(is_bun_target, root)
 
     listed = leg_targets(where)
     if not (where / BEP).is_file():
@@ -538,6 +585,28 @@ def main() -> int:
         print("bun_test_reports: the run is UNKNOWN", file=sys.stderr)
         return 1
 
+    inventory_path = store / "artifacts.json"
+    try:
+        inventory = json.loads(inventory_path.read_text())
+        if not isinstance(inventory, dict) or any(
+                not isinstance(record, dict)
+                or "id" not in record or not (record["id"] is None or isinstance(record["id"], int))
+                or "refusal" not in record
+                or not (record["refusal"] is None or isinstance(record["refusal"], str))
+                for record in inventory.values()):
+            raise ValueError("it is not an artifact id/refusal map")
+    except FileNotFoundError:
+        inventory = {}
+    except (OSError, ValueError, RecursionError) as error:
+        return run_unknown(f"the store {store} holds no artifact inventory this reader wrote: artifacts.json: {error}")
+
+    def save_inventory():
+        # Stage on the store's filesystem: interruption must leave the previous inventory whole.
+        with tempfile.TemporaryDirectory(dir=store) as staging:
+            pending = Path(staging) / inventory_path.name
+            pending.write_text(json.dumps(inventory))
+            pending.replace(inventory_path)
+
     if args.offline:
         try:
             jobs = load_jobs(store / "jobs.json")
@@ -556,6 +625,36 @@ def main() -> int:
         except (ValueError, KeyError, TypeError) as error:
             return run_unknown(f"the run's jobs or artifacts could not be read: {type(error).__name__}: {error}")
         (store / "jobs.json").write_text(json.dumps(jobs))
+        previous = inventory
+        inventory = {}
+        directories = {p.name for p in store.iterdir()
+                       if p.is_dir() and not p.name.endswith(PARTIAL)
+                       and p.name.startswith((PREFIX, BAZEL_PREFIX))}
+        for name in previous.keys() | artifacts.keys() | directories:
+            artifact = artifacts.get(name)
+            old = previous.get(name)
+            cached = name in directories and (old is None or old["refusal"] is None and (
+                artifact is None or old["id"] is None or old["id"] == artifact["id"]))
+            inventory[name] = {
+                "id": artifact["id"] if artifact else old["id"] if old else None,
+                "refusal": None if cached else MISSING if artifact is None else
+                EXPIRED if artifact["expired"] else PENDING}
+        # Publish the inventory before attempting a download, including legs a stopped read
+        # never reaches. A pending replacement must not make old files evidence of success.
+        save_inventory()
+
+    def unpack(name: str, where: Path):
+        record = inventory.get(name)
+        if not args.offline and (record is None or record["refusal"] == PENDING):
+            if record is None:
+                record = inventory[name] = {"id": None, "refusal": MISSING}
+            else:
+                shutil.rmtree(where, ignore_errors=True)
+                record["refusal"] = download(args.repo, artifacts[name], where, args.root)
+            save_inventory()
+        if record and record["refusal"]:
+            return record["refusal"]
+        return None if where.is_dir() else f"is missing from the store {store}"
 
     unknown = 0
 
@@ -585,19 +684,15 @@ def main() -> int:
         name = f"{PREFIX}{job['id']}"
         read.add(name)
         where = store / name
-        if not where.is_dir():
-            if artifacts is None:
-                job_unknown(f"the store {store} holds no {name}; its upload step concluded {upload[0]['conclusion']}")
-                continue
-            artifact = artifacts.get(name)
-            if artifact is None or artifact["expired"]:
-                why = "expired" if artifact else "missing (the run lists no such artifact)"
-                job_unknown(f"the artifact {name} is {why}; its upload step concluded {upload[0]['conclusion']}")
-                continue
-            why = download(args.repo, artifact, where)
-            if why:
-                job_unknown(f"the artifact {name} {why}")
-                continue
+        if args.offline and name not in inventory and not where.is_dir():
+            job_unknown(f"the store {store} holds no {name}; its upload step concluded {upload[0]['conclusion']}")
+            continue
+        why = unpack(name, where)
+        if why:
+            upload_note = f"; its upload step concluded {upload[0]['conclusion']}" \
+                if why in (EXPIRED, MISSING) else ""
+            job_unknown(f"the artifact {name} {why}{upload_note}")
+            continue
         found = runs(where)
         if not found:
             job_unknown(f"the artifact {name} holds no run: no report and no run marker")
@@ -611,8 +706,8 @@ def main() -> int:
             for reason in reasons:
                 job_unknown(reason, report)
     # The artifacts the run lists, and those the store keeps.
-    available = set(artifacts or ()) | {p.name for p in store.iterdir()
-                                        if p.is_dir() and not p.name.endswith(PARTIAL)}
+    available = set(inventory) | {p.name for p in store.iterdir()
+                                  if p.is_dir() and not p.name.endswith(PARTIAL)}
     # A job's artifact is found by the job's upload step, so an artifact of a job whose step has
     # another name, or of no job the run lists, would be passed over; it is named instead.
     named = {n for n in available if n.startswith(PREFIX)}
@@ -622,12 +717,10 @@ def main() -> int:
     legs = {n for n in available if n.startswith(BAZEL_PREFIX)}
     for name in sorted(legs):
         where = store / name
-        if not where.is_dir():
-            artifact = artifacts[name]
-            why = "is expired" if artifact["expired"] else download(args.repo, artifact, where)
-            if why:
-                run_unknown_line(f"the artifact {name} {why}, so the bun_test targets its leg ran are unknown")
-                continue
+        why = unpack(name, where)
+        if why:
+            run_unknown_line(f"the artifact {name} {why}, so the bun_test targets its leg ran are unknown")
+            continue
         for line in leg_lines(args.run, name, where, jobs, args.root):
             print(json.dumps(line))
             if "unknown" in line:
