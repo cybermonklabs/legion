@@ -59,6 +59,12 @@ func proxyPrimaryIPv6Only(primary *net.TCPListener) (bool, error) {
 	return v6Only != 0, nil
 }
 
+// proxyHeaderTimeout is how long a connection to the proxy port has to send its PROXY header: 10 s,
+// or the wait storeRequestWaitBuild gives in a test build that set it (storeRequestWaitOr), so a
+// listener process a row starts does not close a connection the row holds half-open while a loaded
+// machine serves another. No deployment sets that build value.
+const proxyHeaderTimeout = 10 * time.Second
+
 // Only the trusted proxy may reach this listener. Accept wraps the socket without reading it.
 type proxyHTTPListener struct {
 	*net.TCPListener
@@ -72,7 +78,7 @@ func (l *proxyHTTPListener) Accept() (net.Conn, error) {
 	}
 	return &proxyHTTPConn{
 		Conn: proxyproto.NewConn(conn, proxyproto.WithPolicy(proxyproto.REQUIRE),
-			proxyproto.ValidateHeader(requireProxyTCPPeer), proxyproto.SetReadHeaderTimeout(10*time.Second)),
+			proxyproto.ValidateHeader(requireProxyTCPPeer), proxyproto.SetReadHeaderTimeout(storeRequestWaitOr(proxyHeaderTimeout))),
 		logger: l.logger,
 	}, nil
 }
