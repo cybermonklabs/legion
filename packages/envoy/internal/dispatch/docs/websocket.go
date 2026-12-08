@@ -893,12 +893,6 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
-	// PLANTED FAULT FD: let an edit sent through a read-only socket land 3 s later, past the 2 s settle delay and inside row 21's 4 s readOnlyEditSettle
-	if info.Context != nil {
-		if connection, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && connection.admission != nil && !connection.admission.writable && !bytes.Equal(info.Update, emptyUpdateV1) {
-			time.Sleep(3 * time.Second)
-		}
-	}
 	err := apply()
 	s.storeParked(info.Room)
 	return err

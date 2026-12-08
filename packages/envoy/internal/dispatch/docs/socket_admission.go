@@ -589,8 +589,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
-	// PLANTED FAULT FD: let a read-only socket reach onPeerUpdate (authorizeSchemaVersion still reports readonly)
-	return websocket.ConnectionConfig{ReadOnly: false}, true
+	return websocket.ConnectionConfig{ReadOnly: !admission.writable}, true
 }
 
 // authorizeSchemaVersion is ygo's OnTokenAuthContext: the answer to the Hocuspocus token a
