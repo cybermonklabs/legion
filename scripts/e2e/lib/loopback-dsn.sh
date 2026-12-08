@@ -6,8 +6,8 @@
 # was given, so that a server migrates it from nothing, and a fourth, psql_env, runs psql on the
 # DSN a variable holds. lib/rig.sh sources this file, and other callers source it on their own,
 # such as scripts/e2e/envoy-session-delivery.sh, which keeps an await_port_file and a keep_port of
-# its own, written for its own pid map. scripts/e2e/README.md's lib/loopback-dsn.sh section says
-# how each call site has this file.
+# its own, written for its own pid map. scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.sh
+# section says how each call site has this file.
 # Sourced, never run.
 #
 # Every function here that holds a DSN or a connection string turns the shell's xtrace off for
@@ -33,7 +33,7 @@
 # Every proof that writes a server its caller's DSN names reads that DSN with this guard before it
 # starts anything, because the server must be this machine's: directly, through
 # require_loopback_env, or through run_database_url or run_database_url_env, which begin with this
-# guard's own check. The lib/loopback-dsn.py section of scripts/e2e/README.md lists the call sites.
+# guard's own check. The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md lists the call sites.
 #
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
@@ -42,7 +42,7 @@
 # localhost as well. A WHATWG URL ends the user name at the last `@` and starts the query at the
 # first `?`, so it reads the hosts 10.1.2.3 and evil.example, and a run that connects with its
 # reading writes another machine. lib/loopback-dsn.py holds the answer, and its own section of
-# scripts/e2e/README.md says what it reads and what it refuses.
+# scripts/e2e/docs/lib/loopback-dsn.md says what it reads and what it refuses.
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
 # parser decides the host twice, and the host it connects to is the second answer. A connection
@@ -65,8 +65,8 @@
 # and packages/daemon/internal/testpg/testdb/testdb_test.go again.
 # The shell cases cover libpq's host reading and connection-string rebuilds.
 # The Go cases cover rewrites that change the connection pgx reads.
-# scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
-# rather than repeat this rationale.
+# scripts/e2e/docs/lib/loopback-dsn.md and packages/daemon/internal/testpg/testdb/testdb_test.go
+# point here rather than repeat this rationale.
 #
 # The test binary lib/live-daemon-proof.sh runs rewrites that DSN itself, and this guard reaches
 # no further than the shell. That rewrite, and the check that keeps it on the host this guard
@@ -90,7 +90,7 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. The lib/loopback-dsn.py section of scripts/e2e/README.md names its
+# the variable's name alone. The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md names its
 # callers.
 require_loopback_env() {
   local -
@@ -119,7 +119,7 @@ require_loopback_env() {
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
 # reads of DSN, rather than appending a `?dbname=` to the DSN's own text. Its docstring and
-# scripts/e2e/README.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
+# scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
 # A keyword the DSN sets in its query outranks the same keyword in its path for libpq and for
 # pgx, so `?dbname=other` names the database a text join of server, database and parameters
 # would leave in place. The rebuilt string carries one dbname, which is DATABASE.
@@ -135,7 +135,7 @@ run_database_url() {
 
 # run_database_url_env VAR NAME DATABASE WHAT is run_database_url on the DSN the variable NAME
 # holds, read here rather than at the call, for the reason require_loopback_env above gives.
-# The lib/loopback-dsn.py section of scripts/e2e/README.md names its callers.
+# The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md names its callers.
 run_database_url_env() {
   local -
   set +x
@@ -144,7 +144,7 @@ run_database_url_env() {
 
 # psql_env NAME ARG… runs psql on the DSN the variable NAME holds, with ARG… after it, and
 # returns psql's status. The DSN is read here rather than at the call, for the reason
-# require_loopback_env above gives. The lib/loopback-dsn.sh section of scripts/e2e/README.md names
+# require_loopback_env above gives. The lib/loopback-dsn.sh section of scripts/e2e/docs/lib/loopback-dsn.md names
 # its callers.
 psql_env() {
   local -
@@ -162,7 +162,7 @@ psql_env() {
 # takes it as given with `create extension if not exists`), which the role a run connects as need
 # not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
 # server is one such case: every database made from its template1 holds `vector`, and its login
-# may not create it again. The lib/loopback-dsn.sh section of scripts/e2e/README.md names its callers.
+# may not create it again. The lib/loopback-dsn.sh section of scripts/e2e/docs/lib/loopback-dsn.md names its callers.
 empty_public_schema() {
   local -
   set +x
