@@ -704,3 +704,39 @@ func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 		})
 	}
 }
+
+// The upload's list and quote keep the ranges of the stored character references, not the
+// shorter ranges their decoded CR characters would occupy. The CLI accepts this spelling only
+// when the writer keeps it, and the block API must cut the bytes that spelling stores.
+func TestStoredCarriageReturnEntitiesKeepBlockRanges(t *testing.T) {
+	t.Cleanup(func() { SetBlockIDGenerator(nil) })
+	const stored = "- a&#13;b\n\n> c&#13;d\n"
+	SetBlockIDGenerator(counterBlockIDs())
+	tree, starts, err := ParseWithSourceStarts(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(starts, []int{0, 11}) {
+		t.Fatalf("stored source starts = %v, want [0 11]", starts)
+	}
+	rendered, blocks, err := RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type blockRange struct {
+		kind     string
+		from, to int
+	}
+	ranges := make([]blockRange, len(blocks))
+	for index, block := range blocks {
+		ranges[index] = blockRange{block.Type, block.From, block.To}
+	}
+	want := []blockRange{
+		{"bullet_list", 0, 9}, {"paragraph", 2, 9},
+		{"blockquote", 11, 20}, {"paragraph", 13, 20},
+	}
+	t.Logf("stored %q: top-level starts %v, rendered block ranges %+v", stored, starts, ranges)
+	if rendered != stored || !slices.Equal(ranges, want) {
+		t.Errorf("rendered %q at %+v, want stored bytes %q at %+v", rendered, ranges, stored, want)
+	}
+}
