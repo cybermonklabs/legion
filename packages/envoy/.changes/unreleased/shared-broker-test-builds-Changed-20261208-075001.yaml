@@ -27,4 +27,6 @@ body: |-
   API checks reuse test-owned brokers across sequential configurations. Judge and field
   cases keep separate sessions or pods, and the fixtures remove duplicate issuer setup
   and unused signing keys without replacing the real refusal paths.
+  Selected API fixtures also omit unused pages, exchange registries and CLI files through
+  explicit options. Existing constructor defaults and real authentication checks remain.
 time: 2026-12-08T07:50:01Z
