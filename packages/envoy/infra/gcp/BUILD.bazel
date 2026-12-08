@@ -86,8 +86,6 @@ go_test(
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
         "clusteredhub_kube_test.go",
-        "clusteredhub_listener_address_linux_test.go",
-        "clusteredhub_listener_address_other_test.go",
         "clusteredhub_listener_live_test.go",
         "clusteredhub_listener_livez_live_test.go",
         "clusteredhub_listener_livez_test.go",
@@ -203,6 +201,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnetns",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
@@ -232,26 +231,18 @@ go_test(
         "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/structpb",
-    ] + select({
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 # The tests of OFF_LOOPBACK_TESTS, under --config=natslive in envoy-infra-go (its step's
 # --test_filter gives way to this -test.run, which rules_go's test main parses after it). Each
 # reaches the listener over the machine's own IPv4 address off loopback, and the network namespace
-# block-network closes holds 127.0.0.1/8 and ::1 alone, so nonLoopbackIPv4 first adds 192.0.2.1/24
-# to it (clusteredhub_listener_address_linux_test.go). That takes CAP_NET_ADMIN over the namespace:
-# requires-fakeroot has linux-sandbox run the part as root of the sandbox's own user namespace,
-# which owns its network namespace, and no other test of gcp_test runs so. The part keeps the
-# sandbox and block-network, and takes none of gcp_test's starts-process tags: its two tests run
-# their nats-server in the test process (testnats.Start).
+# block-network closes holds 127.0.0.1/8 and ::1 alone, so nonLoopbackIPv4 takes the address from
+# testnetns.OffLoopbackIPv4, which first adds 192.0.2.1/24 to it (packages/envoy/internal/testnetns).
+# That takes CAP_NET_ADMIN over the namespace: requires-fakeroot has linux-sandbox run the part as
+# root of the sandbox's own user namespace, which owns its network namespace, and no other test of
+# gcp_test runs so. The part keeps the sandbox and block-network, and takes none of gcp_test's
+# starts-process tags: its two tests run their nats-server in the test process (testnats.Start).
 # keep
 go_test_part(
     name = "gcp_listener_test",

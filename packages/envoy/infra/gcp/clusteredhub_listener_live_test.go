@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnetns"
 )
 
 // The tests in this file run the listener binary of this checkout in the environment
@@ -221,46 +221,15 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 // shows that a request reaching it from outside the pod is served on the Host fence alone. A
 // machine with no such address fails the test naming the problem, since a skip here would leave
 // the binding the component renders untested. Under Bazel (TEST_SRCDIR) such a machine is the
-// closed network namespace of block-network, so there addSandboxIPv4 first gives the namespace
-// one, and where it cannot, the failure names its error too.
+// closed network namespace of block-network, which testnetns.OffLoopbackIPv4 first gives one, and
+// where it cannot, the failure names its error.
 func nonLoopbackIPv4(t *testing.T) string {
 	t.Helper()
-	scan := func() (string, int, []net.Addr) {
-		addrs, err := net.InterfaceAddrs()
-		require.NoError(t, err)
-		examined := 0
-		for _, addr := range addrs {
-			ipnet, ok := addr.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipnet.IP.To4()
-			if ip == nil {
-				continue
-			}
-			examined++
-			if ip.IsLoopback() {
-				continue
-			}
-			return ip.String(), examined, addrs
-		}
-		return "", examined, addrs
+	ip, err := testnetns.OffLoopbackIPv4()
+	if err != nil {
+		t.Fatalf("nothing here can reach a listener the way a pod's clients do: %v", err)
 	}
-	ip, examined, addrs := scan()
-	if ip != "" {
-		return ip
-	}
-	problem := ""
-	if os.Getenv("TEST_SRCDIR") != "" {
-		if err := addSandboxIPv4(); err != nil {
-			problem = "; " + err.Error()
-		}
-		if ip, examined, addrs = scan(); ip != "" {
-			return ip
-		}
-	}
-	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, so nothing here can reach a listener the way a pod's clients do: %v%s", examined, addrs, problem)
-	return ""
+	return ip.String()
 }
 
 // The listener pod gcp:ClusteredNatsHub renders starts on this machine, and

@@ -1,6 +1,4 @@
-//go:build natslive && linux
-
-package gcp_test
+package testnetns
 
 import (
 	"encoding/binary"
@@ -14,8 +12,8 @@ import (
 
 // sandboxIPv4 is the address addSandboxIPv4 gives the closed network namespace of block-network,
 // which holds 127.0.0.1/8 and ::1 alone: 192.0.2.1/24, of RFC 5737's documentation range, which no
-// network routes, so it stands for the pod's own address and for no host a test could reach by
-// mistake. It goes on sandboxIPv4Link, a dummy interface the step creates, or on lo where the
+// network routes, so it stands for the machine's own address and for no host a test could reach
+// by mistake. It goes on sandboxIPv4Link, a dummy interface the step creates, or on lo where the
 // kernel has no dummy interface to give.
 var sandboxIPv4 = [4]byte{192, 0, 2, 1}
 
@@ -24,20 +22,34 @@ const (
 	sandboxIPv4Link      = "pod0"
 )
 
-// addSandboxIPv4 gives this test's network namespace sandboxIPv4 (giveSandboxIPv4), once for the
-// test binary: both tests that reach the listener off loopback call it through nonLoopbackIPv4,
-// and the second finds the first one's address or takes its error. Each step takes CAP_NET_ADMIN
-// over the namespace, which a Bazel test holds only as root of the sandbox's own user namespace,
-// the namespace's owner: linux-sandbox runs a target tagged requires-fakeroot so. The error names
-// the step that failed, the errno the kernel answered and that tag. Nothing is removed afterwards:
-// the namespace, and all the step added to it, ends with the test action.
+// addSandboxIPv4 runs the netlink setup once per test binary.
+// It refuses a namespace with a non-loopback interface up, rather than change that network.
+// The target needs requires-fakeroot for CAP_NET_ADMIN in its own network namespace.
+// The namespace and its added address disappear when the test action ends.
 var addSandboxIPv4 = sync.OnceValue(func() error {
 	address := fmt.Sprintf("%s/%d", net.IP(sandboxIPv4[:]), sandboxIPv4PrefixLen)
+	if err := requireClosedNetwork(); err != nil {
+		return fmt.Errorf("giving this network namespace %s: %w", address, err)
+	}
 	if err := giveSandboxIPv4(); err != nil {
 		return fmt.Errorf("giving this network namespace %s failed: %w; each step takes CAP_NET_ADMIN over the namespace, which a Bazel test holds only when its target carries the tag requires-fakeroot", address, err)
 	}
 	return nil
 })
+
+// requireClosedNetwork refuses a namespace with a non-loopback interface up.
+func requireClosedNetwork() error {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return fmt.Errorf("listing its interfaces: %w", err)
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0 {
+			return fmt.Errorf("interface %s is up, so this is not the closed namespace of block-network; leaving its network unchanged", iface.Name)
+		}
+	}
+	return nil
+}
 
 // giveSandboxIPv4 creates sandboxIPv4Link over route netlink, or takes lo where the create is
 // refused as not supported (EOPNOTSUPP: the kernel has no dummy driver), brings that interface up
@@ -49,7 +61,7 @@ func giveSandboxIPv4() error {
 	if err != nil {
 		return fmt.Errorf("opening a route netlink socket returned %s", errnoName(err))
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 
 	link := sandboxIPv4Link
 	kind := netlinkAttr(unix.IFLA_INFO_KIND, []byte("dummy\x00"))

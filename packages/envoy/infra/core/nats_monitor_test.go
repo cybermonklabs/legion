@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnetns"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -68,18 +69,15 @@ func withOwnAuthService(t *testing.T, a core.Authorization) (core.Authorization,
 }
 
 // outsideAddress is an IPv4 address of this machine other than loopback: where another host, or
-// another container of a task, reaches a listener bound to every address.
+// another container of a task, reaches a listener bound to every address. A machine with none
+// fails the test, since no test there can tell a loopback listener from one on every address;
+// under Bazel the closed network namespace of block-network is such a machine until
+// testnetns.OffLoopbackIPv4 gives it one, and where it cannot, the failure names its error.
 func outsideAddress(t *testing.T) net.IP {
 	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
-			return n.IP
-		}
-	}
-	require.FailNow(t, "this machine has no IPv4 address but loopback, so no test can tell a loopback listener from one on every address")
-	return nil
+	ip, err := testnetns.OffLoopbackIPv4()
+	require.NoError(t, err, "no test can tell a loopback listener from one on every address")
+	return ip
 }
 
 // monitorHealthz reports whether GET /healthz at host:port answers 200.
