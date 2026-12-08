@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -210,7 +211,114 @@ func (b bfrScenario) compatibility(t *testing.T) {
 	// A closed-period HTTP fixture keeps the current numeric cursor and cap observable without changing any default.
 	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
 	bfrExec(t, r.db, `insert into audit(at,kind,actor,enrollment_id,request_id,detail) select $1,'request.created','fixture',$2,$3,'{}'::jsonb from generate_series(1,1003)`, at, p.enrollmentID, a.ID)
-	statusBefore, bodyBefore, pageBefore := fieldsGrantLog(r, at, 0, 5000)
+	var statusBefore int
+	var bodyBefore []byte
+	var envelopeBefore map[string]json.RawMessage
+	var codeBefore, errorBefore string
+	var decodedBefore, eventsBefore, partBefore, errorOnlyBefore, previousReady bool
+	numericIDs := func(page []store.GrantLogEvent) bool {
+		for i := 1; i < len(page); i++ {
+			if page[i-1].ID >= page[i].ID {
+				return false
+			}
+		}
+		return true
+	}
+	lastID := func(page []store.GrantLogEvent) int64 {
+		if len(page) == 0 {
+			return 0
+		}
+		return page[len(page)-1].ID
+	}
+	// nextAfter decodes a successful page's own next_after as a JSON integer. A missing, null,
+	// fractional, string or out-of-range cursor is not decoded.
+	nextAfter := func(body []byte) (int64, bool) {
+		var page struct {
+			Next *int64 `json:"next_after"`
+		}
+		if json.Unmarshal(body, &page) != nil || page.Next == nil {
+			return 0, false
+		}
+		return *page.Next, true
+	}
+	// readerPages is one reader's first page at one stage and the tail read after that page's
+	// returned next_after. Its raw bodies stay private to the equality checks.
+	type readerPages struct {
+		status, tailStatus int
+		body, tailBody     []byte
+		page, tail         []store.GrantLogEvent
+		next, tailNext     int64
+		nextOK, tailNextOK bool
+	}
+	// The tail resumes only after the cursor the first page returned: a missing or malformed
+	// cursor reads no tail, and no locally computed id stands in for it.
+	readPages := func() readerPages {
+		var o readerPages
+		o.status, o.body, o.page = fieldsGrantLog(r, at, 0, 5000)
+		if o.status == 200 {
+			o.next, o.nextOK = nextAfter(o.body)
+		}
+		if o.nextOK {
+			o.tailStatus, o.tailBody, o.tail = fieldsGrantLog(r, at, o.next, 1000)
+			if o.tailStatus == 200 {
+				o.tailNext, o.tailNextOK = nextAfter(o.tailBody)
+			}
+		}
+		return o
+	}
+	// paged holds the 1000-row cap and numeric id order, each returned next_after equal to its
+	// page's final event id, and a tail of three that starts strictly after the first page's cursor.
+	paged := func(o readerPages) bool {
+		return o.status == 200 && len(o.page) == 1000 && numericIDs(o.page) && o.nextOK && o.next == lastID(o.page) &&
+			o.tailStatus == 200 && len(o.tail) == 3 && o.tail[0].ID > o.next && numericIDs(o.tail) && o.tailNextOK && o.tailNext == lastID(o.tail)
+	}
+	// pagesSeen is a reader's evidence: statuses, counts, cursor numbers and booleans, never a body.
+	pagesSeen := func(o readerPages) map[string]any {
+		return map[string]any{"statuses": []int{o.status, o.tailStatus}, "events": []int{len(o.page), len(o.tail)}, "next_after": []int64{o.next, o.tailNext}, "next_after_decoded": []bool{o.nextOK, o.tailNextOK}, "last_ids": []int64{lastID(o.page), lastID(o.tail)}, "paged": paged(o)}
+	}
+	var oldBefore, strictAfter readerPages
+	previousExpected := "the pinned previous HTTP reader keeps its 1000-row cap and numeric id order, answers next_after equal to each page's final event id, reads a tail of three strictly after the first page's returned next_after, and gives equal page and tail answers before and after side-table facts appear"
+	observePrevious := func(name string, observe func()) bool {
+		bfrStop(r)
+		complete := false
+		// A failed previous-binary boot must record UNKNOWN without replacing it with the head.
+		t.Run(name, func(t *testing.T) {
+			parent := r.t
+			r.t = t
+			defer func() { r.t = parent }()
+			defer bfrStop(r)
+			w.in = old
+			r.boot(fieldsReviewEnv)
+			observe()
+			bfrStop(r)
+			complete = true
+		})
+		w.in = b.in
+		if !complete {
+			b.e.unknown("backfill-reader-contract", "previous-reader-side-table-arrival", previousExpected, "the pinned previous broker did not complete its boot/read observation")
+		}
+		return complete
+	}
+	if b.selected["backfill-reader-contract"] {
+		statusBefore, bodyBefore, _ = fieldsGrantLog(r, at, 0, 5000)
+		decodedBefore = json.Unmarshal(bodyBefore, &envelopeBefore) == nil &&
+			json.Unmarshal(envelopeBefore["code"], &codeBefore) == nil &&
+			json.Unmarshal(envelopeBefore["error"], &errorBefore) == nil
+		_, eventsBefore = envelopeBefore["events"]
+		_, partBefore = envelopeBefore["part"]
+		// Only the error envelope is allowed: no part, cursor or other success framing.
+		errorOnlyBefore = decodedBefore && len(envelopeBefore) == 2
+		info, err := os.Stat(b.in.previous)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			b.e.unknown("backfill-reader-contract", "previous-reader-side-table-arrival", previousExpected, "the pinned previous broker executable is missing or not executable")
+		} else {
+			previousReady = observePrevious("previous-reader-before-backfill", func() {
+				oldBefore = readPages()
+			})
+		}
+		w.in = b.in
+		r.boot(fieldsReviewEnv)
+	}
 	bucket := gcstest.ServeGCS(t, "backfill-compatible-archive")
 	var archived map[int64][]byte
 	archiveOK := true
@@ -238,15 +346,18 @@ func (b bfrScenario) compatibility(t *testing.T) {
 	filledRollout := bfrFilledIDs(r, rollout)
 	b.judge("backfill-rollout-row", "real-old-writer-with-xid", len(rollout) > 0 && filledRollout == len(rollout), "all actual previous-binary rollout rows with non-NULL xid receive facts", map[string]int{"rollout_rows": len(rollout), "filled": filledRollout})
 	if b.selected["backfill-reader-contract"] {
-		r.boot(fieldsReviewEnv)
-		statusAfter, bodyAfter, pageAfter := fieldsGrantLog(r, at, 0, 5000)
-		var tailStatus, tailRows int
-		if len(pageAfter) > 0 {
-			var tail []store.GrantLogEvent
-			tailStatus, _, tail = fieldsGrantLog(r, at, pageAfter[len(pageAfter)-1].ID, 1000)
-			tailRows = len(tail)
+		var oldAfter readerPages
+		if previousReady {
+			previousReady = observePrevious("previous-reader-after-backfill", func() {
+				oldAfter = readPages()
+			})
 		}
-		b.judge("backfill-reader-contract", "existing-numeric-cursor-cap-and-live-join", statusBefore == 200 && statusAfter == 200 && len(pageBefore) == 1000 && len(pageAfter) == 1000 && tailStatus == 200 && tailRows == 3 && fieldsEqualJSON(bodyBefore, bodyAfter), "the actual HTTP reader keeps its 1000-row cap, numeric cursor and complete answer before and after side-table facts appear", map[string]any{"statuses": []int{statusBefore, statusAfter, tailStatus}, "events": []int{len(pageBefore), len(pageAfter), tailRows}, "answer_equal": fieldsEqualJSON(bodyBefore, bodyAfter)})
+		r.boot(fieldsReviewEnv)
+		strictAfter = readPages()
+		b.judge("backfill-reader-contract", "strict-missing-facts-then-frozen-numeric-pages", statusBefore == 500 && decodedBefore && codeBefore == "AUDIT_FACTS_MISSING" && !eventsBefore && !partBefore && errorOnlyBefore && paged(strictAfter), "the tested HTTP reader refuses missing facts with HTTP 500 AUDIT_FACTS_MISSING and only the code/error envelope, with no events, part or partial-success payload, then returns 1000 frozen events in numeric id order with next_after equal to the final event id, and a tail of three strictly after that returned next_after whose own next_after is its final event id", map[string]any{"error_status": statusBefore, "error_decoded": decodedBefore, "error_code": codeBefore, "error_events_present": eventsBefore, "error_part_present": partBefore, "error_envelope_only": errorOnlyBefore, "after_backfill": pagesSeen(strictAfter)})
+		if previousReady {
+			b.judge("backfill-reader-contract", "previous-reader-side-table-arrival", paged(oldBefore) && paged(oldAfter) && fieldsEqualJSON(oldBefore.body, oldAfter.body) && fieldsEqualJSON(oldBefore.tailBody, oldAfter.tailBody), previousExpected, map[string]any{"before_backfill": pagesSeen(oldBefore), "after_backfill": pagesSeen(oldAfter), "answer_equal": fieldsEqualJSON(oldBefore.body, oldAfter.body), "tail_answer_equal": fieldsEqualJSON(oldBefore.tailBody, oldAfter.tailBody)})
+		}
 		bfrStop(r)
 	}
 	winners := bfrWinners(t, r.db)
@@ -256,6 +367,12 @@ func (b bfrScenario) compatibility(t *testing.T) {
 		update request_secrets set decision='deny';update enrollments set operator='later@example.com',session_id='later-'||id::text,runtime_id='later-'||id::text;update launcher_credentials set service='later-service'`)
 	changed := b.command(t, r, "live-domain-changes", nil)
 	b.judge("backfill-winner", "live-domain-changes", changed.complete(0) && reflect.DeepEqual(winners, bfrWinners(t, r.db)), "live join changes never replace stored winners or freeze times", map[string]any{"inserted": changed.receipt.Inserted, "winners_unchanged": reflect.DeepEqual(winners, bfrWinners(t, r.db))})
+	if b.selected["backfill-reader-contract"] {
+		r.boot(fieldsReviewEnv)
+		status, repeatBody, repeatPage := fieldsGrantLog(r, at, 0, 5000)
+		b.judge("backfill-reader-contract", "strict-repeat-after-live-domain-changes", status == 200 && bytes.Equal(strictAfter.body, repeatBody) && numericIDs(repeatPage), "the tested HTTP reader repeats the complete post-backfill response byte for byte after live-domain changes, including frozen provenance", map[string]any{"status": status, "body_bytes": []int{len(strictAfter.body), len(repeatBody)}, "bytes_equal": bytes.Equal(strictAfter.body, repeatBody)})
+		bfrStop(r)
+	}
 	// requests.reason, canonical bodies, signed requests and their hashes were not changed by the domain mutation.
 	unchanged := before == bfrOriginal(t, r.db) && reflect.DeepEqual(authority, fieldsReadAuthority(r, a.ID))
 	b.judge("backfill-original-bytes", "all-command-boundaries", unchanged, "all audit fields, inline facts, signed authority and canonical bytes are unchanged", map[string]any{"original_bytes_equal": before == bfrOriginal(t, r.db), "authority_equal": reflect.DeepEqual(authority, fieldsReadAuthority(r, a.ID))})

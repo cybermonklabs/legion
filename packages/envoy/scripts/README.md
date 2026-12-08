@@ -213,7 +213,15 @@ The pinned previous broker writes rows on the preceding schema, the tested broke
 The current writer then adds explicit-empty and inline facts, which the command must leave inline.
 The frozen facts must equal an independent migration-time join and hold no known-shape credential.
 Every original audit row, request reason, canonical record and event byte stays unchanged.
-Repeated and overlapping passes keep each first winner and its `frozen_at`; the grant-log HTTP reader and the archive's v1 bytes do not change.
+Repeated and overlapping passes keep each first winner and its `frozen_at`.
+The archive's v1 bytes do not change.
+Before and after backfill, the pinned previous broker returns equal page and tail answers.
+Each first page has 1000 events in numeric ID order.
+Its returned cursor selects the tail of three events.
+The tested broker refuses the pre-backfill page with HTTP 500 `AUDIT_FACTS_MISSING`.
+The response contains only `code` and `error`, with no events, `part` or other success fields.
+After backfill, the tested broker uses the same cap, numeric cursor/order and tail of three.
+After the live-domain changes, it repeats the complete post-backfill response byte for byte, including frozen provenance.
 A restricted fixture login with the serving rights is refused the side-table INSERT with SQLSTATE 42501, and a wrong passfile is refused at sign-in.
 SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT refusal rolls back its whole batch.
 The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
