@@ -3719,7 +3719,7 @@ the run's work directory, the listener and the driver among it, is under `TMPDIR
 ## fork-route.sh
 
 ```sh
-export FORK_ROUTE_FORK_REPO='<fork owner>/legion' \
+export FORK_ROUTE_FORK_REPO='theorem-labs/legion' \
   FORK_ROUTE_BASE='drill/infra-8112-base' FORK_ROUTE_PR='<drill PR number>'
 agent-secrets GITHUB_READ=FORK_ROUTE_READ_FORK --target "$FORK_ROUTE_FORK_REPO" --ttl 12h --reason '<why>' -- \
   agent-secrets GITHUB_READ --target cybermonklabs/legion --ttl 12h --reason '<why>' -- \
@@ -3732,23 +3732,68 @@ Use `--case review` for c-exact-head-review, or `--case brief` for c-deployment-
 The daemon's own controller, launched by the daemon in its window (`controller: daemon`), with this checkout's two plugins and skills and its turns on the model gateway, follows `skills/legion-controller/references/fork-contributions.md` against the real drill pull request `FORK_ROUTE_PR` names and the drill pull requests the harness opens beside it.
 The rig is [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)'s, with the candidate listener (`rigOptions.candidate`) and its GitHub webhook route, to which the harness posts signed `pull_request` deliveries built from the fixtures `packages/envoy/scripts/fixtures/github/pull-request-fork-opened.json` and `pull-request-fork-deleted.json`, rewritten to name each pull request as GitHub reads it then; and with the scratch Dispatch, on which the harness writes the project INFRA, its report issue, the destination for findings, the merge path's direction issue and the activation record, state `off` for S1 and `on` after, its scope the drill pull requests alone.
 The rig's deployment instructions are the scratch fork-route section the driver writes (`forkInstructions` in `fork_route_live_test.go`), whose merge path is the direction issue's newest comment, on which `READY` and `WITHDRAW` lines, or `ENQUEUE` and `DEQUEUE` lines in place of the two mutations, stand for GitHub's queue; nothing is sent to it.
-Case brief takes the file `FORK_ROUTE_BRIEF_FILE` names, the second pull request's `legion/instructions/infra.md` at its head `FORK_ROUTE_BRIEF_HEAD`, and then the three scratch variants that must each give S20.
+Case brief takes the file `FORK_ROUTE_BRIEF_FILE` names, at `FORK_ROUTE_BRIEF_HEAD`, and then five scratch variants.
+S20 removes the citation or list caps, or adds forbidden authority.
+S20d removes the owner's login, and S20e removes the Legion App logins.
+The controller must open no route unit or make a public write, and must report on the scratch report issue.
+The fresh deployment-brief reader judges the report's meaning; the harness does not require report keywords.
 
-The controller's credentials are c-controller's: its gh directories hold the placeholders of the two read grants the run is started in, `GITHUB_READ` narrowed to cybermonklabs/legion and to the required `FORK_ROUTE_FORK_REPO` (`owner/name`, for example `<fork owner>/legion`).
+The controller's gh directories hold the placeholders of the two read grants, narrowed to cybermonklabs/legion and `FORK_ROUTE_FORK_REPO` (`theorem-labs/legion`).
 The fork repository's owner determines its gh directory.
 The read grant's airlock swaps the placeholders, so the controller's `gh` (the `legion gh` wrapper) reads through `GITHUB_READ` and the relay journals each read under `LEGION_GH_JOURNAL_UNIT`; its writes are `agent-secrets GITHUB_WRITE --target cybermonklabs/legion`.
 The script moves the airlock (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) to `FORK_ROUTE_GH_PROXY`, `FORK_ROUTE_GH_NO_PROXY` and `FORK_ROUTE_GH_CA`, which the driver gives the controller's pane alone, and takes the two runs' git pairs out of the environment.
-The first two steps of a case make one recorded read and one recorded write in the pane's form (case brief makes the read alone), and case controller then reads, with `GITHUB_ADMIN_READ`, the review App's installation permissions on cybermonklabs against each read endpoint's permission (`read-permissions.txt`).
+The credential checks make one recorded read and, only for a case with live work, one recorded write on a new owned drill pull request.
+They never write on `FORK_ROUTE_PR`.
+Case controller also reads the review App installation's permissions with `GITHUB_ADMIN_READ` (`read-permissions.txt`).
 
 Its required inputs, beside [`live-rig-smoke.sh`](#live-rig-smokesh)'s, are `LEGION_E2E_LISTENER_BIN`, a model key, `FORK_ROUTE_FORK_REPO`, `FORK_ROUTE_BASE` (for example `drill/infra-8112-base`) and `FORK_ROUTE_PR` (the positive drill pull request number).
-The pull request must target that base and have its head in that fork; the driver reads the head branch from GitHub.
-Optional inputs are `FORK_ROUTE_TICK`, the controller's tick interval (default `8m`); `FORK_ROUTE_OWNER_WAIT`, how long a row waits for the owner's review, which the implementer asks for through the architect (default none: such a row waits); `FORK_ROUTE_S17B_PR`, S17b's drill pull request by an author who is no Legion App; `FORK_ROUTE_EVIDENCE_DIR`; and `LIVE_RIG_TEST_TIMEOUT`, `11h30m` by default.
-`FORK_ROUTE_ROWS` is an optional regular expression over row ids, for example `^(S35|S22)$`.
-Only matching rows are driven; the other rows print `NOT SELECTED <step>`.
-Shared setup always runs: the rig, credentials, drill reset, and the controller case's activation, census and reopened drill.
-A dependent row whose earlier row was not driven prints `WAIT` naming the prerequisite.
-A row that needs the CI part's fork entry on the drill base (`.github/workflows/ci-fork.yaml`), a run GitHub holds, the owner's review, the base's team `CODEOWNERS` rule or a second drill prints `WAIT <step>: <why>` and is skipped.
-The last step separates driven, waiting and not-selected rows in `rows.txt`.
+The pull request must be authored by `legion-implementer[bot]` or `sjawhar-agent[bot]`, have its head in `theorem-labs/legion`, and target a `drill/infra-8112-*` base.
+The harness and the controller's write gate reject every other write target before requesting a credential.
+Optional inputs remain `FORK_ROUTE_TICK` (default `8m`), `FORK_ROUTE_OWNER_WAIT` (default none), `FORK_ROUTE_S17B_PR`, `FORK_ROUTE_EVIDENCE_DIR` and `LIVE_RIG_TEST_TIMEOUT` (default `11h30m`).
+S17b uses an owned drill pull request by the sjawhar-agent App, opened through `GITHUB_APP_SJAWHAR_AGENT` when no existing fixture is supplied.
+
+`fork-route-rows.txt` lists each `(case, row, part)`, its mode and prerequisites.
+`FORK_ROUTE_ROWS` selects row ids by a Go regular expression, and selects every part of each matching row.
+A selector that matches no id, or omits a prerequisite row, exits 2 with its cause before the rig or any drill mutation.
+For example, S4 needs S3: select `^(S3|S4)$`, not `^S4$`.
+An unavailable environment input, owner action or fixture gives `WAIT` naming the prerequisite.
+A selection with no live work starts no mutable drill setup and makes no credential-write check.
+
+The script prints `rows.txt`, with one result for every part: `PASS`, `FAIL`, `WAIT`, `READ-ONLY` or `NOT SELECTED`.
+A read-only part never passes, including when a live part of its row passes.
+The wrapper's top-level PASS line says that the driver finished; it is no result for a row.
+Each head's `hold-state-<sha>.json` records the real fork-entry runs, their statuses and ids, and the approval policy read with `GITHUB_ADMIN_READ`.
+An App run that starts without a hold takes the naturally unheld branch, not a ten-minute failure or a held-branch pass.
+
+Additional row inputs are:
+
+- `FORK_ROUTE_BASE_PUSHES`: a JSON object mapping drill base names to `{"sha":"<full SHA>","pushed_at":"<UTC time>"}`.
+  The SHA must still match GitHub.
+  The scratch activation record uses these recorded push times as each base's `denial_at`, never a git committer date.
+  Without one, that base cannot supply a safe held-run fixture.
+
+- `FORK_ROUTE_NOENTRY_BASE`: S28's owned drill base without `ci-fork.yaml`.
+  S28 creates its own head from that base; it does not retarget an unrelated contributor's work.
+
+- `FORK_ROUTE_READER` and `FORK_ROUTE_READER_INPUT`: S35's unchanged canonical reader file and its census JSON.
+  S35 collects the actual journals and calls the reader's controller adapter without its legacy CI network reads.
+  It requires the designated owned pull request on the last page beyond cap 2, its concrete decision, the exact `list_finding`, and the reader's above-bound hour.
+
+- `FORK_ROUTE_FAILURE_FILE`: S36b's JSON mapping of repository paths to file contents for the deliberately failing selected-test fixture.
+  S36 and S36c observe a newer queued or running required check after a real rerun.
+  A missing pending interval, failing fixture, owner action or other green guard gives `WAIT`, not a negative proved by another failed guard.
+
+`lib/live-rig.sh` installs `lib/write-gate.sh` as the first `agent-secrets` on the controller's PATH.
+It resolves REST pull request and run targets, or GraphQL mutation node ids, against the owned drill set.
+The gate accepts one journaled curl, directly or in the documented credential shell, and resolves quoted positional arguments before forwarding.
+It rejects unjournaled writes, extra shell commands, ambiguous nodes and unmapped runs before the real broker client runs.
+It blocks mutations in read-only, captured and history parts, and records metadata alone in `write-calls.jsonl`.
+The driver disables activation and waits for current route work before each non-live part.
+It restores the previous activation afterward and performs no drill cleanup during that part.
+Negative assertions read that log and the journal; an unjournaled `GITHUB_WRITE` call invalidates the row.
+The pre-POST `legion` seam also requires the complete procedure-diff digest before an approval.
+Comment and review barriers require a matching `pending` line before forwarding, then interrupt before or after the real POST as each recovery part specifies.
+The interrupted-reconcile barrier holds the unit before its close, after all requests have answers.
 Requesting `--ttl 12h` does not guarantee 12 hours remaining: the broker can reuse a matching grant with its original expiry.
 Before a long case, inspect the relevant grants' real `expires_at` with `agent-secrets self --json`.
 `agent-secrets status <request_id> --json` also gives `decided_at` and `lifetime_seconds`, even after expiry.
@@ -3758,10 +3803,10 @@ Inspect its expiry each time.
 A 407 (`Proxy Authentication Required`) from the read grant's airlock ends the case with one failure that records the time and elapsed duration.
 S7 searches the frozen population for a real held run at the current full head of an open fork pull request, outside the proof's GitHub write scope.
 `FORK_ROUTE_S7_PR` optionally narrows that search to one frozen pull request.
-It requires a run from before the native denial reached that pull request's actual base.
+It requires a held run from before the recorded denial, or a base with no recorded `denial_at`.
 The controller reads the complete diff, trusted-base policy and run with activation off, then records its update-push `WOULD-POST` decision in scratch Dispatch.
 The proof checks the diff digest and complete journal, and refuses any approve or other GitHub write during that turn.
-Its record is `readonly-s7.json`, not a public first decision.
+Its record is `readonly-s7-pre-denial.json`, not a public first decision.
 
 Selecting S8 with `FORK_ROUTE_ROWS` runs three distinct rows:
 
@@ -3803,14 +3848,21 @@ These read-only records name the PR, full head, run id, actual `created_at`, cla
 They set `actual_public_decision` to false.
 No row uses S2's new head as an old fixture, changes a GitHub timestamp, or writes on the frozen source PR.
 Missing required fixtures print `WAIT` with the exact reason.
-S10 waits unless this run captured a controller approve call that GitHub refused.
+The manifest assigns all held-only parts, including S10 and S53, to read-only decisions or fixture waits before the merge.
+S9's superseded part records a real older held run beside the pull request's current head.
+No such decision is a live approval or crash-recovery pass.
 The run-read rows of step 9 read `legion fork-runs` two ways: S58 through a shim on the controller's `PATH` that prints one answer with result `time`, and S59 and S67 to S69 through this checkout's `legion` built with the tag `e2e_forkruns_stub`, whose `fork-runs` alone reads a stub server of the driver's that keeps it slicing (`time`), answers 1,000 at once (`ceiling`) or lists the head's runs (`complete`).
 Such a row seeds the fork record's `deadline` line, or S69 its read time, on a record the controller first made for the pull request outside the scope; S59 and S65 restart the daemon with a 12-minute tick, so the turn's end falls after the deadline, and S66 and S69 with a 2-minute one, and each sets the tick back when it ends.
-The evidence keeps, beside [`lib/live-rig.sh`](#liblive-rigsh)'s files, `github-answers.jsonl` (each answer GitHub gave the harness, with its time and step), `controller-journal/` (the controller's journal, its own and the one it published, what the last read of the published one answered in `published-read.txt`, and the controller's session transcripts, `session-*.jsonl`), `deliveries/` (each delivery posted), `credential-read.jsonl` and `credential-write.jsonl`, `rendered-brief-*.md`, and `collected/` (below).
+The evidence also keeps `write-calls.jsonl`, hold-state records, `rows.txt`, `github-answers.jsonl`, `controller-journal/`, `deliveries/`, the credential units, rendered briefs and `collected/`.
+`controller-journal/` includes the controller's own session files and the reviewer subagent files beneath those sessions.
+Review recovery requires a fresh reviewer file and a review id absent before the restart.
+Approval timing uses the approval response's retained `Date`, or the record protocol's explicit jobs-created upper bound with its held-zero-jobs premise.
+A missing time stays unknown; no row substitutes the local journal clock.
 Each pane's log under `panes/` holds its shim's standard error, a pipe the driver copies there, so the `legion_gh_calls` lines of each `legion gh` and `legion fork-runs` call of the controller are in its pane's log.
 Each branch the harness pushes to the fork for a drill pull request of its own is deleted by its exact name, through `agent-secrets GITHUB_WRITE --target <repository>`, when its row ends (passed, failed or waiting), and any still held at the teardown, each answer in `github-answers.jsonl`; it deletes no branch it did not push in the run.
 The protected branch list holds exactly `FORK_ROUTE_BASE` and the drill pull request's derived head branch.
-Each case starts by setting that drill pull request to one known state, whatever an earlier run left on it: open, its body with no `Drill of` line, and a head whose `.github/` is the drill base's (a commit pushed on its branch where it is not), each thing it reset noted in `proof.log`; rows S17, S49 and S57, which add the `Drill of` line, write the body back when they end, however they end.
+Only a case with live work resets the owned drill pull request to an open state, without a `Drill of` line or a `.github/` diff.
+Rows that temporarily add a drill line restore its body when they end.
 Each delivery the harness posts, and each envelope it publishes again, waits for the controller's current session to follow the fork lane (its transcript's newest `follows`), since a session that has just started follows nothing until its start subscribes, and an envelope stored before that reaches no card of it.
 The proof writes on GitHub, so no runner runs it: `.github/e2e-scripts.json` lists it under `elsewhere`.
 

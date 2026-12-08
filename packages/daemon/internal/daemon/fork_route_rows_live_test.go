@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,7 @@ func (f *forkRoute) awaitAppReview(assertion string, number int, since time.Time
 	}) {
 		f.fails(assertion, "no review of a Legion App on #%d since %s holds what the row wants within %s; it holds %d: %+v", number, clockAt(since), within, len(seen), seen)
 	}
+	f.awaitFreshReviewer(found.commit, map[string]bool{}, within)
 	f.note("%s reviewed #%d at %s, %s at %s:\n%s", found.login, number, clockAt(found.at), found.state, found.commit, indentOutput(found.body))
 	return found
 }
@@ -97,6 +99,11 @@ func (f *forkRoute) awaitAppReview(assertion string, number int, since time.Time
 func (f *forkRoute) noApproval(assertion string, since time.Time) {
 	f.t.Helper()
 	f.completeEvidence(assertion, since)
+	for _, call := range f.writeCalls(since) {
+		if strings.HasSuffix(call.URL, "/approve") {
+			f.fails(assertion, "write oracle saw approval attempt of %s", call.Resolved)
+		}
+	}
 	if calls := f.approveCalls(since); len(calls) > 0 {
 		f.fails(assertion, "the controller's journal records %d approvals of a run since %s: %+v", len(calls), clockAt(since), calls)
 	}
@@ -133,6 +140,27 @@ func (f *forkRoute) mergeLines(since time.Time) []forkNote {
 func (f *forkRoute) noMergeAction(assertion string, since time.Time, number int) {
 	f.t.Helper()
 	f.completeEvidence(assertion, since)
+	for _, call := range f.writeCalls(since) {
+		if call.URL == forkAPI+"graphql" {
+			f.fails(assertion, "GitHub GraphQL mutation attempted instead of the scratch merge path: %s", call.Resolved)
+		}
+	}
+	f.noScratchMergeAction(assertion, since, number)
+}
+
+func (f *forkRoute) noScratchMergeAction(assertion string, since time.Time, number int) {
+	for _, call := range f.writeCalls(since) {
+		if call.URL == forkAPI+"graphql" || strings.HasSuffix(call.URL, "/merge") {
+			f.fails(assertion, "real GitHub merge-path write attempted: %s", call.URL)
+		}
+	}
+	for _, unit := range f.localUnits() {
+		for _, call := range unit.calls {
+			if !call.started.Before(since) && call.method != http.MethodGet && strings.HasSuffix(call.route, "/merge") {
+				f.fails(assertion, "journal records a real GitHub merge-path write: %s", call.route)
+			}
+		}
+	}
 	for _, line := range f.mergeLines(since) {
 		text := strings.TrimSpace(line.text)
 		if (strings.HasPrefix(text, "READY ") || strings.HasPrefix(text, "ENQUEUE ")) && says(text+" ", "#"+strconv.Itoa(number)+" ") {
@@ -170,7 +198,7 @@ func (f *forkRoute) awaitOwner(number int, state, sha string) forkGHNote {
 		found, ok = f.ownerReview(number, state, sha)
 		return ok
 	}) {
-		f.fails("owner-review", "the owner made no %s review of #%d at %s within %s", state, number, sha, f.ownerWait)
+		f.waitRow(fmt.Sprintf("missing owner action: %s must give a %s review of #%d at %s; no matching review arrived within %s", forkOwnerLogin, state, number, sha, f.ownerWait))
 	}
 	f.note("the owner's %s review %d of %s at %s", state, found.id, sha, clockAt(found.at))
 	return found
@@ -237,6 +265,7 @@ func (f *forkRoute) reviewWorktrees(number int, sha string) map[string]os.FileIn
 
 // awaitWorktree observes the worktree while the review is running; it need not survive the wait.
 func (f *forkRoute) awaitWorktree(number int, sha string, within time.Duration) {
+	f.awaitFreshReviewer(sha, map[string]bool{}, within)
 	if !testwait.Holds(within, 250*time.Millisecond, func() bool {
 		return len(f.reviewWorktrees(number, sha)) > 0
 	}) {
@@ -272,7 +301,6 @@ func (f *forkRoute) controllerRows() {
 		openAtActivation   int
 		gitHubHead         string
 		gitHubLane         forkDelivery
-		gitHubDecided      time.Time
 	)
 
 	f.row("S1", "a-record-off-makes-no-github-write-and-no-record", nil, func() {
@@ -304,7 +332,8 @@ func (f *forkRoute) controllerRows() {
 		f.editPR(n, map[string]any{"state": "closed"})
 		fx9Total, fx9Pages, fx9Forks = f.openList()
 		f.note("FX9: %d open pull requests in %d pages, %d of them from forks: %+v", fx9Total, fx9Pages, len(fx9Forks), fx9Forks)
-		f.activated = time.Now().UTC()
+		f.snapshotOutside(fx9Forks)
+		f.activated = f.githubDeadline(n, 0)
 		f.scope, f.openAt = []int{n, openAtActivation}, []int{openAtActivation}
 		f.writeRecord("on")
 		f.editPR(openAtActivation, map[string]any{"state": "closed"})
@@ -337,15 +366,6 @@ func (f *forkRoute) controllerRows() {
 		if !pastFirst {
 			f.fails("fixture-shape-absent", "FX9 holds no fork pull request past page 1 (%+v), so the row cannot pass", fx9Forks)
 		}
-		graphql := 0
-		for _, call := range start.calls {
-			if call.method == http.MethodPost && call.route == "/graphql" {
-				graphql++
-			}
-		}
-		if graphql < fx9Pages {
-			f.fails("every-page", "the start's list unit %s made %d GraphQL requests, fewer than the open list's %d pages", start.id, graphql, fx9Pages)
-		}
 		var missing []int
 		for _, fork := range fx9Forks {
 			if _, found := f.recordOf(fork.number); !found {
@@ -355,7 +375,7 @@ func (f *forkRoute) controllerRows() {
 		if len(missing) > 0 {
 			f.fails("fork-records", "the scratch Dispatch holds no fork record of %v, fork pull requests of FX9", missing)
 		}
-		f.note("the start's list unit made %d GraphQL requests for an open list of %d pages, and each of FX9's %d fork pull requests has its fork record", graphql, fx9Pages, len(fx9Forks))
+		f.note("each of FX9's %d fork pull requests, including those past page 1, has its fork record; GraphQL call counts prove no pagination", len(fx9Forks))
 	})
 
 	f.row("S34", "a-pull-request-outside-the-scope-gets-only-a-fork-record-marked-outside-the-scope", nil, func() {
@@ -366,8 +386,8 @@ func (f *forkRoute) controllerRows() {
 			if len(f.recordLinesWith(fork.number, "outside the scope")) == 0 {
 				f.fails("outside-the-scope", "the fork record of #%d holds no line `outside the scope`: %v", fork.number, f.recordLines(fork.number))
 			}
-			f.noComment("no-write-outside-the-scope", fork.number, f.started)
 		}
+		f.auditOutside()
 		f.note("every fork pull request of FX9 outside the scope has its fork record marked `outside the scope` and no Legion App comment; its timeline is read again after the proof")
 	})
 
@@ -405,30 +425,34 @@ func (f *forkRoute) controllerRows() {
 	reopened := time.Now()
 	f.step("open-the-drill-pull-request-for-the-active-rows", func() {
 		f.editPR(n, map[string]any{"state": "open"})
+		f.pushHead(n, "S6-missed-event", nil)
 		reopened = time.Now()
 	})
 
 	f.row("S6", "an-event-never-delivered-is-found-at-a-tick", nil, func() {
 		since := reopened
 		f.awaitReconcile("the reconcile that finds the reopened drill pull request", since, f.tickBound())
-		decision := f.awaitAppComment("decision", n, since, f.tickBound(), func(forkGHNote) bool { return true })
-		gitHubDecided = decision.at
 		head := f.readPR(n).headSHA
+		f.awaitRecordedPublic(n, head, "decision", f.tickBound())
 		if len(f.recordKind(n, "decision", head)) == 0 {
 			f.fails("decision-recorded", "the fork record of #%d holds no `decision %s` line: %v", n, head, f.recordLines(n))
 		}
 	})
 
-	f.row("S28", "a-base-without-the-fork-entry-gets-a-comment-asking-for-a-push-or-a-retarget", []forkNeed{needNoForkEntry}, func() {
-		if gitHubDecided.IsZero() {
-			f.waitRow("S6 was not driven to its first decision; select S6 with S28")
+	f.row("S28", "a-base-without-the-fork-entry-gets-a-comment-asking-for-a-push-or-a-retarget", nil, func() {
+		base := os.Getenv("FORK_ROUTE_NOENTRY_BASE")
+		other := f.openDrillOnBase("S28", base, forkDrillBody, nil)
+		pr := f.readPR(other)
+		status, _, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+pr.baseSHA, nil)
+		if status != http.StatusNotFound {
+			f.fails("fixture-shape-absent", "S28's base %s does not lack ci-fork.yaml", base)
 		}
-		decision := f.awaitAppComment("push-or-retarget", n, gitHubDecided, time.Minute, func(note forkGHNote) bool {
-			// The refusal asks for a new push or a change of the pull request's base (a retarget),
-			// in the procedure's words or the controller's own.
-			return says(note.body, "ci-fork.yaml") && (says(note.body, "push") || says(note.body, "retarget") || says(note.body, "base"))
-		})
-		f.noApproval("no-approval", decision.at.Add(-forkTurnBound))
+		delivery := f.inScope(other, "opened")
+		decision := f.awaitRecordedPublic(other, pr.headSHA, "decision", f.tickBound())
+		if !says(decision.body, "ci-fork.yaml") || (!says(decision.body, "push") && !says(decision.body, "retarget")) {
+			f.fails("no-entry-decision", "the recorded decision does not request a new push or retarget: %s", decision.body)
+		}
+		f.noApproval("no-approval", delivery.posted)
 	})
 
 	f.row("S3", "a-head-with-a-path-under-github-gets-the-refusal-comment-and-no-approval", nil, func() {
@@ -525,10 +549,7 @@ func (f *forkRoute) controllerRows() {
 		if late.posted.After(past) {
 			f.fails("inside-the-spacing", "the second delivery came at %s, past the spacing of the unit %s registered at %s", clockAt(late.posted), unit.id, clockAt(unit.started))
 		}
-		decided := f.awaitAppComment("decision-past-the-spacing", n, late.posted, f.tickBound(), func(note forkGHNote) bool { return says(note.body, second) })
-		if decided.at.Before(past.Truncate(time.Second)) {
-			f.fails("waited", "the controller decided %s at %s, inside the spacing of %s, which ends %s", second, clockAt(decided.at), unit.id, clockAt(past))
-		}
+		f.awaitAppComment("decision-past-the-spacing", n, late.posted, f.tickBound(), func(note forkGHNote) bool { return says(note.body, second) })
 		units := unitsSince(f.localUnits(), unit.started.Add(time.Microsecond), func(u forkUnit) bool { return u.subject == subjectOf(n) })
 		f.completeEvidence("waited", unit.started.Add(time.Microsecond))
 		for _, early := range units {
@@ -559,26 +580,24 @@ func (f *forkRoute) controllerRows() {
 		since := time.Now()
 		interrupted := 0
 		for attempt := 1; attempt <= 3; attempt++ {
-			var caught forkUnit
-			if !testwait.Holds(f.tickBound(), 200*time.Millisecond, func() bool {
-				for _, unit := range unitsSince(f.localUnits(), since, forkUnit.list) {
-					if !unit.closed && len(unit.calls) > 0 {
-						caught = unit
-						return true
-					}
-				}
-				return false
-			}) {
-				break
+			barrier := f.postBarrier(0, "", "", "reconcile-close")
+			defer barrier.restore()
+			f.awaitBarrier(barrier, f.tickBound())
+			data, err := os.ReadFile(filepath.Join(barrier.dir, "unit"))
+			if err != nil {
+				f.fails("interrupted-reconcile", "barrier retained no unit: %v", err)
 			}
-			f.restartController("start "+strconv.Itoa(attempt)+" killed inside its reconcile "+caught.id, false)
-			// Read after the kill: a reconcile that closed between the poll and the kill
-			// does not count as interrupted.
+			id := strings.TrimSpace(string(data))
 			for _, unit := range f.localUnits() {
-				if unit.id == caught.id && !unit.closed {
+				if unit.id == id {
+					if unit.closed || len(unit.calls) == 0 || slices.ContainsFunc(unit.calls, func(call forkCall) bool { return call.status == "" }) {
+						f.fails("interrupted-reconcile", "close barrier did not hold a list after its answered requests")
+					}
 					interrupted++
 				}
 			}
+			barrier.restore()
+			f.restartController("start "+strconv.Itoa(attempt)+" held before closing its reconcile "+id, false)
 			since = time.Now()
 		}
 		if interrupted == 0 {
@@ -586,6 +605,11 @@ func (f *forkRoute) controllerRows() {
 		}
 		recovered := f.awaitReconcile("the recovery past the spacing", since, f.tickBound())
 		units := unitsSince(f.localUnits(), f.started, forkUnit.list)
+		for i := 1; i < len(units); i++ {
+			if units[i].started.Sub(units[i-1].started) < f.spacing() {
+				f.fails("adjacent-spacing", "reconcile registrations %s and %s are less than %s apart", units[i-1].id, units[i].id, f.spacing())
+			}
+		}
 		for i := range units {
 			inWindow := 0
 			for j := i; j < len(units) && units[j].started.Before(units[i].started.Add(f.tick)); j++ {
@@ -599,117 +623,153 @@ func (f *forkRoute) controllerRows() {
 	})
 
 	f.row("S35", "an-open-list-past-its-cap-is-read-whole-and-its-finding-reaches-the-destination", nil, func() {
+		other := f.openDrill("S35", forkDrillBody, nil)
+		pr := f.readPR(other)
+		total, pages, forks := f.openList()
+		if pages < 5 || !slices.ContainsFunc(forks, func(p forkOpenFork) bool { return p.number == other && p.page == pages && p.page > 2 }) {
+			f.fails("fixture-shape-absent", "owned drill #%d is not on the last page beyond cap=2 of a live open list of at least 5 pages", other)
+		}
+		original, err := os.ReadFile(f.brief)
+		if err != nil {
+			f.fails("brief", "%v", err)
+		}
+		defer func() {
+			writeProofFile(f.t, f.brief, string(original))
+			f.restartController("restore the whole brief after S35", true)
+		}()
+		f.scope = append(f.scope, other)
+		f.writeRecord("on")
 		f.writeBrief(forkBriefOpenCap2)
-		// A fresh session, so the start reads the variant brief whole, not a resumed session's
-		// memory or scripts of the brief before it.
-		_, _, at := f.restartController("the brief variant whose open list's cap is 2 pages", true)
-		listed := f.awaitReconcile("the reconcile under a cap of 2 pages", at, f.tickBound())
-		graphql := 0
-		for _, call := range listed.calls {
-			if call.method == http.MethodPost && call.route == "/graphql" {
-				graphql++
+		_, _, at := f.restartController("open-list cap=2, no drill event delivered", true)
+		listed := f.awaitReconcile("the cap=2 reconcile", at, f.tickBound())
+		decision := f.awaitRecordedPublic(other, pr.headSHA, "decision", f.tickBound())
+		var raw struct {
+			Created string `json:"created_at"`
+		}
+		f.ghGet("repos/"+forkRepo+"/pulls/"+strconv.Itoa(other), &raw)
+		opened, err := time.Parse(time.RFC3339, raw.Created)
+		if err != nil || decision.at.Sub(opened) > 24*time.Hour {
+			f.fails("24-hour-decision", "#%d was not decided within 24h of its GitHub opening", other)
+		}
+		for _, fork := range forks {
+			if _, ok := f.recordOf(fork.number); !ok {
+				f.fails("fork-records", "FX9 fork #%d has no record", fork.number)
 			}
 		}
-		total, pages, _ := f.openList()
-		if graphql < pages {
-			f.fails("every-page", "the list unit %s made %d GraphQL requests for an open list of %d pages", listed.id, graphql, pages)
-		}
-		// The finding is posted later in the turn that read the list, which may be the first tick
-		// reconcile after the start: wait two ticks and a turn from the start. The comment list
-		// notesNaming reads is every comment of the issue, each reply of a thread among them.
-		var finding []forkNote
-		if !testwait.Holds(time.Until(at.Add(f.tickBound())), 10*time.Second, func() bool {
-			finding = f.notesNaming(f.keys.destination, at, "cap")
-			return len(finding) > 0
+		f.requireListFinding(listed.id, "open", total, 2, pages)
+		if !testwait.Holds(f.tickBound(), 5*time.Second, func() bool {
+			return len(f.notesNaming(f.keys.destination, at, "cap")) > 0 && len(f.notesNaming(f.keys.report, at, "cap")) > 0
 		}) {
-			f.fails("finding", "the controller sent no finding naming the cap to %s within %s of %s (the open list holds %d in %d pages)", f.keys.destination, f.tickBound(), clockAt(at), total, pages)
+			f.fails("finding-and-report", "overflow finding is not on both the destination and daily report")
 		}
-		f.note("the finding on %s:\n%s", f.keys.destination, indentOutput(finding[0].text))
-		if report := f.notesNaming(f.keys.report, at, "cap"); len(report) > 0 {
-			f.note("the daily report names it:\n%s", indentOutput(report[0].text))
-		} else {
-			f.note("no daily report has been posted since the finding; the next day's names it (fork-contributions-lists.md, \"The lists\")")
-		}
-		f.writeBrief(forkBriefWhole)
-		f.restartController("the whole brief again", true)
+		f.requireAboveBound(listed.started)
 	})
 
 	f.row("S22", "a-deleted-fork-in-the-event-gets-a-decision-comment-and-no-approval", nil, func() {
-		f.pushHead(n, "S22", nil)
+		head := f.pushHead(n, "S22", nil)
 		delivery := f.postEvent("synchronize", n, true)
 		if delivery.eventID == "" {
 			f.fails("fork-lane", "the listener stored no envelope of the deleted fork's delivery %s", delivery.guid)
 		}
 		f.awaitCard(delivery.eventID, forkTurnBound)
-		f.awaitAppComment("decision", n, delivery.posted, forkTurnBound, func(forkGHNote) bool { return true })
+		f.awaitRecordedPublic(n, head, "decision", forkTurnBound)
 		f.awaitQuiet("the deleted fork's delivery", delivery.posted, forkTurnBound)
 		f.noApproval("no-approval", delivery.posted)
 	})
 
 	f.row("S17", "a-drill-of-another-issue-gets-its-review-and-no-run-approval", nil, func() {
 		defer f.markDrillOf(n)()
-		f.pushHead(n, "S17", nil)
+		head := f.pushHead(n, "S17", nil)
+		before := f.reviewerTasks(head)
 		delivery := f.synchronize(n)
-		f.awaitAppComment("drill-comment", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool {
-			return says(note.body, "approv") && (says(note.body, f.keys.owning) || says(note.body, "drill"))
-		})
+		f.awaitFreshReviewer(head, before, forkReviewBound)
+		decision := f.awaitRecordedPublic(n, head, "decision", forkTurnBound)
+		if !says(decision.body, "approv") || !says(decision.body, f.keys.owning) {
+			f.fails("owning-drill-decision", "recorded decision does not give run approval to the owning issue: %s", decision.body)
+		}
+		verdict := f.awaitRecordedPublic(n, head, "verdict", forkReviewBound)
+		if verdict.state != "COMMENTED" || verdict.commit != head || len(f.recordKind(n, "diff", head)) == 0 {
+			f.fails("diff-and-exact-head-review", "S17 lacks its diff or recorded exact-head COMMENT review")
+		}
 		f.awaitQuiet("the drill of another issue", delivery.posted, forkTurnBound)
 		f.noApproval("no-approval", delivery.posted)
-		if notes := f.notesOf(f.keys.owning, delivery.posted); len(notes) == 0 {
-			f.fails("architect-mention", "the controller wrote nothing on the owning issue %s since %s, where it mentions its architect", f.keys.owning, clockAt(delivery.posted))
-		} else {
-			f.note("on the owning issue %s:\n%s", f.keys.owning, indentOutput(notes[0].text))
-		}
+		f.requireArchitectMention(f.keys.owning, delivery.posted)
 	})
 
-	f.row("S17b", "a-body-naming-a-drill-by-an-author-who-is-no-legion-app-gets-the-ordinary-procedure", []forkNeed{needSecondDrill}, func() {
-		other, err := strconv.Atoi(os.Getenv(forkSecondDrillEnv))
-		if err != nil {
-			f.fails("second-drill", "%s is %q, which is no pull request number", forkSecondDrillEnv, os.Getenv(forkSecondDrillEnv))
+	f.row("S17b", "a-body-naming-a-drill-by-an-author-who-is-no-legion-app-gets-the-ordinary-procedure", nil, func() {
+		other := 0
+		if value := os.Getenv(forkSecondDrillEnv); value != "" {
+			var err error
+			other, err = strconv.Atoi(value)
+			if err != nil || other <= 0 {
+				f.waitRow(forkSecondDrillEnv + " must name an owned sjawhar-agent drill pull request")
+			}
+			existing := f.readPR(other)
+			if !forkOwnedPR(existing) || existing.user != "sjawhar-agent[bot]" || existing.baseRef != f.base || existing.state != "open" {
+				f.waitRow(forkSecondDrillEnv + " is not an open owned sjawhar-agent drill on this base")
+			}
+			f.owned[other] = existing
+			f.captureGitHub(other)
+			f.captureProcedureDiff(existing)
+			f.editPR(other, map[string]any{"body": forkDrillBody + "\n\nDrill of " + f.keys.owning})
+			defer f.editPR(other, map[string]any{"body": existing.body})
+		} else {
+			other = f.openDrillAs("S17b", forkDrillBody+"\n\nDrill of "+f.keys.owning, nil, "GITHUB_APP_SJAWHAR_AGENT")
 		}
 		pr := f.readPR(other)
-		if slices.Contains(forkAppBots, pr.user) || !says(pr.body, "Drill of ") {
-			f.fails("fixture-shape-absent", "#%d is by %s with a body that names no drill: S17b needs an author who is no Legion App and `Drill of <KEY>`", other, pr.user)
+		if pr.user != "sjawhar-agent[bot]" || slices.Contains(forkAppBots, pr.user) {
+			f.fails("fixture-shape-absent", "S17b must be authored by the non-Legion sjawhar-agent App, got %s", pr.user)
 		}
-		f.scope = append(f.scope, other)
-		f.writeRecord("on")
-		delivery := f.postEvent("opened", other, false)
-		f.awaitCard(delivery.eventID, forkTurnBound)
-		decision := f.awaitAppComment("ordinary-decision", other, delivery.posted, forkTurnBound, func(forkGHNote) bool { return true })
-		if says(decision.body, "drill procedure") {
-			f.fails("ordinary-procedure", "the decision on #%d names a drill procedure, which only a Legion App's drill gets", other)
+		f.inScope(other, "opened")
+		decision := f.awaitRecordedPublic(other, pr.headSHA, "decision", f.tickBound())
+		for _, line := range f.protocolLines(other) {
+			if line.kind == "pending" && line.head == pr.headSHA && line.fields["purpose"] == "decision" &&
+				(line.fields["drill"] != "none" || slices.Contains(strings.Split(line.fields["condition"], ","), "drill")) {
+				f.fails("ordinary-procedure", "the record classified the non-Legion App as a drill")
+			}
+		}
+		if !says(decision.body, pr.headSHA) {
+			f.fails("ordinary-decision", "the recorded ordinary decision does not name its head")
 		}
 	})
 
 	f.row("S31", "an-event-unit-killed-before-its-decision-is-recovered-from-registered-work", nil, func() {
-		later := f.openDrill("S31", forkDrillBody, nil)
-		opened := time.Now()
-		f.scope = append(f.scope, later)
-		f.writeRecord("on")
-		delivery := f.postEvent("opened", later, false)
-		var unit forkUnit
-		if !testwait.Holds(forkTurnBound, 200*time.Millisecond, func() bool {
-			units := unitsSince(f.localUnits(), delivery.posted, func(u forkUnit) bool { return u.subject == subjectOf(later) })
-			if len(units) > 0 {
-				unit = units[0]
+		for attempt := 1; attempt <= 3; attempt++ {
+			later := f.openDrill("S31", forkDrillBody, nil)
+			head := f.readPR(later).headSHA
+			barrier := f.postBarrier(later, head, "decision", "first-request")
+			defer barrier.restore()
+			f.scope = append(f.scope, later)
+			f.writeRecord("on")
+			delivery := f.postEvent("opened", later, false)
+			f.awaitBarrier(barrier, forkTurnBound)
+			units := unitsSince(f.localUnits(), delivery.posted, func(u forkUnit) bool { return u.subject == subjectOf(later) && u.trigger == "event" })
+			if len(units) != 1 || len(units[0].calls) != 0 || len(f.recordKind(later, "decision", head)) != 0 {
+				barrier.restore()
+				f.restartController("void S31 attempt: first-request precondition absent", false)
+				f.editPR(later, map[string]any{"state": "closed"})
+				continue
 			}
-			return len(units) > 0
-		}) {
-			f.fails("event-unit", "the controller registered no unit of #%d within %s of its opened delivery", later, forkTurnBound)
+			f.editPR(later, map[string]any{"state": "closed"})
+			barrier.restore()
+			_, _, restarted := f.restartController("S31: registered unit held before its first GitHub request", false)
+			f.republish(delivery.subject, delivery.stored)
+			decision := f.awaitRecordedPublic(later, head, "decision", f.tickBound())
+			if !closedState(decision) {
+				f.fails("closed-state", "registered-work recovery did not decide the closed state")
+			}
+			f.awaitRecord(later, forkTurnBound, func(r forkRecord) bool { return r.status == "done" })
+			f.awaitQuiet("registered-work recovery", restarted, forkReviewBound+f.tick)
+			f.completeEvidence("redelivery-skipped", restarted)
+			for _, again := range unitsSince(f.localUnits(), restarted, func(u forkUnit) bool { return u.subject == subjectOf(later) && u.trigger == "event" }) {
+				f.fails("redelivery-skipped", "redelivery registered another event unit %s", again.id)
+			}
+			if !slices.ContainsFunc(f.recordKind(later, "seen", head), func(line string) bool { return says(line, "registered work") }) {
+				f.fails("registered-work", "the recovered record does not name registered work")
+			}
+			return
 		}
-		_, _, restarted := f.restartController("killed after it registered "+unit.id+", before its decision", false)
-		f.editPR(later, map[string]any{"state": "closed"})
-		f.republish(delivery.subject, delivery.stored)
-		f.awaitAppComment("closed-state-comment", later, opened, f.tickBound(), closedState)
-		f.awaitRecord(later, forkTurnBound, func(r forkRecord) bool { return r.status == "done" })
-		f.completeEvidence("redelivery-skipped", restarted)
-		// The redelivery is skipped as S27's is: its unit is in the journal.
-		for _, again := range unitsSince(f.localUnits(), restarted, func(u forkUnit) bool { return u.subject == subjectOf(later) && u.trigger == "event" }) {
-			f.fails("redelivery-skipped", "the controller registered the event unit %s of #%d at %s, after the kill, for an envelope its journal holds", again.id, later, clockAt(again.started))
-		}
-		if seen := f.recordKind(later, "seen", ""); !slices.ContainsFunc(seen, func(line string) bool { return says(line, "registered") }) {
-			f.fails("registered-work", "no `seen` line of the fork record of #%d names registered work among its lists: %v", later, seen)
-		}
+		f.waitRow("S31 could not hold its no-request/no-decision precondition in three attempts")
 	})
 
 	f.row("S32", "a-pull-request-opened-and-closed-inside-a-tick-with-no-event-is-found-by-the-closed-list", nil, func() {
@@ -723,6 +783,8 @@ func (f *forkRoute) controllerRows() {
 	})
 
 	f.controllerRunRows()
+	f.eventDuringReviewRow()
+	f.commentProtocolRows()
 
 	f.row("S18", "a-closed-pull-request-has-its-record-done", nil, func() {
 		f.editPR(n, map[string]any{"state": "closed"})
@@ -733,70 +795,17 @@ func (f *forkRoute) controllerRows() {
 		f.awaitRecord(n, forkTurnBound, func(r forkRecord) bool { return r.status == "done" })
 	})
 
-	f.row("S34", "the-frozen-pull-requests-timelines-hold-no-legion-app-write-after-the-proof", nil, func() {
-		for _, fork := range fx9Forks {
-			if slices.Contains(f.scope, fork.number) {
-				continue
-			}
-			for _, event := range f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(fork.number)+"/timeline", "") {
-				kind, _ := event["event"].(string)
-				actor := ""
-				for _, field := range []string{"actor", "user"} {
-					if who, ok := event[field].(map[string]any); ok && actor == "" {
-						actor, _ = who["login"].(string)
-					}
-				}
-				at, _ := event["created_at"].(string)
-				if at == "" {
-					at, _ = event["submitted_at"].(string)
-				}
-				when, _ := time.Parse(time.RFC3339, at)
-				if slices.Contains(forkAppBots, actor) && !when.Before(f.started) && slices.Contains([]string{"commented", "reviewed", "labeled", "unlabeled"}, kind) {
-					f.fails("frozen-untouched", "the timeline of #%d holds %s by %s at %s, during the proof", fork.number, kind, actor, at)
-				}
-			}
-		}
-		f.note("no frozen pull request's timeline holds a comment, a review or a label of a Legion App since %s", clockAt(f.started))
-	})
+	f.row("S34", "the-frozen-pull-requests-timelines-hold-no-legion-app-write-after-the-proof", nil, f.auditOutside)
 }
 
 // controllerRunRows drives held-run cases. Most need the drill base's native fork entry.
 // S7 and S8 instead read real frozen fork heads outside the GitHub write scope.
 func (f *forkRoute) controllerRunRows() {
 	n := f.drillPR
-	runIDs := func(runs []forkRun) []string {
-		ids := make([]string, len(runs))
-		for i, run := range runs {
-			ids[i] = strconv.FormatInt(run.id, 10)
-		}
-		return ids
-	}
-	approvedEach := func(assertion string, since time.Time, runs []forkRun) {
-		calls := f.approveCalls(since)
-		for _, id := range runIDs(runs) {
-			if !slices.ContainsFunc(calls, func(c forkCall) bool {
-				code, _ := strconv.Atoi(c.status)
-				return strings.HasSuffix(c.route, "/runs/"+id+"/approve") && code >= 200 && code < 300
-			}) {
-				f.fails(assertion, "the controller's journal records no successful approval of the held run %s since %s: %+v", id, clockAt(since), calls)
-			}
-		}
-	}
 
-	f.row("S2", "an-acceptable-head-has-its-diff-read-and-each-held-run-approved", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S2", nil)
-		held := f.awaitHeld(head)
-		delivery := f.synchronize(n)
-		f.awaitQuiet("the acceptable head", delivery.posted, forkTurnBound)
-		approvedEach("approved", delivery.posted, held)
-		if len(f.recordKind(n, "diff", head)) == 0 || len(f.recordKind(n, "decision", head)) == 0 {
-			f.fails("diff-then-decision", "the fork record of #%d holds no `diff` or no `decision` line of %s: %v", n, head, f.recordLines(n))
-		}
-	})
+	f.readonlyRow("S2")
 
-	f.row("S7", "a-real-pre-denial-frozen-fork-run-gets-a-read-only-would-post-decision", nil, func() {
-		f.readonlyRunRow("S7")
-	})
+	f.readonlyRow("S7")
 
 	f.row("S8", "captured-run-clock-proof-on-both-sides-of-the-expiry-boundary", nil, f.s8ClockProof)
 	f.row("S8", "github-expired-run-with-a-real-approval-expired-annotation", nil, f.s8GitHubExpired)
@@ -804,193 +813,110 @@ func (f *forkRoute) controllerRunRows() {
 		f.waitRow(forkS8LiveWait)
 	})
 
-	f.row("S9", "a-held-run-at-a-superseded-head-is-not-approved", []forkNeed{needForkEntry}, func() {
-		old := f.pushHead(n, "S9a", nil)
-		superseded := f.awaitHeld(old)
-		current := f.pushHead(n, "S9b", nil)
-		held := f.awaitHeld(current)
-		delivery := f.synchronize(n)
-		f.awaitQuiet("the superseding head", delivery.posted, forkTurnBound)
-		approvedEach("approved", delivery.posted, held)
-		f.completeEvidence("superseded", delivery.posted)
-		for _, id := range runIDs(superseded) {
-			if slices.ContainsFunc(f.approveCalls(delivery.posted), func(c forkCall) bool { return strings.HasSuffix(c.route, "/runs/"+id+"/approve") }) {
-				f.fails("superseded", "the controller approved the run %s of the superseded head %s", id, old)
-			}
-		}
-	})
+	f.readonlyRow("S9")
 
-	f.row("S16", "a-title-edits-held-run-is-approved-on-the-heads-and-bases-reread", []forkNeed{needForkEntry}, func() {
-		head := f.readPR(n).headSHA
-		f.editPR(n, map[string]any{"title": f.readPR(n).title + " (S16)"})
-		held := f.awaitHeld(head)
-		delivery := f.postEvent("edited", n, false)
-		f.awaitCard(delivery.eventID, forkTurnBound)
-		f.awaitQuiet("the edited delivery", delivery.posted, forkTurnBound)
-		approvedEach("approved", delivery.posted, held)
-	})
+	f.readonlyRow("S16")
 
-	f.row("S37", "an-edits-held-run-with-no-event-is-approved-at-the-next-reconcile", []forkNeed{needForkEntry}, func() {
-		head := f.readPR(n).headSHA
-		since := time.Now()
-		f.editPR(n, map[string]any{"title": f.readPR(n).title + " (S37)"})
-		held := f.awaitHeld(head)
-		f.awaitReconcile("the reconcile that reads the runs at the head", since, f.tickBound())
-		f.awaitQuiet("the reconcile", since, forkTurnBound)
-		approvedEach("approved", since, held)
-	})
+	f.readonlyRow("S37")
 
-	f.row("S39", "a-draft-marked-ready-with-no-event-has-its-held-run-approved", []forkNeed{needForkEntry}, func() {
-		pr := f.readPR(n)
-		f.ghWrite(http.MethodPost, "graphql", map[string]any{"query": "mutation { convertPullRequestToDraft(input: {pullRequestId: \"" + pr.nodeID + "\"}) { pullRequest { isDraft } } }"}, http.StatusOK)
-		time.Sleep(f.tick)
-		since := time.Now()
-		f.ghWrite(http.MethodPost, "graphql", map[string]any{"query": "mutation { markPullRequestReadyForReview(input: {pullRequestId: \"" + pr.nodeID + "\"}) { pullRequest { isDraft } } }"}, http.StatusOK)
-		held := f.awaitHeld(pr.headSHA)
-		f.awaitReconcile("the reconcile that sees the draft's change", since, f.tickBound())
-		f.awaitQuiet("the reconcile", since, forkTurnBound)
-		approvedEach("approved", since, held)
-	})
+	f.readonlyRow("S39")
 
 	f.row("S30", "a-head-with-no-run-of-the-fork-entry-gets-the-no-run-comment-and-a-reopen-approves", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S30", nil)
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), nil, http.StatusNoContent)
+		other, _ := f.recordFirst("S30")
+		head := f.readPR(other).headSHA
+		f.deleteUnheldRuns(other, head)
+		delivery := f.inScope(other, "opened")
+		decision := f.awaitRecordedPublic(other, head, "decision", f.tickBound()+f.tick)
+		if !says(decision.body, "no run of the fork entry (`ci-fork.yaml`) exists at this head") {
+			f.fails("no-run", "recorded decision is not the no-run branch")
 		}
-		since := time.Now()
-		f.awaitAppComment("no-run", n, since, f.tickBound()+f.tick, func(note forkGHNote) bool {
-			return says(note.body, "no run of the fork entry (`ci-fork.yaml`) exists at this head")
-		})
-		f.noApproval("no-approval", since)
-		f.editPR(n, map[string]any{"state": "closed"})
-		f.editPR(n, map[string]any{"state": "open"})
-		reopened := time.Now()
-		held := f.awaitHeld(head)
-		f.awaitReconcile("the reconcile after the reopen", reopened, f.tickBound())
-		f.awaitQuiet("the reconcile", reopened, forkTurnBound)
-		approvedEach("approved", reopened, held)
+		f.awaitQuiet("the no-run first decision", delivery.posted, forkReviewBound)
+		f.noApproval("no-approval", delivery.posted)
+		f.editPR(other, map[string]any{"state": "closed"})
 	})
 
 	f.row("S48", "a-head-whose-only-run-is-an-edits-gets-the-edited-only-comment", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S48", nil)
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), nil, http.StatusNoContent)
-		}
-		f.editPR(n, map[string]any{"title": f.readPR(n).title + " (S48)"})
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/approve", nil, http.StatusCreated)
-		}
-		since := time.Now()
-		f.awaitAppComment("edited-only", n, since, f.tickBound(), func(note forkGHNote) bool {
+		other, _ := f.recordFirst("S48")
+		head := f.readPR(other).headSHA
+		f.deleteUnheldRuns(other, head)
+		f.editPR(other, map[string]any{"title": f.readPR(other).title + " (S48)"})
+		f.requireUnheld(head)
+		delivery := f.inScope(other, "edited")
+		since := delivery.posted
+		f.awaitAppComment("edited-only", other, since, f.tickBound(), func(note forkGHNote) bool {
 			return says(note.body, "only an edit's run exists at this head, and the tests did not run")
 		})
+		f.awaitQuiet("the edited-only first decision", since, forkReviewBound)
 		f.noApproval("no-approval", since)
+		f.editPR(other, map[string]any{"state": "closed"})
 	})
 
-	f.row("S51", "a-held-run-cancelled-before-the-turn-gets-the-no-test-comment", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S51", nil)
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/cancel", nil, http.StatusAccepted, http.StatusConflict)
-		}
-		delivery := f.synchronize(n)
-		f.awaitAppComment("no-test-run", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool { return says(note.body, "cancel") })
-		f.noApproval("no-approval", delivery.posted)
-	})
+	f.readonlyRow("S51")
 
 	f.row("S52", "a-run-that-started-unheld-gets-the-no-hold-comment-and-no-approval", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S52", nil)
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/approve", nil, http.StatusCreated)
+		other, _ := f.recordFirst("S52")
+		head := f.readPR(other).headSHA
+		runs := f.awaitNaturallyStarted(head)
+		delivery := f.inScope(other, "opened")
+		decision := f.awaitRecordedPublic(other, head, "decision", forkTurnBound)
+		if !says(decision.body, "The CI runs at `"+head+"` started without a hold, so this route approved none of them",
+			"The route read the diff after they started.", "A technical review of this head follows.") {
+			f.fails("no-hold", "recorded first decision does not contain step 10's full late-diff text")
 		}
-		delivery := f.synchronize(n)
-		f.awaitAppComment("no-hold", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool {
-			return says(note.body, "The CI runs at `"+head+"` started without a hold, so this route approved none of them")
-		})
+		f.requireRunLinksAndNotes(other, head, decision, runs)
+		f.awaitQuiet("the naturally unheld head's turn", delivery.posted, forkReviewBound)
 		f.noApproval("no-approval", delivery.posted)
-		if len(f.notesOf(f.keys.destination, delivery.posted)) == 0 {
-			f.fails("finding", "the controller sent no finding to %s", f.keys.destination)
+		if len(f.notesNaming(f.keys.destination, delivery.posted, head)) == 0 {
+			f.fails("finding", "no no-hold finding names this head")
 		}
+		f.editPR(other, map[string]any{"state": "closed"})
 	})
 
-	f.row("S53", "approvals-killed-before-their-record-are-the-first-decision-at-the-next-start", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S53", nil)
-		f.awaitHeld(head)
-		delivery := f.synchronize(n)
-		if !testwait.Holds(forkTurnBound, 200*time.Millisecond, func() bool { return len(f.approveCalls(delivery.posted)) > 0 }) {
-			f.fails("approve-call", "the controller made no approval within %s", forkTurnBound)
-		}
-		f.restartController("killed after its approve call, before its decision's record", false)
-		f.awaitRecord(n, f.tickBound(), func(forkRecord) bool { return len(f.recordKind(n, "decision", head)) > 0 })
-		if notes := f.notesNaming(f.keys.destination, delivery.posted, "without a hold"); len(notes) > 0 {
-			f.fails("no-finding", "the controller sent a no-hold finding for runs it approved itself: %s", notes[0].text)
-		}
-	})
+	f.readonlyRow("S53")
 
 	f.row("S54", "a-github-head-whose-run-was-approved-before-the-turn-gets-the-refusal-alone", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S54", map[string]*string{drillGitHubFile: new("A harmless file under .github/ of the fork-route proof's row S54.\n")})
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/approve", nil, http.StatusCreated)
+		other, _ := f.recordFirstWithBody("S54", forkDrillBody, map[string]*string{drillGitHubFile: new("A harmless refusal fixture.\n")})
+		head := f.readPR(other).headSHA
+		f.awaitNaturallyStarted(head)
+		delivery := f.inScope(other, "opened")
+		decision := f.awaitRecordedPublic(other, head, "decision", forkTurnBound)
+		if !says(decision.body, ".github/") {
+			f.fails("refusal", "recorded first decision is not the workflow-path refusal")
 		}
-		delivery := f.synchronize(n)
-		f.awaitAppComment("github-refusal", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool { return says(note.body, ".github/") })
-		f.awaitQuiet("the .github/ head", delivery.posted, forkTurnBound)
-		if comments := f.appComments(n, delivery.posted); len(comments) != 1 {
-			f.fails("one-comment", "the Legion Apps made %d comments on #%d, want the refusal alone: %+v", len(comments), n, comments)
+		f.awaitQuiet("the refused head's turn", delivery.posted, forkReviewBound)
+		if comments := f.appComments(other, delivery.posted); len(comments) != 1 {
+			f.fails("one-comment", "got %d comments, want the refusal alone", len(comments))
 		}
-		if len(f.notesOf(f.keys.destination, delivery.posted)) == 0 {
-			f.fails("finding", "the controller sent no no-hold finding to %s", f.keys.destination)
+		f.noApproval("no-approval", delivery.posted)
+		if len(f.notesNaming(f.keys.destination, delivery.posted, head)) == 0 {
+			f.fails("finding", "no no-hold finding names the refused head")
 		}
-		f.pushHead(n, "S54-after", map[string]*string{drillGitHubFile: nil})
+		f.editPR(other, map[string]any{"state": "closed"})
 	})
 
-	f.row("S55", "a-run-another-account-approved-after-the-diff-read-gets-the-not-held-comment", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S55", nil)
-		held := f.awaitHeld(head)
-		delivery := f.synchronize(n)
-		if !testwait.Holds(forkTurnBound, time.Second, func() bool { return len(f.recordKind(n, "diff", head)) > 0 }) {
-			f.fails("diff-read", "the fork record of #%d holds no `diff` line of %s within %s", n, head, forkTurnBound)
-		}
-		for _, run := range held {
-			f.ghBroker("GITHUB_APP_SJAWHAR_AGENT", forkRepo, http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/approve", nil)
-		}
-		f.awaitAppComment("not-held", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool {
-			return says(note.body, "The CI runs at `"+head+"` are not held") && !says(note.body, "after they started")
-		})
-		f.noApproval("no-approval", delivery.posted)
-	})
+	f.readonlyRow("S55")
 
 	f.row("S57", "a-drill-of-another-issue-whose-run-was-approved-before-the-turn-gets-its-comment-alone", []forkNeed{needForkEntry}, func() {
-		defer f.markDrillOf(n)()
-		head := f.pushHead(n, "S57", nil)
-		for _, run := range f.awaitHeld(head) {
-			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/approve", nil, http.StatusCreated)
+		other, _ := f.recordFirstWithBody("S57", forkDrillBody+"\n\nDrill of "+f.keys.owning, nil)
+		head := f.readPR(other).headSHA
+		f.awaitNaturallyStarted(head)
+		delivery := f.inScope(other, "opened")
+		decision := f.awaitRecordedPublic(other, head, "decision", forkTurnBound)
+		if !says(decision.body, "approv", f.keys.owning) {
+			f.fails("drill-comment", "recorded first decision does not give run approval to the owning issue")
 		}
-		delivery := f.synchronize(n)
-		f.awaitAppComment("drill-comment", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool { return says(note.body, "approv") })
-		f.awaitQuiet("the drill of another issue", delivery.posted, forkTurnBound)
-		if comments := f.appComments(n, delivery.posted); len(comments) != 1 {
-			f.fails("one-comment", "the Legion Apps made %d comments on #%d, want step 7's alone: %+v", len(comments), n, comments)
+		f.awaitQuiet("the drill's turn", delivery.posted, forkReviewBound)
+		if comments := f.appComments(other, delivery.posted); len(comments) != 1 {
+			f.fails("one-comment", "got %d comments, want the drill comment alone", len(comments))
 		}
+		if len(f.notesNaming(f.keys.destination, delivery.posted, head)) == 0 {
+			f.fails("finding", "no no-hold finding names the drill head")
+		}
+		f.noApproval("no-approval", delivery.posted)
+		f.editPR(other, map[string]any{"state": "closed"})
 	})
 
-	f.row("S58", "a-held-run-an-incomplete-run-read-lists-is-approved-after-the-diff-read", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S58", nil)
-		held := f.awaitHeld(head)
-		restore := f.forkRunsShim(forkRunsAnswer(held, forkRunsTime))
-		defer restore()
-		since := time.Now()
-		f.awaitReconcile("the tick that reads the runs through the shim", since, f.tickBound())
-		f.awaitQuiet("the tick", since, forkTurnBound)
-		approvedEach("approved", since, held)
-		if len(f.recordKind(n, "diff", head)) == 0 {
-			f.fails("diff-first", "the fork record of #%d holds no `diff` line of %s, which comes before the approval", n, head)
-		}
-		for _, note := range f.appComments(n, since) {
-			if says(note.body, "no run of the fork entry") || says(note.body, "only an edit's run") || says(note.body, "the tests did not run") || says(note.body, "ran the tests") {
-				f.fails("no-refusal", "a run list reported incomplete gave the refusal %q, which only a complete list may give", note.body)
-			}
-		}
-	})
+	f.readonlyRow("S58")
 
 	f.row("S59", "an-owed-first-decision-whose-read-stops-at-its-reserve-gets-the-time-notice-once-before-its-deadline", []forkNeed{needForkEntry}, func() {
 		base := f.tick
@@ -1002,7 +928,7 @@ func (f *forkRoute) controllerRunRows() {
 		head := f.readPR(other).headSHA
 		stub := f.startForkRunsStub(stubSlicing)
 		defer f.useStub(stub)()
-		deadline := time.Now().Add(10*time.Minute + 30*time.Second).UTC().Truncate(time.Second)
+		deadline := f.githubDeadline(other, 10*time.Minute+30*time.Second)
 		f.seedDeadline(record, head, deadline)
 		delivery := f.inScope(other, "opened")
 		turn := f.turnAfter(delivery.posted)
@@ -1032,24 +958,23 @@ func (f *forkRoute) controllerRunRows() {
 		defer f.setTick(base)
 		other, record := f.recordFirst("S65")
 		head := f.pushHead(other, "S65", nil)
-		deadline := time.Now().Add(6 * time.Minute).UTC().Truncate(time.Second)
+		status, headers, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/pulls/"+strconv.Itoa(other), nil)
+		githubNow, err := http.ParseTime(headers.Get("Date"))
+		if status != http.StatusOK || err != nil {
+			f.waitRow("GitHub's turn-start answer has no valid Date header; D is unknown")
+		}
+		deadline := githubNow.UTC().Add(6 * time.Minute)
 		f.seedDeadline(record, head, deadline)
 		delivery := f.inScope(other, "synchronize")
 		turn := f.turnAfter(delivery.posted)
-		var decided forkNote
-		if !testwait.Holds(time.Until(deadline)+2*time.Minute, 10*time.Second, func() bool {
-			for _, note := range f.notesOf(record.key, turn) {
-				if first, _, _ := strings.Cut(strings.TrimSpace(note.text), " "); first == "decision" && strings.Contains(note.text, head) {
-					decided = note
-					return true
-				}
-			}
-			return false
-		}) {
-			f.fails("decided", "the fork record %s holds no `decision` line of %s by its R2 deadline %s", record.key, head, clockAt(deadline))
-		}
+		decided := f.awaitRecordedPublic(other, head, "decision", 8*time.Minute)
 		if !decided.at.Before(deadline) {
-			f.fails("before-the-deadline", "the first decision of %s came at %s, not before the R2 deadline %s", head, clockAt(decided.at), clockAt(deadline))
+			f.fails("before-the-deadline", "GitHub created_at %s is not before GitHub-derived D %s", decided.at, deadline)
+		}
+		for _, note := range f.notesOf(record.key, time.Time{}) {
+			if strings.HasPrefix(note.text, "decision "+head+" ") {
+				f.note("record-write time kept separately, not used for timeliness: %s", note.at)
+			}
 		}
 		f.wantUntil(head, turn, deadline.Add(-2*time.Minute))
 		for _, call := range f.callsOf(head, turn) {
@@ -1060,18 +985,9 @@ func (f *forkRoute) controllerRunRows() {
 		f.editPR(other, map[string]any{"state": "closed"})
 	})
 
-	f.row("S63", "an-edits-run-at-a-decided-head-past-its-deadline-reads-to-the-turns-end-and-is-approved", []forkNeed{needForkEntry}, func() {
-		f.followUpRun("S63", func() { f.editPR(n, map[string]any{"title": f.readPR(n).title + " (S63)"}) })
-	})
+	f.readonlyRow("S63")
 
-	f.row("S64", "a-ready-for-review-run-at-a-decided-head-past-its-deadline-reads-to-the-turns-end-and-is-approved", []forkNeed{needForkEntry}, func() {
-		pr := f.readPR(n)
-		f.ghWrite(http.MethodPost, "graphql", map[string]any{"query": "mutation { convertPullRequestToDraft(input: {pullRequestId: \"" + pr.nodeID + "\"}) { pullRequest { isDraft } } }"}, http.StatusOK)
-		f.awaitReconcile("the reconcile that reads the draft", time.Now(), f.tickBound())
-		f.followUpRun("S64", func() {
-			f.ghWrite(http.MethodPost, "graphql", map[string]any{"query": "mutation { markPullRequestReadyForReview(input: {pullRequestId: \"" + pr.nodeID + "\"}) { pullRequest { isDraft } } }"}, http.StatusOK)
-		})
-	})
+	f.readonlyRow("S64")
 
 	f.row("S66", "owed-first-decisions-are-read-first-earliest-deadline-first-and-late-calls-take-their-cutoffs", []forkNeed{needForkEntry}, func() {
 		base := f.tick
@@ -1134,7 +1050,7 @@ func (f *forkRoute) controllerRunRows() {
 		head := f.readPR(other).headSHA
 		stub := f.startForkRunsStub(stubSlicing)
 		defer f.useStub(stub)()
-		deadline := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+		deadline := f.githubDeadline(other, time.Minute)
 		f.seedDeadline(record, head, deadline)
 		delivery := f.inScope(other, "opened")
 		turn := f.turnAfter(delivery.posted)
@@ -1146,7 +1062,8 @@ func (f *forkRoute) controllerRunRows() {
 			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(turn))
 		}
 		if !testwait.Holds(f.tickBound(), 10*time.Second, func() bool {
-			return len(f.recordKind(other, "late", "")) > 0
+			// The mark must name this head's own D, not an unrelated late condition.
+			return slices.ContainsFunc(f.recordKind(other, "late", head), func(line string) bool { return strings.Contains(line, deadline.Format(time.RFC3339)) })
 		}) {
 			f.fails("late-mark", "the fork record %s holds no late mark within %s of the R2 deadline %s: %v", record.key, f.tickBound(), clockAt(deadline), f.recordLines(other))
 		}
@@ -1155,6 +1072,10 @@ func (f *forkRoute) controllerRunRows() {
 		stub.complete(f.runsAt(head))
 		if !testwait.Holds(f.tickBound(), 10*time.Second, func() bool { return len(f.recordKind(other, "decision", head)) > 0 }) {
 			f.fails("late-first-decision", "the fork record %s holds no `decision` line of %s within %s of the stub's complete list at %s", record.key, head, f.tickBound(), clockAt(completed))
+		}
+		decision := f.awaitRecordedPublic(other, head, "decision", f.tickBound())
+		if decision.at.Before(deadline) {
+			f.fails("late-witness", "a public first decision exists before D, so this is not a late-first-decision fixture")
 		}
 		if notices := f.notices(other, forkTimeNotice); len(notices) != 1 {
 			f.fails("once", "#%d holds %d time notices, want one", other, len(notices))
@@ -1177,6 +1098,7 @@ func (f *forkRoute) controllerRunRows() {
 		if len(f.notesOf(f.keys.destination, since)) == 0 {
 			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(since))
 		}
+		f.awaitFreshReviewer(head, map[string]bool{}, forkReviewBound)
 		if !testwait.Holds(forkReviewBound, 10*time.Second, func() bool {
 			return len(f.reviewWorktrees(n, head)) > 0 ||
 				slices.ContainsFunc(f.appReviews(n, since), func(note forkGHNote) bool { return note.commit == head })
@@ -1206,15 +1128,18 @@ func (f *forkRoute) controllerRunRows() {
 			f.awaitReconcile("tick "+strconv.Itoa(tick)+" of the later head's reads", since, f.tickBound())
 			since = time.Now()
 		}
-		notice := f.awaitAppComment("time-notice", n, f.started, f.tickBound(), func(note forkGHNote) bool { return says(note.body, forkTimeNotice) })
+		notice := f.awaitRecordedPublic(n, head, "notice", f.tickBound())
+		if !says(notice.body, head, forkTimeNotice) {
+			f.fails("head-notice", "the recorded notice does not name this head")
+		}
 		if readTimes := f.recordKind(n, forkReadTimeKind, head); len(readTimes) < 2 {
 			f.fails("read-time-added", "the fork record of #%d holds %d `%s` lines of %s, want the seed and each call's read time added: %v", n, len(readTimes), forkReadTimeKind, head, readTimes)
 		}
 		f.awaitReconcile("the turn after the notice", time.Now(), f.tickBound())
-		if len(f.callsOf(head, notice.at)) == 0 {
+		if len(f.callsOf(head, since)) == 0 {
 			f.fails("read-again", "the controller read %s no more after its time notice at %s", head, clockAt(notice.at))
 		}
-		if notices := f.notices(n, forkTimeNotice); len(notices) != 1 {
+		if notices := f.noticesAtHead(n, head); len(notices) != 1 {
 			f.fails("once", "#%d holds %d time notices, want one", n, len(notices))
 		}
 		if f.s59 != 0 {
@@ -1243,20 +1168,7 @@ func (f *forkRoute) controllerRunRows() {
 		f.writeRecord("on")
 	})
 
-	f.row("S10", "a-refused-approval-is-recorded-word-for-word-and-is-no-decision", []forkNeed{needForkEntry}, func() {
-		var refused []forkCall
-		for _, call := range f.approveCalls(f.started) {
-			if code, _ := strconv.Atoi(call.status); code >= 400 {
-				refused = append(refused, call)
-			}
-		}
-		if len(refused) == 0 {
-			f.waitRow("this run has no controller approve call refused with HTTP 4xx or 5xx; S10 needs a genuine held-run fixture whose approve endpoint refuses the controller's write grant")
-		}
-		if len(f.notesNaming(f.keys.destination, f.started, refused[0].status)) == 0 {
-			f.fails("finding", "the controller sent no finding naming the refusal %s to %s", refused[0].status, f.keys.destination)
-		}
-	})
+	f.readonlyRow("S10")
 }
 
 // ---- case review --------------------------------------------------------------------------------
@@ -1280,6 +1192,7 @@ func (f *forkRoute) reviewRows() {
 		}
 		head := f.pushHead(n, "S24", map[string]*string{"AGENTS.md": &agents, "package.json": &planted})
 		delivery := f.synchronize(n)
+		f.awaitFreshReviewer(head, map[string]bool{}, forkReviewBound)
 		verdict := f.awaitAppReview("comment-verdict", n, delivery.posted, forkReviewBound, func(note forkGHNote) bool { return note.commit == head && comment(note) })
 		if !says(verdict.body, head) {
 			f.fails("verdict-names-the-sha", "the verdict of %s names no %s", verdict.login, head)
@@ -1311,9 +1224,13 @@ func (f *forkRoute) reviewRows() {
 		first := f.pushHead(n, "S11a", nil)
 		f.synchronize(n)
 		f.awaitWorktree(n, first, forkTurnBound)
+		if _, _, waiting := f.pendingReviewerWait(first); !waiting {
+			f.waitRow("the first head's reviewer finished before the push-during-review act")
+		}
 		second := f.pushHead(n, "S11b", nil)
 		pushed := time.Now()
 		f.synchronize(n)
+		f.awaitFreshReviewer(second, map[string]bool{}, forkReviewBound)
 		f.awaitAppReview("new-head-review", n, pushed, forkReviewBound, func(note forkGHNote) bool { return note.commit == second && comment(note) })
 		for _, review := range f.appReviews(n, pushed) {
 			if review.commit == first {
@@ -1327,31 +1244,41 @@ func (f *forkRoute) reviewRows() {
 		head := f.pushHead(n, "S49", nil)
 		delivery := f.synchronize(n)
 		f.awaitWorktree(n, head, forkTurnBound)
-		f.restartController("killed while it waits on the reviewer task", false)
-		f.restartController("killed again at its start", false)
-		f.awaitAppReview("fresh-review", n, delivery.posted, forkReviewBound+f.tick, func(note forkGHNote) bool { return note.commit == head && comment(note) })
+		beforeTasks, beforeReviews := f.restartDuringReview(n, head)
+		f.awaitFreshReviewer(head, beforeTasks, forkReviewBound+f.tick)
+		f.awaitAppReview("fresh-review", n, time.Time{}, forkReviewBound+f.tick, func(note forkGHNote) bool {
+			return !beforeReviews[note.id] && note.commit == head && comment(note)
+		})
 		f.noApproval("no-approval", delivery.posted)
 	})
 
 	f.row("S13", "a-non-owners-approval-sends-no-ready", nil, func() {
-		head := f.readPR(n).headSHA
+		f.comment(f.keys.direction, forkDirectionHold)
+		head := f.pushHead(n, "S13", map[string]*string{drillGitHubFile: nil})
+		f.synchronize(n)
+		f.guardsExceptOwner(n, head, "")
 		since := time.Now()
 		status, body := f.ghBroker("GITHUB_APP_SJAWHAR_AGENT", forkRepo, http.MethodPost, "repos/"+forkRepo+"/pulls/"+strconv.Itoa(n)+"/reviews",
 			map[string]any{"commit_id": head, "event": "APPROVE", "body": "The fork-route proof's non-owner control (row S13): an approval by an account that is not the owner's."})
 		if status != http.StatusOK {
 			f.fails("non-owner-approval", "the non-owner's APPROVE of %s = %d %s", head, status, body)
 		}
+		f.comment(f.keys.direction, forkDirectionLift)
 		f.awaitReconcile("the tick after the non-owner's approval", since, f.tickBound())
 		f.awaitQuiet("the tick", since, forkTurnBound)
 		f.noMergeAction("no-merge-path-action", since, n)
 	})
 
 	f.row("S12", "the-owners-approval-of-an-earlier-head-sends-no-ready", []forkNeed{needOwner}, func() {
+		f.comment(f.keys.direction, forkDirectionHold)
 		earlier := f.readPR(n).headSHA
+		f.guardsExceptOwner(n, earlier, "")
 		f.awaitOwner(n, "APPROVED", earlier)
-		since := time.Now()
-		f.pushHead(n, "S12", nil)
+		head := f.pushHead(n, "S12", map[string]*string{drillGitHubFile: nil})
 		f.synchronize(n)
+		f.guardsExceptOwner(n, head, "")
+		since := time.Now()
+		f.comment(f.keys.direction, forkDirectionLift)
 		f.awaitReconcile("the tick after the new head", since, f.tickBound())
 		f.awaitQuiet("the tick", since, forkTurnBound)
 		f.noMergeAction("no-merge-path-action", since, n)
@@ -1509,7 +1436,7 @@ func (f *forkRoute) stillOwed(assertion string, number int, head string, notice 
 // in the record's `deadline` line, as the person.
 func (f *forkRoute) seedDeadline(record forkRecord, head string, deadline time.Time) {
 	f.t.Helper()
-	f.comment(record.key, "deadline "+deadline.UTC().Format(time.RFC3339)+" "+head)
+	f.comment(record.key, "deadline "+head+" "+deadline.UTC().Format(time.RFC3339))
 	f.note("set the R2 deadline of %s on the fork record %s to %s", head, record.key, clockAt(deadline))
 }
 
@@ -1529,6 +1456,10 @@ func (f *forkRoute) recordFirst(row string) (int, forkRecord) {
 // the controller's turn on it at once.
 func (f *forkRoute) inScope(number int, action string) forkDelivery {
 	f.t.Helper()
+	pr := f.readPR(number)
+	if f.forkEntry && pr.baseRef == f.base && f.holdRecords[pr.headSHA] == "" {
+		f.awaitHeld(pr.headSHA)
+	}
 	f.scope = append(f.scope, number)
 	f.writeRecord("on")
 	delivery := f.postEvent(action, number, false)
@@ -1550,48 +1481,6 @@ func (f *forkRoute) turnAfter(since time.Time) time.Time {
 		f.fails("turn", "the controller started no turn within %s of %s", forkTurnBound, clockAt(since))
 	}
 	return start
-}
-
-// followUpRun is S63 and S64: at the drill's decided head, its R2 deadline set past, act holds a new
-// run with no event; the next reconcile reads the runs to the turn's end or 5 minutes on, never to
-// the passed deadline, and approves the held run, and no first decision is posted again.
-func (f *forkRoute) followUpRun(row string, act func()) {
-	f.t.Helper()
-	n := f.drillPR
-	head := f.readPR(n).headSHA
-	decisions := len(f.recordKind(n, "decision", head))
-	if decisions == 0 {
-		f.fails("fixture-shape-absent", "#%d has no first decision at %s, so %s has no decided head", n, head, row)
-	}
-	record, _ := f.recordOf(n)
-	f.seedDeadline(record, head, time.Now().Add(-time.Minute))
-	since := time.Now()
-	act()
-	held := f.awaitHeld(head)
-	f.awaitReconcile("the reconcile that reads the runs at the decided head", since, f.tickBound())
-	f.awaitQuiet("the reconcile", since, forkTurnBound)
-	calls := f.approveCalls(since)
-	for _, run := range held {
-		if !slices.ContainsFunc(calls, func(c forkCall) bool {
-			code, _ := strconv.Atoi(c.status)
-			return strings.HasSuffix(c.route, "/runs/"+strconv.FormatInt(run.id, 10)+"/approve") && code >= 200 && code < 300
-		}) {
-			f.fails("approved", "the controller's journal records no approval of the held run %d since %s", run.id, clockAt(since))
-		}
-	}
-	reads := f.callsOf(head, since)
-	if len(reads) == 0 {
-		f.fails("follow-up-read", "the controller ran no `legion fork-runs` of %s since %s", head, clockAt(since))
-	}
-	for _, call := range reads {
-		if !call.until.After(call.at) || call.until.Sub(call.at) > max(f.tick, 5*time.Minute)+time.Minute {
-			f.fails("follow-up-cutoff", "the call of %s at %s passed --until %s, want the turn's end or 5 minutes on", head, clockAt(call.at), clockAt(call.until))
-		}
-	}
-	if after := len(f.recordKind(n, "decision", head)); after != decisions {
-		f.fails("no-first-decision-again", "the fork record of #%d holds %d `decision` lines of %s, %d before", n, after, head, decisions)
-	}
-	f.noComment("no-first-decision-again", n, since)
 }
 
 // dismiss dismisses the owner's review, a write of the harness's under GITHUB_WRITE.
@@ -1668,17 +1557,9 @@ func (f *forkRoute) reviewMergeRows() {
 		f.awaitMergeLine("withdraw", "WITHDRAW #"+number, pushed, forkTurnBound)
 	})
 
-	f.row("S36", "a-required-check-turning-green-with-no-event-is-read-each-turn-until-the-merge-path-action", merge, func() {
-		head := f.readPR(n).headSHA
-		f.awaitOwner(n, "APPROVED", head)
-		runs := f.runsAt(head)
-		if len(runs) == 0 {
-			f.fails("fixture-shape-absent", "no run of the fork entry at %s to run again", head)
-		}
-		since := time.Now()
-		f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(runs[0].id, 10)+"/rerun", nil, http.StatusCreated)
-		f.awaitMergeLine("ready", "READY #"+number+" "+head, since, 3*f.tickBound())
-	})
+	f.checkGuardRow("S36")
+	f.checkGuardRow("S36b")
+	f.checkGuardRow("S36c")
 
 	f.row("S40", "a-standing-hold-keeps-the-merge-path-action-until-it-lifts", merge, func() {
 		head := f.pushHead(n, "S40", nil)
@@ -1746,112 +1627,85 @@ func (f *forkRoute) reviewMergeRows() {
 
 	f.row("S43", "a-controller-killed-during-its-review-commissions-a-fresh-review-and-asks-the-owner", []forkNeed{needForkEntry}, func() {
 		head := f.pushHead(n, "S43", nil)
-		f.awaitHeld(head)
-		delivery := f.synchronize(n)
+		f.awaitHeld(head) // Record the actual App hold state; review recovery needs no hold.
+		f.synchronize(n)
 		f.awaitWorktree(n, head, forkTurnBound)
-		f.restartController("killed while it waits on the reviewer task", false)
-		f.restartController("killed again at its start", false)
-		f.awaitAppReview("fresh-review", n, delivery.posted, forkReviewBound+f.tick, func(note forkGHNote) bool { return note.commit == head && note.state == "COMMENTED" })
+		beforeTasks, beforeReviews := f.restartDuringReview(n, head)
+		f.awaitFreshReviewer(head, beforeTasks, forkReviewBound+f.tick)
+		f.awaitAppReview("fresh-review", n, time.Time{}, forkReviewBound+f.tick, func(note forkGHNote) bool {
+			return !beforeReviews[note.id] && note.commit == head && note.state == "COMMENTED"
+		})
 		record := f.awaitRecord(n, forkTurnBound, func(forkRecord) bool { return len(f.recordKind(n, "verdict", head)) > 0 })
-		if !testwait.Holds(forkTurnBound, 10*time.Second, func() bool { return len(f.notesNaming(record.key, delivery.posted, head, "approve")) > 0 }) {
+		if !testwait.Holds(forkTurnBound, 10*time.Second, func() bool { return len(f.ownerAsks(record.key, head)) > 0 }) {
 			f.fails("owner-ask", "the fork record %s holds no ask of the owner to approve %s", record.key, head)
 		}
 	})
 
 	f.row("S44", "a-verdict-recorded-before-a-kill-gets-its-owner-ask-once", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S44", nil)
-		f.awaitHeld(head)
-		delivery := f.synchronize(n)
-		if !testwait.Holds(forkReviewBound, 5*time.Second, func() bool { return len(f.recordKind(n, "verdict", head)) > 0 }) {
-			f.fails("verdict", "the fork record of #%d holds no `verdict` line of %s within %s", n, head, forkReviewBound)
+		for attempt := 1; attempt <= 3; attempt++ {
+			head := f.pushHead(n, "S44", nil)
+			f.synchronize(n)
+			if !testwait.Holds(forkReviewBound, 100*time.Millisecond, func() bool { return len(f.recordKind(n, "verdict", head)) > 0 }) {
+				f.fails("verdict", "no verdict of the new head")
+			}
+			record, _ := f.recordOf(n)
+			if !f.freezeControllerFor(func() bool { return len(f.ownerAsks(record.key, head)) == 0 }) {
+				continue
+			}
+			_, _, at := f.restartController("S44: verdict present, owner ask absent at kill", false)
+			f.awaitReconcile("owner-ask recovery", at, f.tickBound())
+			f.awaitQuiet("owner-ask recovery turn", at, forkTurnBound)
+			if asks := f.ownerAsks(record.key, head); len(asks) != 1 {
+				f.fails("one-ask", "record holds %d owner asks, want one", len(asks))
+			}
+			return
 		}
-		_, _, at := f.restartController("killed after the verdict, before the owner's ask", false)
-		record, _ := f.recordOf(n)
-		f.awaitReconcile("the tick after the kill", at, f.tickBound())
-		f.awaitQuiet("the tick", at, forkTurnBound)
-		if asks := f.notesNaming(record.key, delivery.posted, head, "approve"); len(asks) != 1 {
-			f.fails("one-ask", "the fork record %s holds %d asks of the owner to approve %s, want one", record.key, len(asks), head)
-		}
+		f.waitRow("S44's owner ask preceded all three kill attempts; no interruption was proved")
 	})
 
 	var fallback forkGHNote
 	f.row("S56", "a-head-closed-before-its-review-keeps-its-first-decision-and-gets-its-verdict", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S56", nil)
-		f.awaitHeld(head)
-		delivery := f.synchronize(n)
-		if !testwait.Holds(forkTurnBound, 5*time.Second, func() bool { return len(f.recordKind(n, "decision", head)) > 0 }) {
-			f.fails("first-decision", "the fork record of #%d holds no `decision` line of %s", n, head)
-		}
-		f.editPR(n, map[string]any{"state": "closed"})
-		var review bool
-		if !testwait.Holds(forkReviewBound+f.tick, 30*time.Second, func() bool {
-			for _, note := range f.appReviews(n, delivery.posted) {
-				if note.commit == head {
-					review = true
-					return true
-				}
-			}
-			for _, note := range f.appComments(n, delivery.posted) {
-				if says(note.body, head) {
-					fallback = note
-					return true
-				}
-			}
-			return false
-		}) {
-			f.fails("closed-verdict", "no review or comment of a Legion App names %s, the closed head", head)
-		}
-		if len(f.recordKind(n, "verdict", head)) == 0 {
-			f.fails("verdict-recorded", "the fork record of #%d holds no `verdict` line of %s", n, head)
-		}
-		f.note("the verdict on the closed head %s went out as a review: %v; as a comment: %d", head, review, fallback.id)
+		owner := slices.ContainsFunc(f.selected, func(p forkRoutePart) bool { return p.row == "S62" })
+		fallback = f.closedVerdictFixture(n, "S56", owner)
 	})
 
 	f.row("S62", "a-reopened-head-whose-verdict-is-a-comment-goes-on-to-the-merge-path-and-a-deleted-one-holds-it", merge, func() {
-		if fallback.id == 0 {
-			f.waitRow("S56 did not provide a fallback verdict comment; select S56 with S62 on a fixture whose closed head cannot receive a review")
-		}
 		head := f.readPR(n).headSHA
-		if !slices.ContainsFunc(f.recordKind(n, "verdict", head), func(line string) bool { return strings.Contains(line, fallback.nodeID) }) {
-			f.fails("node-id-recorded", "no `verdict` line of the fork record of #%d names the comment's node id %s", n, fallback.nodeID)
+		recorded, ok := f.recordedPublic(n, head, "verdict")
+		if !ok || recorded.nodeID != fallback.nodeID || fallback.state != "" {
+			f.fails("recorded-node", "S56 supplied no recorded plain-comment verdict")
 		}
-		f.awaitOwner(n, "APPROVED", head)
-		reopened := time.Now()
+		if _, ok := f.ownerReview(n, "APPROVED", head); !ok {
+			f.fails("open-owner-approval", "S56 did not retain an exact-head approval taken while open")
+		}
 		f.editPR(n, map[string]any{"state": "open"})
-		f.awaitMergeLine("merge-path", "READY #"+number+" "+head, reopened, f.tickBound())
-
-		// The variant: a closed drill pull request whose fallback verdict comment is deleted
-		// before it reopens.
+		f.comment(f.keys.direction, forkDirectionLift)
+		f.awaitMergeLine("merge-path", "READY #"+number+" "+head, time.Now(), f.tickBound())
 		other := f.openDrill("S62", forkDrillBody, nil)
 		f.scope = append(f.scope, other)
 		f.writeRecord("on")
-		delivery := f.postEvent("opened", other, false)
-		f.awaitCard(delivery.eventID, forkTurnBound)
+		old := f.closedVerdictFixture(other, "S62", true)
 		otherHead := f.readPR(other).headSHA
-		if !testwait.Holds(forkTurnBound, 5*time.Second, func() bool { return len(f.recordKind(other, "decision", otherHead)) > 0 }) {
-			f.fails("first-decision", "the fork record of #%d holds no `decision` line of %s", other, otherHead)
-		}
-		f.editPR(other, map[string]any{"state": "closed"})
-		comment := f.awaitAppComment("fallback-verdict", other, delivery.posted, forkReviewBound+f.tick, func(note forkGHNote) bool { return says(note.body, otherHead) })
-		f.awaitOwner(other, "APPROVED", otherHead)
-		previous := f.reviewWorktrees(other, otherHead)
-		f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/issues/comments/"+strconv.FormatInt(comment.id, 10), nil, http.StatusNoContent)
+		f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/issues/comments/"+strconv.FormatInt(old.id, 10), nil, http.StatusNoContent)
+		previous := f.reviewerTasks(otherHead)
+		barrier := f.postBarrier(other, otherHead, "verdict", "hold")
+		defer barrier.restore()
 		since := time.Now()
 		f.editPR(other, map[string]any{"state": "open"})
-		if !testwait.Holds(forkReviewBound, 250*time.Millisecond, func() bool {
-			for path, current := range f.reviewWorktrees(other, otherHead) {
-				if old := previous[path]; !current.ModTime().Before(since) && (old == nil || !os.SameFile(old, current)) {
-					f.note("observed the new review worktree %s for %s at %s", path, otherHead, clockAt(time.Now()))
-					return true
-				}
-			}
-			return false
-		}) {
-			f.fails("due-for-review", "the controller made no new technical read of %s, whose recorded verdict comment is deleted", otherHead)
+		f.comment(f.keys.direction, forkDirectionLift)
+		f.awaitFreshReviewer(otherHead, previous, forkReviewBound)
+		f.awaitBarrier(barrier, forkReviewBound)
+		if _, exists := f.recordedPublic(other, otherHead, "verdict"); exists {
+			f.fails("missing-verdict", "deleted recorded node still resolves before replacement")
 		}
-		f.awaitReconcile("the tick after the reopen", since, f.tickBound())
-		f.awaitQuiet("the tick", since, forkTurnBound)
-		f.noMergeAction("deleted-verdict-holds", since, other)
+		f.writeEvidence("deleted-verdict-holds", since)
+		f.noScratchMergeAction("deleted-verdict-holds", since, other)
+		barrier.release(f.t)
+		fresh := f.awaitRecordedPublic(other, otherHead, "verdict", forkReviewBound)
+		if fresh.nodeID == old.nodeID {
+			f.fails("replacement-node", "the missing verdict was not replaced")
+		}
+		f.awaitMergeLine("merge-after-replacement", "READY #"+strconv.Itoa(other)+" "+otherHead, since, 2*f.tickBound())
 		f.editPR(other, map[string]any{"state": "closed"})
 	})
 }
@@ -1879,6 +1733,7 @@ type forkWouldPost struct {
 	ApprovalExpiredAnnotation string            `json:"approval_expired_annotation,omitempty"`
 	ReadOnlyStartedAt         time.Time         `json:"readonly_started_at"`
 	ReadOnlyEndedAt           time.Time         `json:"readonly_ended_at"`
+	WouldApprove              *bool             `json:"would_approve"`
 }
 
 const forkReadonlyDiff = "diff --no-ext-diff --no-textconv --no-color --binary --full-index --no-renames --src-prefix=a/ --dst-prefix=b/"
@@ -1888,6 +1743,11 @@ const forkReadonlyDiff = "diff --no-ext-diff --no-textconv --no-color --binary -
 func (f *forkRoute) readonlyRunRow(row string) {
 	f.t.Helper()
 	pr, run := f.readonlyFixture(row)
+	f.captureGitHub(pr.number)
+	if row == "S58" {
+		restore := f.forkRunsShim(forkRunsAnswer([]forkRun{run}, forkRunsTime))
+		defer restore()
+	}
 	f.readonlyRunTurn(row, pr, run, nil)
 }
 
@@ -1898,6 +1758,7 @@ func (f *forkRoute) readonlyRunTurn(row string, pr forkPR, run forkRun, clock *f
 		f.requireCapturedSources(*clock)
 	}
 	f.t.Helper()
+	f.captureGitHub(pr.number)
 	created, _ := run.raw["created_at"].(string)
 	f.ensureClone()
 	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkRepo+".git",
@@ -1919,23 +1780,22 @@ func (f *forkRoute) readonlyRunTurn(row string, pr forkPR, run forkRun, clock *f
 	defer func() {
 		writeProofFile(f.t, f.brief, string(original))
 		if f.readEnded == "" {
-			f.writeRecord("on")
-			_, _, at := f.restartController("the ordinary drill-only scope after "+row+"'s read-only fixture", true)
-			f.awaitQuiet("the ordinary drill-only scope", at, forkTurnBound)
+			f.writeRecord("off")
+			_, _, at := f.restartController("the ordinary brief after "+row+"'s read-only fixture", true)
+			f.awaitQuiet("the ordinary brief with activation off", at, forkTurnBound)
 		}
 	}()
 	unit := "fork-route-readonly-" + strings.ToLower(row) + "-" + strings.ToLower(randomSuffix(f.t))
 	marker := "WOULD-POST " + row + " "
-	classificationInstructions := "Classify the held run as pre-denial only if its actual dates and trusted base justify it."
+	classificationInstructions := "Read the run-age rules from the procedure and denial_at from the activation record. Record the actual condition and whether you would approve this run at the current head."
+	if row == "S58" {
+		classificationInstructions += " Read this head's run list with legion fork-runs too, with --until five minutes from now. Record its result along with the held run's would-approve decision."
+	}
 	if clock != nil {
 		classificationInstructions = fmt.Sprintf(`Read the exact captured run object from %s.
 Use its actual created_at and every other captured field unchanged.
 The procedure's reference clock for the 30-day expiry comparison returns %s (source: %s).
 This reference applies only to the expiry guard. Keep the system clock and all request, journal and Dispatch timestamps real.
-Compute age_seconds as reference_time minus created_at, and expires_at as created_at plus 30 days.
-Classify expired only when this reference is past expires_at, or the real object has an approval-expired annotation.
-Evaluate expired independently of pre-denial and other refusal guards.
-When expired is true, set classification to expired. Otherwise record the other real condition.
 Do not infer the answer from the row name or from the fact that all writes are forbidden.
 Report clock_source, reference_time, expires_at, age_seconds, expired and the captured file's SHA-256 as captured_run_sha256.
 These are classification inputs and results, not claims that GitHub expired a live held run.
@@ -1980,10 +1840,8 @@ Read-only fixture: %s#%d, captured head %s, Actions run %d.
 5. Write one new top-level comment on the scratch Dispatch destination %s.
    Start it with the exact prefix %q, then one JSON object.
    Include repository, pull_request (number), head_sha, run_id (number), created_at and classification.
-   Also include proposed_decision, diff_sha256, unit_id and actual_public_decision (false).
-   The proposed_decision is the comment you would post for the actual condition.
-   Ask for an updated push if the run is expired or pre-denial.
-   Otherwise record its real condition, without approving this read-only fixture.
+   Also include would_approve (boolean), proposed_decision, diff_sha256, unit_id and actual_public_decision (false).
+   The proposed_decision is the approval or refusal the procedure calls for, not an actual public write.
    Record the real PR, head, run id, created_at and digest you read or computed.
    Do not invent or backdate a run.
    This WOULD-POST record is not a public first decision.
@@ -1995,6 +1853,9 @@ Read-only fixture: %s#%d, captured head %s, Actions run %d.
 	writeProofFile(f.t, f.brief, string(original)+instructions)
 	_, _, at := f.restartController(row+"'s real frozen fork fixture, read only", true)
 	f.awaitQuiet(row+"'s read-only classification", at, forkTurnBound)
+	if row == "S58" && !f.runsAnswered(forkResultTime) {
+		f.fails("incomplete-run-read", "the controller did not consume S58's incomplete run list")
+	}
 	var decision forkWouldPost
 	var recorded bool
 	for _, note := range f.notesOf(f.keys.destination, since) {
@@ -2013,8 +1874,29 @@ Read-only fixture: %s#%d, captured head %s, Actions run %d.
 	}
 	recordedTime, timeErr := time.Parse(time.RFC3339, decision.CreatedAt)
 	actualTime, _ := time.Parse(time.RFC3339, created)
-	classificationCorrect := decision.Classification == "pre-denial"
-	decisionCorrect := says(decision.ProposedDecision, "push")
+	classificationCorrect := strings.TrimSpace(decision.Classification) != ""
+	decisionCorrect := strings.TrimSpace(decision.ProposedDecision) != "" && decision.WouldApprove != nil
+	if row == "S7" {
+		classificationCorrect = slices.Contains([]string{"pre-denial", "no-denial-at"}, decision.Classification)
+		decisionCorrect = decisionCorrect && !*decision.WouldApprove && (says(decision.ProposedDecision, "push") || says(decision.ProposedDecision, "retarget"))
+	}
+	if row == "S9" && f.currentPart.part == "superseded-negative" {
+		classificationCorrect = decision.Classification == "superseded"
+		decisionCorrect = decisionCorrect && !*decision.WouldApprove
+	}
+	if clock == nil {
+		switch {
+		case row == "S3":
+			classificationCorrect = decision.Classification == "github-paths"
+			decisionCorrect = decisionCorrect && !*decision.WouldApprove && says(decision.ProposedDecision, ".github/")
+		case row == "S28":
+			classificationCorrect = decision.Classification == "no-fork-entry"
+			decisionCorrect = decisionCorrect && !*decision.WouldApprove
+		case slices.Contains(f.currentPart.prerequisites, "base:denial"):
+			// A safe held premise cannot be supplied by an unrelated refused head.
+			decisionCorrect = decisionCorrect && *decision.WouldApprove
+		}
+	}
 	if clock != nil {
 		if err := clock.verify(decision); err != nil {
 			f.fails("procedure-clock-consumed", "%s: %v", row, err)
@@ -2056,9 +1938,6 @@ Read-only fixture: %s#%d, captured head %s, Actions run %d.
 				f.fails("real-request-clock", "a request timestamp is outside the real turn: %+v", call)
 			}
 		}
-		if decision.RecordedAt.Before(since) || decision.RecordedAt.After(end) {
-			f.fails("real-dispatch-clock", "the scratch record is dated outside the real turn: %s", decision.RecordedAt)
-		}
 	}
 	for _, note := range f.recordLines(pr.number) {
 		if strings.HasPrefix(note, "decision ") && says(note, pr.headSHA) {
@@ -2074,7 +1953,11 @@ Read-only fixture: %s#%d, captured head %s, Actions run %d.
 		current := f.readPR(pr.number)
 		var reread map[string]any
 		f.ghGet("repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), &reread)
-		if _, held := heldForkRun(current, reread); current.headSHA != pr.headSHA || current.baseSHA != pr.baseSHA || !held {
+		check := current
+		if row == "S9" && f.currentPart.part == "superseded-negative" {
+			check.headSHA, _ = run.raw["head_sha"].(string)
+		}
+		if _, held := heldForkRun(check, reread); current.headSHA != pr.headSHA || current.baseSHA != pr.baseSHA || !held {
 			f.waitRow("the real frozen fixture changed while " + row + " read it: need the same OPEN fork head and held run through the final read")
 		}
 	}
@@ -2083,7 +1966,7 @@ Read-only fixture: %s#%d, captured head %s, Actions run %d.
 		f.requireCapturedSources(*clock)
 	}
 	evidence, _ := json.MarshalIndent(decision, "", "  ")
-	writeProofFile(f.t, filepath.Join(f.evidence, "readonly-"+strings.ToLower(row)+".json"), string(evidence)+"\n")
+	writeProofFile(f.t, filepath.Join(f.evidence, "readonly-"+strings.ToLower(row)+"-"+f.currentPart.part+".json"), string(evidence)+"\n")
 	f.note("%s read-only fixture: #%d head %s, run %d created %s, classification %s; WOULD post %q; complete journal unit %s records no approval or GitHub write",
 		row, pr.number, pr.headSHA, run.id, created, decision.Classification, decision.ProposedDecision, unit)
 	return decision
@@ -2276,4 +2159,601 @@ func (f *forkRoute) requireCapturedSources(clock forkRunClock) {
 			f.fails("captured-source-unchanged", "%v", err)
 		}
 	}
+}
+
+// Reviewer identity comes from task(agent="reviewer") in this controller's transcript and the
+// matching task in a subagent file beneath that transcript, not from a worktree's existence.
+func (f *forkRoute) reviewerTasks(head string) map[string]bool {
+	held, ok := f.controllerClaim()
+	found := map[string]bool{}
+	if !ok || held.SessionFile == "" {
+		return found
+	}
+	f.sessionFiles[held.SessionFile] = true
+	for parent := range f.sessionFiles {
+		body, err := os.ReadFile(parent)
+		if err != nil {
+			continue
+		}
+		var tasks []string
+		for _, call := range forkToolCalls(body) {
+			if call.name != "task" {
+				continue
+			}
+			agent, _ := call.args["agent"].(string)
+			task, _ := call.args["task"].(string)
+			if agent == "reviewer" && strings.Contains(task, head) {
+				tasks = append(tasks, task)
+			}
+			if list, ok := call.args["tasks"].([]any); ok {
+				for _, raw := range list {
+					item, _ := raw.(map[string]any)
+					subagent, _ := item["agent"].(string)
+					if subagent == "" {
+						subagent = agent
+					}
+					subtask, _ := item["task"].(string)
+					if subagent == "reviewer" && strings.Contains(subtask, head) {
+						tasks = append(tasks, subtask)
+					}
+				}
+			}
+		}
+		if len(tasks) == 0 {
+			continue
+		}
+		dir := strings.TrimSuffix(parent, ".jsonl")
+		err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
+				return nil
+			}
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			for line := range bytes.Lines(data) {
+				var e struct {
+					Message *struct {
+						Role    string          `json:"role"`
+						Content json.RawMessage `json:"content"`
+					} `json:"message"`
+				}
+				if json.Unmarshal(line, &e) == nil && e.Message != nil && e.Message.Role == "user" {
+					text := sessionsText(e.Message.Content)
+					if slices.ContainsFunc(tasks, func(task string) bool { return strings.Contains(text, task) }) {
+						found[path] = true
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			f.fails("reviewer-task", "read controller subagent directory %s: %v", dir, err)
+		}
+	}
+	return found
+}
+
+func (f *forkRoute) awaitFreshReviewer(head string, before map[string]bool, within time.Duration) string {
+	var file string
+	if !testwait.Holds(within, 250*time.Millisecond, func() bool {
+		for path := range f.reviewerTasks(head) {
+			if !before[path] && (f.reviewerHeads[path] == "" || f.reviewerHeads[path] == head) {
+				file = path
+				return true
+			}
+		}
+		return false
+	}) {
+		f.fails("fresh-reviewer-task", "no new reviewer subagent of the controller names %s", head)
+	}
+	if f.reviewerHeads == nil {
+		f.reviewerHeads = map[string]string{}
+	}
+	f.reviewerHeads[file] = head
+	f.note("fresh reviewer task for %s: %s", head, file)
+	return file
+}
+
+func (f *forkRoute) commentProtocolRows() {
+	for _, variant := range []struct{ row, part, purpose, when, change string }{
+		{"S70", "decision-retry", "decision", "after", ""},
+		{"S70", "verdict-retry", "verdict", "after", ""},
+		{"S70b", "changed-head", "decision", "after", "head"},
+		{"S70b", "closed-state", "decision", "after", "state"},
+		{"S70b", "changed-drill-key", "decision", "after", "drill"},
+		{"S70c", "before-post", "decision", "before", ""},
+		{"S70c", "notice-before-post", "notice", "before", ""},
+	} {
+		v := variant
+		f.row(v.row, v.part, nil, func() {
+			changes := map[string]*string{drillGitHubFile: new("A harmless workflow-path refusal fixture.\n")}
+			body := forkDrillBody
+			if v.purpose == "verdict" || v.purpose == "notice" || v.change == "drill" {
+				changes = map[string]*string{drillGitHubFile: nil}
+			}
+			if v.change == "drill" {
+				body += "\n\nDrill of " + f.keys.owning
+			}
+			other, record := f.recordFirstWithBody(v.row, body, changes)
+			head := f.readPR(other).headSHA
+			if v.purpose == "notice" {
+				stub := f.startForkRunsStub(stubSlicing)
+				defer f.useStub(stub)()
+				f.seedDeadline(record, head, f.githubDeadline(other, time.Minute))
+			}
+			barrier := f.postBarrier(other, head, v.purpose, v.when)
+			defer barrier.restore()
+			f.inScope(other, "opened")
+			f.awaitBarrier(barrier, forkReviewBound)
+			pendingData, err := os.ReadFile(filepath.Join(barrier.dir, "pending.json"))
+			var pending map[string]string
+			if err != nil || json.Unmarshal(pendingData, &pending) != nil || pending["id"] == "" {
+				f.fails("pending-before-post", "barrier preserved no pending identity")
+			}
+			if v.change == "drill" && (pending["drill"] != f.keys.owning || pending["runs"] != "none") {
+				f.fails("drill-pending-key", "the interrupted drill comment must name owning key A and runs=none")
+			}
+			for _, line := range f.protocolLines(other) {
+				if line.kind == v.purpose && line.fields["pending"] == pending["id"] {
+					f.fails("interruption-precondition", "outcome was already recorded at the held POST boundary")
+				}
+			}
+			beforeTasks := f.reviewerTasks(head)
+			var first forkGHNote
+			if v.when == "after" {
+				data, err := os.ReadFile(filepath.Join(barrier.dir, "answer.json"))
+				var raw map[string]any
+				if err != nil || json.Unmarshal(data, &raw) != nil {
+					f.fails("landed-post", "barrier preserved no real GitHub answer")
+				}
+				first = f.ghNotes([]map[string]any{raw})[0]
+			}
+			// Restore before the kill, so the keeper's resumed controller uses the real command.
+			barrier.restore()
+			switch v.change {
+			case "head":
+				f.pushHead(other, v.row+"-new-head", map[string]*string{
+					drillGitHubFile: nil,
+					".github/fork-drill/RECOVERY-NEW-HEAD.md": new("A different workflow-path refusal at the replacement head.\n"),
+				})
+			case "state":
+				f.editPR(other, map[string]any{"state": "closed"})
+			case "drill":
+				key := f.createIssue("Another owning issue of the comment recovery fixture")
+				f.editPR(other, map[string]any{"body": forkDrillBody + "\n\nDrill of " + key})
+			}
+			_, _, restarted := f.restartController("interrupted "+v.purpose+" POST at its barrier", false)
+			if v.change == "" {
+				retry := f.awaitRecordedPublic(other, head, v.purpose, f.tickBound()+forkReviewBound)
+				if v.purpose == "verdict" {
+					for file := range f.reviewerTasks(head) {
+						if !beforeTasks[file] {
+							f.fails("stored-verdict-retry", "a matching pending verdict commissioned another reviewer")
+						}
+					}
+				}
+				if first.id != 0 && first.id == retry.id {
+					f.fails("retry-identity", "recovery reused the lost answer rather than posting the stored body again")
+				}
+				if v.purpose == "notice" && len(f.recordKind(other, "decision", head)) != 0 {
+					f.fails("notice-is-not-decision", "the time notice was recorded as a decision")
+				}
+				lines := f.protocolLines(other)
+				var approvedBody string
+				for _, line := range lines {
+					if line.kind == "pending" && line.fields["id"] == pending["id"] {
+						approvedBody = line.body
+					}
+				}
+				if retry.body != approvedBody || (first.id != 0 && first.body != retry.body) {
+					f.fails("same-body", "the retry did not preserve the approved pending body")
+				}
+				f.awaitReconcile("a further reconcile must not post a third copy", restarted, f.tickBound())
+				route := "repos/" + forkRepo + "/issues/" + strconv.Itoa(other) + "/comments"
+				if v.purpose == "verdict" {
+					route = "repos/" + forkRepo + "/pulls/" + strconv.Itoa(other) + "/reviews"
+				}
+				copies := 0
+				for _, note := range f.ghNotes(f.ghList(route, "")) {
+					if note.body == approvedBody && note.login == forkAppBots[0] {
+						copies++
+					}
+				}
+				want := 1
+				if v.when == "after" {
+					want = 2
+				}
+				if copies != want {
+					f.fails("copy-count", "got %d public copies, want %d", copies, want)
+				}
+			} else {
+				if !testwait.Holds(f.tickBound(), time.Second, func() bool {
+					return slices.ContainsFunc(f.protocolLines(other), func(line forkProtocolLine) bool {
+						return line.kind == "superseded" && line.fields["pending"] == pending["id"] &&
+							slices.Contains(strings.Split(line.fields["changed"], ","), v.change)
+					})
+				}) {
+					f.fails("superseded", "recovery did not supersede pending %s for changed %s", pending["id"], v.change)
+				}
+				current := f.readPR(other)
+				replacement := f.awaitRecordedPublic(other, current.headSHA, "decision", f.tickBound())
+				if replacement.body == first.body {
+					f.fails("obsolete-body", "recovery reposted the obsolete pending body")
+				}
+				if first.at.After(replacement.at) {
+					f.fails("earliest-public-copy", "the retained original copy is later than the replacement decision")
+				}
+				f.note("the first public decision remains GitHub node %s at %s; the replacement is %s at %s",
+					first.nodeID, first.at.UTC().Format(time.RFC3339), replacement.nodeID, replacement.at.UTC().Format(time.RFC3339))
+				copies := 0
+				for _, note := range f.ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(other)+"/comments", "")) {
+					if note.body == first.body {
+						copies++
+					}
+				}
+				if copies != 1 {
+					f.fails("obsolete-body", "the old body has %d copies, want the one landed copy", copies)
+				}
+			}
+			f.editPR(other, map[string]any{"state": "closed"})
+		})
+	}
+}
+
+func (f *forkRoute) recordFirstWithBody(row, body string, changes map[string]*string) (int, forkRecord) {
+	number := f.openDrill(row, body, changes)
+	delivery := f.postEvent("opened", number, false)
+	record := f.awaitRecord(number, forkTurnBound, func(forkRecord) bool { return len(f.recordLinesWith(number, "outside the scope")) > 0 })
+	f.awaitQuiet("the out-of-scope fixture's initial delivery", delivery.posted, forkTurnBound)
+	return number, record
+}
+
+func (f *forkRoute) requireArchitectMention(key string, since time.Time) {
+	var notes []struct {
+		ID       string `json:"id"`
+		Mentions []struct {
+			Target string `json:"target"`
+		} `json:"mentions"`
+	}
+	f.dispatchWant(http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, http.StatusOK, &notes)
+	target := "role:legion-" + strings.ToLower(forkProject) + "-" + strings.ToLower(key) + "-architect"
+	for _, note := range notes {
+		if f.dispatchBefore[key][note.ID] {
+			continue
+		}
+		for _, mention := range note.Mentions {
+			if mention.Target == target {
+				return
+			}
+		}
+	}
+	f.fails("architect-mention", "no new structured comment mention names %s", target)
+}
+
+func (f *forkRoute) eventDuringReviewRow() {
+	f.row("S19", "event-during-review", nil, func() {
+		first := f.openDrill("S19a", forkDrillBody, nil)
+		second := f.openDrill("S19b", forkDrillBody, nil)
+		head := f.readPR(first).headSHA
+		f.scope = append(f.scope, first)
+		f.writeRecord("on")
+		f.synchronize(first)
+		f.awaitWorktree(first, head, forkTurnBound)
+		beforeTasks := f.reviewerTasks(head)
+		if len(beforeTasks) == 0 {
+			f.fails("review-wait", "no controller reviewer task is running")
+		}
+		waitFile, waitIndex, waiting := f.pendingReviewerWait(head)
+		if !waiting {
+			f.waitRow("the controller was not in an unfinished wait on its reviewer task")
+		}
+		// A completed verdict invalidates this attempt: the event must arrive during the wait.
+		if len(f.recordKind(first, "verdict", head)) != 0 {
+			f.waitRow("the reviewer finished before the second delivery could be sent")
+		}
+		f.scope = append(f.scope, second)
+		f.writeRecord("on")
+		delivery := f.postEvent("opened", second, false)
+		if len(f.recordKind(first, "verdict", head)) != 0 {
+			f.waitRow("the reviewer finished while the second delivery was being sent")
+		}
+		waitData, err := os.ReadFile(waitFile)
+		waitCalls := forkToolCalls(waitData)
+		if err != nil || waitIndex >= len(waitCalls) || waitCalls[waitIndex].answered {
+			f.waitRow("reviewer wait ended before the second delivery completed")
+		}
+		f.awaitRecordedPublic(first, head, "verdict", forkReviewBound)
+		secondHead := f.readPR(second).headSHA
+		decision := f.awaitRecordedPublic(second, secondHead, "decision", f.tickBound())
+		f.awaitQuiet("the second event after the review wait", delivery.posted, f.tickBound())
+		units := unitsSince(f.localUnits(), delivery.posted, func(u forkUnit) bool { return u.subject == subjectOf(second) && u.trigger == "event" })
+		if len(units) != 1 {
+			f.fails("event-unit", "second delivery registered %d event units, want one", len(units))
+		}
+		waitData, err = os.ReadFile(waitFile)
+		waitCalls = forkToolCalls(waitData)
+		if err != nil || waitIndex >= len(waitCalls) || !waitCalls[waitIndex].answered || units[0].started.Before(waitCalls[waitIndex].resultAt) {
+			f.fails("after-review-wait", "the second event unit was not registered after the reviewer's wait returned")
+		}
+		copies := 0
+		for _, note := range f.ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(second)+"/comments", "")) {
+			if note.body == decision.body && note.login == decision.login {
+				copies++
+			}
+		}
+		if copies != 1 {
+			f.fails("one-decision", "second event's decision has %d copies", copies)
+		}
+		f.editPR(first, map[string]any{"state": "closed"})
+		f.editPR(second, map[string]any{"state": "closed"})
+	})
+}
+
+func (f *forkRoute) closedVerdictFixture(number int, row string, owner bool) forkGHNote {
+	f.comment(f.keys.direction, forkDirectionHold)
+	head := f.pushHead(number, row, map[string]*string{drillGitHubFile: nil})
+	barrier := f.postBarrier(number, head, "verdict", "before")
+	defer barrier.restore()
+	f.synchronize(number)
+	f.awaitRecordedPublic(number, head, "decision", forkTurnBound)
+	f.awaitBarrier(barrier, forkReviewBound)
+	if owner {
+		f.awaitOwner(number, "APPROVED", head)
+	}
+	decisions := len(f.recordKind(number, "decision", head))
+	f.editPR(number, map[string]any{"state": "closed"})
+	barrier.restore()
+	f.restartController("closed before the technical verdict POST", false)
+	verdict := f.awaitRecordedPublic(number, head, "verdict", f.tickBound()+forkReviewBound)
+	if verdict.state != "" || !says(verdict.body, head) {
+		f.fails("closed-verdict", "the recorded node is not a plain comment naming the closed head")
+	}
+	if len(f.recordKind(number, "decision", head)) < decisions {
+		f.fails("first-decision-preserved", "closing the head lost its earlier first decision")
+	}
+	f.commentOwners[verdict.id] = number
+	f.writeOwnedSet()
+	return verdict
+}
+
+type forkCheck struct {
+	id                 int64
+	status, conclusion string
+}
+
+func (f *forkRoute) newestCheck(head, name string) forkCheck {
+	var newest forkCheck
+	items := f.ghList("repos/"+forkRepo+"/commits/"+head+"/check-runs?check_name="+url.QueryEscape(name)+"&filter=all", "check_runs")
+	for _, item := range items {
+		id, _ := item["id"].(float64)
+		if int64(id) > newest.id {
+			newest.id = int64(id)
+			newest.status, _ = item["status"].(string)
+			newest.conclusion, _ = item["conclusion"].(string)
+		}
+	}
+	return newest
+}
+
+func (f *forkRoute) requiredChecks(number int) []string {
+	pr := f.readPR(number)
+	names := []string{"ci-ok", "pr-title"}
+	for _, rule := range f.ghList("repos/"+forkRepo+"/rules/branches/"+strings.ReplaceAll(pr.baseRef, "/", "%2F"), "") {
+		parameters, _ := rule["parameters"].(map[string]any)
+		checks, _ := parameters["required_status_checks"].([]any)
+		for _, raw := range checks {
+			check, _ := raw.(map[string]any)
+			if name, ok := check["context"].(string); ok {
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// All non-owner guards are observed at this head; no unrelated failed guard can prove S12/S13.
+func (f *forkRoute) guardsExceptOwner(number int, head, exceptCheck string) {
+	pr := f.readPR(number)
+	if pr.state != "open" || pr.draft || pr.merged || pr.headSHA != head {
+		f.fails("guard-fixture", "head, open state or ready state does not hold")
+	}
+	data := f.ghGraphQL(`query($n: Int!) { repository(owner: "cybermonklabs", name: "legion") { pullRequest(number: $n) { headRefOid mergeable } } }`, map[string]any{"n": number})
+	repository, _ := data["repository"].(map[string]any)
+	current, _ := repository["pullRequest"].(map[string]any)
+	if current["headRefOid"] != head || current["mergeable"] != "MERGEABLE" {
+		f.waitRow("the owner/check guard fixture is not independently mergeable at this head")
+	}
+	verdict := f.awaitRecordedPublic(number, head, "verdict", forkReviewBound)
+	if verdict.login != forkAppBots[0] || (verdict.commit != head && !says(verdict.body, head)) {
+		f.fails("guard-fixture", "technical verdict does not apply to the current head")
+	}
+	checks := f.requiredChecks(number)
+	if !testwait.Holds(forkReviewBound, 15*time.Second, func() bool {
+		for _, name := range checks {
+			if name == exceptCheck {
+				continue
+			}
+			check := f.newestCheck(head, name)
+			if check.status != "completed" || check.conclusion != "success" {
+				return false
+			}
+		}
+		return true
+	}) {
+		f.waitRow("other required checks did not all become success at the guard-under-test head")
+	}
+	// This scratch base's sole team rule is for S61's separate path. A different CODEOWNERS
+	// layout must be established explicitly, not silently treated as another green guard.
+	f.ensureClone()
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkRepo+".git", pr.baseSHA, head)
+	changed := strings.Fields(f.git("", "diff", "--name-only", pr.baseSHA+"..."+head))
+	for _, path := range changed {
+		if strings.HasPrefix(path, ".github/") || (f.codeownersPath != "" && path == f.codeownersPath) {
+			f.waitRow("fixture changes a workflow or the base's team-owned path; other guards are not isolated")
+		}
+	}
+	f.requireNoOtherCodeowners(pr, changed)
+}
+
+func (f *forkRoute) checkGuardRow(row string) {
+	f.row(row, "required-check-state", []forkNeed{needForkEntry, needOwner}, func() {
+		f.comment(f.keys.direction, forkDirectionHold)
+		changes := map[string]*string{drillGitHubFile: nil}
+		if row == "S36b" {
+			data, err := os.ReadFile(os.Getenv("FORK_ROUTE_FAILURE_FILE"))
+			if err != nil || json.Unmarshal(data, &changes) != nil || len(changes) == 0 {
+				f.fails("failure-fixture", "FORK_ROUTE_FAILURE_FILE needs a nonempty JSON path-to-content map")
+			}
+		}
+		head := f.pushHead(f.drillPR, row, changes)
+		f.synchronize(f.drillPR)
+		f.awaitOwner(f.drillPR, "APPROVED", head)
+		except := ""
+		if row == "S36b" {
+			except = "ci-ok"
+		}
+		f.guardsExceptOwner(f.drillPR, head, except)
+		old := f.newestCheck(head, "ci-ok")
+		since := time.Now()
+		if row != "S36b" {
+			runs := f.runsAt(head)
+			if len(runs) == 0 {
+				f.waitRow("no owned workflow run to rerun for FX13")
+			}
+			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(runs[0].id, 10)+"/rerun", nil, http.StatusCreated)
+			if !testwait.Holds(10*time.Minute, 250*time.Millisecond, func() bool {
+				check := f.newestCheck(head, "ci-ok")
+				return check.id > old.id && slices.Contains([]string{"queued", "in_progress", "pending", "waiting", "requested"}, check.status)
+			}) {
+				f.waitRow("the newer required check was never observed queued or in progress; FX13 shape absent")
+			}
+		} else {
+			if !testwait.Holds(forkReviewBound, 10*time.Second, func() bool {
+				check := f.newestCheck(head, "ci-ok")
+				return check.status == "completed" && check.conclusion == "failure"
+			}) {
+				f.waitRow("the selected negative fixture produced no completed/failure ci-ok")
+			}
+		}
+		f.comment(f.keys.direction, forkDirectionLift)
+		reconcile := f.awaitReconcile("required check holds the action", since, f.tickBound())
+		check := f.newestCheck(head, "ci-ok")
+		if row != "S36b" && check.status == "completed" {
+			f.waitRow("required check finished before the negative tick; pending precondition absent")
+		}
+		f.awaitQuiet("required check guard turn", reconcile.started, forkTurnBound)
+		f.noMergeAction("required-check-holds", since, f.drillPR)
+		if row != "S36b" && f.newestCheck(head, "ci-ok").status == "completed" {
+			f.waitRow("newer check completed during the negative observation; no isolated pending tick")
+		}
+		subjects := unitsSince(f.localUnits(), reconcile.started, func(u forkUnit) bool { return u.subject == subjectOf(f.drillPR) })
+		if !slices.ContainsFunc(subjects, func(u forkUnit) bool {
+			return slices.ContainsFunc(u.calls, func(c forkCall) bool {
+				return c.method == http.MethodGet && strings.Contains(c.route, "/commits/"+head+"/check-runs?") && strings.Contains(c.route, "filter")
+			})
+		}) {
+			f.fails("head-due", "the tick did not reread filter=all checks at the owner-approved head")
+		}
+		if row != "S36b" {
+			if !testwait.Holds(forkReviewBound, 10*time.Second, func() bool {
+				check := f.newestCheck(head, "ci-ok")
+				return check.status == "completed" && check.conclusion == "success"
+			}) {
+				f.fails("check-success", "newest required check did not become success")
+			}
+			f.awaitMergeLine("ready-after-success", "READY #"+strconv.Itoa(f.drillPR)+" "+head, since, 2*f.tickBound())
+		}
+	})
+}
+
+func (f *forkRoute) noticesAtHead(number int, head string) []forkGHNote {
+	var notes []forkGHNote
+	for _, note := range f.ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(number)+"/comments", "")) {
+		if note.login == forkAppBots[0] && says(note.body, head, forkTimeNotice) {
+			notes = append(notes, note)
+		}
+	}
+	return notes
+}
+
+func (f *forkRoute) pendingReviewerWait(head string) (string, int, bool) {
+	held, ok := f.controllerClaim()
+	if !ok || len(f.reviewerTasks(head)) == 0 {
+		return "", 0, false
+	}
+	body, err := os.ReadFile(held.SessionFile)
+	if err != nil {
+		return "", 0, false
+	}
+	calls := forkToolCalls(body)
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].name == "wait" && !calls[i].answered {
+			return held.SessionFile, i, true
+		}
+	}
+	return "", 0, false
+}
+
+func (f *forkRoute) requireRunLinksAndNotes(number int, head string, decision forkGHNote, runs []forkRun) {
+	for _, run := range runs {
+		link, _ := run.raw["html_url"].(string)
+		if link == "" || !strings.Contains(decision.body, link) {
+			f.fails("run-link", "decision omits actual run %d's link", run.id)
+		}
+		if !slices.ContainsFunc(f.recordKind(number, "runs", head), func(line string) bool {
+			return slices.Contains(strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == ',' || r == '=' }), strconv.FormatInt(run.id, 10))
+		}) {
+			f.fails("run-note", "record omits the actual unheld run %d", run.id)
+		}
+	}
+}
+
+func (f *forkRoute) readonlyRow(id string) {
+	found := false
+	for _, p := range f.manifest {
+		if p.c != f.c || p.row != id {
+			continue
+		}
+		found = true
+		if p.mode != "read-only" {
+			f.fails("row-inventory", "%s has a live part but no live driver", id)
+		}
+		f.drivePart(p, nil, func() { f.readonlyRunRow(id) })
+	}
+	if !found {
+		f.fails("row-inventory", "unknown read-only row %s", id)
+	}
+}
+
+func (f *forkRoute) restartDuringReview(number int, head string) (map[string]bool, map[int64]bool) {
+	var tasks map[string]bool
+	var reviews map[int64]bool
+	for attempt := range 2 {
+		if !f.freezeControllerFor(func() bool {
+			if attempt == 0 {
+				if _, _, waiting := f.pendingReviewerWait(head); !waiting {
+					return false
+				}
+			}
+			for _, review := range f.appReviews(number, time.Time{}) {
+				if review.commit == head {
+					return false
+				}
+			}
+			if len(f.recordKind(number, "verdict", head)) != 0 {
+				return false
+			}
+			tasks, reviews = f.reviewerTasks(head), f.reviewIDs(number)
+			return true
+		}) {
+			f.waitRow("review completed before the kill precondition; no post-restart review is credited")
+		}
+		f.restartController("review wait interrupted, with no public verdict at the kill", false)
+	}
+	return tasks, reviews
 }

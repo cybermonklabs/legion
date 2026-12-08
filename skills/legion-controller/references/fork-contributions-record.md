@@ -29,7 +29,9 @@ Only `body` holds a JSON string, which can hold spaces, and it is the last field
 ```text
 pending <sha> purpose=<decision|notice|verdict> id=<uuid> base=<base> state=<open|closed>-<draft|ready> runs=<id,…|none> drill=<KEY|none> condition=<condition,…> body=<JSON string>
 decision <sha> kind=comment pending=<uuid> node=<node_id> created_at=<time> link=<html_url>
-decision <sha> kind=approval runs=<id,…> at=<time>
+decision <sha> kind=approval runs=<id,…> time=exact at=<time> reason=response-date
+decision <sha> kind=approval runs=<id,…> time=upper-bound no_later_than=<time> reason=held-zero-jobs-created-at
+decision <sha> kind=approval runs=<id,…> time=unknown reason=<reason>
 notice <sha> kind=comment pending=<uuid> node=<node_id> created_at=<time> link=<html_url>
 verdict <sha> kind=<review|comment> pending=<uuid> node=<node_id> created_at=<time> link=<html_url>
 superseded <sha> pending=<uuid> changed=<field,…>
@@ -59,7 +61,11 @@ superseded <sha> pending=<uuid> changed=<field,…>
 
 - `pending`: the `id` of the `pending` line that the line answers or supersedes.
 
-- `at`: the time of the first approve answer.
+- `time`: `exact` uses the approval response's retained `Date`, converted to UTC.
+  `upper-bound` means approved no later than `no_later_than`, not at that time.
+  `unknown` has neither `at` nor `no_later_than`.
+
+- `reason`: `response-date`, `held-zero-jobs-created-at`, `missing-response-date`, `missing-jobs-created-at`, `held-has-jobs` or `premise-unverified`.
 
 - `changed`: each field of the `pending` line that changed or no longer applies: `purpose`, `head` (its `<sha>`), `base`, `state`, `runs`, `drill` or `condition`.
 
@@ -119,7 +125,16 @@ This protocol adds no request class, no cap and no tolerance.
 When more than one write can be the first decision, the first decision is the earliest of two.
 One is an approval of an applicable held run after the diff read.
 The other is a comment of purpose `decision` that was valid when GitHub took it, also when a later change supersedes it.
-Its time is GitHub's time, the approve answer or the comment's `created_at`, never the time of a record line.
+Use a comment's GitHub `created_at`, never the record's time or the journal's local `response_at`.
+For an approval, retain its own response `Date` as the exact UTC `at`, including during recovery.
+Never replace that retained exact time with a later bound or unknown time.
+Without that retained header, an approval's exact time is unknown.
+Recovery may use the earliest `created_at` from that run's existing jobs read as `no_later_than`.
+Use this inference only while recorded live evidence establishes the premise: a real held run has zero jobs.
+If a held run has jobs, or no job supplies `created_at`, record unknown time with its reason.
+A bound at or before D proves on-time approval.
+A bound after D proves neither on-time nor late approval: record unknown timeliness.
+Never put a bound in `at`, infer a local time, or add a request or journal column for it.
 The production check reads the comments of the `GITHUB_WRITE` App on the pull request, for a copy whose answer the fork record does not hold.
 
 The due rule (lists file, "Due"), step 14's verdict read and the production check read these lines.

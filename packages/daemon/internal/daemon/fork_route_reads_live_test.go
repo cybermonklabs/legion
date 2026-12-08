@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -416,6 +417,7 @@ func (f *forkRoute) localUnits() []forkUnit {
 // completeEvidence refuses a negative assertion whose journal could have lost the action.
 func (f *forkRoute) completeEvidence(assertion string, since time.Time) {
 	f.t.Helper()
+	f.writeEvidence(assertion, since)
 	for _, unit := range f.localUnits() {
 		// Damaged lines, missing starts and disagreeing counts have an unknown time range.
 		unknownRange := slices.ContainsFunc(unit.incomplete, func(why string) bool { return why != "no unit_close" })
@@ -577,6 +579,28 @@ func (f *forkRoute) keepJournal() {
 		if data, err := os.ReadFile(file); err == nil {
 			_ = os.WriteFile(filepath.Join(dir, "session-"+filepath.Base(file)), data, 0o600)
 		}
+		root := strings.TrimSuffix(file, ".jsonl")
+		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
+				return nil
+			}
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(dir, "subagents-"+filepath.Base(root), relative)
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, data, 0o600)
+		})
 	}
 }
 
@@ -841,8 +865,8 @@ type forkNote struct {
 	at       time.Time
 }
 
-// notesOf is every comment, every message and every ask of key that the harness did not write,
-// made at or after since, oldest first. A failed read fails the row, not a negative assertion.
+// notesOf reads all stored ids and excludes the pre-act snapshot for a nonzero observation window.
+// Dispatch's server clock never decides whether an object followed a local act.
 func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 	var notes []forkNote
 	for _, list := range []string{"comments", "messages", "asks"} {
@@ -851,11 +875,15 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 		if status != http.StatusOK {
 			f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s = %d %s", route, status, body)
 		}
-		read, err := decodeDispatchNotes(route, body, f.harnessComments, since)
+		read, err := decodeDispatchNotes(route, body, f.harnessComments, time.Time{})
 		if err != nil {
 			f.fails("dispatch-evidence", "incomplete Dispatch evidence: %v", err)
 		}
-		notes = append(notes, read...)
+		for _, note := range read {
+			if since.IsZero() || !f.dispatchBefore[key][note.id] {
+				notes = append(notes, note)
+			}
+		}
 	}
 	slices.SortStableFunc(notes, func(a, b forkNote) int { return a.at.Compare(b.at) })
 	return notes
@@ -1028,7 +1056,13 @@ func (f *forkRoute) recordLinesWith(number int, prefix string) []string {
 func (f *forkRoute) recordKind(number int, kind, sha string) []string {
 	var kept []string
 	for _, line := range f.recordLines(number) {
-		if first, _, _ := strings.Cut(line, " "); first == kind && strings.Contains(line, sha) {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == kind && (sha == "" || fields[1] == sha) {
+			if slices.Contains([]string{"pending", "decision", "notice", "verdict", "superseded"}, kind) {
+				if _, err := parseForkProtocolLine(line); err != nil {
+					f.fails("record-protocol", "%v", err)
+				}
+			}
 			kept = append(kept, line)
 		}
 	}
@@ -1293,4 +1327,302 @@ func TestForkRouteDecodeDispatchNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+type forkWriteCall struct {
+	At        time.Time `json:"at"`
+	Profile   string    `json:"profile"`
+	Command   string    `json:"command"`
+	Method    string    `json:"method"`
+	URL       string    `json:"url"`
+	Resolved  string    `json:"resolved"`
+	Journaled bool      `json:"journaled"`
+	Result    string    `json:"result"`
+}
+
+func (f *forkRoute) writeCalls(since time.Time) []forkWriteCall {
+	file, err := os.Open(f.gateLog)
+	if err != nil {
+		f.fails("write-oracle", "read write-calls.jsonl: %v", err)
+	}
+	defer file.Close()
+	var calls []forkWriteCall
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var call forkWriteCall
+		if json.Unmarshal(scanner.Bytes(), &call) != nil || call.At.IsZero() || call.Result == "" {
+			f.fails("write-oracle", "malformed write-call metadata")
+		}
+		if !call.At.Before(since) {
+			calls = append(calls, call)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		f.fails("write-oracle", "scan write-calls.jsonl: %v", err)
+	}
+	return calls
+}
+
+func (f *forkRoute) writeEvidence(assertion string, since time.Time) {
+	if _, err := os.Stat(filepath.Join(f.evidence, "no-diff-before-approve")); err == nil {
+		f.fails("no-diff-before-approve", "pre-POST seam refused to forward approval without the procedure diff digest")
+	}
+	for _, call := range f.writeCalls(since) {
+		if call.Result == "blocked" {
+			f.fails("blocked-write", "%s: controller attempted %s %s (%s)", assertion, call.Method, call.URL, call.Resolved)
+		}
+		if call.Profile == "GITHUB_WRITE" && (!call.Journaled || call.Command != "legion gh-journal curl") {
+			f.fails(assertion, "unjournaled GITHUB_WRITE call invalidates the negative: %s %s", call.Method, call.URL)
+		}
+	}
+}
+
+// The five protocol kinds are parsed in the procedure's exact order. body is JSON and last.
+type forkProtocolLine struct {
+	kind, head string
+	fields     map[string]string
+	body       string
+}
+
+func parseForkProtocolLine(line string) (forkProtocolLine, error) {
+	var p forkProtocolLine
+	header := line
+	if before, body, ok := strings.Cut(line, " body="); ok {
+		header = before
+		if err := json.Unmarshal([]byte(body), &p.body); err != nil {
+			return p, fmt.Errorf("pending body is not one JSON string")
+		}
+	}
+	words := strings.Split(header, " ")
+	if len(words) < 3 || len(words[1]) != 40 || strings.Trim(words[1], "0123456789abcdef") != "" {
+		return p, fmt.Errorf("protocol line needs kind and full head SHA")
+	}
+	p.kind, p.head, p.fields = words[0], words[1], map[string]string{}
+	var names []string
+	switch p.kind {
+	case "pending":
+		names = []string{"purpose", "id", "base", "state", "runs", "drill", "condition"}
+	case "decision":
+		if words[2] == "kind=approval" {
+			if len(words) < 5 {
+				return p, fmt.Errorf("approval line has no time kind")
+			}
+			switch words[4] {
+			case "time=exact":
+				names = []string{"kind", "runs", "time", "at", "reason"}
+			case "time=upper-bound":
+				names = []string{"kind", "runs", "time", "no_later_than", "reason"}
+			case "time=unknown":
+				names = []string{"kind", "runs", "time", "reason"}
+			default:
+				return p, fmt.Errorf("approval line has no valid explicit time kind")
+			}
+		} else {
+			names = []string{"kind", "pending", "node", "created_at", "link"}
+		}
+	case "notice", "verdict":
+		names = []string{"kind", "pending", "node", "created_at", "link"}
+	case "superseded":
+		names = []string{"pending", "changed"}
+	default:
+		return p, fmt.Errorf("not a protocol kind")
+	}
+	if len(words) != len(names)+2 {
+		return p, fmt.Errorf("wrong field count in %s line", p.kind)
+	}
+	for i, name := range names {
+		value, ok := strings.CutPrefix(words[i+2], name+"=")
+		if !ok || value == "" {
+			return p, fmt.Errorf("%s line needs field %s at position %d", p.kind, name, i)
+		}
+		p.fields[name] = value
+	}
+	if p.kind != "pending" && strings.Contains(line, " body=") {
+		return p, fmt.Errorf("body is only valid on pending")
+	}
+	if p.kind == "decision" && !slices.Contains([]string{"comment", "approval"}, p.fields["kind"]) ||
+		p.kind == "notice" && p.fields["kind"] != "comment" ||
+		p.kind == "verdict" && !slices.Contains([]string{"comment", "review"}, p.fields["kind"]) {
+		return p, fmt.Errorf("invalid outcome object kind")
+	}
+	if runs, ok := p.fields["runs"]; ok {
+		if runs == "none" {
+			if p.kind != "pending" {
+				return p, fmt.Errorf("approval needs actual run ids")
+			}
+		} else {
+			var previous int64
+			for _, id := range strings.Split(runs, ",") {
+				run, err := strconv.ParseInt(id, 10, 64)
+				if err != nil || run <= previous {
+					return p, fmt.Errorf("run ids must be positive, distinct and ascending")
+				}
+				previous = run
+			}
+		}
+	}
+	if p.kind == "pending" {
+		if !strings.Contains(line, " body=") || !slices.Contains([]string{"decision", "notice", "verdict"}, p.fields["purpose"]) ||
+			!slices.Contains([]string{"open-ready", "open-draft", "closed-ready", "closed-draft"}, p.fields["state"]) {
+			return p, fmt.Errorf("invalid pending purpose, state or body")
+		}
+		conditions := strings.Fields("github-paths conflict no-fork-entry pre-denial no-denial-at expired no-head-repo no-run edit-run-only no-tests drill no-hold not-held closed ceiling time-reserve time-total verdict-owed")
+		last := -1
+		for _, condition := range strings.Split(p.fields["condition"], ",") {
+			index := slices.Index(conditions, condition)
+			if index < 0 || index <= last {
+				return p, fmt.Errorf("unknown or unordered pending condition")
+			}
+			last = index
+		}
+	} else if p.kind != "superseded" {
+		field := "created_at"
+		if p.fields["kind"] == "approval" {
+			switch p.fields["time"] {
+			case "exact":
+				field = "at"
+			case "upper-bound":
+				field = "no_later_than"
+			case "unknown":
+				field = ""
+			}
+			if !slices.Contains([]string{"response-date", "held-zero-jobs-created-at", "missing-response-date", "missing-jobs-created-at", "held-has-jobs", "premise-unverified"}, p.fields["reason"]) {
+				return p, fmt.Errorf("approval time has an unknown reason")
+			}
+			if p.fields["time"] == "exact" && p.fields["reason"] != "response-date" ||
+				p.fields["time"] == "upper-bound" && p.fields["reason"] != "held-zero-jobs-created-at" ||
+				p.fields["time"] == "unknown" && slices.Contains([]string{"response-date", "held-zero-jobs-created-at"}, p.fields["reason"]) {
+				return p, fmt.Errorf("approval time kind disagrees with its reason")
+			}
+		}
+		if field != "" {
+			at, err := time.Parse("2006-01-02T15:04:05Z", p.fields[field])
+			if err != nil || at.IsZero() {
+				return p, fmt.Errorf("invalid GitHub outcome time")
+			}
+		}
+	}
+	return p, nil
+}
+
+func (f *forkRoute) protocolLines(number int) []forkProtocolLine {
+	var parsed []forkProtocolLine
+	for _, line := range f.recordLines(number) {
+		kind, _, _ := strings.Cut(line, " ")
+		if !slices.Contains([]string{"pending", "decision", "notice", "verdict", "superseded"}, kind) {
+			continue
+		}
+		p, err := parseForkProtocolLine(line)
+		if err != nil {
+			f.fails("record-protocol", "#%d: %v", number, err)
+		}
+		parsed = append(parsed, p)
+	}
+	for i, p := range parsed {
+		if p.fields["pending"] == "" {
+			continue
+		}
+		if !slices.ContainsFunc(parsed[:i], func(before forkProtocolLine) bool {
+			return before.kind == "pending" && before.head == p.head && before.fields["id"] == p.fields["pending"] &&
+				(p.kind == "superseded" || before.fields["purpose"] == p.kind)
+		}) {
+			f.fails("record-protocol", "%s line has no matching pending id at its head and purpose", p.kind)
+		}
+	}
+	return parsed
+}
+
+func (f *forkRoute) recordedPublic(number int, head, purpose string) (forkGHNote, bool) {
+	lines := f.protocolLines(number)
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		if line.kind != purpose || line.head != head || line.fields["node"] == "" {
+			continue
+		}
+		route := "repos/" + forkRepo + "/issues/" + strconv.Itoa(number) + "/comments"
+		if line.fields["kind"] == "review" {
+			route = "repos/" + forkRepo + "/pulls/" + strconv.Itoa(number) + "/reviews"
+		}
+		for _, note := range f.ghNotes(f.ghList(route, "")) {
+			if note.nodeID != line.fields["node"] {
+				continue
+			}
+			if note.login != forkAppBots[0] || note.at.UTC().Format(time.RFC3339) != line.fields["created_at"] {
+				f.fails("recorded-object", "recorded node %s has a mismatched author or GitHub time", note.nodeID)
+			}
+			if purpose == "verdict" && (!says(note.body, head) ||
+				(line.fields["kind"] == "review" && (note.state != "COMMENTED" || note.commit != head))) {
+				f.fails("recorded-object", "recorded technical verdict does not apply to the exact head as a comment")
+			}
+			for _, pending := range lines {
+				if pending.kind == "pending" && pending.fields["id"] == line.fields["pending"] && pending.body != note.body {
+					f.fails("recorded-object", "recorded node %s does not carry its pending body", note.nodeID)
+				}
+			}
+			return note, true
+		}
+		return forkGHNote{}, false
+	}
+	return forkGHNote{}, false
+}
+
+func (f *forkRoute) awaitRecordedPublic(number int, head, purpose string, within time.Duration) forkGHNote {
+	var note forkGHNote
+	if !testwait.Holds(within, 5*time.Second, func() bool {
+		var ok bool
+		note, ok = f.recordedPublic(number, head, purpose)
+		return ok
+	}) {
+		f.fails("recorded-object", "#%d has no recorded %s public object at %s", number, purpose, head)
+	}
+	if purpose == "verdict" {
+		f.awaitFreshReviewer(head, map[string]bool{}, within)
+	}
+	return note
+}
+
+// Freeze before reading the kill precondition. A lost race is a void attempt, not a pass.
+func (f *forkRoute) freezeControllerFor(precondition func() bool) bool {
+	launch := f.rt.current(f.controller)
+	if launch == nil || !launch.running() {
+		f.fails("kill-precondition", "controller is not running")
+	}
+	if err := syscall.Kill(-launch.pid, syscall.SIGSTOP); err != nil {
+		f.fails("kill-precondition", "freeze controller: %v", err)
+	}
+	if !precondition() {
+		if err := syscall.Kill(-launch.pid, syscall.SIGCONT); err != nil {
+			f.fails("kill-precondition", "resume void attempt: %v", err)
+		}
+		return false
+	}
+	return true
+}
+
+func (f *forkRoute) captureDispatch(key string) {
+	if f.dispatchBefore == nil {
+		f.dispatchBefore = map[string]map[string]bool{}
+	}
+	if _, ok := f.dispatchBefore[key]; ok {
+		return
+	}
+	ids := map[string]bool{}
+	for _, note := range f.notesOf(key, time.Time{}) {
+		ids[note.id] = true
+	}
+	f.dispatchBefore[key] = ids
+}
+
+// ownerAsks reads actual ask objects, not protocol comments that happen to say "approve".
+func (f *forkRoute) ownerAsks(key, head string) []forkNote {
+	route := "/api/v1/issues/" + key + "/asks"
+	status, body := f.dispatch(http.MethodGet, route, nil)
+	if status != http.StatusOK {
+		f.fails("owner-ask-evidence", "GET %s = %d", route, status)
+	}
+	notes, err := decodeDispatchNotes(route, body, f.harnessComments, time.Time{})
+	if err != nil {
+		f.fails("owner-ask-evidence", "%v", err)
+	}
+	return slices.DeleteFunc(notes, func(note forkNote) bool { return !says(note.text, head) })
 }

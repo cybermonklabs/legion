@@ -272,6 +272,26 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
 
+### The fork-route controller's write boundary
+
+`scripts/e2e/fork-route.sh` uses `localRuntime.claimEnvironment` to give only its controller a gated `agent-secrets` on PATH.
+`lib/live-rig.sh` installs `lib/write-gate.sh` in the run's work directory and records the real client's path separately.
+The driver supplies the current part's mode and an owned-drill target set, including pull request node ids and recorded run ids.
+The gate resolves each mutation before the real client runs.
+The gate accepts one journaled curl command, directly or in the documented credential shell.
+It resolves quoted positional arguments without executing that shell and rejects extra commands or unresolved targets.
+Read-only, captured and history parts allow no mutation.
+Before a non-live part, the driver disables the activation record and waits for existing route work to finish.
+It restores the previous activation only after that part ends, and runs no drill cleanup inside the non-live part.
+The evidence's `write-calls.jsonl` holds call metadata, never a credential, header value or request body.
+
+The fork-route manifest, `scripts/e2e/fork-route-rows.txt`, is also the selection and result inventory.
+Invalid selections exit before mutable setup.
+Each part has its own result in `rows.txt`; a read-only observation cannot become a live PASS.
+The pure e2e-tagged inventory and selection tests need no rig, and `bash scripts/e2e/lib/write-gate.test.sh` needs no network.
+The live driver stays a build-Job binary: do not compile the daemon's e2e package in a pod whose memory limit is below its measured build requirement.
+
+
 ## The controls
 
 `scripts/e2e/live-rig-smoke.sh` takes two negative controls, each a run that must fail where the part it leaves out is read:

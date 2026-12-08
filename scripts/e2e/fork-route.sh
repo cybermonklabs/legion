@@ -14,15 +14,14 @@
 #   --case brief       TestForkRouteBriefLive, c-deployment-brief's rendered brief and its S20
 #                      variants
 #
-# Each row of the plan's state table a case drives is one step, its S-id first in its name, which
-# prints `== <step>`, what it read and `ok <step> (<s>s)`, or `FAIL <step> at <assertion> (<s>s)`;
-# a row that needs what the drill base cannot give yet (the CI part's fork entry, a run GitHub
-# holds, the owner's review, a second drill) prints `WAIT <step>: <why>` and is skipped, and the
-# last step lists driven, waiting and not-selected rows (rows.txt in the evidence). Every GitHub
-# answer the harness is given is kept with its time in github-answers.jsonl, and the controller's
-# journal in controller-journal/.
-# FORK_ROUTE_ROWS optionally selects row ids with a regular expression, for example
-# '^(S35|S22)$'; other rows print `NOT SELECTED <step>`. Shared setup still runs.
+# The manifest fork-route-rows.txt lists every row part, its mode and prerequisites.
+# rows.txt is the result: one PASS, FAIL, WAIT, READ-ONLY or NOT SELECTED for each part.
+# A live sibling's PASS never passes a read-only part; the wrapper's PASS line is no row result.
+# github-answers.jsonl keeps the harness's answers, controller-journal/ the controller's journals,
+# and write-calls.jsonl the gated client's metadata, with no credential or body.
+# FORK_ROUTE_ROWS selects row ids by regular expression and selects all their parts.
+# A zero-match selector or an omitted prerequisite row exits 2 before the rig or any drill write.
+# A selection without live work skips mutable setup and credentialWrite.
 #
 # The run reads GitHub through two read grants and writes through the broker, so it is started
 # inside the read grants, as c-controller says, each narrowed to one repository (a run of
@@ -86,7 +85,7 @@
 #   FORK_ROUTE_BASE             required: the drill base branch (for example drill/infra-8112-base).
 #   FORK_ROUTE_PR               required: the drill pull request's positive number; its head
 #                               branch is read from GitHub, not configured separately.
-#   FORK_ROUTE_ROWS             optional regular expression over row ids; shared setup always runs.
+#   FORK_ROUTE_ROWS             optional regular expression over row ids; validated before setup.
 #   FORK_ROUTE_BRIEF_FILE       case brief alone, required: the second pull request's
 #                               legion/instructions/infra.md at its head, a file.
 #   FORK_ROUTE_BRIEF_HEAD       case brief alone, required: that pull request's full head SHA.
@@ -97,8 +96,14 @@
 #   FORK_ROUTE_OWNER_WAIT       how long a row waits for the owner's review on GitHub, which the
 #                               implementer asks for through the architect (default none: such a
 #                               row waits).
-#   FORK_ROUTE_S17B_PR          S17b's drill pull request, whose author is no Legion App and whose
-#                               body says `Drill of <KEY>` (S17b waits without it).
+#   FORK_ROUTE_S17B_PR          optional existing owned drill PR by sjawhar-agent[bot].
+#                               Otherwise S17b opens one through GITHUB_APP_SJAWHAR_AGENT.
+#   FORK_ROUTE_BASE_PUSHES      optional JSON map of drill bases to recorded sha and pushed_at;
+#                               supplies denial_at, never a git committer date (README.md).
+#   FORK_ROUTE_NOENTRY_BASE     S28's drill base without the fork entry.
+#   FORK_ROUTE_READER           S35's unchanged canonical reader file.
+#   FORK_ROUTE_READER_INPUT     S35's census JSON for that reader.
+#   FORK_ROUTE_FAILURE_FILE     S36b's JSON path-to-content map for a failing selected-test head.
 #   FORK_ROUTE_S7_PR            optional frozen PR to search for a real held run at its current
 #                               open fork head from before native denial reached its actual base.
 #   FORK_ROUTE_S8_PR            required for S8's clock proof: the frozen open fork PR whose real

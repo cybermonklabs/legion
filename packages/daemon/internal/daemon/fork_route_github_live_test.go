@@ -286,6 +286,9 @@ func (f *forkRoute) readPR(number int) forkPR {
 	if pr.Head.Repo != nil {
 		read.headRepo = pr.Head.Repo.FullName
 	}
+	if _, known := f.owned[number]; known && forkOwnedPR(read) {
+		f.owned[number] = read
+	}
 	return read
 }
 
@@ -328,12 +331,11 @@ func (f *forkRoute) ghNotes(items []map[string]any) []forkGHNote {
 	return notes
 }
 
-// appNotes is the notes of a Legion App bot made at or after since, less the harness's own
-// writes (harnessGitHub).
+// appNotes compares object ids captured before the act. Local and GitHub clocks are not compared.
 func (f *forkRoute) appNotes(notes []forkGHNote, since time.Time) []forkGHNote {
 	var kept []forkGHNote
 	for _, note := range notes {
-		if slices.Contains(forkAppBots, note.login) && !note.at.Before(since.Add(-time.Second)) && !f.harnessGitHub[note.id] {
+		if slices.Contains(forkAppBots, note.login) && (since.IsZero() || !f.githubBefore[forkGHNoteKey(note)]) && !f.harnessGitHub[note.id] {
 			kept = append(kept, note)
 		}
 	}
@@ -385,30 +387,43 @@ func (f *forkRoute) runsAt(sha string) []forkRun {
 		run.conclusion, _ = item["conclusion"].(string)
 		if strings.HasPrefix(run.path, ".github/workflows/ci-fork.yaml") {
 			runs = append(runs, run)
+			for number, pr := range f.owned {
+				if pr.headSHA == sha {
+					f.runOwners[run.id] = number
+					f.runHeads[run.id] = sha
+				}
+			}
 		}
 	}
+	f.writeOwnedSet()
 	return runs
 }
 
-// heldRuns is the runs of runsAt(sha) GitHub holds for approval (completed with action_required).
-func (f *forkRoute) heldRuns(sha string) []forkRun {
-	var held []forkRun
-	for _, run := range f.runsAt(sha) {
+// awaitHeld observes the fork-entry run, whether GitHub holds the App author or starts it.
+// The evidence, not an assumed returning-contributor policy, selects each row's branch.
+func (f *forkRoute) awaitHeld(sha string) []forkRun {
+	var runs, held []forkRun
+	testwait.Holds(10*time.Minute, 20*time.Second, func() bool {
+		runs = f.runsAt(sha)
+		return len(runs) > 0
+	})
+	status, policy := f.ghBroker("GITHUB_ADMIN_READ", "cybermonklabs", http.MethodGet,
+		"repos/"+forkRepo+"/actions/permissions/fork-pr-contributor-approval", nil)
+	if status != http.StatusOK || !json.Valid(policy) {
+		f.fails("approval-policy", "GITHUB_ADMIN_READ returned no approval policy (HTTP %d)", status)
+	}
+	for _, run := range runs {
 		if run.status == "completed" && run.conclusion == "action_required" {
 			held = append(held, run)
 		}
 	}
-	return held
-}
-
-// awaitHeld waits for GitHub to hold a run of the fork entry at sha, and answers the held runs.
-func (f *forkRoute) awaitHeld(sha string) []forkRun {
-	var held []forkRun
-	if !testwait.Holds(10*time.Minute, 20*time.Second, func() bool {
-		held = f.heldRuns(sha)
-		return len(held) > 0
-	}) {
-		f.fails("held-run", "GitHub holds no run of the fork entry at %s within 10m", sha)
+	record := filepath.Join(f.evidence, "hold-state-"+sha+".json")
+	data, _ := json.MarshalIndent(map[string]any{"head": sha, "runs": json.RawMessage(forkRunsAnswer(runs, forkRunsComplete)),
+		"held": len(held) > 0, "policy_status": status, "policy": json.RawMessage(policy)}, "", "  ")
+	writeProofFile(f.t, record, string(data)+"\n")
+	f.holdRecords[sha] = record
+	if len(runs) == 0 {
+		f.waitRow("no fork-entry run appeared within 10m; hold-state evidence: " + record)
 	}
 	return held
 }
@@ -428,9 +443,11 @@ case $token in
 '{'*) token=$(printf %s "$token" | jq -er --arg a "$account" '.installations[$a].token' 2>/dev/null) ||
   { echo "the profile $name holds no installation of $account" >&2; exit 1; } ;;
 esac
-set -- -q -sS -X "$method" -D "$headers" -o "$out" -w '%{http_code}' -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'
+set -- -q -sS -X "$method" -D "$headers" -o "$out" -w '%{http_code}' -H @/dev/fd/3 -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'
 [ -z "$request" ] || set -- "$@" -H 'Content-Type: application/json' --data-binary "@$request"
-printf 'Authorization: Bearer %s' "$token" | curl "$@" "$target"`
+curl "$@" "$target" 3<<EOF
+Authorization: Bearer $token
+EOF`
 
 // ghBroker makes one request of GitHub inside a run of `agent-secrets profile --target target`, the
 // production broker path, records the answer, and answers its status and body. A run the broker
@@ -449,6 +466,9 @@ func (f *forkRoute) ghBroker(profile, target, method, route string, body any) (i
 // fails, as an error naming them rather than failing the step, so the teardown can make it too.
 func (f *forkRoute) ghBrokerTry(profile, target, method, route string, body any) (int, []byte, error) {
 	f.t.Helper()
+	if err := f.authorizeHarnessWrite(method, target, route, body); err != nil {
+		return 0, nil, err
+	}
 	dir, err := os.MkdirTemp(f.work, "broker-")
 	if err != nil {
 		return 0, nil, fmt.Errorf("make a directory for %s %s: %w", method, route, err)
@@ -700,6 +720,18 @@ func (f *forkRoute) markDrillOf(number int) (restore func()) {
 // records the push in github-answers.jsonl.
 func (f *forkRoute) push(commit, branch string) {
 	f.t.Helper()
+	if f.currentPart.mode == "read-only" || f.currentPart.mode == "history" || f.currentPart.mode == "captured" {
+		f.fails("blocked-write", "push in %s mode", f.currentPart.mode)
+	}
+	authorized := f.headRepo == "theorem-labs/legion" && f.made[branchKey(f.headRepo, branch)]
+	for number, pr := range f.owned {
+		if pr.headRef == branch && forkOwnedPR(f.readPR(number)) {
+			authorized = true
+		}
+	}
+	if !authorized {
+		f.fails("blocked-write", "push does not name an owned drill branch")
+	}
 	reason := "INFRA-8112: the fork-route proof's step " + f.stepName + " pushes a drill head to " + f.headRepo
 	cmd := exec.Command("agent-secrets", "GITHUB_WRITE", "--target", f.headRepo, "--ttl", "12h", "--reason", reason, "--",
 		forkGit(), "-C", f.clone, "push", "--quiet", "https://github.com/"+f.headRepo+".git", commit+":refs/heads/"+branch)
@@ -746,6 +778,10 @@ func (f *forkRoute) pushHead(number int, row string, changes map[string]*string)
 	if !testwait.Holds(3*time.Minute, 5*time.Second, func() bool { return f.readPR(number).headSHA == head }) {
 		f.fails("drill-push", "GitHub does not read %s as the head of #%d within 3m of the push", head, number)
 	}
+	f.captureProcedureDiff(f.readPR(number))
+	if f.forkEntry {
+		f.awaitHeld(head)
+	}
 	return head
 }
 
@@ -755,6 +791,10 @@ func (f *forkRoute) pushHead(number int, row string, changes map[string]*string)
 // was opened: its author is the Legion App the write profile mints for
 // (legion-implementer[bot]). It answers the pull request's number; no webhook is sent.
 func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int {
+	return f.openDrillAs(row, body, changes, "GITHUB_WRITE")
+}
+
+func (f *forkRoute) openDrillAs(row, body string, changes map[string]*string, profile string) int {
 	f.t.Helper()
 	f.ensureClone()
 	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+f.headRepo+".git", "+refs/heads/"+f.headBranch+":refs/heads/"+f.headBranch)
@@ -767,12 +807,16 @@ func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int 
 		changes = map[string]*string{}
 	}
 	changes["scripts/e2e/fork-drill/DRILL-"+row+".md"] = drillText(row)
-	head := f.commit(f.git("", "rev-parse", "refs/heads/"+f.headBranch), "docs: the fork-route proof's drill pull request for row "+row, changes)
+	head := f.commit(f.baseSHA, "docs: the fork-route proof's drill pull request for row "+row, changes)
 	f.push(head, branch)
-	answer := f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/pulls", map[string]any{
+	f.pendingBranches[branch] = true
+	status, answer := f.ghBroker(profile, forkRepo, http.MethodPost, "repos/"+forkRepo+"/pulls", map[string]any{
 		"title": "docs: a drill head of the fork-route proof's row " + row, "head": f.headOwner + ":" + branch,
 		"base": f.base, "body": body, "maintainer_can_modify": false, "draft": false,
-	}, http.StatusCreated)
+	})
+	if status != http.StatusCreated {
+		f.fails("harness-write", "opening owned drill pull request: HTTP %d %s", status, answer)
+	}
 	var opened struct {
 		Number int `json:"number"`
 	}
@@ -781,6 +825,17 @@ func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int 
 	}
 	f.note("opened the drill pull request #%d of %s:%s for row %s", opened.Number, f.headRepo, branch, row)
 	f.drillBranch[opened.Number] = key
+	pr := f.readPR(opened.Number)
+	if !forkOwnedPR(pr) {
+		f.fails("owned-drill", "new pull request #%d is not owned drill work", opened.Number)
+	}
+	f.owned[pr.number] = pr
+	f.captureProcedureDiff(pr)
+	f.writeOwnedSet()
+	delete(f.pendingBranches, branch)
+	if f.forkEntry {
+		f.awaitHeld(head)
+	}
 	return opened.Number
 }
 
@@ -910,6 +965,7 @@ func newGUID() string {
 // <n>). It answers the delivery.
 func (f *forkRoute) postEvent(action string, number int, deletedFork bool) forkDelivery {
 	f.t.Helper()
+	f.captureGitHub(number)
 	pr := f.readPR(number)
 	delivery := forkDelivery{guid: newGUID(), subject: forkLane + strconv.Itoa(number), body: f.prEvent(action, pr, deletedFork)}
 	return f.post(delivery, action)
@@ -1072,8 +1128,15 @@ func forkRunsAnswer(runs []forkRun, result string) string {
 // launcher's own back. The launcher's gh runs the rig's legion by its path, so `gh` stays the real
 // `legion gh` throughout.
 func (f *forkRoute) swapLegion(script string) func() {
+	if f.approvalOracle != "" {
+		script = "#!/bin/sh\npython3 " + shellQuote(f.approvalOracle) + " " + shellQuote(f.gateOwned) + " " + shellQuote(f.scratch.base) + " " + shellQuote(filepath.Join(f.evidence, "no-diff-before-approve")) + " \"$@\" || exit $?\n" + strings.TrimPrefix(script, "#!/bin/sh\n")
+	}
+	return f.swapForkCommand("legion", script)
+}
+
+func (f *forkRoute) swapForkCommand(name, script string) func() {
 	f.t.Helper()
-	path := filepath.Join(workerbin.LauncherDir(f.cfg.StateDir), "legion")
+	path := filepath.Join(workerbin.LauncherDir(f.cfg.StateDir), name)
 	original, err := os.ReadFile(path)
 	if err != nil {
 		f.fails("legion-shim", "read the launcher directory's legion %s: %v", path, err)
@@ -1284,87 +1347,78 @@ func heldForkRun(pr forkPR, item map[string]any) (forkRun, bool) {
 		run.event == "pull_request" && run.status == "completed" && run.conclusion == "action_required"
 }
 
-// denialAt is the introduction of the native fork entry on the PR's actual trusted base.
-// A base that still lacks the entry has not applied its denial yet. No date is invented for it.
+// denialAt reads a recorded publication, never a git committer date.
 func (f *forkRoute) denialAt(pr forkPR) (time.Time, bool) {
-	status, _, body := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+pr.baseSHA, nil)
-	commits := f.ghList("repos/"+forkRepo+"/commits?sha="+pr.baseSHA+"&path=.github%2Fworkflows%2Fci-fork.yaml", "")
-	if status == http.StatusNotFound {
-		return time.Time{}, len(commits) == 0
-	}
-	if status != http.StatusOK {
-		f.fails("denial-evidence", "read the native denial at base %s: HTTP %d %s", pr.baseSHA, status, body)
-	}
-	var file struct {
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(body, &file); err != nil {
-		f.fails("denial-evidence", "decode the native denial: %v", err)
-	}
-	content, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
-	if err != nil || !strings.Contains(string(content), "cache-mode: none") {
-		return time.Time{}, false
-	}
-	if len(commits) == 0 {
-		return time.Time{}, false
-	}
-	commit, _ := commits[len(commits)-1]["commit"].(map[string]any)
-	committer, _ := commit["committer"].(map[string]any)
-	date, _ := committer["date"].(string)
-	at, err := time.Parse(time.RFC3339, date)
-	return at, err == nil
+	at, known := f.denials[pr.baseRef]
+	return at, known
 }
 
-// readonlyFixture searches frozen current fork heads. S7 needs a pre-denial run; S8 captures
-// a real held run for its injected-clock proof, not an impossible live held-and-expired run.
+// readonlyFixture finds a real held run of the part's shape. It never adds it to the owned set.
 func (f *forkRoute) readonlyFixture(row string) (forkPR, forkRun) {
-	numbers := forkFrozen
+	numbers := slices.Clone(forkFrozen)
 	name := "FORK_ROUTE_" + row + "_PR"
 	if row == "S8" && os.Getenv(name) == "" {
-		f.waitRow("set " + name + " to the frozen open fork PR whose real held run the S8 clock proof captures")
+		f.waitRow("set " + name + " to the frozen fork PR whose real held run the clock proof captures")
 	}
 	if value := os.Getenv(name); value != "" {
 		number, err := strconv.Atoi(value)
 		if err != nil || !slices.Contains(forkFrozen, number) {
-			f.waitRow(name + " must name a PR in the frozen fork population")
+			f.waitRow(name + " must name a frozen fork pull request outside the write scope")
 		}
 		numbers = []int{number}
 	}
+	superseded := row == "S9" && f.currentPart.part == "superseded-negative"
 	for _, number := range numbers {
 		pr := f.readPR(number)
 		if pr.state != "open" || pr.headRepo == "" || strings.EqualFold(pr.headRepo, forkRepo) ||
 			len(pr.headSHA) != 40 || len(pr.baseSHA) != 40 || slices.Contains(f.scope, number) {
 			continue
 		}
-		var denial time.Time
-		if row == "S7" {
-			var known bool
-			denial, known = f.denialAt(pr)
-			if !known {
-				continue
-			}
-		}
-		for _, item := range f.ghList("repos/"+forkRepo+"/actions/runs?head_sha="+pr.headSHA, "workflow_runs") {
-			run, held := heldForkRun(pr, item)
-			created, _ := item["created_at"].(string)
-			at, err := time.Parse(time.RFC3339, created)
-			if !held || err != nil {
-				continue
-			}
-			if row == "S8" || (row == "S7" && (denial.IsZero() || at.Before(denial))) {
-				current := f.readPR(number)
-				if current.headSHA == pr.headSHA && current.baseSHA == pr.baseSHA && current.state == "open" {
-					return pr, run
+		heads := []string{pr.headSHA}
+		if superseded {
+			heads = nil
+			for _, commit := range f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/commits", "") {
+				if sha, ok := commit["sha"].(string); ok && sha != pr.headSHA {
+					heads = append(heads, sha)
 				}
 			}
 		}
+		denial, known := f.denialAt(pr)
+		needsSafe := slices.Contains(f.currentPart.prerequisites, "base:denial")
+		for _, head := range heads {
+			for _, item := range f.ghList("repos/"+forkRepo+"/actions/runs?head_sha="+head, "workflow_runs") {
+				runPR := pr
+				runPR.headSHA = head
+				run, held := heldForkRun(runPR, item)
+				created, _ := item["created_at"].(string)
+				at, err := time.Parse(time.RFC3339, created)
+				if !held || err != nil || (needsSafe && (!known || !at.After(denial))) {
+					continue
+				}
+				if row == "S7" && known && !at.Before(denial) {
+					continue
+				}
+				if row == "S3" {
+					files := f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/files", "")
+					if !slices.ContainsFunc(files, func(file map[string]any) bool {
+						path, _ := file["filename"].(string)
+						return strings.HasPrefix(path, ".github/")
+					}) {
+						continue
+					}
+				}
+				if row == "S28" {
+					status, _, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+pr.baseSHA, nil)
+					if status != http.StatusNotFound {
+						continue
+					}
+				}
+				return pr, run
+			}
+		}
 	}
-	shape := "created before the native denial reached that PR's actual base"
-	if row == "S8" {
-		shape = "to capture for the injected-clock proof"
-	}
-	f.waitRow("no qualifying fixture: need a REAL action_required pull_request run " + shape +
-		", at the CURRENT full head SHA and head repository of an OPEN fork PR in the frozen population, outside the GitHub write scope; " + name + " may narrow the search")
+	f.waitRow("no real held run of shape " + f.currentPart.key() +
+		" outside the write scope; an eligible post-denial current run needs its base's recorded denial_at; no write was made")
 	return forkPR{}, forkRun{}
 }
 
@@ -1680,4 +1734,722 @@ func TestForkRouteS8CapturedObjectAndForkIdentityArePreserved(t *testing.T) {
 	if err := unchangedCapturedSource(source); err == nil {
 		t.Fatal("mutating a captured run after its source digest was recorded passed")
 	}
+}
+
+func forkOwnedPR(pr forkPR) bool {
+	return slices.Contains([]string{"legion-implementer[bot]", "sjawhar-agent[bot]"}, pr.user) &&
+		pr.headRepo == "theorem-labs/legion" && strings.HasPrefix(pr.baseRef, "drill/infra-8112-")
+}
+
+func (f *forkRoute) installWriteGate() {
+	f.gateDir = os.Getenv("FORK_ROUTE_GATE_DIR")
+	if f.gateDir == "" {
+		f.t.Fatal("FORK_ROUTE_GATE_DIR is unset: live-rig.sh must install the write gate before the controller starts")
+	}
+	f.gateMode, f.gateOwned = filepath.Join(f.work, "write-mode.json"), filepath.Join(f.work, "owned-drills.json")
+	f.gateLog = filepath.Join(f.evidence, "write-calls.jsonl")
+	writeProofFile(f.t, f.gateLog, "")
+	f.writeOwnedSet()
+	mode := "read-only"
+	if f.hasLive {
+		mode = "live"
+	}
+	f.setWriteMode(mode)
+}
+
+func (f *forkRoute) setWriteMode(mode string) {
+	data, _ := json.Marshal(map[string]string{"mode": mode, "part": f.currentPart.key()})
+	writeProofFile(f.t, f.gateMode+".next", string(data))
+	if err := os.Rename(f.gateMode+".next", f.gateMode); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *forkRoute) writeOwnedSet() {
+	if f.gateOwned == "" {
+		return
+	}
+	var prs []map[string]any
+	for _, number := range slices.Sorted(maps.Keys(f.owned)) {
+		pr := f.owned[number]
+		runs, comments := []int64{}, []int64{}
+		for id, n := range f.runOwners {
+			if n == number {
+				runs = append(runs, id)
+			}
+		}
+		for id, n := range f.commentOwners {
+			if n == number {
+				comments = append(comments, id)
+			}
+		}
+		prs = append(prs, map[string]any{"number": number, "node_id": pr.nodeID, "author": pr.user,
+			"head_repository": pr.headRepo, "base": pr.baseRef, "head": pr.headSHA, "diff_digest": f.procedureDigests[pr.baseRef+"/"+pr.baseSHA+"/"+pr.headSHA], "runs": runs, "comments": comments})
+	}
+	data, _ := json.Marshal(map[string]any{"state_home": f.stateHome, "credential_state_homes": f.credentialStateHomes,
+		"legion": filepath.Join(workerbin.LauncherDir(f.cfg.StateDir), "legion"), "pull_requests": prs, "run_heads": f.runHeads})
+	writeProofFile(f.t, f.gateOwned+".next", string(data))
+	if err := os.Rename(f.gateOwned+".next", f.gateOwned); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// Every harness mutation is resolved before requesting a write lease.
+func (f *forkRoute) authorizeHarnessWrite(method, target, route string, body any) error {
+	if method == http.MethodGet || method == http.MethodHead {
+		return nil
+	}
+	if f.currentPart.mode == "read-only" || f.currentPart.mode == "history" || f.currentPart.mode == "captured" {
+		return fmt.Errorf("blocked-write: harness mutation in %s mode", f.currentPart.mode)
+	}
+	route = strings.TrimPrefix(route, forkAPI)
+	if target == f.headRepo && method == http.MethodDelete {
+		branch, ok := strings.CutPrefix(route, "repos/"+f.headRepo+"/git/refs/heads/")
+		if ok && f.made[branchKey(f.headRepo, branch)] && !slices.Contains(f.forkKept[:], branch) {
+			return nil
+		}
+	}
+	if target != forkRepo {
+		return fmt.Errorf("blocked-write: target is not the drill repository")
+	}
+	if route == "repos/"+forkRepo+"/pulls" && method == http.MethodPost {
+		fields, _ := body.(map[string]any)
+		head, _ := fields["head"].(string)
+		base, _ := fields["base"].(string)
+		owner, branch, _ := strings.Cut(head, ":")
+		if f.headRepo == "theorem-labs/legion" && owner == f.headOwner && f.pendingBranches[branch] &&
+			strings.HasPrefix(base, "drill/infra-8112-") {
+			return nil
+		}
+	}
+	number := 0
+	if route == "graphql" {
+		return fmt.Errorf("blocked-write: the harness has no GraphQL mutation fixture")
+	} else {
+		fields := strings.Split(route, "/")
+		if len(fields) >= 5 && strings.Join(fields[:3], "/") == "repos/"+forkRepo {
+			switch {
+			case fields[3] == "pulls", fields[3] == "issues" && fields[4] != "comments":
+				number, _ = strconv.Atoi(fields[4])
+			case fields[3] == "actions" && len(fields) >= 6 && fields[4] == "runs":
+				id, _ := strconv.ParseInt(fields[5], 10, 64)
+				var run struct {
+					ID           int64  `json:"id"`
+					Head         string `json:"head_sha"`
+					PullRequests []struct {
+						Number int `json:"number"`
+					} `json:"pull_requests"`
+				}
+				if f.runOwners[id] == 0 {
+					return fmt.Errorf("blocked-write: run %d has no recorded owned pull request", id)
+				}
+				f.ghGet("repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(id, 10), &run)
+				if run.ID != id || run.Head != f.runHeads[id] ||
+					!slices.ContainsFunc(run.PullRequests, func(pr struct {
+						Number int `json:"number"`
+					}) bool { return pr.Number == f.runOwners[id] }) {
+					return fmt.Errorf("blocked-write: run %d no longer resolves to its recorded pull request", id)
+				}
+				number = f.runOwners[id]
+			case fields[3] == "issues" && len(fields) >= 6 && fields[4] == "comments":
+				id, _ := strconv.ParseInt(fields[5], 10, 64)
+				number = f.commentOwners[id]
+			}
+		}
+	}
+	if _, known := f.owned[number]; known && forkOwnedPR(f.readPR(number)) {
+		return nil
+	}
+	return fmt.Errorf("blocked-write: %s %s does not resolve to owned drill work", method, route)
+}
+
+// A publication time is supplied by the drill-base push's own recorded answer, never inferred
+// from a git committer date. Absence leaves that base ineligible for a held approval.
+func (f *forkRoute) readDenialInput() {
+	path := os.Getenv("FORK_ROUTE_BASE_PUSHES")
+	if path == "" {
+		return
+	}
+	var bases map[string]struct {
+		SHA      string    `json:"sha"`
+		PushedAt time.Time `json:"pushed_at"`
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &bases) != nil {
+		f.t.Fatalf("FORK_ROUTE_BASE_PUSHES is not a recorded base-push map: %v", err)
+	}
+	for base, evidence := range bases {
+		if !strings.HasPrefix(base, "drill/infra-8112-") || len(evidence.SHA) != 40 || evidence.PushedAt.IsZero() {
+			f.t.Fatalf("invalid base push evidence for %s", base)
+		}
+		var branch struct {
+			Commit struct {
+				SHA string `json:"sha"`
+			} `json:"commit"`
+		}
+		f.ghGet("repos/"+forkRepo+"/branches/"+url.PathEscape(base), &branch)
+		if branch.Commit.SHA != evidence.SHA {
+			f.t.Fatalf("base %s moved from recorded push %s", base, evidence.SHA)
+		}
+		f.denials[base] = evidence.PushedAt
+	}
+}
+
+// A seam holds the caller before returning, so a kill cannot race the outcome record.
+// The answer is public GitHub data; neither the request body nor any credential is logged.
+type forkPostBarrier struct {
+	dir     string
+	restore func()
+}
+
+func (f *forkRoute) postBarrier(number int, head, purpose, when string) *forkPostBarrier {
+	dir := f.t.TempDir()
+	script := filepath.Join(dir, "barrier.py")
+	settings, _ := json.Marshal(map[string]any{"number": number, "head": head, "purpose": purpose,
+		"when": when, "dispatch": f.scratch.base, "journal": f.journalDir(), "dir": dir})
+	writeProofFile(f.t, filepath.Join(dir, "config.json"), string(settings))
+	writeProofFile(f.t, script, forkPostBarrierPython)
+	b := &forkPostBarrier{dir: dir}
+	delegate := filepath.Join(dir, "legion")
+	original, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(f.cfg.StateDir), "legion"))
+	if err != nil {
+		f.fails("barrier", "read current legion: %v", err)
+	}
+	if err := execfile.Write(delegate, original, 0o700); err != nil {
+		f.fails("barrier", "write delegate: %v", err)
+	}
+	wrapper := "#!/bin/sh\nexec python3 " + shellQuote(script) + " " + shellQuote(filepath.Join(dir, "config.json")) + " " + shellQuote(delegate) + " \"$@\"\n"
+	if when == "first-request" {
+		wrapper = "#!/bin/sh\nexec python3 " + shellQuote(script) + " " + shellQuote(filepath.Join(dir, "config.json")) + " " + shellQuote(f.legion) + " gh \"$@\"\n"
+		b.restore = f.swapForkCommand("gh", wrapper)
+	} else {
+		b.restore = f.swapLegion(wrapper)
+	}
+	return b
+}
+
+func (f *forkRoute) awaitBarrier(b *forkPostBarrier, within time.Duration) {
+	if !testwait.Holds(within, 100*time.Millisecond, func() bool {
+		if body, err := os.ReadFile(filepath.Join(b.dir, "error")); err == nil {
+			f.fails(strings.TrimSpace(string(body)), "pre-request seam refused to forward")
+		}
+		_, err := os.Stat(filepath.Join(b.dir, "held"))
+		return err == nil
+	}) {
+		f.fails("barrier", "the controller reached no %s barrier within %s", f.currentPart.key(), within)
+	}
+}
+
+func (b *forkPostBarrier) release(t *testing.T) {
+	t.Helper()
+	writeProofFile(t, filepath.Join(b.dir, "release"), "")
+}
+
+const forkPostBarrierPython = `import json, os, pathlib, signal, subprocess, sys, time, urllib.request
+c=json.load(open(sys.argv[1]))
+args=sys.argv[3:]
+directory=pathlib.Path(c["dir"])
+def forward():
+    try:
+        os.fstat(3)
+        fds=(3,)
+    except OSError:
+        fds=()
+    return subprocess.run([sys.argv[2]]+args, stdout=subprocess.PIPE, pass_fds=fds)
+def held():
+    (directory/"held").write_text("held\n")
+    while not (directory/"release").exists():
+        time.sleep(.05)
+if (directory/"used").exists():
+    os.execv(sys.argv[2], [sys.argv[2]]+args)
+if c["when"]=="first-request":
+    unit=os.environ.get("LEGION_GH_JOURNAL_UNIT","")
+    try:
+        records=[json.loads(x) for x in open(pathlib.Path(c["journal"])/unit/"journal.jsonl")]
+        matches=any(r.get("kind")=="unit_open" and r.get("subject")=="cybermonklabs/legion#"+str(c["number"]) for r in records)
+    except (OSError,ValueError):
+        matches=False
+    if matches:
+        (directory/"used").touch()
+        held()
+    os.execv(sys.argv[2], [sys.argv[2]]+args)
+if c["when"]=="reconcile-close":
+    if args[:2]==["gh-journal","close"] and "--unit" in args:
+        unit=args[args.index("--unit")+1]
+        records=[json.loads(x) for x in open(pathlib.Path(c["journal"])/unit/"journal.jsonl")]
+        if any(r.get("kind")=="unit_open" and not r.get("subject") and not r.get("reconcile") for r in records):
+            (directory/"used").touch()
+            (directory/"unit").write_text(unit)
+            held()
+    os.execv(sys.argv[2], [sys.argv[2]]+args)
+urls=[a for a in args if a.startswith("https://api.github.com/")]
+route="/repos/cybermonklabs/legion/"+("pulls/" if c["purpose"]=="verdict" and c["when"]!="closed-verdict" else "issues/")+str(c["number"])+("/reviews" if c["purpose"]=="verdict" and c["when"]!="closed-verdict" else "/comments")
+matches=args[:2]==["gh-journal","curl"] and any(u.endswith(route) for u in urls) and "POST" in args
+if not matches:
+    os.execv(sys.argv[2], [sys.argv[2]]+args)
+def get(path):
+    request=urllib.request.Request(c["dispatch"]+path, headers={"X-Dispatch-User":"fork-route-harness"})
+    return json.load(urllib.request.urlopen(request))
+key=get("/api/v1/issues/resolve?ref=cybermonklabs%2Flegion%23"+str(c["number"]))["key"]
+notes=get("/api/v1/issues/"+key+"/comments")
+if isinstance(notes,dict): notes=notes["items"]
+answered=set()
+for n in notes:
+    words=n.get("body","").split(" body=",1)[0].split()
+    if words and words[0] in ("decision","notice","verdict","superseded"):
+        answered.update(w.removeprefix("pending=") for w in words[2:] if w.startswith("pending="))
+pending=[]
+for n in notes:
+    text=n.get("body","")
+    before,sep,body=text.partition(" body=")
+    words=before.split(" ")
+    if sep and len(words)==9 and words[:2]==["pending",c["head"]]:
+        fields=dict(w.split("=",1) for w in words[2:])
+        if fields.get("purpose")==c["purpose"] and fields.get("id") not in answered:
+            pending.append((fields,json.loads(body)))
+if not pending:
+    (directory/"error").write_text("no-pending-before-post")
+    sys.exit(86)
+bodyfile=None
+for i,a in enumerate(args[:-1]):
+    if a in ("--data-binary","--data","--json","-d") and args[i+1].startswith("@"):
+        bodyfile=args[i+1][1:]
+if bodyfile is None:
+    (directory/"error").write_text("no-pending-before-post")
+    sys.exit(86)
+body=json.load(open(bodyfile)).get("body")
+pending=[(fields,stored) for fields,stored in pending if body==stored]
+if len(pending)!=1:
+    (directory/"error").write_text("no-pending-before-post")
+    sys.exit(86)
+(directory/"pending.json").write_text(json.dumps(pending[0][0]))
+(directory/"used").touch()
+if c["when"] in ("before","hold","closed-verdict"):
+    held()
+answer=forward()
+(directory/"answer.json").write_bytes(answer.stdout)
+if c["when"]=="after":
+    held()
+sys.stdout.buffer.write(answer.stdout)
+sys.exit(answer.returncode)
+`
+
+// curl --include puts each response header block before the decoded body. A proxy's CONNECT
+// or an interim response is not the approval response, so only the last block supplies Date.
+func forkApproveResponse(raw []byte) ([]byte, time.Time, string) {
+	body := raw
+	date := ""
+	status := 0
+	for bytes.HasPrefix(body, []byte("HTTP/")) {
+		end, separator := bytes.Index(body, []byte("\r\n\r\n")), 4
+		if end < 0 {
+			end, separator = bytes.Index(body, []byte("\n\n")), 2
+		}
+		if end < 0 {
+			return raw, time.Time{}, "included response headers are incomplete"
+		}
+		date = ""
+		lines := strings.Split(string(body[:end]), "\n")
+		fields := strings.Fields(lines[0])
+		status = 0
+		if len(fields) >= 2 && !strings.Contains(strings.ToLower(lines[0]), "connection established") {
+			status, _ = strconv.Atoi(fields[1])
+		}
+		for _, line := range strings.Split(string(body[:end]), "\n")[1:] {
+			name, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), ":")
+			if ok && strings.EqualFold(name, "Date") {
+				date = strings.TrimSpace(value)
+			}
+		}
+		body = body[end+separator:]
+	}
+	if status < 200 || status >= 300 {
+		return body, time.Time{}, "no successful approval response with included headers"
+	}
+	at, err := http.ParseTime(date)
+	if err != nil {
+		at, err = time.Parse(time.RFC1123Z, date)
+	}
+	if err != nil {
+		return body, time.Time{}, "approval response has no retained valid Date header"
+	}
+	return body, at.UTC(), ""
+}
+
+type forkApprovalTime struct {
+	Kind        string    `json:"time"`
+	At          time.Time `json:"at,omitzero"`
+	NoLaterThan time.Time `json:"no_later_than,omitzero"`
+	Timeliness  string    `json:"timeliness"`
+	Reason      string    `json:"reason,omitempty"`
+}
+
+func forkRecoveredApprovalTime(retainedDate string, jobs []map[string]any, heldHadZeroJobs bool, deadline time.Time) forkApprovalTime {
+	_, exact, _ := forkApproveResponse([]byte("HTTP/2 201\r\nDate: " + retainedDate + "\r\n\r\n"))
+	if !exact.IsZero() {
+		timely := "unknown"
+		if !deadline.IsZero() {
+			timely = "on-time"
+			if exact.After(deadline) {
+				timely = "late"
+			}
+		}
+		return forkApprovalTime{Kind: "exact", At: exact, Timeliness: timely, Reason: "response-date"}
+	}
+	unknown := forkApprovalTime{Kind: "unknown", Timeliness: "unknown", Reason: "missing-jobs-created-at"}
+	if !heldHadZeroJobs {
+		unknown.Reason = "premise-unverified"
+		return unknown
+	}
+	var bound time.Time
+	for _, job := range jobs {
+		created, _ := job["created_at"].(string)
+		at, err := time.Parse(time.RFC3339, created)
+		if err == nil && (bound.IsZero() || at.Before(bound)) {
+			bound = at
+		}
+	}
+	if bound.IsZero() {
+		return unknown
+	}
+	timely := "unknown"
+	if !deadline.IsZero() && !bound.After(deadline) {
+		timely = "on-time"
+	}
+	return forkApprovalTime{Kind: "upper-bound", NoLaterThan: bound.UTC(), Timeliness: timely,
+		Reason: "held-zero-jobs-created-at"}
+}
+
+func (f *forkRoute) openDrillOnBase(row, base, body string, changes map[string]*string) int {
+	if !strings.HasPrefix(base, "drill/infra-8112-") {
+		f.fails("owned-drill", "fixture base is not an owned drill base")
+	}
+	originalBase, originalSHA, originalEntry := f.base, f.baseSHA, f.forkEntry
+	defer func() { f.base, f.baseSHA, f.forkEntry = originalBase, originalSHA, originalEntry }()
+	var branch struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	f.ghGet("repos/"+forkRepo+"/branches/"+url.PathEscape(base), &branch)
+	f.base, f.baseSHA = base, branch.Commit.SHA
+	status, _, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+f.baseSHA, nil)
+	if status != http.StatusOK && status != http.StatusNotFound {
+		f.fails("fixture-base", "cannot establish whether %s has the fork entry: HTTP %d", base, status)
+	}
+	f.forkEntry = status == http.StatusOK
+	f.ensureClone()
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkRepo+".git", f.baseSHA)
+	return f.openDrill(row, body, changes)
+}
+
+func (f *forkRoute) reviewIDs(number int) map[int64]bool {
+	ids := map[int64]bool{}
+	for _, note := range f.ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", "")) {
+		ids[note.id] = true
+	}
+	return ids
+}
+
+func (f *forkRoute) requireNoOtherCodeowners(pr forkPR, changed []string) {
+	status, _, body := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/CODEOWNERS?ref="+pr.baseSHA, nil)
+	if status == http.StatusNotFound {
+		return
+	}
+	var file struct {
+		Content string `json:"content"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &file) != nil {
+		f.fails("codeowner-guard", "cannot read CODEOWNERS of trusted base")
+	}
+	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil {
+		f.fails("codeowner-guard", "cannot decode CODEOWNERS")
+	}
+	for line := range strings.Lines(string(text)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if len(fields) == 2 && strings.TrimPrefix(fields[0], "/") == f.codeownersPath && fields[1] == f.codeownersTeam &&
+			!slices.Contains(changed, f.codeownersPath) {
+			continue
+		}
+		f.waitRow("the guard fixture's CODEOWNERS has another rule; establish its exact-head approvals before isolating the owner/check guard")
+	}
+}
+
+func forkGHNoteKey(note forkGHNote) string {
+	return note.state + "/" + strconv.FormatInt(note.id, 10)
+}
+
+func (f *forkRoute) captureGitHub(number int) {
+	if f.githubCaptured[number] {
+		return
+	}
+	if f.githubCaptured == nil {
+		f.githubCaptured = map[int]bool{}
+	}
+	if f.githubBefore == nil {
+		f.githubBefore = map[string]bool{}
+	}
+	for _, route := range []string{"repos/" + forkRepo + "/issues/" + strconv.Itoa(number) + "/comments", "repos/" + forkRepo + "/pulls/" + strconv.Itoa(number) + "/reviews"} {
+		for _, note := range f.ghNotes(f.ghList(route, "")) {
+			f.githubBefore[forkGHNoteKey(note)] = true
+		}
+	}
+	f.githubCaptured[number] = true
+}
+
+func (f *forkRoute) githubDeadline(number int, after time.Duration) time.Time {
+	status, header, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/pulls/"+strconv.Itoa(number), nil)
+	now, err := http.ParseTime(header.Get("Date"))
+	if status != http.StatusOK || err != nil {
+		f.waitRow("GitHub answer has no valid Date; no deadline can be established")
+	}
+	return now.UTC().Add(after)
+}
+
+func (f *forkRoute) captureProcedureDiff(pr forkPR) {
+	key := pr.baseRef + "/" + pr.baseSHA + "/" + pr.headSHA
+	if f.procedureDigests[key] != "" {
+		return
+	}
+	f.ensureClone()
+	f.git("", "fetch", "--quiet", "https://github.com/"+forkRepo+".git", "+refs/heads/"+pr.baseRef+":refs/base/"+pr.baseRef,
+		"+refs/pull/"+strconv.Itoa(pr.number)+"/head:refs/fork/"+strconv.Itoa(pr.number))
+	if f.git("", "rev-parse", "refs/fork/"+strconv.Itoa(pr.number)) != pr.headSHA {
+		f.fails("diff-fixture", "head moved before hashing procedure diff")
+	}
+	if f.git("", "rev-parse", "refs/base/"+pr.baseRef) != pr.baseSHA {
+		f.fails("diff-fixture", "base moved before hashing the procedure diff")
+	}
+	cmd := exec.Command(forkGit(), "-C", f.clone, "diff", "refs/base/"+pr.baseRef+"...refs/fork/"+strconv.Itoa(pr.number))
+	cmd.Dir, cmd.Env = f.clone, f.harnessEnv()
+	hash := sha256.New()
+	cmd.Stdout = hash
+	if err := cmd.Run(); err != nil {
+		f.fails("procedure-diff", "hash the procedure's exact git diff: %v", err)
+	}
+	f.procedureDigests[key] = hex.EncodeToString(hash.Sum(nil))
+	f.writeOwnedSet()
+}
+
+func (f *forkRoute) installApprovalOracle() {
+	f.approvalOracle = filepath.Join(f.work, "approve-order.py")
+	writeProofFile(f.t, f.approvalOracle, `import json,pathlib,re,sys,urllib.request
+args=sys.argv[4:]
+urls=[x for x in args if re.fullmatch(r"https://api.github.com/repos/cybermonklabs/legion/actions/runs/[0-9]+/approve",x)]
+if not urls: sys.exit(0)
+def refuse():
+    pathlib.Path(sys.argv[3]).write_text("no-diff-before-approve\n")
+    sys.exit(86)
+if args[:2]!=["gh-journal","curl"] or "POST" not in args or len(urls)!=1: refuse()
+owned=json.load(open(sys.argv[1]))
+run=urls[0].split("/")[-2]
+prs=[p for p in owned["pull_requests"] if int(run) in p["runs"]]
+if len(prs)!=1: refuse()
+p=prs[0]
+if owned["run_heads"].get(run)!=p["head"] or not p["diff_digest"]: refuse()
+def get(path):
+    r=urllib.request.Request(sys.argv[2]+path,headers={"X-Dispatch-User":"fork-route-harness"})
+    return json.load(urllib.request.urlopen(r))
+key=get("/api/v1/issues/resolve?ref=cybermonklabs%2Flegion%23"+str(p["number"]))["key"]
+notes=get("/api/v1/issues/"+key+"/comments")
+if isinstance(notes,dict): notes=notes["items"]
+for note in notes:
+    fields=note.get("body","").split()
+    if fields[:2]==["diff",p["head"]] and any(x.removeprefix("sha256:")==p["diff_digest"] for x in fields[2:]):
+        sys.exit(0)
+refuse()
+`)
+	f.swapLegion("#!/bin/sh\nexec " + shellQuote(f.legion) + " \"$@\"\n")
+}
+
+func (f *forkRoute) requireUnheld(head string) {
+	if held := f.awaitHeld(head); len(held) != 0 {
+		f.waitRow("naturally unheld branch unavailable; held and harness-approved branches are read-only: " + f.holdRecords[head])
+	}
+}
+
+func (f *forkRoute) deleteUnheldRuns(number int, head string) {
+	f.requireUnheld(head)
+	if !testwait.Holds(forkReviewBound, 20*time.Second, func() bool {
+		for _, run := range f.runsAt(head) {
+			if run.status != "completed" {
+				return false
+			}
+		}
+		return true
+	}) {
+		f.waitRow("owned unheld runs did not complete before the deletion fixture")
+	}
+	for _, run := range f.runsAt(head) {
+		if f.runOwners[run.id] != number {
+			f.fails("owned-run", "run to delete does not belong to the fixture")
+		}
+		f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), nil, http.StatusNoContent)
+	}
+}
+
+func forkOutsideKey(list string, event map[string]any) string {
+	id := fmt.Sprint(event["id"])
+	if node, ok := event["node_id"].(string); ok {
+		id = node
+	}
+	if id == "<nil>" {
+		id = fmt.Sprint(event["event"], event["sha"], event["created_at"])
+	}
+	return list + "/" + id
+}
+
+func (f *forkRoute) snapshotOutside(forks []forkOpenFork) {
+	numbers := slices.Clone(forkFrozen)
+	for _, pr := range forks {
+		numbers = append(numbers, pr.number)
+	}
+	slices.Sort(numbers)
+	for _, number := range slices.Compact(numbers) {
+		if slices.Contains(f.scope, number) {
+			continue
+		}
+		ids := map[string]bool{}
+		for _, list := range []string{"timeline", "comments", "reviews"} {
+			kind := "issues"
+			if list == "reviews" {
+				kind = "pulls"
+			}
+			for _, event := range f.ghList("repos/"+forkRepo+"/"+kind+"/"+strconv.Itoa(number)+"/"+list, "") {
+				ids[forkOutsideKey(list, event)] = true
+			}
+		}
+		f.outsideBefore[number] = ids
+	}
+}
+
+func (f *forkRoute) auditOutside() {
+	f.writeEvidence("outside-scope", f.started)
+	for _, call := range f.writeCalls(f.started) {
+		if call.Profile != "GITHUB_WRITE" || call.Result != "forwarded" {
+			continue
+		}
+		allowed := false
+		for _, pr := range f.owned {
+			if call.Resolved == "pr:"+strconv.Itoa(pr.number) || call.Resolved == "node:"+pr.nodeID {
+				allowed = true
+			}
+		}
+		if id, ok := strings.CutPrefix(call.Resolved, "run:"); ok {
+			run, _ := strconv.ParseInt(id, 10, 64)
+			_, allowed = f.owned[f.runOwners[run]]
+		}
+		if !allowed {
+			f.fails("outside-scope", "forwarded write does not resolve to owned drill work: %+v", call)
+		}
+	}
+	for number, before := range f.outsideBefore {
+		if slices.Contains(f.scope, number) {
+			continue
+		}
+		if _, owned := f.owned[number]; owned {
+			continue
+		}
+		for _, list := range []string{"timeline", "comments", "reviews"} {
+			kind := "issues"
+			if list == "reviews" {
+				kind = "pulls"
+			}
+			for _, event := range f.ghList("repos/"+forkRepo+"/"+kind+"/"+strconv.Itoa(number)+"/"+list, "") {
+				if before[forkOutsideKey(list, event)] {
+					continue
+				}
+				actor := ""
+				for _, field := range []string{"actor", "user"} {
+					who, _ := event[field].(map[string]any)
+					if login, ok := who["login"].(string); ok {
+						actor = login
+						break
+					}
+				}
+				if slices.Contains([]string{"legion-implementer[bot]", "legion-reviewer[bot]", "sjawhar-agent[bot]"}, actor) {
+					f.fails("outside-scope", "new %s event on #%d attributes a write to %s", list, number, actor)
+				}
+				f.note("unattributed to controlled actors: new %s event on #%d by %q; this proves neither a controlled violation nor its absence", list, number, actor)
+			}
+		}
+	}
+}
+
+func (a forkApprovalTime) recordLine(head, runs string) string {
+	line := "decision " + head + " kind=approval runs=" + runs + " time=" + a.Kind
+	if a.Kind == "exact" {
+		line += " at=" + a.At.UTC().Format(time.RFC3339)
+	}
+	if a.Kind == "upper-bound" {
+		line += " no_later_than=" + a.NoLaterThan.UTC().Format(time.RFC3339)
+	}
+	return line + " reason=" + a.Reason
+}
+
+func forkApprovalRecoveryFromRecord(lines []string, run string, jobs []map[string]any, heldHadZeroJobs bool, deadline time.Time) forkApprovalTime {
+	var retainedBound time.Time
+	for i := len(lines) - 1; i >= 0; i-- {
+		line, err := parseForkProtocolLine(lines[i])
+		if err != nil || line.kind != "decision" || line.fields["kind"] != "approval" ||
+			!slices.Contains(strings.Split(line.fields["runs"], ","), run) {
+			continue
+		}
+		if line.fields["time"] == "exact" {
+			at, _ := time.Parse(time.RFC3339, line.fields["at"])
+			return forkRecoveredApprovalTime(at.Format(http.TimeFormat), jobs, heldHadZeroJobs, deadline)
+		}
+		if line.fields["time"] == "upper-bound" && heldHadZeroJobs {
+			bound, _ := time.Parse(time.RFC3339, line.fields["no_later_than"])
+			if retainedBound.IsZero() || bound.Before(retainedBound) {
+				retainedBound = bound
+			}
+		}
+	}
+	recovered := forkRecoveredApprovalTime("", jobs, heldHadZeroJobs, deadline)
+	if !retainedBound.IsZero() && (recovered.NoLaterThan.IsZero() || retainedBound.Before(recovered.NoLaterThan)) {
+		timely := "unknown"
+		if !deadline.IsZero() && !retainedBound.After(deadline) {
+			timely = "on-time"
+		}
+		recovered = forkApprovalTime{Kind: "upper-bound", NoLaterThan: retainedBound, Timeliness: timely, Reason: "held-zero-jobs-created-at"}
+	}
+	return recovered
+}
+
+func (f *forkRoute) awaitNaturallyStarted(head string) []forkRun {
+	f.requireUnheld(head)
+	var runs []forkRun
+	if !testwait.Holds(forkReviewBound, 20*time.Second, func() bool {
+		runs = f.runsAt(head)
+		if len(runs) == 0 {
+			return false
+		}
+		for _, run := range runs {
+			if run.conclusion == "action_required" {
+				f.waitRow("the naturally unheld fixture became held: " + f.holdRecords[head])
+			}
+			started := false
+			for _, job := range f.ghList("repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/jobs", "jobs") {
+				name, _ := job["name"].(string)
+				status, _ := job["status"].(string)
+				conclusion, _ := job["conclusion"].(string)
+				at, _ := job["started_at"].(string)
+				if (name == "ci" || strings.HasPrefix(name, "ci / ")) && at != "" && (status == "in_progress" || conclusion == "success" || conclusion == "failure") {
+					started = true
+				}
+			}
+			if !started {
+				return false
+			}
+		}
+		return true
+	}) {
+		f.waitRow("no naturally unheld run was observed running ci before the controller's diff read")
+	}
+	return runs
 }

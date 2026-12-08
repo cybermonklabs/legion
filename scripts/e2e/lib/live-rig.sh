@@ -467,6 +467,14 @@ EOF
   # LEGION_E2E_LISTENER_BIN for a candidate (listener_env).
   : >"$evidence/daemon.log"
   rm -f "$evidence/proof.log"
+  if [[ $slug == fork-route-* ]]; then
+    export FORK_ROUTE_GATE_REAL
+    FORK_ROUTE_GATE_REAL=$(command -v agent-secrets) || refuse "agent-secrets is not on PATH"
+    export FORK_ROUTE_GATE_DIR="$work/write-gate"
+    mkdir -p "$FORK_ROUTE_GATE_DIR"
+    cp "$root/scripts/e2e/lib/write-gate.sh" "$FORK_ROUTE_GATE_DIR/agent-secrets"
+    chmod 700 "$FORK_ROUTE_GATE_DIR/agent-secrets"
+  fi
   env -u ENVOY_CONFIG_FILE -u ENVOY_MACHINE_ID -u ENVOY_URL -u ENVOY_TOKEN -u ENVOY_TOKEN_FILE \
     -u ENVOY_NATS_URL -u ENVOY_SESSION_ID -u ENVOY_ROLE_TOPICS -u ENVOY_INBOUND \
     -u DISPATCH_URL -u DISPATCH_PUBLIC_URL -u DISPATCH_HOST -u DISPATCH_PROXY_SOCKET -u DISPATCH_TOKEN \
@@ -488,6 +496,9 @@ EOF
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
     tee "$evidence/proof.log" || live_rig_status=${PIPESTATUS[0]}
+  if [[ $slug == fork-route-* ]] && [ -f "$evidence/rows.txt" ]; then
+    cat "$evidence/rows.txt"
+  fi
   note "the driver exited $live_rig_status"
   # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
   if ! grep -qxF "=== RUN   $test_name" "$evidence/proof.log"; then
@@ -532,6 +543,7 @@ EOF
   pass
   if [ -n "$live_rig_proof_failed" ]; then
     check=proof
+    [ "$live_rig_status" -ne 2 ] || exit 2
     exit 1
   fi
   run_end

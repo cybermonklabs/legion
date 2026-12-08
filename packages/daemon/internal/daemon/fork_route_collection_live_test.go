@@ -1320,3 +1320,75 @@ func TestForkRoutePhysicalCountHoldsTheJournal(t *testing.T) {
 		t.Errorf("the totals that agree are kept as %v counted and %v journaled, want rest 2, graphql 1 and one curl request", physical.Counted, physical.Journaled)
 	}
 }
+
+// list_finding is outside a unit's signed observation array, after its close in the day file.
+func (f *forkRoute) requireListFinding(unit, list string, total, cap, pages int) {
+	found := false
+	for _, artifact := range f.reportArtifacts() {
+		if !forkDayName.MatchString(artifact.Name) {
+			continue
+		}
+		version := 0
+		for _, v := range artifact.Versions {
+			version = max(version, v.Number)
+		}
+		status, body := f.dispatch(http.MethodGet, "/api/v1/issues/"+f.keys.report+"/artifacts/"+url.PathEscape(artifact.Slug)+"/versions/"+strconv.Itoa(version)+"?download=true", nil)
+		if status != http.StatusOK {
+			f.fails("list-finding", "could not read the published day file")
+		}
+		for line := range bytes.Lines(body) {
+			var record struct {
+				Finding map[string]string `json:"list_finding"`
+			}
+			if json.Unmarshal(line, &record) != nil || record.Finding == nil {
+				continue
+			}
+			fields := record.Finding
+			if fields["unit"] == unit && fields["list"] == list && fields["total_count"] == strconv.Itoa(total) &&
+				fields["cap"] == strconv.Itoa(cap) && fields["pages"] == strconv.Itoa(pages) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		f.fails("list-finding", "no list_finding for unit=%s list=%s total_count=%d cap=%d pages=%d", unit, list, total, cap, pages)
+	}
+}
+
+func (f *forkRoute) requireAboveBound(registered time.Time) {
+	start := registered.UTC().Truncate(time.Hour)
+	end := start.Add(time.Hour)
+	dir := filepath.Join(f.work, "s35-journals")
+	if err := f.collectAsOperator([2]string{start.Format(time.RFC3339), end.Format(time.RFC3339)}, dir); err != nil {
+		f.fails("above-bound-collection", "%v", err)
+	}
+	f.keepCollected("s35", dir)
+	// Call the unchanged adapter's own reader and renderer without the legacy CI network reads.
+	// The input is the published census, not a rewritten cap or a manufactured observation.
+	script := `import json,runpy,sys,types
+m=runpy.run_path(sys.argv[1])
+a=types.SimpleNamespace(controller_census=sys.argv[2],controller_journals=sys.argv[3])
+c=m["ctl_load"](a)
+manifest,terms,lines=m["ctl_reading"](c,m["when"](sys.argv[4]),m["when"](sys.argv[5]),int(sys.argv[6]))
+print(json.dumps({"terms":terms,"lines":lines}))
+`
+	cmd := exec.Command("python3", "-c", script, os.Getenv("FORK_ROUTE_READER"), os.Getenv("FORK_ROUTE_READER_INPUT"),
+		dir, start.Format(time.RFC3339), end.Format(time.RFC3339), strconv.Itoa(int(f.tick/time.Second)))
+	cmd.Env = f.collectorEnv()
+	out, err := cmd.CombinedOutput()
+	writeProofFile(f.t, filepath.Join(f.evidence, "s35-reader.json"), string(out))
+	if err != nil {
+		f.fails("unchanged-reader", "the unchanged reader failed: %v", err)
+	}
+	var result struct {
+		Terms struct {
+			Findings []string `json:"findings"`
+		} `json:"terms"`
+		Lines []string `json:"lines"`
+	}
+	if json.Unmarshal(out, &result) != nil || !slices.ContainsFunc(result.Terms.Findings, func(finding string) bool {
+		return strings.HasPrefix(finding, start.Format(time.RFC3339)+" is above the bound:")
+	}) {
+		f.fails("above-bound-hour", "the unchanged reader reported no above-bound finding for %s", start)
+	}
+}

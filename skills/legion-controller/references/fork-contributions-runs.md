@@ -33,6 +33,9 @@ D less 2 minutes starts the reserve for the decision's write.
 
 - A first decision is an approval of an applicable held run after the diff read, or a comment that names a concrete condition preventing approval: a refusal, step 7's drill comment, a step 9 branch comment from a `complete` list, step 10's comment, step 18's closed-state comment, or the coverage comment on `ceiling`.
   The time notice is never one.
+  Read its time as `skill://legion-controller/references/fork-contributions-record.md#the-first-decision` says.
+  Preserve an approval response's retained `Date`.
+  Without it, recovery may establish only the explicit jobs-created upper bound, or unknown time with a reason.
 
 - While the reserve is not spent, `--until` is the earlier of D less 2 minutes and the turn's end (its start plus `controller_wake_interval_seconds`), or, when the turn's end has passed, the earlier of D less 2 minutes and now plus 5 minutes.
 
@@ -44,7 +47,9 @@ D less 2 minutes starts the reserve for the decision's write.
   The first decision stays owed, and the reads after that use follow-up cutoffs: the turn's end, or now plus 5 minutes once it has passed.
 
 - At D, with no first decision, write the late mark on the fork record.
-  A first decision that comes after D is late, and the production check reports and fails it.
+  An exact first-decision time after D is late, and the production check reports and fails it.
+  An approval's upper bound at or before D proves on time.
+  An upper bound after D leaves timeliness unknown, never late.
   Never post again a first decision that the fork record holds.
   For a `pending` line with no outcome line, do as `skill://legion-controller/references/fork-contributions-record.md` says.
 
