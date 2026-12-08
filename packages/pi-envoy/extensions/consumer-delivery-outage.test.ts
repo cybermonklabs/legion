@@ -14,7 +14,6 @@ import {
   EDGE_SESSIONS_AT_BOUND_ERROR,
 } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { logger } from "@oh-my-pi/pi-utils";
 import {
   bootConsumer,
   peer,

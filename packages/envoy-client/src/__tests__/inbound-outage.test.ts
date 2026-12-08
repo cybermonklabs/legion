@@ -704,16 +704,10 @@ describe("one registration", () => {
         listenerRefusal(503, { error: "too many requests", reason: "agent_token_rate_limited" }),
         "refused",
       ],
-      [
-        listenerRefusal(429, { error: "no answer", code: "agent_token_unanswered" }),
-        "refused",
-      ],
+      [listenerRefusal(429, { error: "no answer", code: "agent_token_unanswered" }), "refused"],
       // A deferral's code is read as a code: a body that names the word as its reason is no
       // deferral.
-      [
-        listenerRefusal(503, { error: "no answer", reason: "agent_token_unanswered" }),
-        "refused",
-      ],
+      [listenerRefusal(503, { error: "no answer", reason: "agent_token_unanswered" }), "refused"],
       [listenerRefusal(503, { error: `listener: ${BUS_UNANSWERED_PREFIX}` }), "refused"],
       [new Error("no_grant"), "refused"],
     ];
