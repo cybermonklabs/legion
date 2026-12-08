@@ -285,7 +285,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if writer != "" {
-		if err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
+		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
 	}
@@ -311,22 +311,22 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 // sendSideQuestion sends the definition id's side question (sideQuestionFrame) to writer and
 // records how the send ended: a send that succeeded settles the definition's owed mark
 // (settleSideQuestion), and one that reported an error is logged and records the side question
-// not sent (recordSideQuestionNotSent). It returns the error of that settle or that record, never
-// the send's: the record is what the definition keeps of the send. createDefinition sends
-// through it right after the definition commits, and the delivery sweep through it for a side
-// question a stopped process left owed (resumeSideQuestion).
-func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) error {
+// not sent (recordSideQuestionNotSent). It returns whether the frame's send succeeded and the
+// error of that settle or that record, never the send's: the record is what the definition keeps
+// of the send. createDefinition sends through it right after the definition commits, and the
+// delivery sweep through it for a side question a stopped process left owed (resumeSideQuestion).
+func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
 	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
 		if err := s.recordSideQuestionNotSent(id); err != nil {
-			return fmt.Errorf("record the side question not sent: %w", err)
+			return false, fmt.Errorf("record the side question not sent: %w", err)
 		}
-		return nil
+		return false, nil
 	}
 	if err := s.settleSideQuestion(id); err != nil {
-		return fmt.Errorf("settle the side question sent: %w", err)
+		return true, fmt.Errorf("settle the side question sent: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 // settleSideQuestion records that the definition id's side question was sent: it settles the
@@ -378,8 +378,10 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 
 // resumeSideQuestion is the delivery sweep's send of the definition id's side question, one a
 // process that stopped between the definition's commit and its send left owed (question_owed)
-// with no answer: it sends it as createDefinition does (sendSideQuestion), under the same key. A
-// definition settled meanwhile, sent, answered or cleared, is left as it is.
+// with no answer: it sends it as createDefinition does (sendSideQuestion), under the same key,
+// and logs at INFO "dispatch: sent a definition's side question a process left unsent" with the
+// definition and session when the send succeeds. A definition settled meanwhile, sent, answered
+// or cleared, is left as it is.
 func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	var writer, question string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -391,7 +393,11 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("read definition %s's side question: %w", id, err)
 	}
-	return s.sendSideQuestion(ctx, id, writer, question)
+	sent, err := s.sendSideQuestion(ctx, id, writer, question)
+	if sent {
+		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", writer)
+	}
+	return err
 }
 
 // systemFrame is a delivery frame Dispatch sends a session as its system actor with no stored
