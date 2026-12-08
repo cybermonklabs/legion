@@ -588,12 +588,23 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
  * attributes (replay-writes.ts): each answered write whose line names the `:::check` blocks it
  * added or changed (`uncheckedCheckBlocks`), as only a run whose parser was built with the docs
  * glue's form for a docs package that declares none of SeedRendering, ReplacementRendering,
- * refuseCICheckText and introducedCIChecks names them: such a package makes that rule only in a
- * step that reads the database (refuseCICheckBlocks), which the parser leaves out. */
+ * refuseCICheckText and introducedCIChecks, at a commit that declares refuseCICheckBlocks, names
+ * them: such a package makes that rule only in that step, which reads the database and which the
+ * parser leaves out; a package that declares no refuseCICheckBlocks makes no such rule. */
 export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]): number {
   return writes.filter(
     (write) => isAnsweredWrite(write) && write.uncheckedCheckBlocks !== undefined
   ).length;
+}
+/** How many writes of `writes` the replay stand-in answered whose body the case's parser read
+ * without the route's own input type (replay-writes.ts): each answered write whose line names that
+ * route (`untypedBody`), as only a run whose parser was built with the input glue's form for an
+ * api package that names none of its routes' input types names one: such a package's handlers
+ * read those bodies into types declared inside themselves, whose refusals of a member they do not
+ * declare or whose value they cannot hold the parser leaves out (dispatch-blocks-glue.ts
+ * INPUT_GLUE). */
+export function untypedBodyWrites(writes: readonly AnsweredWriteLine[]): number {
+  return writes.filter((write) => isAnsweredWrite(write) && write.untypedBody !== undefined).length;
 }
 /** Of the stored states STATES, the document of ISSUE whose last state among them holds a plan
  * task and was stored last, by its id, or undefined. */

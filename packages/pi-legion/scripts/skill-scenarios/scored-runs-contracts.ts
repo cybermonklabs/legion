@@ -243,9 +243,9 @@ export const ApprovalPathRequest = z.strictObject({
 });
 export type ApprovalPathRequest = z.infer<typeof ApprovalPathRequest>;
 /** The forms of the glue through which the replay's Dispatch parser answers a refusal as
- * Dispatch's routes answer it (dispatch-blocks-glue.ts GLUE_SOURCES): each the call of Dispatch's own
- * mapping, `writeHandlerError`, as the api package of the commit the parser is built at declares
- * it, with the request or without it. */
+ * Dispatch's routes answer it (dispatch-blocks-glue.ts HANDLER_ERROR_GLUE): each the call of
+ * Dispatch's own mapping, `writeHandlerError`, as the api package of the commit the parser is
+ * built at declares it, with the request or without it. */
 const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
@@ -371,6 +371,8 @@ const ReplayRecords = z.strictObject({
   brokenPointers: z.array(BrokenPointer),
   uncheckedFilings: count,
   uncheckedCheckBlockWrites: count,
+  /** Answered writes whose body the parser read without its route's input type (untypedBody). */
+  untypedBodyWrites: count,
   capturedBlockReads: count,
 });
 

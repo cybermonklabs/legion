@@ -14,10 +14,12 @@
  * TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds
  * FromBlocks to, and plan-refusal.test.ts holds this copy to. That Go test also counts the refusing
  * returns of FromBlocks's own body against the causes the table names, so a refusing return that
- * body gains fails it until the table and this copy name its cause. A refusal gained inside
- * ParentOf, ParseSteps or Places, which this file copies as parentOf, parseSteps and standInCycle,
- * leaves FromBlocks through a return the count already holds, and fails the Go test only where a
- * plan of the table holds it.
+ * body gains fails it until the table and this copy name its cause. A refusal gained inside a
+ * function FromBlocks calls, ParentOf, taskOf (in its own body, or in ParseSteps, which it calls)
+ * or Places, leaves FromBlocks through a return the count already holds, and fails the Go test
+ * only where a plan of the table holds it. This file copies ParentOf, ParseSteps and Places as
+ * parentOf, parseSteps and standInCycle. taskOf's own body refuses only what ParseSteps refuses,
+ * so it has no copy of its own.
  *
  * The step grammar has its one home here: STEP_WORD and parseSteps read the words of a task's
  * `steps` for `malformed-steps` below, for the role credit of both scorers (stepRoles,

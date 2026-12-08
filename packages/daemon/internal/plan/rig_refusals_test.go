@@ -57,9 +57,9 @@ type rigRefusalTable struct {
 // one for another cause fails here, and the table and the rig's copy change with it. The test also
 // counts the returns of FromBlocks's own body that refuse a plan and holds the causes the table
 // names to that count, so a refusing return that body gains fails here until the table and the
-// rig's copy name its cause. A refusal gained inside a function FromBlocks calls, ParentOf,
-// ParseSteps (through taskOf) or Places, leaves through a return the count already holds, and fails
-// here only where a plan of the table holds it.
+// rig's copy name its cause. A refusal gained inside a function FromBlocks calls, ParentOf, taskOf
+// (in its own body, or in ParseSteps, which taskOf calls) or Places, leaves through a return the
+// count already holds, and fails here only where a plan of the table holds it.
 func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
 	raw, err := os.ReadFile(rigRefusalsPath)
 	if err != nil {

@@ -93,3 +93,93 @@ test("a row whose process would outlast it", () => {
   },
   CHILD_BOUND_MS + ROW_MARGIN_MS
 );
+
+/** The larger row leaves room for a process that runs longer than CHILD_LIMIT_MS. */
+const LARGER_ROW_LIMIT_MS = 20_000;
+const EARLIER_ROW_WORK_MS = 2_000;
+const PROCESS_SPAN_MS = CHILD_LIMIT_MS + 1_000;
+/** Each process form gets one larger row and one ordinary row, plus time to start Bun. */
+const LARGER_CHILD_BOUND_MS = 2 * (LARGER_ROW_LIMIT_MS + CHILD_LIMIT_MS) + ROW_MARGIN_MS;
+
+test(
+  "a larger row limit governs sync and async processes, counts earlier work, and restores the file clock",
+  () => {
+    const work = makeDirectory("larger-row");
+    writeFileSync(
+      join(work, "larger-clock.test.ts"),
+      `import { expect, setDefaultTimeout, test } from "bun:test";
+import { deadlineFor } from ${JSON.stringify(join(import.meta.dir, "deadline"))};
+import { fileLimit, onRowClock, spawnWithin, spawnWithinAsync } from ${JSON.stringify(join(import.meta.dir, "row-clock"))};
+
+setDefaultTimeout(fileLimit(${CHILD_LIMIT_MS}));
+const wait = { part: "the row's process", boundMs: 60_000 };
+
+for (const [kind, spawn] of [["sync", spawnWithin], ["async", spawnWithinAsync]] as const) {
+  test(\`\${kind}: a larger clock counts from the row's start\`, async () => {
+    Bun.sleepSync(${EARLIER_ROW_WORK_MS});
+    const completed = await onRowClock(${LARGER_ROW_LIMIT_MS}, async () => {
+      await Promise.resolve();
+      expect(deadlineFor(performance.now(), "the larger row").source).toContain(
+        "the row's guard of ${LARGER_ROW_LIMIT_MS} ms (useRowGuard)"
+      );
+      return await spawn(wait, ["sleep", "${PROCESS_SPAN_MS / 1000}"]);
+    });
+    expect(completed.exitCode).toBe(0);
+    expect(() => spawnWithin(wait, ["sleep", "30"])).toThrow(
+      "its row's limit of ${CHILD_LIMIT_MS} ms"
+    );
+
+    let failure: unknown;
+    try {
+      await onRowClock(${LARGER_ROW_LIMIT_MS}, async () => {
+        await Promise.resolve();
+        await spawn(wait, ["sleep", "30"]);
+      });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    const message = String(failure);
+    expect(message).toContain("its row's limit of ${LARGER_ROW_LIMIT_MS} ms");
+    const left = message.match(/did not end within the (\\d+) ms/);
+    expect(left).not.toBeNull();
+    expect(Number(left?.[1])).toBeLessThanOrEqual(
+      ${LARGER_ROW_LIMIT_MS - EARLIER_ROW_WORK_MS - PROCESS_SPAN_MS - ROW_MARGIN_MS}
+    );
+    expect(() => spawnWithin(wait, ["sleep", "30"])).toThrow(
+      "its row's limit of ${CHILD_LIMIT_MS} ms"
+    );
+  }, ${LARGER_ROW_LIMIT_MS});
+
+  test(\`\${kind}: the next row keeps the file limit\`, async () => {
+    expect(deadlineFor(performance.now(), "the next row").source).toContain(
+      "the row's guard of ${CHILD_LIMIT_MS} ms (bun test --timeout)"
+    );
+    await expect(
+      Promise.resolve().then(() => spawn(wait, ["sleep", "30"]))
+    ).rejects.toThrow("its row's limit of ${CHILD_LIMIT_MS} ms");
+  });
+}
+`
+    );
+    const child = spawnWithin(
+      { part: "the child bun test with larger row limits", boundMs: LARGER_CHILD_BOUND_MS },
+      [
+        process.execPath,
+        "test",
+        "--timeout",
+        String(CHILD_LIMIT_MS),
+        "--preload",
+        join(import.meta.dir, "row-deadline.ts"),
+        "./larger-clock.test.ts",
+      ],
+      { cwd: work }
+    );
+    const output = `${child.stdout.toString()}${child.stderr.toString()}`;
+    expect(child.exitCode, output).toBe(0);
+    expect(output).not.toContain("timed out");
+    expect(output).toMatch(/^ 4 pass$/m);
+    expect(output).toMatch(/^ 0 fail$/m);
+  },
+  LARGER_CHILD_BOUND_MS + ROW_MARGIN_MS
+);

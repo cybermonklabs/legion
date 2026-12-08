@@ -1,8 +1,9 @@
 // This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the docs glue
 // through which dispatch-blocks.go answers the steps of a write that read the text alone, the form
 // for a commit whose docs package declares none of SeedRendering, ReplacementRendering,
-// refuseCICheckText and introducedCIChecks. dispatch-blocks.ts reads those declarations in the
-// checkout it builds the program in and adds this form to the docs package (`go build -overlay`),
+// refuseCICheckText and introducedCIChecks. dispatch-blocks-glue.ts docsGlueForm selects this form
+// from those declarations, and dispatch-blocks.ts buildDispatchBlocks adds it to the docs package
+// (`go build -overlay`),
 // beside dispatch-blocks-docs.go, which calls its skillScenariosCheckText and
 // skillScenariosReplaceRefusal; dispatch-blocks-docs-with-renderings.go is the other form. It
 // holds the calls of Dispatch's own functions alone, each step in the order that commit's own code
@@ -13,20 +14,25 @@
 // (dispatch-blocks-glue.ts DOCS_NAMES), and declares each function this form and
 // dispatch-blocks-docs.go call, as they call it. The shared upload path follows ReplaceText
 // (docs/mutation.go): renderTree (docs/tree.go), parseWrittenReplacing (docs/tree.go),
-// refuseChangedAsks with readWrittenAskBlockStrictly and newAskMarkdown (docs/ask_blocks.go),
-// renderTreeWithLayout (docs/tree.go), then refuseGrowth (docs/growth.go) if the rendering changed.
-// The refusal uses wrapUnlessTooLarge (docs/tree.go).
+// refuseChangedAsks (docs/ask_blocks.go) with the written-ask glue's check and newAskMarkdown,
+// the layout glue's render (renderTreeWithLayout or renderTree, docs/tree.go), then refuseGrowth
+// (docs/growth.go) if the rendering changed. The refusal uses wrapUnlessTooLarge (docs/tree.go).
+// The ask rules this form runs of a seed and of a replacement are the written-ask glue's
+// (skillScenariosSeedAsks, skillScenariosAskRefusalInstead), and a replacement's render the layout
+// glue's (skillScenariosReplaceRender), since a commit's docs package declares each in more than
+// one way.
 //
 // The shared edit path follows ApplyOps and finishBatch (docs/mutation.go): for an empty batch only
 // validateEditPrecondition (docs/edits.go) and the held tokens; otherwise renderTree (docs/tree.go),
-// newBatchTree, validateEditPrecondition and adviseRemovedPreconditionBlock (docs/edits.go),
-// stampAskBlockIDs (docs/mutation.go), applyBatch and requirePreconditionCoverage (docs/edits.go),
-// pmdoc.EnsureBlockIDs (pmdoc/block_ids.go), validateEditedAskBlocks (docs/ask_blocks.go),
-// editBatch.outcome and, when changed, editBatch.readBack (docs/edits.go), renderTree and
-// joinedSchemaError (docs/tree.go and docs/mutation.go), then refuseGrowth (docs/growth.go) when
-// the rendering changed. ApplyOps maps the error with invalidBlockPointerOp and isEditRefusal
-// (docs/edits.go). A commit that declares one of these functions otherwise than it is called here
-// does not build the program, which fails its run with the build's error, a rig error.
+// newBatchTree and validateEditPrecondition (docs/edits.go), the layout glue's refusal of a
+// precondition, stampAskBlockIDs (docs/mutation.go), applyBatch and requirePreconditionCoverage
+// (docs/edits.go), pmdoc.EnsureBlockIDs (pmdoc/block_ids.go), validateEditedAskBlocks
+// (docs/ask_blocks.go), editBatch.outcome and, when changed, the read-back glue's read-back,
+// renderTree and joinedSchemaError (docs/tree.go and docs/mutation.go), then refuseGrowth
+// (docs/growth.go) when the rendering changed. ApplyOps maps the error with invalidBlockPointerOp
+// and isEditRefusal (docs/edits.go). A commit that declares one of these functions otherwise than
+// it is called here does not build the program, which fails its run with the build's error, a rig
+// error.
 //
 // A commit whose docs package declares none of those four names has no rule of a check block's own
 // attributes apart from the database: refuseCICheckBlocks (docs/ci_check.go) reads the three rules
@@ -44,8 +50,8 @@ const SkillScenariosDocsGlue = "SeedText's and ReplaceText's steps"
 // SkillScenariosSeed is the markdown a new document's seed of markdown stores, or the refusal that
 // seed makes of the text before it reads the database: SeedText's steps of the text, in its order
 // (docs/mutation.go): its parse over no live document, as an upload is taken
-// (parseWrittenReplacing, docs/tree.go), its asks' content rule (validateWrittenAskBlocks,
-// docs/ask_wording.go), its render with each block's offsets (renderTreeWithOffsets,
+// (parseWrittenReplacing, docs/tree.go), its asks' content rule (the written-ask glue's
+// skillScenariosSeedAsks), its render with each block's offsets (renderTreeWithOffsets,
 // docs/tree.go) and the weigh of that rendering against the limits one document holds, against no
 // rendering before it (weighRendering, docs/growth.go). Its steps after them read the database
 // (refuseBlockPointers, refuseCICheckBlocks).
@@ -54,7 +60,7 @@ func SkillScenariosSeed(markdown string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := validateWrittenAskBlocks(tree); err != nil {
+	if err := skillScenariosSeedAsks(tree); err != nil {
 		return "", &ErrInvalidAskBlock{Reason: err}
 	}
 	canonical, _, err := renderTreeWithOffsets(tree)
@@ -78,24 +84,26 @@ func SkillScenariosSeed(markdown string) (string, error) {
 // does not hold (refuseUncreatable), the carry of live's ids (carryBlockIDs) and the minting of the
 // rest (EnsureBlockIDs), which pmdoc.Parse makes too, and then the refusal of a document that reads
 // back otherwise (pmdoc.RefuseMisreadDocument, pmdoc/readback.go); then the ask rule's refusal in
-// place of the read-back's (askRefusalInstead) and the tree as an upload is taken (uploadedInput).
-// Over that live document the parse refuses no repeated id and no element and carries no id, and
-// its asks' rule (refuseChangedAsks) finds no ask changed, so this runs pmdoc.Parse,
-// pmdoc.RefuseMisreadDocument, askRefusalInstead and uploadedInput, then ReplaceText's render
-// (renderTreeWithLayout), and answers a refusal as ReplaceText does (skillScenariosReplaceRefusal).
+// place of the read-back's, where the commit reads one (the written-ask glue's
+// skillScenariosAskRefusalInstead), and the tree as an upload is taken (uploadedInput). Over that
+// live document the parse refuses no repeated id and no element and carries no id, and its asks'
+// rule (refuseChangedAsks) finds no ask changed, so this runs pmdoc.Parse,
+// pmdoc.RefuseMisreadDocument, that ask refusal and uploadedInput, then ReplaceText's render (the
+// layout glue's skillScenariosReplaceRender), and answers a refusal as ReplaceText does
+// (skillScenariosReplaceRefusal).
 func SkillScenariosReplacement(markdown string) (string, error) {
 	tree, err := pmdoc.Parse(pmdoc.LineFeeds(markdown))
 	if err == nil {
 		err = pmdoc.RefuseMisreadDocument(tree)
 	}
-	if ask := askRefusalInstead(markdown, err); ask != err {
+	if ask := skillScenariosAskRefusalInstead(markdown, err); ask != err {
 		return "", skillScenariosReplaceRefusal(ask)
 	}
 	tree, err = uploadedInput(tree, err)
 	if err != nil {
 		return "", skillScenariosReplaceRefusal(err)
 	}
-	canonical, _, _, err := renderTreeWithLayout(tree)
+	canonical, err := skillScenariosReplaceRender(tree)
 	if err != nil {
 		return "", skillScenariosReplaceRefusal(err)
 	}

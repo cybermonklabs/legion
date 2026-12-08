@@ -1,4 +1,4 @@
-import { fileLimit, ROW_MARGIN_MS, type Wait } from "@legion/test-fixtures/row-clock";
+import { fileLimit, onRowClock, ROW_MARGIN_MS, type Wait } from "@legion/test-fixtures/row-clock";
 
 /**
  * A row's or a hook's own work in this process, in milliseconds: its reads, writes and copies of
@@ -17,6 +17,19 @@ export const ROW_WORK_MS = 60_000;
  */
 export function rowLimit(...waits: readonly Wait[]): number {
   return waits.reduce((sum, wait) => sum + wait.boundMs, ROW_WORK_MS + ROW_MARGIN_MS);
+}
+
+/**
+ * A row's callback and Bun limit, both using rowLimit of the same waits. Spread the tuple after
+ * the name in `test(name, ...rowWithLimit(run, ...waits))`. Its process clock stays in place until
+ * the callback ends; useRowGuard keeps shared waits at that limit until the next row mark.
+ */
+export function rowWithLimit(
+  run: () => void | Promise<void>,
+  ...waits: readonly Wait[]
+): [() => Promise<void>, number] {
+  const limitMs = rowLimit(...waits);
+  return [() => onRowClock(limitMs, run), limitMs];
 }
 
 /**

@@ -260,9 +260,7 @@ export function caseWorldReads(input: RebuildCase, answers: readonly CapturedRea
       continue;
     }
     if (kind !== "artifacts") continue;
-    const read = byPath.get(route);
-    const body =
-      sub === undefined && read !== undefined && "body" in read ? parsedJson(read.body) : undefined;
+    const body = sub === undefined ? captured(route) : undefined;
     const document =
       sub === "text" ||
       sub === "blocks" ||

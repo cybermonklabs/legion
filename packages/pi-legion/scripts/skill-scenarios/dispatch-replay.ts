@@ -301,8 +301,10 @@ function servedByTheRun(
  * stored and its canonical plan tasks, an empty list included, as `storedText`, reusing the parser
  * output the write already obtained (plan-tasks.ts StoredText); a
  * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
- * `dispatchRefusal`: that refusal's status, code and words; and an answered write that met a path
- * on which the stand-in answers otherwise than Dispatch carries `approvalPaths`, each such path
+ * `dispatchRefusal`: that refusal's status, code and words; an answered write whose body the
+ * case's parser read without its route's own input type carries that route as `untypedBody`
+ * (write-route.ts BodyReads); and an answered write that met a path on which the stand-in
+ * answers otherwise than Dispatch carries `approvalPaths`, each such path
  * (approval-paths.ts). For any other
  * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A read whose path net/http
  * cannot unescape (a `%` that two hex digits do not follow) is answered as net/http answers it,

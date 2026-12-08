@@ -5,13 +5,29 @@
 // with (SkillScenariosRefusal), through skillScenariosWriteHandlerError, which the form of the
 // glue that calls writeHandlerError as the checkout declares it defines
 // (dispatch-blocks-api-with-request.go, dispatch-blocks-api-without-request.go), added beside
-// this file, makes the upload route's refusals of a different artifact kind
-// (SkillScenariosKindMismatch), of a blank create at a role's slug (SkillScenariosCreateRoleName)
-// and of a blank write under a held name (SkillScenariosBlankWrite), gives the role a document at
-// a slug takes (SkillScenariosDocumentRole), answers Dispatch's two round trips through their own
-// handlers (SkillScenariosRoundTrip), reads an event list's query as its route reads it
-// (SkillScenariosEventQuery), and answers the position a single comment read gives its anchor's
+// this file, makes the upload route's refusal of a different artifact kind
+// (SkillScenariosKindMismatch), gives the role a document at a slug takes
+// (SkillScenariosDocumentRole), answers Dispatch's two round trips through their own handlers
+// (SkillScenariosRoundTrip), reads an event list's query as its route reads it
+// (SkillScenariosEventQuery) and the state an issue's asks list lists by as its route reads it
+// (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
+//
+// Three steps a commit's api package declares in more than one way are each a glue of its own,
+// whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
+// (dispatch-blocks-glue.ts). The input glue reads the bodies of the routes whose input type a
+// commit may not name: dispatch-blocks-api-with-input-types.go, into each route's own type, or
+// dispatch-blocks-api-without-input-types.go, into a map of the body's members, for a commit whose
+// handlers read them into types declared inside themselves; each defines skillScenariosReadInput,
+// which SkillScenariosReadBody calls, and skillScenariosEditInput, which SkillScenariosEditInput
+// calls. The JSON-body glue holds the edit route's reader and its rule of a replace's members:
+// dispatch-blocks-api-with-json-body.go (decodeJSONBody, replaceFieldsRefusal) or
+// dispatch-blocks-api-without-json-body.go (decodeJSON, and no such rule); each defines
+// skillScenariosDecodeEditBody and skillScenariosReplaceFields, which the input glue's forms call.
+// The blank-upload glue holds the upload route's refusals of a write with no content:
+// dispatch-blocks-api-with-blank-refusals.go (createRoleNameRefusal,
+// blankWriteToADocumentThatExists) or dispatch-blocks-api-without-blank-refusals.go (neither);
+// each defines SkillScenariosCreateRoleName and SkillScenariosBlankWrite.
 
 package api
 
@@ -39,18 +55,6 @@ func SkillScenariosRefusal(err error) (int, []byte) {
 // SkillScenariosKindMismatch is the upload route's own refusal of a different artifact kind.
 func SkillScenariosKindMismatch(name string, artifact model.Artifact, kind string) error {
 	return artifactKindMismatch(name, artifact, kind)
-}
-
-// SkillScenariosCreateRoleName is the upload route's own refusal of a create with no content
-// under name, whose minted slug is the slug of the issue's role document.
-func SkillScenariosCreateRoleName(name, slug, role string) error {
-	return createRoleNameRefusal(name, slug, role)
-}
-
-// SkillScenariosBlankWrite is the upload route's own refusal of a write with no content under
-// name, which names artifact, a document that exists.
-func SkillScenariosBlankWrite(name string, artifact model.Artifact) error {
-	return blankWriteToADocumentThatExists(name, artifact)
 }
 
 // SkillScenariosDocumentRole is the role a document of kind at slug on issue key takes, as the
@@ -108,62 +112,54 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 }
 
 // SkillScenariosEditInput is the ops and the precondition body holds, as POST
-// /api/v1/artifacts/{id}/edits reads its body before it reads the document (editArtifact's
-// decodeJSONBody, applyEdits' replaceFieldsRefusal), or that read's refusal.
-func SkillScenariosEditInput(body []byte) ([]model.EditOp, *model.EditPrecondition, error) {
+// /api/v1/artifacts/{id}/edits reads its body before it reads the document, through the input
+// glue's form (skillScenariosEditInput), whether that form read it without the route's own input
+// type (untyped), and that read's refusal.
+func SkillScenariosEditInput(body []byte) ([]model.EditOp, *model.EditPrecondition, bool, error) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	var input editArtifactInput
-	read, err := decodeJSONBody(request, &input)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := replaceFieldsRefusal(input.Ops, read); err != nil {
-		return nil, nil, err
-	}
-	return input.Ops, input.Precondition, nil
+	return skillScenariosEditInput(request)
 }
 
 // SkillScenariosReadBody is the refusal route, one of the stand-in's write routes with a JSON body
-// named by its method and pattern, makes of body as it reads it, each route into its own input
-// type with its own reader: the status and the body it answers, or 0 and no body where it reads
-// body. Its error names a route the stand-in reads no JSON body of.
-func SkillScenariosReadBody(route string, body []byte) (int, []byte, error) {
+// named by its method and pattern, makes of body as it reads it, each route with its own reader:
+// the status and the body it answers, or 0 and no body where it reads body, and whether the input
+// glue's form read it without the route's own input type (untyped). A route whose input type a
+// commit may not name is read by that glue's form (skillScenariosReadInput). Its error names a
+// route the stand-in reads no JSON body of.
+func SkillScenariosReadBody(route string, body []byte) (int, []byte, bool, error) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	var err error
+	untyped := false
 	switch route {
-	case "POST /api/v1/issues":
-		err = decodeJSON(request, new(createIssueInput))
-	case "PATCH /api/v1/issues/{key}":
-		err = decodeJSON(request, new(updateIssueInput))
 	case "POST /api/v1/issues/{key}/messages":
 		err = decodeJSON(request, new(createMessageInput))
-	case "POST /api/v1/issues/{key}/claim":
-		err = decodeJSON(request, new(claimIssueInput))
-	case "DELETE /api/v1/issues/{key}/claim":
-		err = decodeJSON(request, new(actorInput))
 	case "POST /api/v1/issues/{key}/comments":
 		err = decodeJSON(request, new(commentInput))
-	case "POST /api/v1/artifacts/{id}/approval-requests":
-		// decodeOptionalJSON: a request with no body reads as none.
-		if len(body) > 0 {
-			err = decodeJSON(request, new(approvalRequestInput))
-		}
 	case "POST /api/v1/issues/{key}/artifacts":
 		answer := httptest.NewRecorder()
 		if _, read := (&server{}).jsonArtifactUpload(answer, request); !read {
-			return answer.Code, answer.Body.Bytes(), nil
+			return answer.Code, answer.Body.Bytes(), false, nil
 		}
-		return 0, nil, nil
+		return 0, nil, false, nil
+	case "POST /api/v1/artifacts/{id}/approval-requests":
+		// decodeOptionalJSON: a request with no body reads as none.
+		if len(body) == 0 {
+			return 0, nil, false, nil
+		}
+		fallthrough
 	default:
-		return 0, nil, fmt.Errorf("the stand-in reads no JSON body of %s", route)
+		var known bool
+		if known, untyped, err = skillScenariosReadInput(route, request); !known {
+			return 0, nil, false, fmt.Errorf("the stand-in reads no JSON body of %s", route)
+		}
 	}
 	if err != nil {
 		status, refusal := SkillScenariosRefusal(err)
-		return status, refusal, nil
+		return status, refusal, untyped, nil
 	}
-	return 0, nil, nil
+	return 0, nil, untyped, nil
 }
 
 // SkillScenariosEventQuery is the refusal GET /api/v1/issues/{key}/events makes of query, its
@@ -174,6 +170,15 @@ func SkillScenariosEventQuery(query string) error {
 	request.URL.RawQuery = query
 	_, err := parseEventListOptions(request)
 	return err
+}
+
+// SkillScenariosAskState is the state GET /api/v1/issues/{key}/asks lists by for query, its raw
+// query, as that route reads it before it reads the issue (listIssueAsks' parseAskListState), or
+// that read's refusal.
+func SkillScenariosAskState(query string) (string, error) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/asks", nil)
+	request.URL.RawQuery = query
+	return parseAskListState(request)
 }
 
 // skillScenariosHeldDocument is the document service of a server whose one document is tree, a

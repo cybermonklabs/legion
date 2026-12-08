@@ -46,6 +46,7 @@ import {
   uncheckedCheckBlockWrites,
   uncheckedFilings,
   unstoredPlansSay,
+  untypedBodyWrites,
 } from "./owner-cases";
 import {
   type AnsweredWriteLine,
@@ -158,11 +159,13 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * owner-cases.ts uncheckedFilings); how many writes it stored that add or change a `:::check`
  * block without the rule of a check block's own attributes, which a parser built with the docs
  * glue's form for a docs package that declares none of SeedRendering, ReplacementRendering,
- * refuseCICheckText and introducedCIChecks leaves out (`uncheckedCheckBlockWrites`, owner-cases.ts
- * uncheckedCheckBlockWrites); and how many reads of a captured document no write stored the
- * case's parser answered from the captured text, reads of its blocks and text reads whose
- * captured text holds asks (`capturedBlockReads`, the `from: "parser"` lines of
- * case/dispatch-reads.jsonl). Writes
+ * refuseCICheckText and introducedCIChecks leaves out at a commit that makes that rule
+ * (`uncheckedCheckBlockWrites`, owner-cases.ts uncheckedCheckBlockWrites); how many answered
+ * writes name a route whose body the case's parser read without that route's own input type
+ * (`untypedBodyWrites`, owner-cases.ts untypedBodyWrites); and how many reads of a captured
+ * document no write stored the case's parser answered from the captured text, reads of its
+ * blocks and text reads whose captured text holds asks (`capturedBlockReads`, the
+ * `from: "parser"` lines of case/dispatch-reads.jsonl). Writes
  * score.json, judge-input.md and each judge-input-<item>.md, and answers the score. A
  * record missing or malformed, a write the replay did not answer among them, is thrown, which
  * score.ts makes the run's rig error, and so is a run whose replay logs name a fault of the
@@ -356,6 +359,7 @@ export function ownerCases(
     brokenPointers: brokenPointers(writes),
     uncheckedFilings: uncheckedFilings(writes),
     uncheckedCheckBlockWrites: uncheckedCheckBlockWrites(writes),
+    untypedBodyWrites: untypedBodyWrites(writes),
     capturedBlockReads: reads.filter((read) => read.from === "parser").length,
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
@@ -746,9 +750,11 @@ export function ownerCasesCells(
  * block pointer Dispatch's `pmdoc.CheckBlockPointers` would refuse, by name with those pointers;
  * how many filings the stand-in stored without Dispatch's near-copy check over all of them
  * (`uncheckedFilings`); how many writes it stored that add or change a `:::check` block without
- * the rule of a check block's own attributes over all of them (`uncheckedCheckBlockWrites`); and
- * how many reads of a captured document the case's parser answered over all of them, reads of its
- * blocks and text reads whose captured text holds asks (`capturedBlockReads`), so a reader sees
+ * the rule of a check block's own attributes over all of them (`uncheckedCheckBlockWrites`); how
+ * many writes whose body the case's parser read without the route's own input type over all of
+ * them (`untypedBodyWrites`); and how many reads of a captured document the case's parser
+ * answered over all of them, reads of its blocks and text reads whose captured text holds asks
+ * (`capturedBlockReads`), so a reader sees
  * how much of the arm's runs those known differences could touch:
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
  *   <x> split][, <k> no plan][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict
@@ -765,8 +771,9 @@ export function ownerCasesCells(
  *   by <t> of <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted
  *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
  *   <c> counted runs; writes adding or changing a check block stored without Dispatch's rule of
- *   its attributes: <w> over <c> counted runs; reads of captured documents the case's parser
- *   answered (their blocks, and their texts that hold asks): <b> over <c> counted runs[; set
+ *   its attributes: <w> over <c> counted runs; writes whose body the case's parser read without
+ *   the route's own input type: <t> over <c> counted runs; reads of captured documents the case's
+ *   parser answered (their blocks, and their texts that hold asks): <b> over <c> counted runs[; set
  *   split: <SPLIT_POOL>][; set <set>: not run: <reason>[; verdict UNKNOWN]]…`
  * An item judged by its one judge (`attest-needs`) has no split. A joint control (arm `a`) gives
  * each of its items' counts first, `<item> <p> pass, <f> fail[, <k> no plan][, <q> pending] of
@@ -887,6 +894,10 @@ export function ownerCasesArmLines(
       )} over ${counted.length} counted runs`,
       `writes adding or changing a check block stored without Dispatch's rule of its attributes: ${counted.reduce(
         (sum, row) => sum + row.uncheckedCheckBlockWrites,
+        0
+      )} over ${counted.length} counted runs`,
+      `writes whose body the case's parser read without the route's own input type: ${counted.reduce(
+        (sum, row) => sum + row.untypedBodyWrites,
         0
       )} over ${counted.length} counted runs`,
       `reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): ${counted.reduce(

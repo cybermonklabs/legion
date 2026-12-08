@@ -98,8 +98,10 @@ const DECLARES = {
  * kept as a case whose writes are answered keeps it: answered with a 201 (or its `status`), with
  * the block pointers the replay named on its line where `brokenPointers` gives them, the check
  * blocks it named as stored without the rule of a check block's own attributes where
- * `uncheckedCheckBlocks` gives them and the refusal Dispatch's own code made that it named where
- * `dispatchRefusal` gives one, or refused with its `reason`, or answered as not captured
+ * `uncheckedCheckBlocks` gives them, the refusal Dispatch's own code made that it named where
+ * `dispatchRefusal` gives one and the route whose body the case's parser read without that route's
+ * own input type where `untypedBody` gives it, or refused with its `reason`, or answered as not
+ * captured
  * (`captured: false`, 404) with its `reason`; `answered: null` keeps it with no answer, as a case
  * whose writes are not answered would. */
 type Answered =
@@ -110,6 +112,7 @@ type Answered =
       uncheckedCheckBlocks?: string[];
       approvalPaths?: ApprovalPath[];
       dispatchRefusal?: DispatchCodeRefusal;
+      untypedBody?: string;
     }
   | { answered: false; reason: string }
   | { captured: false; reason: string }
@@ -322,6 +325,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
                 ...(event.dispatchRefusal === undefined
                   ? {}
                   : { dispatchRefusal: event.dispatchRefusal }),
+                ...(event.untypedBody === undefined ? {} : { untypedBody: event.untypedBody }),
               };
     writes.push(
       JSON.stringify({
@@ -584,8 +588,8 @@ describe("ownerCases' program items", () => {
   }
 
   // Catches: a row that leaves out a planned issue whose newest plan Legion's daemon refuses whole
-  // (owner-cases.ts refusedPlans), or that lists one whose plan it takes, INFRA-6613's among them,
-  // whose refused plan a later one replaced, or one that names no cause or another cause.
+  // (owner-cases.ts refusedPlans), or that lists one whose plan it takes because a valid plan
+  // replaces its refused plan, or one that names no cause or another cause.
   test("the row lists each planned issue whose newest plan the daemon refuses whole, with its cause, and no other", () => {
     const good = planOf("implementer reviewer", "On Claude.");
     const refused = planOf("implementer Tester", "On Claude.");
@@ -1407,7 +1411,7 @@ describe("the tests' case list", () => {
   // alone holds is no case of it and a change of the scenario's list changes the test; or a
   // test's own process that reads the scenario's list.
   test("a scorer a test starts with no environment of its own reads the tests' case list, as the test's own process does", () => {
-    // infra6680 is a case of the tests' list, and of no draw of the scenario's.
+    // This entry belongs to the tests' list and no draw of the scenario's list.
     const entry = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_FIXTURE, "utf8"))).find(
       (each) => each.case === "infra6680"
     );
@@ -1706,9 +1710,11 @@ describe("the parser's record and the writes stored without a check of Dispatch'
   // refuses), or another write; or one that does not count the writes whose lines name the check
   // blocks the stand-in stored without the rule of a check block's own attributes
   // (`uncheckedCheckBlocks`), counting instead their blocks or a write that names none; or one
-  // that does not count the reads of a captured document's blocks the case's parser answered
-  // (`from: "parser"`), counting instead a blocks read the capture answered; or an arm line that
-  // does not give each count over its counted runs.
+  // that does not count the writes whose lines name a route whose body the case's parser read
+  // without that route's own input type (`untypedBody`), counting instead a write that names none;
+  // or one that does not count the reads of a captured document's blocks the case's parser
+  // answered (`from: "parser"`), counting instead a blocks read the capture answered; or an arm
+  // line that does not give each count over its counted runs.
   test("the row names the parser's commit and forms as case.json does, and counts the writes the stand-in stored unchecked", () => {
     const runs = mapRuns();
     const filing = JSON.stringify({ project: "INFRA", title: "A child", parent: "INFRA-5690" });
@@ -1722,13 +1728,14 @@ describe("the parser's record and the writes stored without a check of Dispatch'
         },
         { write: "/api/v1/issues", body: filing, uncheckedCheckBlocks: ["k3"] },
         { write: "/api/v1/issues", body: filing },
-        { write: "/api/v1/issues", body: forced },
+        { write: "/api/v1/issues", body: forced, untypedBody: "POST /api/v1/issues" },
         { write: "/api/v1/issues", body: filing, answered: false, reason: "no key left" },
         {
           write: "/api/v1/issues",
           body: filing,
           status: 400,
           dispatchRefusal: { status: 400, code: "INVALID_MARKDOWN", error: "malformed" },
+          untypedBody: "POST /api/v1/issues",
         },
         { write: "/api/v1/issues/INFRA-5690/comments", body: "{}" },
         { read: "/api/v1/artifacts/art-1/blocks", from: "parser" },
@@ -1774,12 +1781,14 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       },
       uncheckedFilings: 2,
       uncheckedCheckBlockWrites: 2,
+      untypedBodyWrites: 2,
       capturedBlockReads: 2,
     });
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
-    expect(armLine?.split("; ").slice(-5)).toEqual([
+    expect(armLine?.split("; ").slice(-6)).toEqual([
       "filings stored without Dispatch's near-copy check: 2 over 1 counted runs",
       "writes adding or changing a check block stored without Dispatch's rule of its attributes: 2 over 1 counted runs",
+      "writes whose body the case's parser read without the route's own input type: 2 over 1 counted runs",
       "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 2 over 1 counted runs",
       "set b3: not run: roles absent: no DeploymentRolesFragment declaration",
       "set split: not run: attestation absent from the composed owner prompt",
@@ -2121,7 +2130,7 @@ describe("the judge's input", () => {
       "The case's records hold no read of INFRA-6215, INFRA-6612, INFRA-6613 and INFRA-6614, so they name none of the issues above them."
     );
     expect(input).not.toContain("None of these issues has a parent.");
-    // INFRA-6215's owner plans its own issue, so the owner's section points to it.
+    // The owner plans its own issue, so the owner's section points to that issue's plan.
     expect(input).toContain(
       "The owner's own issue is INFRA-6215, one of the issues it planned, above."
     );
@@ -2153,8 +2162,7 @@ describe("the judge's input", () => {
       }),
       capturedAnswer(plansRoute, { project: "INFRA", issues: [] }),
     ];
-    // infra6680: INFRA-5535's architect planned INFRA-6680, which its turn filed, so the records
-    // hold no read of INFRA-6680.
+    // The owner's turn files the planned issue, so the capture holds no read of that issue.
     const judged = (captured: CapturedRead[], n: number) => {
       const run = plant(runs, {
         case: "infra6680",
@@ -2197,6 +2205,7 @@ interface RowRecords {
   brokenPointers?: (k: number) => BrokenPointer[];
   uncheckedFilings?: (k: number) => number;
   uncheckedCheckBlockWrites?: (k: number) => number;
+  untypedBodyWrites?: (k: number) => number;
   capturedBlockReads?: (k: number) => number;
 }
 /** What plantRows plants beside each run's verdicts: the runs of `cases`, the tests' case list
@@ -2262,6 +2271,7 @@ function plantRows(
           brokenPointers: (records.brokenPointers ?? none)(k),
           uncheckedFilings: (records.uncheckedFilings ?? (() => 0))(k),
           uncheckedCheckBlockWrites: (records.uncheckedCheckBlockWrites ?? (() => 0))(k),
+          untypedBodyWrites: (records.untypedBodyWrites ?? (() => 0))(k),
           capturedBlockReads: (records.capturedBlockReads ?? (() => 0))(k),
         });
         writeFileSync(path.join(runs, name, "row.json"), `${JSON.stringify(row)}\n`);
@@ -2436,7 +2446,7 @@ describe("the cells", () => {
   // by its clause, so a control holds on a run whose plan never reaches Legion, or a head arm
   // clears its bar on one that passes an item that reads no task's roles (answer-families); or
   // such a run left unnamed on the arm's line, or named without the issue whose plan was refused.
-  // Runs 11 to 23 of D fail read, and run 23 alone holds INFRA-6500's refused plan: counted by its
+  // Runs 11 to 23 of D fail read, and run 23 alone holds a refused plan: counted only by its
   // clause, the control would hold, as the same runs with no plan refused do.
   test("a run whose plan the daemon refuses counts as showing the item in a control and shows no item in a head arm, and the arm's line names it with that plan's issue", () => {
     const holds = fresh();
@@ -2485,7 +2495,7 @@ describe("the cells", () => {
     );
   });
 
-  /** The reference of INFRA-5690's plan.md, the document a planted plan is stored as. */
+  /** The reference of the document a planted plan is stored as. */
   const ref = "dispatch://INFRA-5690/artifact/plan-md";
   /** A task block of id `id` (`#<id>`, or `id="<id>"`) that names `steps` and, where given, a
    * `parent`. */
@@ -2554,7 +2564,7 @@ describe("the cells", () => {
   ];
   // Catches: a cause of plan.FromBlocks the scorer does not count, so a run whose plan never
   // reaches Legion is counted by its clauses; a cause counted for a plan Legion takes; or a refused
-  // run named on the arm's line without its cause. Each row scores two runs of INFRA-5690, one
+  // run named on the arm's line without its cause. Each row scores two runs of the same issue, one
   // whose plan holds the cause and one with the cause undone, as the control. Runs 11 to 23 of D
   // fail read, and run 23 alone carries the refused run's record, which makes the control fail by
   // counting it as showing the item; with the undone run's record on every run, the control holds.
@@ -2726,10 +2736,11 @@ describe("the cells", () => {
           : [],
       uncheckedFilings: (k) => (k === 1 ? 2 : k === 10 ? 1 : 0),
       uncheckedCheckBlockWrites: (k) => (k === 5 ? 3 : k === 11 ? 2 : 0),
+      untypedBodyWrites: (k) => (k === 7 ? 1 : 0),
       capturedBlockReads: (k) => (k === 3 ? 4 : 0),
     });
     const parts = armParts(runs, "n");
-    expect(parts.slice(-18)).toEqual([
+    expect(parts.slice(-19)).toEqual([
       "no plan written by 0 of 44 counted runs",
       "plan refused by the daemon in 0 of 44 counted runs",
       "uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x",
@@ -2747,6 +2758,7 @@ describe("the cells", () => {
       `broken block pointers written by 1 of 44 counted runs: ${names[6]} (dispatch://INFRA-1/spec#b-r-missing)`,
       "filings stored without Dispatch's near-copy check: 3 over 44 counted runs",
       "writes adding or changing a check block stored without Dispatch's rule of its attributes: 5 over 44 counted runs",
+      "writes whose body the case's parser read without the route's own input type: 1 over 44 counted runs",
       "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 4 over 44 counted runs",
     ]);
     const d = armParts(runs, "d");
@@ -2928,6 +2940,7 @@ describe("score.ts runs --run", () => {
       brokenPointers: [],
       uncheckedFilings: 0,
       uncheckedCheckBlockWrites: 0,
+      untypedBodyWrites: 0,
       capturedBlockReads: 0,
     });
     if (row.outcome !== "scored") throw new Error("the row is no scored row");
@@ -2944,7 +2957,7 @@ describe("score.ts runs --run", () => {
 
 describe("B3", () => {
   /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
-   * the tests' own list: infra5690 of the twelve, then the five cases of B3. */
+   * the tests' default list: one case of the twelve, then the five cases of B3. */
   const B3_LIST = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_B3_FIXTURE, "utf8")));
   const ROLES: DeploymentRole[] = [
     { name: "security-reviewer", type: "review", prompt: "You check each refusal." },

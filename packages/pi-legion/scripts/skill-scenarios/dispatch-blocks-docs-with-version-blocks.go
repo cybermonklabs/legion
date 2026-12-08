@@ -2,10 +2,11 @@
 // glue through which dispatch-blocks.go answers GET /api/v1/artifacts/{id}/versions/{number}
 // with ?blocks=true for a version that stores markdown, the form for a commit whose docs package
 // declares VersionBlocks(stored string) (string, []model.ArtifactBlock, error), which that route
-// calls for blocks=true (api/artifacts.go serveArtifactVersion). dispatch-blocks.ts reads that
-// declaration in the checkout it builds the program in (versionBlocksGlue) and adds this form to
-// the docs package (`go build -overlay`); dispatch-blocks-docs-without-version-blocks.go is the
-// other form. It holds the call of Dispatch's own function alone.
+// calls for blocks=true (api/artifacts.go serveArtifactVersion). dispatch-blocks-glue.ts
+// versionBlocksGlue reads that declaration in the checkout the program is built in, and
+// dispatch-blocks.ts buildDispatchBlocks adds this form to the docs package (`go build -overlay`);
+// dispatch-blocks-docs-without-version-blocks.go is the other form. It holds the call of
+// Dispatch's own function alone.
 
 package docs
 

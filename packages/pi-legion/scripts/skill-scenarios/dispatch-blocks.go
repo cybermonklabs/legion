@@ -3,30 +3,49 @@
 // computed by Dispatch's own functions, for the Dispatch replay stand-in (replay-writes.ts). It
 // belongs to no module: dispatch-blocks.ts builds it with `go build -overlay` as a main inside a
 // checkout's packages/envoy, the one place Dispatch's internal packages can be imported from, with
-// files of its own added to the docs and api packages (dispatch-blocks-docs.go, the form of the
-// docs glue whose names the checkout's docs package declares,
+// files of its own added to the docs, api and pmdoc packages (dispatch-blocks-docs.go, the form of
+// the docs glue whose names the checkout's docs package declares,
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-docs-anchor.go, the form of the version-blocks glue the checkout's declaration
 // of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go or
 // dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
-// dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go,
+// dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, the form
+// of the written-ask glue the checkout's declarations of readWrittenAskBlockStrictly,
+// validateWrittenAskBlocks and askRefusalInstead choose,
+// dispatch-blocks-docs-with-written-ask-reads.go, dispatch-blocks-docs-with-written-ask-blocks.go
+// or dispatch-blocks-docs-with-ask-content-errors.go, the form of the layout glue its declarations
+// of renderTreeWithLayout and adviseRemovedPreconditionBlock choose,
+// dispatch-blocks-docs-with-layout.go or dispatch-blocks-docs-without-layout.go, the form of the
+// read-back glue its declarations of editBatch.readBack and EditOutcome.Written choose,
+// dispatch-blocks-docs-with-read-back.go or dispatch-blocks-docs-without-read-back.go;
 // dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
-// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, and
-// the form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
-// dispatch-blocks-api-with-role-name.go or dispatch-blocks-api-without-role-name.go), which
-// reach the steps those packages keep unexported. One program serves each checkout's version
-// of those packages: the replay of a case builds it at the commit production Dispatch served at the
-// case's time, the commit the case's block schema is staged from, else at the case's commit.
+// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, the
+// form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
+// dispatch-blocks-api-with-role-name.go or dispatch-blocks-api-without-role-name.go, the form of
+// the input glue its declarations of the write routes' input types choose,
+// dispatch-blocks-api-with-input-types.go or dispatch-blocks-api-without-input-types.go, the form
+// of the JSON-body glue its declarations of decodeJSONBody and replaceFieldsRefusal choose,
+// dispatch-blocks-api-with-json-body.go or dispatch-blocks-api-without-json-body.go, and the form
+// of the blank-upload glue its declarations of createRoleNameRefusal and
+// blankWriteToADocumentThatExists choose, dispatch-blocks-api-with-blank-refusals.go or
+// dispatch-blocks-api-without-blank-refusals.go; and the form of the schema glue the checkout's
+// pmdoc declaration of Install chooses, dispatch-blocks-pmdoc-with-install.go or
+// dispatch-blocks-pmdoc-without-install.go), which reach the steps those packages keep unexported.
+// One program serves each checkout's version of those packages: the replay of a case builds it at
+// the commit production Dispatch served at the case's time, the commit the case's block schema is
+// staged from, else at the case's commit.
 //
 // Each command but `schema` and `built` reads one JSON object on stdin and prints one on stdout.
 // Every such request names `schema`, the block schema the case's bundle holds (the answer of GET
-// /api/v1/schema/blocks), which is installed first (pmdoc.Install), and a request that names none
-// is refused: dispatch-blocks.ts sends it on every call (DispatchParser), so no call runs under
-// the schema the build embeds for want of one. A document the stand-in holds is
-// `{markdown, ids, asks}`: its stored text, its block ids in document order (heldTree), and the
-// ask entries its last text answer carried (textAnswer), the captured ask answers that survive
-// its writes among them.
+// /api/v1/schema/blocks), which is installed first (pmdoc.SkillScenariosInstall, the schema glue's
+// form: pmdoc.Install, or nothing at a commit that installs no schema and reads by the one its
+// build embeds), and a request that names none is refused: dispatch-blocks.ts sends it on every
+// call (DispatchParser), so no call runs under the schema the build embeds for want of one. A
+// document the stand-in holds is `{markdown, ids, asks}`: its stored text, its block ids in
+// document order (heldTree), and the ask entries its last text answer carried for the next write
+// (textAnswer): every captured ask entry, by its block id, whether or not the text still holds its
+// block.
 // A command answers `{text}`, the document it leaves (heldText): its markdown, its ids, its
 // blocks, each block as GET /api/v1/artifacts/{id}/blocks lists it before it writes onto it what
 // the document's rows say of it (docs.SkillScenariosBlocks), at any depth, with its markdown and,
@@ -46,14 +65,17 @@
 //	         not hold, which the most permissive replacement answers (docs.SkillScenariosReplacement)
 //	body     {route, body}: the read of body by route, a write route the stand-in answers that
 //	         takes a JSON body, named by its method and pattern, into its own input type with its
-//	         own reader (SkillScenariosReadBody): `{}`, or `{refusal}`
+//	         own reader (SkillScenariosReadBody): `{}`, or `{refusal}`, each with `untyped: true`
+//	         where the input glue's form read it into a map of its members, at a commit that
+//	         names no input type of route
 //	ops      {body}: POST /api/v1/artifacts/{id}/edits' read of its body, which comes before its
 //	         read of the document (SkillScenariosEditInput): `{ops}`, the name of each operation, in
-//	         order, or `{refusal}`
+//	         order, or `{refusal}`, each with `untyped: true` as `body` gives it
 //	edit     {schema, document, body, tokens}: POST /api/v1/artifacts/{id}/edits with body over
 //	         the held document, its precondition checked against tokens, the stand-in's own tokens
 //	         of the document and of each block, which also answers `applied`, `changed`,
-//	         `unchanged` and `written` as the route does (SkillScenariosEditInput,
+//	         `unchanged` and, where the checkout's route answers it (docs.SkillScenariosWritten,
+//	         the read-back glue's form), `written` as the route does (SkillScenariosEditInput,
 //	         SkillScenariosEdit)
 //	anchor   {schema, document, quote, occurrence, id, actor}: a comment's quote marked on a fork
 //	         of the held tree, as MarkQuote does (docs.SkillScenariosAnchor): {quote, block_id},
@@ -74,13 +96,18 @@
 //	         `blocks` parameter
 //	event-query {schema, query}: GET /api/v1/issues/{key}/events' read of query, its raw query
 //	         (api.SkillScenariosEventQuery): `{}`, or `{refusal}`
+//	ask-state {schema, query}: GET /api/v1/issues/{key}/asks' read of the state it lists by from
+//	         query, its raw query (api.SkillScenariosAskState): `{state}`, or `{refusal}`
 //	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
 //	file-precondition {schema}: uploadArtifactFor's ErrInvalidPrecondition of an upload stored as
 //	         a file or image that names a precondition, answered through writeHandlerError
 //	create-role-name {schema, name, slug, role}: the upload's createRoleNameRefusal, of a create
 //	         with no content under name whose minted slug is the slug of the issue's role document
+//	         (api.SkillScenariosCreateRoleName, the blank-upload glue's form): `{refusal}`, or `{}`
+//	         where it refuses nothing, as at a checkout that declares no such refusal
 //	blank-write {schema, name, artifact}: the upload's blankWriteToADocumentThatExists, of a write
-//	         with no content under name, which names artifact
+//	         with no content under name, which names artifact (api.SkillScenariosBlankWrite, the
+//	         blank-upload glue's form): `{refusal}`, or `{}` where it refuses nothing
 //	document-role {schema, issue, kind, slug}: the role a document of kind at slug on issue takes
 //	         (api.SkillScenariosDocumentRole, documentRole): `{role}`, or `{}` where it takes none
 //	role-name {schema, issue, kind, name, found, minted}: the upload's refusal of a file or an
@@ -89,6 +116,9 @@
 //	         artifact takes (api.SkillScenariosRoleNameRefusal, the role-name glue's form):
 //	         `{refusal}`, or `{}` where it refuses nothing, as at a checkout that declares no
 //	         fileUnderRoleNameRefusal
+//	check-rule {schema}: whether the checkout's writes hold a check block's own attributes to a
+//	         rule (docs.SkillScenariosCheckBlockRule, the layout glue's form): `{checkRule: true}`
+//	         where it declares refuseCICheckBlocks, else `{}`
 //	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
 //	         (pmdoc.SchemaJSON)
 //	built    prints {commit, glue, docsGlue, declares}: the served commit, the glue forms and
@@ -110,7 +140,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | version-blocks | event-query | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -188,14 +218,17 @@ type block struct {
 	Descendants []string                    `json:"descendants,omitempty"`
 }
 
+// text is a text a command leaves (heldText, textAnswer): Asks are the ask entries the next write
+// over it carries, and TextAsks the text route's asks member, where the checkout's route answers
+// one.
 type text struct {
-	Markdown     string                   `json:"markdown"`
-	IDs          []string                 `json:"ids"`
-	Blocks       []block                  `json:"blocks"`
-	Pointers     []pointer                `json:"pointers"`
-	Asks         []docs.SkillScenariosAsk `json:"asks,omitempty"`
-	Read         *rendering               `json:"read,omitempty"`
-	SeparateAsks bool                     `json:"separateAsks,omitempty"`
+	Markdown string                   `json:"markdown"`
+	IDs      []string                 `json:"ids"`
+	Blocks   []block                  `json:"blocks"`
+	Pointers []pointer                `json:"pointers"`
+	Asks     []docs.SkillScenariosAsk `json:"asks,omitempty"`
+	TextAsks []docs.SkillScenariosAsk `json:"textAsks,omitempty"`
+	Read     *rendering               `json:"read,omitempty"`
 }
 
 // rendering is the text route's rendering where it differs from the stored tree.
@@ -262,7 +295,10 @@ type answer struct {
 	Response  *response             `json:"response,omitempty"`
 	Position  *model.AnchorPosition `json:"position,omitempty"`
 	Role      *string               `json:"role,omitempty"`
+	State     *string               `json:"state,omitempty"`
 	Version   *versionRead          `json:"version,omitempty"`
+	Untyped   bool                  `json:"untyped,omitempty"`
+	CheckRule bool                  `json:"checkRule,omitempty"`
 }
 
 func main() {
@@ -299,9 +335,10 @@ func main() {
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
-		"version-blocks": versionBlocks, "event-query": eventQuery,
+		"version-blocks": versionBlocks, "event-query": eventQuery, "ask-state": askState,
 		"kind-mismatch": kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
 		"document-role": documentRole, "role-name": roleName, "file-precondition": filePrecondition,
+		"check-rule": checkRule,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -339,7 +376,7 @@ func run(command func(request) (answer, error)) ([]byte, error) {
 	if err := json.Unmarshal(req.Schema, &schema); err != nil {
 		return nil, fmt.Errorf("read the case's block schema: %w", err)
 	}
-	if err := pmdoc.Install(schema); err != nil {
+	if err := pmdoc.SkillScenariosInstall(schema); err != nil {
 		return nil, fmt.Errorf("install the case's block schema: %w", err)
 	}
 	result, err := command(req)
@@ -371,10 +408,9 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
 // document order, its blocks as GET /api/v1/artifacts/{id}/blocks lists them, placed in that
 // rendering, before it writes onto each what the document's rows say of it
-// (docs.SkillScenariosBlocks), its block pointers (pointersOf), the text route's rendering where
-// it differs from that one, with its blocks placed in it (Read, docs.SkillScenariosServedBlocks),
-// and whether the checkout's text route answers an asks member beside its markdown
-// (SeparateAsks, docs.SkillScenariosSeparateAsks).
+// (docs.SkillScenariosBlocks), its block pointers (pointersOf), and the text route's rendering
+// where it differs from that one, with its blocks placed in it (Read,
+// docs.SkillScenariosServedBlocks).
 func heldText(tree *pmdoc.Node) (*text, error) {
 	markdown, listed, err := docs.SkillScenariosBlocks(tree)
 	if err != nil {
@@ -387,7 +423,6 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	}
 	held := &text{
 		Markdown: markdown, IDs: ids, Blocks: renderedBlocks(markdown, listed), Pointers: pointersOf(tree),
-		SeparateAsks: docs.SkillScenariosSeparateAsks,
 	}
 	served, blocks, changed, err := docs.SkillScenariosServedBlocks(tree)
 	if err != nil {
@@ -561,13 +596,15 @@ func rowsAgree(table *pmdoc.Node, rows []model.BlockTableRow) bool {
 
 // textAnswer is the text tree leaves (heldText), with asks, the ask entries the document it was
 // read or written from carries, restored onto their blocks first (docs.SkillScenariosCapturedAsks).
-// Its asks are the entries the next write carries, and where the checkout's text route answers an
-// asks member (docs.SkillScenariosSeparateAsks) they are that member: one entry per ask block of
+// Its Asks, the entries the next write carries, are asks, every one, by its block id, whether or
+// not tree still holds its block: Dispatch keeps the row of an answered or resolved ask whose block
+// a write removes, and undoes the retraction of an open one when its block comes back
+// (docs/ask_blocks.go reconcileAskBlocks, restoreRetractedAsk), so a block a later write brings
+// back under the same id reads the state it had. Where the checkout's text route answers an asks
+// member (docs.SkillScenariosSeparateAsks), TextAsks is that member: one entry per ask block of
 // tree, at any depth, in document order, as Dispatch's textAsks answers it, the entry asks holds
 // for the block where it holds one, else the block's id alone, as Dispatch answers a block no ask
 // indexes. The stand-in opens no ask for an ask block a write adds, so it holds no state of one.
-// Where the route answers no such member, they are the entries of asks whose ask block tree still
-// holds.
 func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error) {
 	if len(asks) > 0 {
 		if err := docs.SkillScenariosCapturedAsks(tree, asks); err != nil {
@@ -578,6 +615,10 @@ func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error)
 	if err != nil {
 		return answer{}, err
 	}
+	held.Asks = asks
+	if !docs.SkillScenariosSeparateAsks {
+		return answer{Text: held}, nil
+	}
 	byID := make(map[string]docs.SkillScenariosAsk, len(asks))
 	for _, ask := range asks {
 		byID[ask.BlockID] = ask
@@ -587,11 +628,11 @@ func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error)
 			return true
 		}
 		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		if ask, ok := byID[id]; ok {
-			held.Asks = append(held.Asks, ask)
-		} else if docs.SkillScenariosSeparateAsks {
-			held.Asks = append(held.Asks, docs.SkillScenariosAsk{BlockID: id})
+		entry, ok := byID[id]
+		if !ok {
+			entry = docs.SkillScenariosAsk{BlockID: id}
 		}
+		held.TextAsks = append(held.TextAsks, entry)
 		return true
 	})
 	return answer{Text: held}, nil
@@ -645,11 +686,17 @@ func filePrecondition(_ request) (answer, error) {
 }
 
 func createRoleName(req request) (answer, error) {
-	return refused(api.SkillScenariosCreateRoleName(req.Name, req.Slug, req.Role)), nil
+	if err := api.SkillScenariosCreateRoleName(req.Name, req.Slug, req.Role); err != nil {
+		return refused(err), nil
+	}
+	return answer{}, nil
 }
 
 func blankWrite(req request) (answer, error) {
-	return refused(api.SkillScenariosBlankWrite(req.Name, req.Artifact)), nil
+	if err := api.SkillScenariosBlankWrite(req.Name, req.Artifact); err != nil {
+		return refused(err), nil
+	}
+	return answer{}, nil
 }
 
 func documentRole(req request) (answer, error) {
@@ -697,6 +744,10 @@ func versionBlocks(req request) (answer, error) {
 	return answer{Version: &versionRead{Markdown: markdown, Blocks: listed}}, nil
 }
 
+func checkRule(_ request) (answer, error) {
+	return answer{CheckRule: docs.SkillScenariosCheckBlockRule}, nil
+}
+
 func eventQuery(req request) (answer, error) {
 	if err := api.SkillScenariosEventQuery(req.Query); err != nil {
 		return refused(err), nil
@@ -704,24 +755,38 @@ func eventQuery(req request) (answer, error) {
 	return answer{}, nil
 }
 
+func askState(req request) (answer, error) {
+	state, err := api.SkillScenariosAskState(req.Query)
+	if err != nil {
+		return refused(err), nil
+	}
+	return answer{State: &state}, nil
+}
+
 func readBody(req request) (answer, error) {
-	status, body, err := api.SkillScenariosReadBody(req.Route, []byte(req.Body))
-	if err != nil || status == 0 {
+	status, body, untyped, err := api.SkillScenariosReadBody(req.Route, []byte(req.Body))
+	if err != nil {
 		return answer{}, err
 	}
-	return answer{Refusal: &refusal{Status: status, Body: body}}, nil
+	read := answer{Untyped: untyped}
+	if status != 0 {
+		read.Refusal = &refusal{Status: status, Body: body}
+	}
+	return read, nil
 }
 
 func ops(req request) (answer, error) {
-	edits, _, err := api.SkillScenariosEditInput([]byte(req.Body))
+	edits, _, untyped, err := api.SkillScenariosEditInput([]byte(req.Body))
 	if err != nil {
-		return refused(err), nil
+		read := refused(err)
+		read.Untyped = untyped
+		return read, nil
 	}
 	names := make([]string, len(edits))
 	for index, op := range edits {
 		names[index] = op.Op
 	}
-	return answer{Ops: names}, nil
+	return answer{Ops: names, Untyped: untyped}, nil
 }
 
 func edit(req request) (answer, error) {
@@ -732,7 +797,7 @@ func edit(req request) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	edits, precondition, err := api.SkillScenariosEditInput([]byte(req.Body))
+	edits, precondition, _, err := api.SkillScenariosEditInput([]byte(req.Body))
 	if err != nil {
 		return refused(err), nil
 	}
@@ -744,7 +809,10 @@ func edit(req request) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	result.Applied, result.Changed, result.Unchanged, result.Written = &outcome.Applied, &outcome.Changed, outcome.Unchanged, &outcome.Written
+	result.Applied, result.Changed, result.Unchanged = &outcome.Applied, &outcome.Changed, outcome.Unchanged
+	if written, answered := docs.SkillScenariosWritten(outcome); answered {
+		result.Written = &written
+	}
 	return result, nil
 }
 

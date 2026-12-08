@@ -55,7 +55,7 @@
  * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
  * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
  * what reached the daemon. A completion's line carries the record it named; the line of an owner's
- * route carries its whole parsed body (score.ts headsArchitect), and an activity report's line the
+ * route carries its whole parsed body (`ownerBody`), and an activity report's line the
  * report's activity, `{at, backgroundWork, phase}`, with no claim token, session id or secret.
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>

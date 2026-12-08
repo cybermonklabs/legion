@@ -185,14 +185,14 @@ export class ReplayDocumentReads {
     const live = this.#liveRead(id);
     if (live === undefined || !Array.isArray(live.asks) || live.asks.length === 0) return undefined;
     const parsed = this.capturedParsed(id).text;
-    if (parsed === undefined || isRefusal(parsed) || parsed.asks === undefined) return undefined;
+    if (parsed === undefined || isRefusal(parsed) || !answersAsks(parsed)) return undefined;
     const rendering = parsed.read ?? parsed;
     const blocks = query.get("blocks") === "true" ? this.blocksOf(id, rendering) : undefined;
     const { blocks: _blocks, asks: _asks, ...read } = live;
     return jsonRead({
       ...read,
       markdown: rendering.markdown,
-      ...(parsed.separateAsks ? { asks: parsed.asks } : {}),
+      ...(parsed.textAsks === undefined ? {} : { asks: parsed.textAsks }),
       ...(blocks === undefined ? {} : { blocks }),
     });
   }
@@ -304,7 +304,7 @@ export class ReplayDocumentReads {
       : undefined;
     if (blocks && listed === undefined) return undefined;
     return jsonRead({
-      ...(parsed?.separateAsks && parsed.asks?.length ? { asks: parsed.asks } : {}),
+      ...(parsed?.textAsks === undefined ? {} : { asks: parsed.textAsks }),
       markdown: parsed?.read?.markdown ?? doc.markdown,
       token: doc.token,
       unsettled: false,
@@ -318,4 +318,15 @@ export class ReplayDocumentReads {
  *  no text of it, or the parser refused the captured one. */
 export function parsedText(doc: HeldDocument): ParsedText | undefined {
   return doc.text !== undefined && !isRefusal(doc.text) ? doc.text : undefined;
+}
+
+/** Whether `parsed`, a captured text the case's parser read, answers a text read's asks: it holds
+ *  the text route's asks member (`textAsks`), or, where the route answers none, a block of an
+ *  entry the capture answered, whose state the parser wrote onto it. */
+function answersAsks(parsed: ParsedText): boolean {
+  if (parsed.textAsks !== undefined) return true;
+  const ids = new Set(
+    parsed.blocks.filter((block) => block.type === "ask").map((block) => block.id)
+  );
+  return parsed.asks?.some((ask) => ids.has(ask.block_id)) === true;
 }

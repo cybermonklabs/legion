@@ -77,7 +77,25 @@
  * the check blocks it added or changed (`#uncheckedCheckBlocks`), each run's row counts the writes
  * that name any (owner-cases.ts uncheckedCheckBlockWrites, `uncheckedCheckBlockWrites`), and each
  * arm's line their total over its counted runs. A parser built with the other form holds every
- * write to that rule, and names none.
+ * write to that rule, and names none; so does a parser built at a commit whose docs package
+ * declares no refuseCICheckBlocks (dispatch-blocks-glue.ts LAYOUT_GLUE), which holds a check block
+ * to no rule of its attributes, so that the stand-in leaves out nothing its Dispatch did.
+ *
+ * A known difference of a case whose parser was built with the input glue's form for an api
+ * package that names none of its write routes' input types (dispatch-blocks-glue.ts INPUT_GLUE):
+ * such a package's handlers read those bodies into types declared inside themselves, which no
+ * function exposes, so the parser reads each with Dispatch's own reader into a map of its members,
+ * and an edit's `ops` and `precondition` from theirs, without the refusals of a member that type
+ * does not declare or whose value it cannot hold. Each such write names on its line the route
+ * whose body the parser read so (`untypedBody`, write-route.ts BodyReads), each run's row counts
+ * the writes that name one (owner-cases.ts untypedBodyWrites, `untypedBodyWrites`), and each
+ * arm's line their total over its counted runs. A parser built with the other form names none.
+ *
+ * A case whose parser was built with the blank-upload glue's form for an api package that makes
+ * no refusal of an upload with no content (dispatch-blocks-glue.ts BLANK_UPLOAD_GLUE) is served
+ * by a Dispatch that refuses such an inline upload in its handler (400 ARTIFACT_INPUT), by no
+ * function of its own: the stand-in answers such an upload as one it does not answer
+ * (NotAnswered, `#upload`).
  *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
  * commit production Dispatch served at the case's time where the case names it, else from the
@@ -130,6 +148,7 @@ import { type UploadInput, uploadInput } from "./upload-input";
 import {
   Answer,
   actorOf,
+  type BodyReads,
   jsonBody,
   NotAnswered,
   NotCaptured,
@@ -146,10 +165,12 @@ import {
  *  own attributes, the ids of those check blocks (`#uncheckedCheckBlocks`), in document order,
  *  on a 2xx write that stored a document's text, the document, the text and its canonical plan
  *  tasks (`storedText`, storedTextOf), on a refusal Dispatch's own code made, that refusal
- *  (`dispatchRefusal`), and on a write that met any, the paths on which the stand-in answers
- *  otherwise than Dispatch (`approvalPaths`, approval-paths.ts); refused as a write the stand-in
- *  does not answer (`answered: false`, NotAnswered), with why; or answered as not captured
- *  (`captured: false`, NotCaptured), with why. */
+ *  (`dispatchRefusal`), on a write whose body the case's parser read without its route's own
+ *  input type, that route (`untypedBody`, write-route.ts BodyReads), and on a write that met any,
+ *  the paths on which the stand-in answers otherwise than Dispatch (`approvalPaths`,
+ *  approval-paths.ts); refused as a write the stand-in does not answer (`answered: false`,
+ *  NotAnswered), with why; or answered as not captured (`captured: false`, NotCaptured), with
+ *  why. */
 export type WriteOutcome =
   | {
       readonly response: Response;
@@ -158,6 +179,7 @@ export type WriteOutcome =
       readonly uncheckedCheckBlocks?: readonly string[];
       readonly storedText?: StoredText;
       readonly dispatchRefusal?: DispatchCodeRefusal;
+      readonly untypedBody?: string;
       readonly approvalPaths?: readonly ApprovalPath[];
     }
   | { readonly response: Response; readonly answered: false; readonly reason: string }
@@ -332,11 +354,14 @@ export class ReplayWrites {
   /** The `:::check` blocks of `after`, a document's text after a 2xx write the stand-in stores,
    *  that the write stores without the rule of a check block's own attributes: none where the
    *  case's parser holds the write to that rule (dispatch-blocks.ts DispatchBlocks
-   *  checksCheckBlocks), else each check block the write adds or changes over `before`, its text
-   *  before the write (changedCheckBlocks), every one of them for a document the write makes or
-   *  one whose text the stand-in does not hold (undefined). */
+   *  checksCheckBlocks) or where its commit makes no such rule (DispatchParser
+   *  holdsCheckBlockRule), else each check block the write adds or changes over `before`, its
+   *  text before the write (changedCheckBlocks), every one of them for a document the write makes
+   *  or one whose text the stand-in does not hold (undefined). */
   #uncheckedCheckBlocks(before: ParsedText | undefined, after: ParsedText): string[] {
-    return this.#parser.build.checksCheckBlocks ? [] : changedCheckBlocks(before, after);
+    return this.#parser.build.checksCheckBlocks || !this.#parser.holdsCheckBlockRule()
+      ? []
+      : changedCheckBlocks(before, after);
   }
 
   /** The case parser's round-trip answer under the case's block schema, including the handler's
@@ -367,8 +392,9 @@ export class ReplayWrites {
     let answer: Answer;
     let named = headers;
     const met: MetPaths = new Set();
+    const reads: BodyReads = {};
     try {
-      answer = await this.#route(request, segments, met);
+      answer = await this.#route(request, segments, met, reads);
     } catch (error) {
       if (error instanceof Refused) {
         answer = error.answer;
@@ -396,20 +422,27 @@ export class ReplayWrites {
       ...(uncheckedCheckBlocks.length === 0 ? {} : { uncheckedCheckBlocks }),
       ...(storedText === undefined ? {} : { storedText }),
       ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
+      ...(reads.untyped === undefined ? {} : { untypedBody: reads.untyped }),
       ...(approvalPaths.length === 0 ? {} : { approvalPaths }),
     };
   }
 
   /** The answer of the write `request` names, `segments` its path's segments (go-request-path.ts
    *  goPathSegments), each path it meets on which the stand-in answers otherwise than Dispatch
-   *  added to `met` (approval-paths.ts). */
-  async #route(request: WriteRequest, segments: readonly string[], met: MetPaths): Promise<Answer> {
+   *  added to `met` (approval-paths.ts), and how the case's parser read its body in `reads`. */
+  async #route(
+    request: WriteRequest,
+    segments: readonly string[],
+    met: MetPaths,
+    reads: BodyReads
+  ): Promise<Answer> {
     const { method, url } = request;
     const [api, v1, kind, id, sub, ...rest] = segments;
     const route = `${method} ${url.pathname}`;
     if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
-    const json = (pattern: string) => jsonBody(this.#parser, `${method} ${pattern}`, request.bytes);
+    const json = (pattern: string) =>
+      jsonBody(this.#parser, `${method} ${pattern}`, request.bytes, reads);
     if (kind === "issues" && id === undefined && method === "POST")
       return this.#fileIssue(json("/api/v1/issues"), met);
     if (kind === "issues" && id !== undefined) {
@@ -424,7 +457,7 @@ export class ReplayWrites {
       if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, request.bytes, met);
+      if (sub === "edits") return this.#edit(id, request.bytes, met, reads);
       if (sub === "approval-requests")
         return requestApproval(
           this.memory,
@@ -539,7 +572,9 @@ export class ReplayWrites {
    *  writes the issue's spec or Verification document (refuseSpecWriterOfDocument, in
    *  storeArtifact), refusing on an issue Legion runs a session that is no person and no architect
    *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
-   *  proves, which no capture holds, and the stand-in does not make it. */
+   *  proves, which no capture holds, and the stand-in does not make it. An upload with no content
+   *  to a parser whose build makes no refusal of one (DispatchParser refusesBlankUploads) is not
+   *  answered: that build's upload route refuses it in its handler, by no function of its own. */
   async #upload(key: string, request: WriteRequest, met: MetPaths): Promise<Answer> {
     const issue = this.memory.known(key, "upload");
     // refuseUploadToAClosedIssue runs before the keyed layer reads the body.
@@ -547,6 +582,10 @@ export class ReplayWrites {
     const input = await uploadInput(request, this.#parser);
     const name = input.name;
     if (name === "") throw refusal(400, "INVALID_ARTIFACT", "artifact name is required");
+    if (input.blank && !this.#parser.refusesBlankUploads())
+      throw new NotAnswered(
+        `the upload of ${name} to ${key} holds no content, which the Dispatch the case's parser was built from refuses in its upload handler (400 ARTIFACT_INPUT), by no function the parser can call`
+      );
     let precondition: string | undefined;
     if (input.precondition !== undefined && input.precondition !== null) {
       if (input.kind !== "doc" && this.#parser.build.declares.filePreconditionRefusal)
@@ -726,9 +765,10 @@ export class ReplayWrites {
    *  Dispatch refuses one by. Dispatch's check of who may write an issue's spec or Verification
    *  document (refuseSpecWriterOfDocument), between the two, stands on the writer the request's
    *  credential proves, which no capture holds, and the stand-in does not make it. */
-  #edit(id: string, bytes: Uint8Array, met: MetPaths): Answer {
+  #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads): Answer {
     const body = new TextDecoder().decode(bytes);
-    const ops = this.#parser.editOps(body);
+    const { ops, untyped } = this.#parser.editOps(body);
+    if (untyped) reads.untyped = "POST /api/v1/artifacts/{id}/edits";
     if (isRefusal(ops)) throw parserRefused(ops);
     const doc = this.memory.knownDocument(id);
     if (doc.artifact.kind !== "doc")

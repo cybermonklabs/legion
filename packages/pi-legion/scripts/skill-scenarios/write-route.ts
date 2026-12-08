@@ -1,7 +1,8 @@
 /**
  * What each write route of the Dispatch replay stand-in (replay-writes.ts, comment-routes.ts,
  * approval-request.ts, upload-input.ts) shares: the write it answers (`WriteRequest`), what it
- * reads of the write's body (`jsonBody`, `actorOf`), and how it ends: an answer as Dispatch gives
+ * reads of the write's body (`jsonBody`, `actorOf`) and how the case's parser read it
+ * (`BodyReads`), and how it ends: an answer as Dispatch gives
  * it (`Answer`), a refusal Dispatch makes (`Refused`, `refusal`, `parserRefused`), a write the
  * stand-in does not answer as Dispatch would (`NotAnswered`), or one whose object no captured
  * read holds (`NotCaptured`), which the run's memory names too (replay-memory.ts).
@@ -18,6 +19,12 @@ export type WriteRequest = {
   readonly headers: Headers;
   readonly bytes: Uint8Array;
 };
+
+/** How the case's parser read a write's body, filled in as it reads it: `untyped`, the route, its
+ *  method and pattern, where the parser read the body without that route's own input type
+ *  (dispatch-blocks-glue.ts INPUT_GLUE), which leaves out that type's refusals; the write's row of
+ *  dispatch-writes.jsonl names it as `untypedBody` (replay-writes.ts). */
+export type BodyReads = { untyped?: string };
 
 /** A write the stand-in does not answer as Dispatch would: 403 REBUILD_WRITE_RECORDED, kept with
  *  `answered: false` and this reason. */
@@ -92,11 +99,18 @@ export function actorOf(body: Json): Json {
 /** The JSON object `bytes`, a write's body, holds as `route`, its method and pattern, reads it:
  *  Dispatch's own read refuses what that route refuses (dispatch-blocks.ts `readBody`, the
  *  route's input type and reader), and a body it reads that is no object, such as `null`, reads
- *  as an object with no member, as Go decodes it into the route's input. */
-export function jsonBody(parser: DispatchParser, route: string, bytes: Uint8Array): Json {
+ *  as an object with no member, as Go decodes it into the route's input. Where the parser read it
+ *  without that input type, `reads` names the route. */
+export function jsonBody(
+  parser: DispatchParser,
+  route: string,
+  bytes: Uint8Array,
+  reads: BodyReads = {}
+): Json {
   const body = new TextDecoder().decode(bytes);
-  const refused = parser.readBody(route, body);
-  if (refused !== undefined) throw parserRefused(refused);
+  const { refusal, untyped } = parser.readBody(route, body);
+  if (untyped) reads.untyped = route;
+  if (refusal !== undefined) throw parserRefused(refusal);
   const parsed = parsedJson(body);
   return isJson(parsed) ? parsed : {};
 }
