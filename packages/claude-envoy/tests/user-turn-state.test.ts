@@ -117,7 +117,8 @@ test("a relay that closes before a slash command can start refuses it without ha
   expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
   const restored = userTurnState(file, await readUserTurnState(file))
   expect(restored.receiptAttempts()).toEqual([])
-  expect(restored.canRecover(key)).toBe(true)
+  expect(restored.canRecover(key)).toBe(false)
+  expect(restored.receiptConfirmed(key)).toBe(true)
 })
 
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {
@@ -197,7 +198,8 @@ test("modern reservations outlive frame settlement until their positive receipt 
   await resumed.confirmReceipt("message#1")
   const confirmed = userTurnState(file, await readUserTurnState(file))
   expect(confirmed.receiptAttempts()).toEqual([])
-  expect(confirmed.canRecover("message#1")).toBe(true)
+  expect(confirmed.canRecover("message#1")).toBe(false)
+  expect(confirmed.receiptConfirmed("message#1")).toBe(true)
   expect(confirmed.messageOf("native-row")).toBe("message")
 })
 

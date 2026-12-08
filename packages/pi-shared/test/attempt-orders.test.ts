@@ -936,6 +936,36 @@ test("a recovery pass confirms a saved write inside its own step before it relea
   }
 });
 
+test("a frame recovering an already handed-off Send claims the handoff for its step and drops queued passes", () => {
+  for (const variant of [
+    { host: "claude", kind: "plain", mode: "mod-prompt" },
+    { host: "codex", kind: "plain", mode: "not-applicable" },
+  ] as const) {
+    const { host, mode } = variant;
+    const labels = [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "handoff-complete@0.1",
+      "redeliver@0.1",
+      "pass@0.1",
+      "recover(0/recover/1)",
+    ];
+    const steps = labelled(variant, labels);
+    expect({
+      order: `${host}/${mode} ${formatOrder(steps)}`,
+      arrivals: referenceArrivals(steps, variant),
+      key: expectedOutcome(steps, host, "plain", mode).key,
+    }).toEqual({
+      order: `${host}/${mode} ${formatOrder(steps)}`,
+      arrivals: ["0/accept/1", "0/recover/1"],
+      key: `${host}/plain/${mode}/none/0`,
+    });
+    // The claim ends with that frame's step, not with another handoff event.
+    expect(modelAfter(steps, host, "plain", mode).frameHolds).toBe(false);
+  }
+});
+
 test("an Oh My Pi restart runs its startup recovery at once, one pass's walk that is no bounded pass, while a Claude Code or Codex restart restores only", () => {
   const accepted = ["frame@0.1", "accept(0/accept/1)", "answer(0/accept/1)"];
   // Each order ends at the restart: what Oh My Pi's restarted process asks at once, and the

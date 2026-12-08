@@ -40,7 +40,6 @@ import {
   recoverOnAttempt,
   recoverReservations,
   savedSendOutcome,
-  settleReservation,
   type UserTurnAcceptFrame,
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn"
@@ -542,7 +541,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
     handoffEnds: Promise<unknown>,
-  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
+  ): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId,
       canRecover: state.canRecover,
@@ -553,6 +552,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handoffEnds,
       handled: state.handled,
       rendered,
+      receiptConfirmed: state.receiptConfirmed,
+      reservations: state,
       retireReservation: state.retireReservation,
       withdrawals,
       warn: (refusal) => {
@@ -753,7 +754,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // attempt is inserted as the first reply anyway, so the record is kept either way.
       rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
     }
-    await reply(delivery, { ...result, followUp }, acceptingSessionId)
+    await posted(delivery, reply(delivery, { ...result, followUp }, acceptingSessionId))
+    // Dispatch has the command's reply before this owned action lets any recovery run.
+    if (state.command(key) === "started") await state.confirmCommand(key)
   }
 
   /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
@@ -974,7 +977,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const { delivery, turn } = accept
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (accept.receipt === "settled" || accept.receipt === "written") {
-      await actOnAttempt(key, () => settleReservation(state, key, accept))
+      // The accept step saved the settled answer before releasing the attempt's owner.
       return { handoff: startHandoff }
     }
     const plain = (handoff: () => Promise<PersonWriteOutcome>): PreparedUserTurn => ({
@@ -1090,6 +1093,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           return { handoff }
         }
         if (accept === undefined) return undefined
+        if (accept === "taken") return { handoff: startHandoff }
         return preparedTurn(
           accept,
           rendered,

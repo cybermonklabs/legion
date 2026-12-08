@@ -1354,8 +1354,11 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   await router.recover()
   acceptCommitted.resolve()
   const prepared = await preparing
-  // The frame's handoff starts its reply before it returns, and the pass awaited its own.
+  // The frame's refusal saves its queued record before posting, then saves the answered reply.
   await prepared?.handoff()
+  await until("the command refusal to be recorded answered", () =>
+    state.command(`${MESSAGE}#1`) === "answered",
+  )
   expect(replies).toHaveLength(1)
   expect(warnings).toEqual([])
 })
@@ -1435,7 +1438,7 @@ for (const [failure, error] of [
       () => prepared?.handoff(),
       async (start) => start(),
     )
-    expect(state.command(key)).toBe("started")
+    expect(state.command(key)).toBe("queued")
     await until("the frame's refusal to fail", () => warnings.length > 0)
     expect(posted).toEqual([refusal])
 

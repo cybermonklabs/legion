@@ -218,6 +218,15 @@ export interface UserTurnAcceptOptions {
   /** Whether this session holds a reservation of the attempt `key` names that recovery may still
    *  settle. A frame of such an attempt recovers it and never makes a fresh accept. */
   readonly canRecover: (key: string) => boolean;
+  /** Whether Dispatch already holds the attempt's outcome. Read under its owner before any
+   *  request: a frame of a confirmed attempt settles as taken, never as a card. */
+  readonly receiptConfirmed?: (key: string) => boolean;
+  /** Saves a settled answer inside the frame's owned action, before a queued pass can run.
+   *  Hosts without durable reservation operations settle their own receipt records. */
+  readonly reservations?: Pick<
+    UserTurnReservations,
+    "confirmReceipt" | "nativeWritten" | "settleNativeWrite"
+  >;
   /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
    *  the attempt for good, or a server without write receipts accepted it. */
   readonly retireReservation: (key: string) => void | Promise<void>;
@@ -741,10 +750,11 @@ async function recoveryStep(
 }
 
 /**
- * The stored turn, or undefined for a frame that keeps its card, or "withdrawn" for a frame of an
- * attempt a Stop withdrew that holds no delivery Dispatch accepted: it hands nothing to the host
- * and shows no card. A frame of a withdrawn attempt that Dispatch answered accepted comes back as
- * that delivery, and the host reads the withdrawal itself before any handoff. Unresolved
+ * The stored turn, undefined for a frame that keeps its card, or "taken" for a frame whose saved
+ * outcome Dispatch already holds: no request, card or handoff. A frame of an attempt a Stop
+ * withdrew that holds no delivery Dispatch accepted returns "withdrawn": no handoff or card.
+ * A withdrawn attempt that Dispatch answered accepted comes back as that delivery, and the host
+ * reads the withdrawal itself before any handoff. Unresolved
  * acceptance rejects with UserTurnAcceptanceUnresolvedError: no card or native action, and no
  * wait beyond this call but the attempt's turn at its owner (`actOnAttempt`), which the accept
  * holds throughout. A frame of an attempt this session holds a reservation of recovers it
@@ -755,14 +765,20 @@ async function recoveryStep(
  * nothing, so the listener sends it again once that frame is done.
  */
 export function acceptUserTurn(
-  options: UserTurnAcceptOptions & { readonly withdrawals: UserTurnWithdrawals }
-): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined>;
-export function acceptUserTurn(
-  options: UserTurnAcceptOptions & { readonly withdrawals?: undefined }
+  options: UserTurnAcceptOptions & {
+    readonly receiptConfirmed?: undefined;
+    readonly withdrawals?: undefined;
+  }
 ): Promise<AcceptedUserTurnDelivery | undefined>;
 export function acceptUserTurn(
+  options: UserTurnAcceptOptions & { readonly withdrawals: UserTurnWithdrawals }
+): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined>;
+export function acceptUserTurn(
+  options: UserTurnAcceptOptions & { readonly withdrawals?: undefined }
+): Promise<AcceptedUserTurnDelivery | "taken" | undefined>;
+export function acceptUserTurn(
   options: UserTurnAcceptOptions
-): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined> {
   const { rendered } = options;
   if (!isUserTurnCandidate(rendered)) return Promise.resolve(undefined);
   const { delivery } = rendered;
@@ -787,9 +803,11 @@ async function frameAccept(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined> {
   const { withdrawals } = options;
   const withdrawn = (): boolean => isWithdrawn(withdrawals, key);
+  // A confirmed outcome needs no request or handoff, including a confirmed withdrawal.
+  if (options.receiptConfirmed?.(key)) return "taken";
   const alreadyHandled = options.handled(key);
   const asked = withdrawals?.now();
   let accepted: AcceptedUserTurnDelivery | undefined;
@@ -810,6 +828,16 @@ async function frameAccept(
     return undefined;
   } else {
     accepted = await freshUserTurn(options, delivery, key);
+  }
+  if (
+    options.reservations !== undefined &&
+    (accepted?.receipt === "settled" || accepted?.receipt === "written")
+  ) {
+    try {
+      await settleReservation(options.reservations, key, accepted);
+    } catch (error) {
+      return unresolved(options, delivery, error);
+    }
   }
   if (withdrawals === undefined || asked === undefined || !withdrawn()) return accepted;
   if (accepted === undefined) return "withdrawn";

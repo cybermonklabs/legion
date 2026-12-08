@@ -2730,6 +2730,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (error instanceof UserTurnAcceptanceUnresolvedError) return "deferred" as const;
       throw error;
     });
+    if (accepted === "taken") throw new Error("this host supplies no confirmed-outcome reader");
     if (accepted !== undefined) return accepted;
     nativeWrites.keepCard(address);
     return undefined;

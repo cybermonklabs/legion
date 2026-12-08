@@ -9,7 +9,6 @@ import {
   isUserTurnCandidate,
   recoverReservations,
   savedSendOutcome,
-  settleReservation,
   type UserTurnReservations,
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
@@ -388,6 +387,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           handled: state.handled,
           handoffEnds: frameEnds,
           rendered,
+          receiptConfirmed: state.receiptConfirmed,
+          reservations,
           retireReservation: state.retireReservation,
           warn: (refusal) => {
             if (refusal.reason === "landed") {
@@ -403,13 +404,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           check()
           return undefined
         }
+        if (accepted === "taken") return { handoff: startHandoff }
         const { delivery, turn } = accepted
         const key = handledAttemptKey(delivery.id, delivery.attempt)
         // A legacy accept has no receipt recovery. Return its disposition even after closure so
         // the original relay can post its moved-Send reply; handoff still checks before any work.
         if (accepted.receipt !== "legacy") check()
         if (accepted.receipt === "settled" || accepted.receipt === "written") {
-          await actOnAttempt(key, () => settleReservation(reservations, key, accepted))
+          // The accept step saved the settled answer before releasing the attempt's owner.
           return { handoff: startHandoff }
         }
         if (turn.body.startsWith("/")) {
@@ -420,9 +422,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               // moved; only the session that accepted the line reports its outcome
               // (`postDispatchReply`).
               checkRecipient()
-              void actOnAttempt(key, () =>
-                options.reply(delivery, codexCommandRefusal(), actorId),
-              ).catch((error: unknown) => {
+              void actOnAttempt(key, async () => {
+                // The frame's command-start marker denotes a refusal to post, not execution.
+                if (state.command(key) !== "answered") await state.queueCommand(key)
+                await state.settleCommand(key, async () => {
+                  await options.reply(delivery, codexCommandRefusal(), actorId)
+                  return true
+                })
+              }).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
               })
             },

@@ -2346,7 +2346,7 @@ for (const [dispatchHolds, recovered] of [
     }
     expect(requests).toEqual(
       dispatchHolds === "the withdrawal"
-        ? ["accept", "recover", "recover"]
+        ? ["accept"]
         : ["accept", "recover", "recover", "recover"],
     )
     expect(resumed.state.nativeWritten(key)).toBe(false)
@@ -3141,7 +3141,7 @@ for (const dispatchWill of ["accepts", "refuses"] as const) {
       }).toEqual({
         requests: ["accept", "recover", "accept"],
         ...(dispatchWill === "accepts"
-          ? { replies: [STOP_WITHDREW_SEND], confirmed: true, reserved: true }
+          ? { replies: [STOP_WITHDREW_SEND], confirmed: true, reserved: false }
           : { replies: [], confirmed: false, reserved: false }),
         open: [],
       })

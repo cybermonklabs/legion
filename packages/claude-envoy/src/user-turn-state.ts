@@ -132,6 +132,8 @@ export interface UserTurnState {
    *  attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), so two settlements
    *  of one attempt never post at once. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  /** Records an answered command reply and confirms its reservation before releasing the owner. */
+  confirmCommand(key: string): Promise<void>
   canRecover(key: string): boolean
   /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
    *  the attempt for good, or a server without write receipts accepted it. */
@@ -299,6 +301,20 @@ export function userTurnState(
   const confirmReceipt = (key: string): Promise<void> =>
     receipts.has(key) ? confirm(key) : settled
 
+  const confirmCommand = async (key: string): Promise<void> => {
+    const status = commands.get(key)
+    rememberCommand(key, "answered")
+    // A withdrawn command leaves its reservation to withdrawal recovery, not a command reply.
+    const receipt = withdrawals.has(key) ? undefined : receipts.get(key)
+    if (receipt !== undefined) receipts.set(key, "confirmed")
+    try {
+      await write()
+    } catch (error) {
+      if (commands.has(key)) commands.set(key, status ?? "queued")
+      if (receipt !== undefined) receipts.set(key, receipt)
+      throw error
+    }
+  }
   return {
     handled: (key) => handled.has(key),
     handle(key) {
@@ -311,7 +327,7 @@ export function userTurnState(
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
       return write()
     },
-    canRecover: (key) => receipts.has(key),
+    canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
     retireReservation(key) {
       if (!receipts.delete(key)) return settled
       return write()
@@ -413,21 +429,13 @@ export function userTurnState(
         // (`stopAnswerDue`), so its reservation stays for that recovery.
         const withdrawnCommand = withdrawals.has(key)
         if (!withdrawnCommand && !(await reply())) return false
-        rememberCommand(key, "answered")
-        const receipt = withdrawnCommand ? undefined : receipts.get(key)
-        if (receipt !== undefined) receipts.set(key, "confirmed")
-        try {
-          await write()
-        } catch (error) {
-          if (commands.has(key)) commands.set(key, status ?? "queued")
-          if (receipt !== undefined) receipts.set(key, receipt)
-          throw error
-        }
+        await confirmCommand(key)
         return true
       } finally {
         commandReplies.delete(key)
       }
     },
+    confirmCommand,
     messageOf: (row) => rows.get(row),
     unansweredCommands: () =>
       [...commands].filter(

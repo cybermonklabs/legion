@@ -1372,7 +1372,13 @@ function acceptAnswer(state: OrderModelState, request: ModelRequest, variant: Or
     addRequest(state, "written", "receipt", "written");
     return;
   }
-  if (state.ready && state.hostHandoffComplete) return;
+  if (state.ready && state.hostHandoffComplete) {
+    // Claude Code and Codex claim a recovering frame's handoff inside its owned action
+    // (acceptUserTurn); recoveryStep then leaves the passes queued behind that frame alone.
+    // Oh My Pi's frame has its own shorter claim and its heartbeat walks no clean reservation.
+    if (request.entry === "frame" && variant.host !== "pi") state.frameHolds = true;
+    return;
+  }
   if (variant.kind === "command") {
     if (variant.host === "codex") {
       state.command = "refused";
@@ -1605,6 +1611,8 @@ export function advanceOrderState(
     // its handoff work returns, within this step, with the Send left in the host's queue. A frame
     // that waited behind that work found the claim and asked nothing.
     if (variant.host === "pi" && variant.kind === "plain") state.frameHolds = false;
+    // Reclaiming an already completed handoff lasts only through this answer's owned work.
+    if (variant.host !== "pi" && state.hostHandoffComplete) state.frameHolds = false;
     return state;
   }
   switch (step.event) {

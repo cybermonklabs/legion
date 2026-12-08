@@ -172,3 +172,57 @@ for (const mode of ["bridge", "mod-prompt"] as const) {
     await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
   })
 }
+
+describe("Claude Code saved attempt outcomes", () => {
+  for (const [kind, mode, name, labels] of [
+    [
+      "plain",
+      "bridge",
+      "a frame of a confirmed Send settles as taken without asking Dispatch",
+      [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "write@0.1",
+        "reply(0/written/1)",
+        "reply-answer(0/written/1)",
+        "redeliver@0.1",
+      ],
+    ],
+    [
+      "plain",
+      "bridge",
+      "a frame saves its settled accept answer before a queued recovery pass takes the owner",
+      [
+        "frame@0.1",
+        "pass@0.1",
+        "stop@0.1",
+        "stop-answer@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+      ],
+    ],
+    [
+      "command",
+      "bridge",
+      "an answered command reply stays answered after restart and is not posted twice",
+      [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "command-start@0.1",
+        "command-result@0.1",
+        "reply(0/reply/1)",
+        "reply-answer(0/reply/1)",
+        "restart@0.1",
+        "pass@1.1",
+      ],
+    ],
+  ] as const) {
+    test(name, async () => {
+      const variant = { kind, mode }
+      const order = labelled({ host: "claude", ...variant }, labels)
+      await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+    })
+  }
+})

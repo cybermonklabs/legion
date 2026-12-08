@@ -1001,7 +1001,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
   })
 
   for (const status of ["queued", "started"] as const) {
-    test(`a ${host} restart settles a ${status} slash command without running or showing it`, async () => {
+    // Codex refuses rather than executes: once its refusal answers, no reply is left to recover.
+    const savedStatus = host === "Codex" && status === "started" ? "answered" : status
+    test(`a ${host} restart settles a ${savedStatus} slash command without running or showing it`, async () => {
       const recipient = "ses_claude"
       const key = handledAttemptKey(FIRST_SEND, 1)
       const command = listenerSend("command-restart", {
@@ -1016,9 +1018,14 @@ for (const host of ["Claude Code", "Codex"] as const) {
         body: "/",
         mode: "aside",
       })
+      // A started Claude command is the hard-stop state only until Dispatch answers its reply,
+      // which records the command answered. Hold that answer until the file is copied.
+      const liveReply =
+        host === "Claude Code" && status === "started" ? Promise.withResolvers<void>() : undefined
       const live = await paneSendHarness({
         host,
         acceptedBody: "/compact",
+        ...(liveReply === undefined ? {} : { replyGate: liveReply.promise }),
       })
       const stateDirectory = scratchState()
       const restoredFile = userTurnStateFile(stateDirectory, recipient)
@@ -1033,8 +1040,8 @@ for (const host of ["Claude Code", "Codex"] as const) {
           await waitFor(async () => live.replies.length === 1, "the live command reply")
         }
         await waitFor(
-          async () => (await readUserTurnState(file)).commands[0]?.[1] === status,
-          `the ${status} command receipt to reach disk`,
+          async () => (await readUserTurnState(file)).commands[0]?.[1] === savedStatus,
+          `the ${savedStatus} command receipt to reach disk`,
         )
         if (status === "queued") {
           expect(live.nats.repliesOn("_INBOX.2")).toEqual(["received"])
@@ -1046,12 +1053,13 @@ for (const host of ["Claude Code", "Codex"] as const) {
         const snapshot = JSON.parse(await readFile(file, "utf8"))
         expect(snapshot).toEqual({
           handled: [key],
-          commands: [[key, status]],
+          commands: [[key, savedStatus]],
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
         await writeFile(restoredFile, JSON.stringify(snapshot))
       } finally {
+        liveReply?.resolve()
         await live.stop()
       }
 
@@ -1067,17 +1075,21 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(resumed.writes).toEqual([])
         // R3 recovers every missing reply, never the command. Codex answers every remote command
         // with its one refusal; Claude distinguishes a queued command from a result lost after start.
-        expect(resumed.replies).toEqual([
-          movedSendReply(
-            FIRST_SEND,
-            recipient,
-            host === "Codex"
-              ? codexCommandRefusal()
-              : status === "started"
-                ? { body: INTERRUPTED_COMMAND_REPLY }
-                : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
-          ),
-        ])
+        expect(resumed.replies).toEqual(
+          savedStatus === "answered"
+            ? []
+            : [
+                movedSendReply(
+                  FIRST_SEND,
+                  recipient,
+                  host === "Codex"
+                    ? codexCommandRefusal()
+                    : status === "started"
+                      ? { body: INTERRUPTED_COMMAND_REPLY }
+                      : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
+                ),
+              ],
+        )
         expect((await readUserTurnState(restoredFile)).commands).toEqual([[key, "answered"]])
       } finally {
         await resumed.stop()

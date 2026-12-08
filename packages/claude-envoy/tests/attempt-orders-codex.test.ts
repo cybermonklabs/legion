@@ -119,6 +119,32 @@ describe("Codex attempt-order regressions", () => {
         "write@0.1",
       ],
     ],
+    [
+      COMMAND,
+      "a queued frame of a confirmed command settles as taken without asking Dispatch",
+      [
+        "frame@0.1",
+        "restart@0.1",
+        "accept(0/accept/1)",
+        "pass@1.1",
+        "redeliver@1.1",
+        "recover(1/recover/1)",
+        "reply(1/reply/1)",
+        "reply-answer(1/reply/1)",
+      ],
+    ],
+    [
+      COMMAND,
+      "an answered command refusal confirms the reservation before the next recovery pass",
+      [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "reply(0/reply/1)",
+        "reply-answer(0/reply/1)",
+        "pass@0.1",
+      ],
+    ],
   ] as const) {
     test(name, async () => {
       const order = labelled(variant, labels)
