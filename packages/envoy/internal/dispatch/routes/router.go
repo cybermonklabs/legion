@@ -489,7 +489,7 @@ type router struct {
 	cspReportRate *rate.Limiter
 }
 
-// newRouter is the router mount serves ctx with: its caches empty and its report limit full.
+// newRouter builds the router for an api process with empty caches and a full report limit.
 func newRouter(ctx *AppContext) *router {
 	return &router{
 		ctx:           ctx,
