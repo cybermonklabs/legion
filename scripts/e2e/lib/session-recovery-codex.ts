@@ -699,8 +699,6 @@ export function replyPosts(wire: readonly HttpObservation[], id: string): HttpOb
   return wire.filter((row) => row.id === id && row.kind === "reply");
 }
 
-/** Requires the reply POSTs for the message `id` to hold one request, reporting the command
- *  outcome `refused`. `refusal` names that reply in the failure. */
 export function requireOneRefusedReply(
   wire: readonly HttpObservation[],
   id: string,

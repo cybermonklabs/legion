@@ -21505,7 +21505,6 @@ console.log(JSON.stringify(args));
         });
       }
 
-      // A reply-pending receipt an earlier build wrote holds the reply's body and no outcome.
       test("recovers the body of an earlier build's failed slash reply, with no outcome", async () => {
         const body = "/example runs only in the session's own terminal; nothing was sent.";
         const recovered = await bootDirectSession("slash-earlier-build-failed-post", {
