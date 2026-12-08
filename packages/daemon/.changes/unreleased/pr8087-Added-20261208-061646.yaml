@@ -1,7 +1,7 @@
 kind: Added
 time: 2026-12-08T06:16:46Z
 custom:
-  Issue: dispatch-floor
+  Issue: pr8087
 body: |-
   CI now starts an ordinary todo root with the daemon running against the fixed Dispatch
   compatibility floor. The same proof gates each legion release at its release commit, which
