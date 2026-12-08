@@ -170,13 +170,19 @@ as the first step of its plan after the implementer's (`testing` on the default 
 pull request merged during the wait, with a task that names the children that merged during
 the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
 return asks for no merge of the base into its branch, which takes its base under the
-rules of any other pull request. Every test round of a parent runs on its head merged with the tip
-of the pull request's base branch, once that tip carries each needed child's merge, in the
-tester's own checkout and pushed nowhere, and each result names that base commit. A parent is
-accepted on its head once each check a role runs has a pass there that names a base commit
-carrying the merge of every child the check needs, and the architect sends one whose pass names an
-older commit, or none, back to `testing` (`implementing` where no tester step comes before
-acceptance, with a reason that tells the implementer to run those checks as the tester would).
+rules of any other pull request.
+Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
+That scratch merge is pushed nowhere.
+Each parent result records the original parent head and identifies the tested base commit.
+The architect verifies that the base contains every child merge that check needs.
+A child's own pass is not parent evidence.
+The architect's parent-evidence procedure sends insufficient evidence to a preceding tester, else a preceding reviewer.
+With neither preceding role, implementation only integrates the required base, and the architect independently decides the checks afterward.
+The scratch evidence merge creates no general trigger to merge the base onto the issue branch.
+If the parent already merged, no backward move is needed merely for its last round.
+Independent evidence must still satisfy each check's current placement rules.
+A default-tip run names that actual commit, not a different final PR head required by a `before_merge` check.
+Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
 The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
 and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
 `verifying` included ([the close](#the-close)). A child's own architect starts with the child's
@@ -295,9 +301,11 @@ The loader and `legion config check` judge these keys and the state's settings s
 `worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
 the deployment yet.
 
-A step a plan leaves out hands its duty on. With no tester step, the implementer's own results
-against the issue's checks are the evidence, and a reviewer step refuses to approve while any of
-them has no pass at the head. With no reviewer step, nothing approves the head, so on a base that
+A step a plan leaves out hands its duty on.
+With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head.
+At every acceptance with neither preceding tester nor reviewer, the architect independently decides those checks.
+An implementation author's pass is not independent evidence.
+With no reviewer step, nothing approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
 at each round, and before each completion, its retro's included, answers and resolves each bot

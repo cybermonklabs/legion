@@ -1064,12 +1064,11 @@ export function createLegionTool(deps: {
         "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
         "during the wait); it also refuses it while an issue beneath it is still in the workflow and not in verifying " +
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
-        "workflow and not in verifying, on a head that need not carry " +
-        "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
-        "every needed child's merge; send one whose pass names a base commit without such a merge, or none, back to testing " +
-        "(implementing where no tester step comes before acceptance, with a reason that tells the implementer to run those checks " +
-        "on the head merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head " +
-        "with that base commit) with request_backward_move. " +
+        "workflow and not in verifying. Parent acceptance requires its own qualifying evidence, with a tested base commit " +
+        "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
+        "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
+        "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
+        "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
