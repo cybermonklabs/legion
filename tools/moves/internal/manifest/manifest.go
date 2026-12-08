@@ -108,14 +108,14 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("%s is empty", field)
 		}
 		for _, p := range paths {
-			if err := checkPath(p); err != nil {
+			if err := CheckPath(p); err != nil {
 				return Manifest{}, fmt.Errorf("%s: %w", field, err)
 			}
 		}
 	}
 	for field, patterns := range map[string][]string{"writes": m.Writes, "reads": m.Reads, "non_go_targets": m.NonGoTargets} {
 		for _, p := range patterns {
-			if err := checkPath(p); err != nil {
+			if err := CheckPath(p); err != nil {
 				return Manifest{}, fmt.Errorf("%s: %w", field, err)
 			}
 		}
@@ -152,7 +152,10 @@ func Under(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
-func checkPath(p string) error {
+// CheckPath refuses a path that is not a clean repository-relative slash path: one that is empty
+// or ".", absolute, unclean, or leaves the tree. Any bytes are a path's name, as git's tree holds
+// them: a path need not be valid UTF-8.
+func CheckPath(p string) error {
 	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
 	}

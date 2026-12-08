@@ -892,12 +892,21 @@ const legionCloseWaitIssue = z.object({
   since: timestamp.optional(),
 });
 
+const legionCloseWaitProduction = z.object({
+  state: z.string().optional(),
+  generation: z.number().int().nonnegative().optional(),
+  merge: z.string().optional(),
+  outcome: z.string().optional(),
+  nextLookAt: timestamp.optional(),
+  since: timestamp.optional(),
+});
+
 /** `api.CloseWaitView` — what the close of an issue waits for (the verifying entry), each item
- * with since when it stands. An issue in `verifying` carries every item: since when the close
+ * with its start time. An issue in `verifying` carries every item: since when the close
  * waits; each issue beneath it still in the workflow and each open Dispatch child; each check of
  * its Verification document whose state is no pass, with its `when` and Dispatch's answer and
- * reason; the production check where it holds the close, with the generation and merge commit it
- * is of and its outcome or its next look; each open reported defect, with its id as a decimal
+ * reason; the production checks that hold the close (`productionChecks`), with their generation,
+ * merge commit, opening, and outcome or next look; each open reported defect, with its id as a decimal
  * string, its kind, the role that reported it, its text, the head it was seen at and the check it
  * is about; how many next changes
  * the issue has started; the checks a person must approve since the approved version; and why the
@@ -922,15 +931,9 @@ const legionCloseWait = z.object({
       })
     )
     .optional(),
-  production: z
-    .object({
-      state: z.string().optional(),
-      generation: z.number().int().nonnegative().optional(),
-      merge: z.string().optional(),
-      outcome: z.string().optional(),
-      nextLookAt: timestamp.optional(),
-      since: timestamp.optional(),
-    })
+  production: legionCloseWaitProduction.optional(),
+  productionChecks: z
+    .array(legionCloseWaitProduction.extend({ openedAt: timestamp.optional() }))
     .optional(),
   defects: z
     .array(
@@ -1137,6 +1140,8 @@ const legionIssue = z.object({
   why: legionWhyView.optional(),
   waitingOn: legionWaitingOn.optional(),
   check: legionCheckView.optional(),
+  /** Open production checks, oldest first. The newest still appears as `check`. */
+  productionChecks: z.array(legionCheckView).optional(),
   /** `mergeWait` is what this issue's review round waits on from GitHub (contract 133): present
    * only while the round waits on GitHub's merge state for the pull request's head, so every
    * issue whose round waits on nothing from GitHub has none, and a daemon before `mergeWait`'s
@@ -1261,14 +1266,25 @@ const legionIssue = z.object({
    * none, and a caller whose contract is below that entry is served every issue without it (the
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
-  /** The roles whose start waits for the issue's pod, built before the deployment defined them or,
-   * for a start on a task's own branch, by a daemon whose shim cannot adopt that branch, which
-   * runs no process of that start yet (`api.Issue.StartWaitsForPod`), each once in the order their
-   * starts were queued: absent for an issue no such start waits on. A daemon before
-   * entry 20261201150105 (start-waits-for-pod) writes none, and a caller whose contract is below
-   * that entry is served every issue without it (the daemon's `withoutStartWaitsForPod`), which is
-   * why a reader takes it as optional. */
-  startWaitsForPod: z.array(nonEmptyString).optional(),
+  /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
+   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
+   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
+   * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
+   * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
+   * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
+   * 20261201150105 (start-waits-for-pod) writes none, and a caller below that entry is served every
+   * issue without it (`withoutStartWaitsForPod`), so a reader takes it as optional. No plugin code
+   * reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. An entry is also taken as the
+   * bare role of its start: a daemon below the start-wait token's entry, such as the release before it
+   * after a rollback, serves each start as its role alone, each role once (the daemon's
+   * `withoutStartWaitTokens`), and an entry read only as an object would refuse that daemon's whole
+   * state. */
+  startWaitsForPod: z
+    .array(
+      z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
+    )
+    .optional(),
 });
 
 /** `api.DaemonInfo` — the running daemon: its project, its store's schema, its boot history, and
@@ -1810,11 +1826,14 @@ const legionEndedPause = z.object({
 
 /** `api.PauseStopView` — one claim whose stop the open pause still waits on: the claim, its issue
  * and role, and `askedAt`, when the pause asked it to stop. A role in a turn stops when that turn
- * ends, so it is listed until then. The controller's summary names each by its issue and role,
- * so those two are required; `claim` and `askedAt` are optional, since no plugin code reads them
- * (LEGION_ANSWER_READS). Its `role` is read by the role grammar, as a stranded claim's is. */
+ * ends, so it is listed until then. The controller's summary names each by its issue and role, with
+ * the claim's token beside them for a claim whose agent is not its role, as `legion state` names it.
+ * `claim` is required, as `issue` and `role` are: every daemon that serves `paused` writes it
+ * (`api.PauseStopView.Claim` has no `omitempty`) and the summary reads it
+ * (`paused.waitsOn[].claim` of `LEGION_ANSWER_READS`). `askedAt` is optional, since no plugin code
+ * reads it. Its `role` is read by the role grammar, as a stranded claim's is. */
 const legionPauseStop = z.object({
-  claim: nonEmptyString.optional(),
+  claim: nonEmptyString,
   issue: issueKey,
   role: stepRole,
   askedAt: timestamp.optional(),
@@ -2991,10 +3010,13 @@ export function legionPlanRatingLoneField(
 }
 
 /** `api.HandoffCompleteRequest`, the observation one worker reports to the workflow: a phase
- * completion, a production check's look report when `checkOpenedAt` names that check, or the
- * report of the retro Legion runs after an issue's close. `checkOpenedAt` alone selects a check
- * report, on any phase; absent it, the completion is the retro's report when the caller's claim
- * serves that retro, and a phase completion otherwise.
+ * completion, a production check's look report when `checkOpenedAt` names the check, or the
+ * report of the retro Legion runs after an issue's close. `checkOpenedAt` selects the check
+ * report; without it, the claim's retro takes its own route, but for a call with no
+ * `planRating` and no `planReason` once that retro's report is recorded, which is no report of
+ * it. Otherwise the call is a phase completion, which the daemon refuses with
+ * `CHECK_LOOK_NOT_SERVED` in `done`, or in `verifying` while the claim serves a look, even if the
+ * request includes a commit.
  * A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on
  * the Dispatch issue, which the worker writes with `dispatch handoff-write` under its own session;
  * its completion names it, `handoffId` and `handoffVersion`, which the daemon reads back from
@@ -3044,8 +3066,10 @@ export function legionPlanRatingLoneField(
  * issue stands in `merging` or is held from it, and a `commit`, `handoffId` and `handoffVersion`
  * in it, which a plugin of the release before sends, are taken and ignored. The daemon takes each
  * from the retro's own agent while that retro is open
- * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a completion of a `done` issue that
- * names no check with `checkOpenedAt` from a session working no retro after its close
+ * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), answers that agent's rated report sent again once
+ * its report is recorded `HANDOFF_ALREADY_RECORDED`, and answers a completion of a `done` issue
+ * that names no check with `checkOpenedAt` from a session working no retro after its close, or
+ * from the retro's agent with no rating once that retro's report is recorded,
  * `CHECK_LOOK_NOT_SERVED`. */
 export const LegionHandoffCompleteRequest = z
   .strictObject({
@@ -3559,7 +3583,8 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "repositories.live[].readError",
     // The summary's line on the wakes the pacing holds counts them and names the earliest
     // `dueAt`, and its line on the project's pause (contract 178) names the pause that stands,
-    // with the roles whose stop it waits on and how many rows it holds, or the last pause with
+    // with the claims whose stop it waits on, each by its issue, its role and its token, and how
+    // many rows it holds, or the last pause with
     // when and by whom it was ended. `wakesWaiting`, `paused` and `lastPause` stay optional: the
     // daemon writes the two pauses only where there is one, and strips all three for a caller
     // below the contract that added each.
@@ -3576,6 +3601,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "paused.waitsOn",
     "paused.waitsOn[].issue",
     "paused.waitsOn[].role",
+    "paused.waitsOn[].claim",
     "paused.held",
     "paused.held[].issue",
     "lastPause",

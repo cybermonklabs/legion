@@ -311,6 +311,8 @@ packages/envoy:
       - internal/dispatch/access                # 9 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
+      - internal/dispatch/tables
+      - cmd/dispatch-modules
       - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
       - internal/dispatch/dashboard             # 5 s
       - internal/dispatch/legion/metrics        # 5 s
@@ -327,6 +329,7 @@ packages/envoy:
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
       - internal/dispatch/legion/legiontest
+      - internal/dispatch/processes/processestest
       - internal/dispatch/legionfacts/independent
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
@@ -358,6 +361,7 @@ packages/envoy:
       - internal/dispatch/rank
       - internal/dispatch/text
       - dispatchbody
+      - dispatchwire/live
       - internal/dispatch/config
       - internal/dispatch/githubreads
       - internal/dispatch/cipher
@@ -402,6 +406,7 @@ packages/envoy:
       - cmd/merge-window
       - cmd/merge-window-replay
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/cancel
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/dispatch/decisionread
       - internal/nettimeout
@@ -435,6 +440,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - cmd/dispatch-grant
       - envoybus
       - awsbody
       - internal/oauthrefusal
@@ -507,6 +513,8 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - mergegroupcancel
+      - mergegroupcancel/mergegroupcanceltest
       - httpoutage
       - natsconn
       - natsurl

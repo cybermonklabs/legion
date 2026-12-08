@@ -896,6 +896,25 @@ What each part is for:
   launch with no restart; a role already running keeps what it launched with. An edit that leaves
   the file missing, unreadable or blank stops no launch: launches carry the text last read, and
   the daemon logs a warning naming the file.
+- **`plan_guidance`** (optional) names a Markdown file of your guidance for the plans that owners
+  write: which steps a task takes, which agent takes each, what a review and a test must be. It is
+  appended to the system prompt of each owner (each architect) alone, after its addressing and
+  before `instructions`; no other agent reads it. Legion requires none of it and refuses no plan
+  that does not follow it. The daemon reads the file at boot and refuses to start, as
+  `legion config check` refuses, when it is missing, unreadable or holds only blank lines
+  (`plan guidance file <path> is empty`), and, naming `plan_guidance`, when the path is not a
+  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB. Where the path
+  is written with a character other than lower-case letters, digits, `.`, `_`, `-` and `/`, or
+  holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16
+  letters and digits, read in any case, no refusal prints it: each refusal names `plan_guidance`
+  alone (`plan_guidance names a file that is empty`).
+  It writes its copy to `<state_dir>/plan-guidance.md` under the line
+  `# Plan guidance of this deployment (<project>)`. It reads the file again before every launch,
+  as it reads `instructions`, so a changed file reaches each owner at its next launch with no
+  restart; a running owner keeps the prompt it started with, and no pod is replaced. An edit that
+  makes the file unusable (missing, unreadable, blank, no regular file, or over 64 KiB) stops no
+  launch: owners launch with the text last read, and the daemon logs a warning naming the file.
+  `legion state --json` answers the path at `settings.plan_guidance`. It must hold no secret.
 - **`hooks`** (optional) is the list of prompts the daemon puts in front of the workers of an
   issue whose work keeps going back. Each entry carries `name`, its own and named once in the
   file; `on`, the event, and `work_back`, a move to an earlier phase, is the one event the daemon
@@ -1416,6 +1435,18 @@ Set every variable your route depends on in `pod.env`, which outranks a reposito
 To change the model of one of Oh My Pi's model roles later, edit its line under `modelRoles` in your
 `overlay.yml` and run `apply.sh` again.
 Pods started after that use it; a running pod keeps its files until it is relaunched.
+Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on
+`modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of
+`overlay.yml` moves one Legion role alone. To give one Legion role a model of its own (the reviewer
+on another model family than the implementer, say), name under that role in `role_config_files` an
+overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
+operator's overlays, so its `default` outranks theirs for that role alone. Under Kubernetes the file
+must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays
+are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles
+keep running in it on the overlays it holds, and the role stays on its old model until the pod's
+idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for
+it, at the restart where the controller runs and otherwise at its next launch (the
+`role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
 A role whose settings name no model runs on the `default` line.
 A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
 `default` line.
@@ -1845,6 +1876,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
   The daemon starts no issue from the line without a current decision.
+  The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
+  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
+  Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
   Each line gives the issue's key, place in the list, part and reason.
   The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
@@ -2138,6 +2172,33 @@ Closing the terminal leaves the project without one, and the daemon logs
   kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
+
+### Read a wait on a delivery issue
+
+From a worker's shell, run `legion tree-waits` with the root issue, the issue that carries the next usable result, and the Dispatch comment that records that result.
+The comment must belong to the root or the delivery issue.
+The command reads up to 12 issue records per membership check, including the starting issue, to bound the number of requests.
+If it reaches that limit before finding the root, it reports `unknown` and explains why.
+
+```sh
+legion tree-waits WIDGETS-12 WIDGETS-13 \
+  dispatch://WIDGETS-13/comment/ace2045a-ae93-4318-ae9a-e76a567631a1
+```
+
+The command prints JSON with source links and read times.
+It uses the worker's existing Dispatch and GitHub clients and writes nothing to either service.
+It reports open direct prerequisites recorded on the selected delivery issue.
+Pass `--pr https://github.com/OWNER/REPO/pull/NUMBER` to check an unfinished delivery issue's pull request.
+The command reads GitHub only if it verifies the delivery and comment, reads all direct prerequisites, and finds none open.
+It checks for a merge conflict and for a pending check that a ruleset on the base branch requires from a named GitHub App.
+It does not read classic branch protection.
+Select the pull request that delivers the result, not a newer pull request for the same issue.
+Use a pull request on the issue's Legion branch in its resolved repository, or one listed in the issue's external links.
+If the branch names another issue, the command reports `unknown`.
+Without `--pr`, the command does not read GitHub.
+Use `--compare <issue>` to check recorded direct links to another issue in the same tree.
+`unknown` means the sources did not establish a wait, not that the issue is clear.
+The command does not infer indirect waits or verify production delivery.
 
 ## Take a tree out
 

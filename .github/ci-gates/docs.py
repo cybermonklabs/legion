@@ -31,7 +31,9 @@ GATE = gate("docs", "docs", runs=[
     (".github/scripts/check-private-names.sh", at_docs("Check the built site has no private name, internal host or tailnet host")),
     (".github/scripts/repo-paths.sh", "`docs/site/repo-paths.ts#script` and `docs/site/repo-paths.ts#execFileSync` runs it for the site's own URL, base and edit links "
                                       f"(astro.config.mjs), read by {at_docs('Build the docs site')}"),
-    (f"{ENVOY}/cmd/dispatch/settings.go", "docs/site/generators/dispatch-config.ts's page sources it, checked by generators/lib/markdown.ts's writePage"),
+    (f"{ENVOY}/cmd/dispatch/settings.go", "the ordered settings registry docs/site/generators/dispatch-config.ts's page prints through envoy-dispatch settings, "
+                                          "beside the rows each settings_<feature>.go declares, which the go build of ./cmd/dispatch above reads; "
+                                          "checked by generators/lib/markdown.ts's writePage"),
     (f"{DAEMON}/internal/config/keytable.go", "docs/site/generators/legion-config.ts's page sources it, checked by generators/lib/markdown.ts's writePage"),
     (BUILD_BINARIES, f"`docs/site/scripts/generate.ts#scripts/build-binaries.sh` runs it ({at_docs('Build the docs site')})"),
     (RUN_SERVER, f"packages/dispatch/e2e/harness-listeners.ts's dispatchServer runs it ({at_docs('Take the screenshots')})"),
@@ -69,4 +71,5 @@ GATE = with_reads(GATE, [
     Read('packages/daemon/internal/daemon/**', "filter docs held packages/daemon/internal/daemon/** by hand before the filters were computed: it selected 7 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/dispatch/pmdoc/**', "filter docs held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 277 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/dispatch/delivery/**', "filter docs held packages/envoy/internal/dispatch/delivery/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),
+    Read('packages/envoy/dispatchwire/**', "the move of the /ws/live frame types into packages/envoy/dispatchwire/live makes ./cmd/dispatch, which the go build above compiles, import that package through internal/dispatch/api; until that move no package of the docs build imports it, and docs-pages.yaml's on.push.paths already lists it", but=('**/*_test.go',)),
 ])
