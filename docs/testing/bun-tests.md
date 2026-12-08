@@ -6,6 +6,10 @@ These rules are how a file leaves nothing behind.
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
+Its `package.json` exports each module of `src/` as the subpath of its name (`src/wait.ts` is `@legion/test-fixtures/wait`), so a module added there is an export without a line of its own.
+An import of two kinds is refused, each by an export whose target is `null`: the package's tests (`*.test.ts`) and `remove-trees.ts`, the script `temporary-directories.ts` runs by path in a process of its own.
+A module added to `src/` that no other package may import takes a `null` export of its own beside `./remove-trees`;
+`src/package-exports.test.ts` resolves both kinds through Bun's resolver.
 
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
