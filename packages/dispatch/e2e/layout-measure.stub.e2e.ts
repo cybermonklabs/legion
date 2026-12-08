@@ -812,6 +812,7 @@ const redrawingRoute: LayoutRoute = {
 // `waitForRouteSettled` (the ready heading, no pending mark, and two unmarked readings of the
 // Inbox number at least 20 ms apart) and then the reading's three evaluations: on a quiet
 // runner, tens of milliseconds after the resize and about 250 ms before the redraw.
+// SLOW(>=2s): five readings, two of them after `waitForInboxCountQuiet`'s 500 ms window.
 test("checkLayout reads a resized width only once the page has redrawn for it @pr", async ({
   page,
 }) => {
