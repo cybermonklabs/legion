@@ -33,13 +33,17 @@ with C5's census checks added and its triggers still on, 14704. The two page cou
 with each side's values as not compared, and fail nothing.
 
 Each side must log one value of each of its fields: two census lines of one side that give a
-field two values, or give it in one and not in the other, make it exit 1 naming the field. A
-field the before side logs must have the same value on the after side, and a field the after
-side does not log fails as much as a changed one: it exits 1 with one line for each, naming the
-field and both values. A field that only the after side logs (a count the after head added to
-the line) is printed as not compared and fails nothing. With every field the before side logs
-equal on the after side it exits 0 and says how many it compared. A usage error, a path it
-cannot read, and a side that logs no census line exit 2.
+field two values, or give it in one and not in the other, make it exit 1 naming the field. The
+before side must log every field of the census: each field the head before C5 logs, and, where it
+logs any count that C5's head added to the line (ADDED), each of those too. A before side that
+lacks one, such as a census line cut short, exits 1 naming the first it lacks in the line's
+order, since a field it does not log would otherwise go uncompared. A field the before side logs
+must have the same value on the after side, and a field the after side does not log fails as much
+as a changed one: it exits 1 with one line for each, naming the field and both values. A field
+that only the after side logs (a count the after head added to the line) is printed as not
+compared and fails nothing. With every field of the census on the before side and each equal on
+the after side it exits 0 and says how many it compared. A usage error, a path it cannot read,
+and a side that logs no census line exit 2.
 """
 
 from __future__ import annotations
@@ -84,6 +88,21 @@ FIELDS: list[tuple[str, re.Pattern[str]]] = [
         ("census.disabledTriggers", r" triggers disabled (\d+)"),
     ]
 ]
+
+# The fields of FIELDS that C5's head added to the census line: the head before C5 logs none of
+# them, and every census line logs every other field.
+ADDED = frozenset({
+    "census.issueEmbeddings",
+    "census.issueCoverage",
+    "census.issueSearchItems",
+    "census.issueSearchTerms",
+    "census.artifactCoverage",
+    "census.documentSearchItems",
+    "census.emptyTitleLexemes",
+    "census.searchWithoutA",
+    "census.staleRefKeys",
+    "census.disabledTriggers",
+})
 
 # The physical sizes the census line holds that are printed and not compared: each side's values.
 PAGES: list[tuple[str, re.Pattern[str]]] = [
@@ -152,9 +171,10 @@ def censuses(path: str) -> list[dict[str, str]]:
     return found
 
 
-def one_census(side: str, path: str) -> tuple[dict[str, str], list[str], int, dict[str, str]]:
+def one_census(side: str, path: str) -> tuple[dict[str, str], list[str], int, dict[str, str], list[str]]:
     """The side's one value of each field, the lines naming each field its census lines disagree
-    on, how many census lines it read, and each page count's values, smallest first."""
+    on, how many census lines it read, each page count's values, smallest first, and the fields
+    any of its census lines logs."""
     found = censuses(path)
     names = [name for name, _ in FIELDS if any(name in fields for fields in found)]
     values: dict[str, str] = {}
@@ -169,7 +189,18 @@ def one_census(side: str, path: str) -> tuple[dict[str, str], list[str], int, di
     for name, _ in PAGES:
         seen = sorted({int(fields[name]) for fields in found if name in fields})
         pages[name] = "/".join(str(value) for value in seen) or "none"
-    return values, disagreements, len(found), pages
+    return values, disagreements, len(found), pages, names
+
+
+def first_unlogged(names: list[str]) -> str | None:
+    """The first field of FIELDS, in the census line's order, that a before side logging `names`
+    lacks: any field outside ADDED, and a field of ADDED where the side logs another of them."""
+    logged = set(names)
+    added = not ADDED.isdisjoint(logged)
+    for name, _ in FIELDS:
+        if name not in logged and (added or name not in ADDED):
+            return name
+    return None
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -184,12 +215,15 @@ def parse(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse(argv)
     try:
-        before, before_split, before_lines, before_pages = one_census("before", args.before)
-        after, after_split, after_lines, after_pages = one_census("after", args.after)
+        before, before_split, before_lines, before_pages, before_names = one_census("before", args.before)
+        after, after_split, after_lines, after_pages, _ = one_census("after", args.after)
     except Failure as error:
         print(f"list_corpus_census: {error}", file=sys.stderr)
         return 2
     differences = before_split + after_split
+    unlogged = first_unlogged(before_names)
+    if unlogged is not None:
+        differences.insert(0, f"the before side logs no {unlogged}, the first field of the census it lacks")
     for name, value in before.items():
         if name not in after:
             differences.append(f"{name} differs: before {value}, after none")

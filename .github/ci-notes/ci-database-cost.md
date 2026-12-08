@@ -10,6 +10,11 @@ The wrapper writes one JSON row for each binary: its package's directory, its pi
 
 Each job's workflow-level or job-level `env:` sets GOFLAGS to `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py`.
 `pi-legion` sets no GOFLAGS: where `LABEL_TEXTS_EVENTS` is set, `packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each daemon test binary through `go tool test2json` and the wrapper itself, and `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` sets that variable on a runner.
+`label-texts.sh` writes a batch's name to `$RUNNER_TEMP/label-texts-batches`, one line per batch, before each test binary it runs for that batch with `LABEL_TEXTS_EVENTS` set.
+The `pi-legion` job's step "See whether a label-texts run kept go test events" runs `.github/scripts/label-texts-kept.sh`, which decides from those markers alone whether the job checks and uploads the events.
+With no batch marked it gives `kept=false`, and the job keeps nothing.
+With a batch marked and no `$RUNNER_TEMP/go-test-events` directory it fails the step, naming each marked batch, since that batch meant to keep events and the job lost them.
+With a batch marked and the directory there it gives `kept=true`, and the job's check and upload run.
 go applies a GOFLAGS entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it (go-cpu.test.sh's W12 holds this of go test, go run, go vet and go list).
 So that one line reaches every go test of those jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the pins of `.github/ci-gates/envoy-go.py` and the hashes `.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are.
 The wrapper runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
@@ -21,7 +26,9 @@ The wrapper runs the first of `$GO_CPU_PG_COUNTERS` and `$RUNNER_TEMP/pg-counter
 The wrapper reads a binary's servers only for a `.test` binary that runs its tests (its arguments hold no `-test.list`) and whose environment sets one or more of `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN` and `DISPATCH_BENCH_DATABASE_URL`.
 It gives `pg-counters` the names of the variables that are set, never their values.
 It reads once before it starts the binary and, where that reading read a server, once more after it reaps the binary.
-The row's `postgres` then holds, for each server, the counters and the WAL insertion position (`wal_insert_lsn`) of both readings, the counters from `pg_stat_checkpointer` on PostgreSQL 17 and later or from the checkpoint columns of `pg_stat_bgwriter` on PostgreSQL 16, or the fixed reason a reading was not taken (`unread`).
+The row's `postgres` then holds, for each server, the counters, the server's version text (`server_version`, which names its build) and the WAL insertion position (`wal_insert_lsn`) of both readings, the counters from `pg_stat_checkpointer` on PostgreSQL 17 and later or from the checkpoint columns of `pg_stat_bgwriter` on PostgreSQL 16, or the fixed reason a reading was not taken (`unread`).
+Each reading also holds when it started and ended (`read_start`, `read_end`, in Unix seconds), since a reading lies outside the binary's window, and `database_cost.py` shows them in the counter columns beside that window; a row from before the wrapper wrote them reads `not read` for them.
+A `.test` binary that runs its tests and whose environment names none of the four variables gets `postgres: []`, which the reader reads as observed with no server; a row with a `pid` and no `postgres` key reads `not read: no reading recorded`.
 A reading never changes the binary's run, its exit or its output.
 
 The counters and the log belong to the server, and every binary that runs on that server at the same time moves them.
@@ -113,3 +120,8 @@ The reader refuses any other or missing value before it produces a cut verdict.
 The error names the cut, side, run, attempt, job, status and conclusion.
 A failed workflow or unrelated job does not disqualify a successful selected job.
 Collection and diagnostic reports without cuts still retain failed and unfinished jobs.
+
+A cut's before and after times are diagnostic, never a gate.
+`database-cost.md` gives each cut's times with the runs they come from, or says that no run measured the cut, and no figure, an after side that is not faster among them, fails `check`.
+No run is started only to make such a figure.
+What `check` does hold a cut to is its evidence: every selected job a measurement, every expected execution, row and span file present, and each test of the cut's package kept on both sides (`kept`).

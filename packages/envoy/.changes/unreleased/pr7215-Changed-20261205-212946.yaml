@@ -1,16 +1,9 @@
 kind: Changed
 body: |-
-  The priority-list corpus that `internal/dispatch/api`'s list tests read is now built with six
-  row triggers paused, each by its name: the ones that write side tables no list test reads. The
-  build turns them on again before the corpus settles. The six write tables other than `issues`
-  and `artifacts`, while the rows and computed columns the list tests read stay unchanged.
-  Each test fails when the corpus holds a row that one of the six writes, an empty or stale
-  column that `issues_search` or `artifacts_ref_key` computes, or a trigger of `issues`,
-  `artifacts` or `priority_tuples` that is off. In CI the package's test
-  binary took 140.8 s in place of 185.2 s in `envoy-go`'s `alone` job, and 409.3, 574.7 and
-  563.2 s in place of 440.4, 597.6 and 581.1 s in the three legs of `envoy-go-race-api`. Each
-  figure is the slower of two runs of one side, and both sides merged their heads into one `main`
-  commit.
+  Test-only: the priority-list corpus that `internal/dispatch/api`'s list tests read is now built with six row triggers paused, each by its name: the ones that write side tables other than `issues` and `artifacts`, which no list test reads.
+  The build turns them on again before the corpus settles, so every clone holds each trigger the migrations made, on.
+  `listCorpus.hold` fails each test that reads the corpus unless the corpus holds the census counts and width floors, the heap page range and the TOAST page floor, and no row that one of the six writes.
+  It also fails on an empty or stale column that `issues_search` or `artifacts_ref_key` computes, and on a trigger of `issues`, `artifacts` or `priority_tuples` that is off.
 time: 2026-12-05T21:29:46Z
 custom:
   Issue: pr7215

@@ -8,7 +8,7 @@ Stages 1 and 2 on `main` provide Postgres migrations and boot history (`internal
 
 `internal/store`'s `apply` reports each migration it applies, past the check that finds it unrecorded, to `packages/envoy/migrationtime` once its transaction ends, with how long it took and whether it failed (`reportMigration`).
 No production process sets an observer, so there the report is one atomic load and a nil check, reads no connection configuration and allocates nothing (`TestReportingAMigrationWithNoObserverAllocatesNothing`).
-The store's own migration tests bring an empty database to migration N through `migrateThrough`, whose first call on a store that `emptyStore` made, while the database holds no relation, replaces that database with a file copy of a template migrated through N.
+The store's own migration tests bring an empty database to migration N through `migrateThrough`, whose first call on a store that `emptyStore` made, while the database's non-system catalog fingerprint is unchanged since `emptyStore` made it, replaces that database with a file copy of a template migrated through N.
 A test binary builds one such template for each version its tests ask for, each from the nearest one below it (`migratedTemplate`), and its `TestMain` drops them when the run ends.
 `docs/testing.md`, "A database a Go test creates", says when `migrateThrough` applies the migrations instead.
 

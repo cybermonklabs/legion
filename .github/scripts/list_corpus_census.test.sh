@@ -7,7 +7,8 @@
 #   head logs are printed as not compared, and so are the two page counts, which a TOAST count
 #   of 14704, which another run of C5's head logged, leaves passing;
 # - the planted case: an after side whose census holds listCorpusIssues halved exits 1 naming
-#   it, and so does a field the after side lost, and a side whose two census lines disagree; a
+#   it, and so does a field the after side lost, a before census cut short after its first two
+#   fields, which names the first field it lacks, and a side whose two census lines disagree; a
 #   byte width changed is not compared and exits 0, and so is a heap page count one higher, which
 #   is printed with both values, as the page counts of a side whose census lines differ in them;
 # - a census line test2json split over several output events, the same line in a go test -v log,
@@ -117,6 +118,11 @@ check "it names the field and its two values" \
 edited "$after" "$work/widths.jsonl" sed -E 's/whole row avg [0-9]+ /whole row avg 1 /'
 census --before "$before" --after "$work/widths.jsonl"
 check "a byte width changed is not compared and exits 0 (got $code: $out)" "$(is "$code" 0)"
+edited "$before" "$work/short.jsonl" sed -E 's/( issues over [0-9]+ projects,)[^"]*/\1\\n/'
+census --before "$work/short.jsonl" --after "$after"
+check "a before census of two fields exits 1 (got $code: $out)" "$(is "$code" 1)"
+check "it names done, the first field it lacks" \
+  "$(contains "$out" '^list_corpus_census: the before side logs no done, the first field of the census it lacks$')"
 
 echo "the forms a census reaches it in"
 python3 - "$line" "$work/pieces.jsonl" <<'EOF'

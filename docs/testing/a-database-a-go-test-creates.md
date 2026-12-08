@@ -43,10 +43,12 @@ The store's `migratedStore` takes a clone of that migrated schema for a test tha
 Tests of `Migrate` itself remain named as subjects in that inventory.
 `emptyStore` makes an empty database and runs no migration, for tests whose subject needs an empty or earlier schema.
 Most of those tests then call `migrateThrough(t, store, N)` to bring the database to migration N.
-At the first call on a store `emptyStore` made, while its database holds no relation outside the server's schemas, `migrateThrough` applies no migration.
-It drops the empty database and creates one under the same name as a file copy of a template migrated through N, with JIT off, and the store's pool, reset before the drop, opens its next connections on the copy.
-Every other call, on a database that holds a relation, or at a second call on one store, applies the migrations as before.
-A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from the nearest template below it by the migrations between, and the package's `TestMain` drops them when the run ends.
+At the first call on a store `emptyStore` made, while its database holds no relation outside the server's schemas and its non-system catalog is unchanged since `emptyStore` made it, `migrateThrough` applies no migration.
+`emptyStore` records that catalog's fingerprint once it has made the database: its namespaces, functions and types outside the server's schemas, its extensions, event triggers and large objects, and the database's own role settings (`pg_db_role_setting`).
+So a schema, a function, a type, an extension or a database setting that a test made before `migrateThrough` keeps the call on the migrations, and the replacement loses nothing a test made.
+The replacement drops the empty database and creates one under the same name as a file copy of a template migrated through N, with JIT off, and the store's pool, reset before the drop, opens its next connections on the copy.
+Every other call, on a database that holds a relation or whose catalog changed, or at a second call on one store, applies the migrations as before.
+A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from the nearest template below it by the migrations between, and the package's `TestMain` drops them when the run ends, each through `testdb.DropTemplate`, the bounded, retrying drop of `testdb.Drop`.
 On the pod's PostgreSQL 18.7 on 2026-12-05, a template was 8.3 MB through migration 1 and 12.0 MB through the newest of 235, and the tests named at most 136 versions in their first `migrateThrough` call, so a run's templates held at most 1.64 GB (1.52 GiB).
 `TestMigrateThroughAnEmptyStoreGivesTheSchemaItsMigrationsGive` checks that a copy has the schema, the rows and the versions that migrations 1 to N give when applied one by one.
 A copy keeps its template's `applied_at` for each version, so each is earlier than the test's start.
@@ -149,6 +151,7 @@ The corpus keeps the rows and computed columns the list tests read.
 The build turns the six on again before `settleSpeedCorpus`, so every clone holds each trigger the migrations made, on.
 `listCorpus.hold` fails each test that reads the corpus when the corpus holds a row that one of the six writes, a computed column that is empty or stale, or a trigger of `issues`, `artifacts` or `priority_tuples` that is off.
 `.github/scripts/list_corpus_census.py --before <path> --after <path>` compares the counts of the census line (`listCorpus.String`) that the runs of two heads logged, and fails on each count that differs or that the after side does not log.
+It fails too on a before side that lacks a field of the census, such as a census line cut short, naming the first field it lacks.
 It prints the heap and TOAST page counts without comparing them: those counts differed between two runs of the same build.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
@@ -170,7 +173,7 @@ A test that needs another size names it in the DSN or sets MaxConns itself.
 Envoy's `internal/testpg` imports testcontainers.
 
 Every test helper that creates, drops, renames, migrates or seeds a Postgres database records that work as one span of `packages/envoy/testdbcost`.
-It is a public package of the Envoy module that imports the standard library and `packages/envoy/migrationtime` alone, so the daemon module's tests import it as they import `testpool`.
+It is a public package of the Envoy module that imports the standard library, `packages/envoy/migrationtime` and pgx's `pgconn` alone, so the daemon module's tests import it as they import `testpool`; `pgconn`'s typed `*pgconn.PgError` gives a statement's SQLSTATE and the server's source location.
 The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory, or else where `RUNNER_TEMP` is set, under `$RUNNER_TEMP/go-test-events/database-cost`.
 With neither set, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
 A span sends no statement to any server.
@@ -179,17 +182,31 @@ A key, an attribute's name or a text value that holds `://` or `@` is written as
 Each test binary appends to a file of its own, `<GO_CPU_PARENT or none>-<pid>.jsonl`.
 A binary that starts with the directory set writes an `open` line there before any test runs, and sets the `migrationtime` observer.
 
+A create or drop span runs each statement it records through `(*testdbcost.Span).Statement`, which returns the statement's error unchanged.
+Each call adds one entry, in order, to the span's `attrs.statements` array: when the statement started (`stmt_start`) and, once it returned, its seconds (`stmt_seconds`), whether it succeeded (`created` in a create span, `dropped` in a drop span), and, where its error is a PostgreSQL error, its SQLSTATE and the server's source location (`sqlstate`, `pg_file`, `pg_line`, `pg_routine`), never the error's text.
+A retried drop records one entry for each attempt, so a reader counts a span's statements from its entries and never reads the helper's `attempts` attribute as a count.
+The span's line also holds `attrs.statement`: `ran` where a statement ran and `not run` where none did, as where the helper's admin connection failed first.
+No entry's field is copied into a scalar attribute of the span.
+An entry whose statement never returned, through a panic or a `runtime.Goexit`, holds its start and no outcome, which reads as unknown, never as `not run`.
+Each module's `internal/textcheck` test `TestEveryDatabaseStatementRecordsItsOutcome` fails on each create and drop site whose statement runs outside a `Statement(` call of the span that records the site.
+
+`testdbcost.Recording()` is true only where one of the two variables names a directory.
+Work done only for the record runs only where it is true: each module's `testdb.ServerReading` and the launcher rig's readings connect to a server only then, so with the recorder off a reading sends no statement and takes no connection.
+
 Dispatch's server-template build in `storetest/server_template.go` keeps one create span from before the create until the build is closed to connections, with `migrateWithThisTree`'s migrate span inside it.
 Finding an existing template records a create span marked `reused`; the rename, invalid-template drop, unfinished-build drops and sweep drops each record separate spans.
 A clone or filled-template create that must resolve a missing source ends its failed create span before resolving it, then starts another for the retry, so rebuilding the source counts as template work rather than clone work.
 
 Each place that applies one migration reports it to `packages/envoy/migrationtime`: `packages/envoy/internal/pgmigrate`'s `Exec` and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`.
-A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false.
+A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false: only once it answers true does the point read the clock, build its deferred report and evaluate `tx.Conn()`.
+It reports once for each attempt that reaches the report point, so a retried lock timeout gives one report for each attempt, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
 No production process sets an observer.
 There a migration costs one atomic load and a nil check, allocates nothing and sends no statement, which `TestReportingAMigrationWithNoObserverAllocatesNothing` holds in `pgmigrate` and in the daemon's store.
 A test binary that records spans writes each migration it applies as a `migrate` span of key `store`, whoever applies it.
 A migration that a test applies by its own code, which no store reports, goes through `testdbcost.Migration`.
 A test that starts a Postgres server of its own reads that server's checkpoint counters right after the server starts and again right before the test stops it (each module's `testdb.ServerReading`), so the databases the test makes there are put on that server.
+Each such reading holds when it started and ended (`read_start`, `read_end`), set even where the read failed, and the server's version text (`Counters.ServerVersion`, `server_version`), which names its build.
+Its server's identity comes from `testdbcost.IdentityQuery`, which reads the postmaster's start time as Unix seconds (`extract(epoch from pg_postmaster_start_time())::text`), so two sessions in two time zones give one run of a server one instance id (`TestInstanceIDIsTheSameUnderEverySessionTimeZone`).
 
 A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
 Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
@@ -243,14 +260,23 @@ Each of these scenarios whose copies migrate through `pgmigrate` (Dispatch's `st
 On the real clock the watch opens a connection of its own only once a statement outlasts its first tick (200 ms) and reads lock waits on it until the statement returns, so whether it dials, and what it reads, depends on timing, which the recorder moves.
 `pgmigrate`'s own tests cover the watch instead (`TestACancelAfterTheLockWaitEndedIsNoLockTimeout`, `TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout`, `TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish`, `TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout` and `TestObserveNamesOnlyAHolderTheLatestReadingsSupport`).
 
-Dispatch's `storetest` pools use `store.PingEveryAcquireForTest` in both scenario copies.
-`runPackage` selects this policy through `setunset.InCopy` before template setup, once-only initialization and `m.Run`.
-The admin pool, template stores, clone stores and replacement Fill pools therefore ping on every acquire, including the first.
-The `delivery/deliverytest` and `embedqueue` scenarios configure their own stores through `store.OpenConfiguredForTest` before those pools open.
+Every pool that a set-and-unset scenario's copies open pings on every acquire in both copies: its `ShouldPing` answers true, set before `pgxpool.NewWithConfig` and before the pool's first acquire, so pgxpool's elapsed-idle predicate, which the recorder's timing moves, decides no ping in a copy.
+A pool that a scenario's own body opens takes that policy directly, since the body runs only in a copy.
+A pool that a harness or a helper opens, which ordinary tests open too, takes its harness's copy policy, which the harness's `Main` sets once from `setunset.InCopy`, the copy's own mark, before the harness's once-only initialization and `m.Run`, and never from the recorder's state.
+The routes are the policy's for every route a scenario reaches.
+Dispatch's `store` opens through `store.OpenConfiguredForTest(ctx, url, configure)`: the `legion/metrics` and `textversions/textversionstest` scenarios pass `store.PingEveryAcquireForTest`, the `delivery/deliverytest` and `embedqueue` scenarios configure their own stores the same way, and the store package's own openers take its harness's copy policy.
+Dispatch's `storetest` sets its copy policy in `runPackage` (`storetest.SetCopyPolicy`) before template setup, so its admin pool, server template stores, `OpenFrom`, clone, `Fill` and template pools, and replacement `Fill` pools ping on every acquire, the first included.
+Envoy's `testdb` opens an admin pool through `OpenAdminPoolConfiguredForTest(adminURL, configure)`, beside `OpenAdminPool`, which calls it with nil; its own scenario passes the always-true policy, and `DatabaseOn`'s callers take their harness's policy.
+The broker's `store` takes the option `store.WithShouldPing` of `store.Open`, and the broker's `storetest` opens its admin pool through Envoy `testdb`'s configured opener with the policy its `Main` sets (`storetest.SetCopyPolicy`).
+`testpool` opens through `NewPoolConfiguredForTest(ctx, dsn, configure)`, beside `NewPool`, which calls it with nil, and `loadtest`'s loop pool takes a configure function from its test.
+The daemon's `store` opens through `OpenConfiguredForTest` and `PoolConfigConfiguredForTest`, beside `Open` and `PoolConfig`, applying the function after the store's own settings and before the pool opens; `testpg.Main` sets the package's copy policy (`testpg.CopyPolicy`) before it prepares the template, and `testdb.Template`'s admin pool, `testpg`'s `Clone`, `ClonePool` and `CloneStore` and the daemon helpers that a scenario reaches open through these routes with it.
 
-These configured pools do not use pgxpool's elapsed-idle predicate to decide whether to ping.
+Each module's `internal/textcheck` test `TestEveryRecorderScenarioIsListedWithThePoolsItOpens` lists every `setunset.Run` scenario of the module against its inventory, follows each scenario's calls by name, and fails on each `pgxpool.New` or `pgxpool.NewWithConfig` it reaches outside a route that passes the copy policy.
+It exempts only a pool on `setunset.Upstream`, which the comparison does not observe, and a call that the walk by name reaches and no scenario runs, each named with its reason.
+Each route's `TestTheCopyPolicyReachesThePool` opens a pool through the route with the copy policy and checks that its `ShouldPing` answers true, and that with no policy the pool keeps the policy it had before.
+Each harness's `TestTheCopyPolicyIsSetOnceBeforeTheHarnessStarts` checks that its setter refuses a second call and a call after the harness has started.
+Outside the comparison copies every pool keeps its prior policy: a nil `ShouldPing` stays nil, and the daemon store's own, which pings a connection where `afterAcquireOf(ctx) == nil && params.IdleDuration > pingAfterIdle`, stays as it is.
 Every ping remains in the wire comparison, including `store.Open`'s explicit ping.
-Outside the comparison copies, nil policies remain nil and existing explicit policies remain unchanged.
 The existing missing-ping comparator control remains.
 The real-pool check must disable acquire pings in only one copy.
 Both children must pass, and the parent comparator must reject the resulting wire difference.
@@ -275,6 +301,7 @@ The scenario prints the name `cloneRowTemplate` answers beside the clones its pr
 Its one wait, until the backend that gave the template its table has ended before the clone, goes to the server itself through `setunset.Upstream`.
 In Dispatch's `store/storetest` scenario, the check of its filled template for a session the Fill left open (`noSessionLeftOpen`) reads the template's sessions once in each copy.
 Before `fillThroughStore` returns, each connection it records has written its Terminate and read its socket, sending nothing, until the server closed it (`awaitSessionEnd`), and a backend closes its socket only after it has left `pg_stat_activity`.
+That wait is bounded by 15 s, the bound pgx's own close used, under every `-timeout`, `-timeout 0` included: a connection the server has not closed by then fails the Fill, naming the connection (`TestAFillCloseThatTheServerNeverEndsFailsWithinItsBound`).
 So the check's poll, kept for a connection whose wait gave up, finds none of those backends on its first look, however slowly the server ends them.
 Neither row-helper scenario reaches the failure of a helper's turn of JIT off after a create that succeeded.
 The broker's scenario plants an unfinished build before its ordinary build-and-reuse steps.
@@ -299,27 +326,35 @@ A restart records no span, and `TestAScratchDispatchsFirstStartIsOneSpanAndARest
 `.github/scripts/database_cost.py` counts that span as a scratch boot, apart from the migrations.
 
 In CI, every job that runs a database-using Go package runs each test binary through `.github/scripts/go-cpu-exec.py` ([the CPU rule](the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary)).
-For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row.
+For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters, version text (`server_version`) and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row, with when each reading started and ended (`read_start`, `read_end`), since a reading lies outside the binary's window.
+A test binary whose environment names no server gets `postgres: []`, which `database_cost.py` reads as observed with no server, while a row with a `pid` and no `postgres` key reads `not read: no reading recorded`, and a row from before the wrapper wrote the reading times reads `not read` for them.
 Those counters and that log belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
 So a row's two readings give what the server did during the binary's window, and `database_cost.py` shows them, the server's bytes of log among them, beside the number of other binaries of the job whose windows on that server overlap it, and never adds them up across binaries.
 Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
 A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
-The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
+The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy and succeeds, which opens a database's lifetime whatever the helper did after it, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
 A create span with no `strategy` attribute is a file copy, since every helper's create names `strategy file_copy` (the rule above).
+A failed create or drop counts 0 only where its SQLSTATE and source location (`pg_file`, `pg_line`, `pg_routine`) match exactly a check that `createdb` or `dropdb` raises before its first checkpoint request, in `src/backend/commands/dbcommands.c` of the verified source (blob `5eb6caffe6d1aaadc60ce0efb40eb41d50df2302`), on a server whose `server_version` names a verified build, PostgreSQL 18.6-1.pgdg12+2 or 18.7-1.pgdg13+5.
+Every other outcome, an unknown one among them, is a gap with its reason, never 0.
 
 `database_cost.py` has four commands.
 `collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
 `report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
+The users file is the output of `.github/scripts/database-users.sh --rule` at the measured head, each line a package's directory and the rule that lists it (`deps`, `name` or `both`); `report` writes its SHA-256 and that head into the method section, and `check` refuses a users file of another digest.
+A figure counts only on complete evidence.
+Each job whose workflow plan runs a listed package must be a measurement, status `completed` and conclusion `success`, whose artifact holds every event file, wrapper row, span file and own-server reading its plan expects, and a job that is not a measurement is named with its status and conclusion and gives no time.
+An execution that ran no test binary, a cached one, one of `[no test files]` or a failed build, gives no time.
+The method's facts come from the runs, never from fixed text: each run's event, head and attempt, and each measured job's workload, cache restore outcome (an exact hit, a hit on a fallback key, or a miss) and test population, which `check` computes again and fails on where they differ.
 A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.
-`check` takes a side as evidence only when it holds two distinct CI attempts of one commit.
+A cut's times are diagnostic: the document gives them with their runs, or says that no run measured the cut, no figure fails `check`, and no run is started only to make one.
 For a cut `--wal-trial` names, each run needs every binary window of the cut's package and a valid own-service log where applicable.
 When the workflow and job both resolve and give the job no Postgres service, its service total is `not applicable`: the table names the workflow file and job and leaves the WAL value blank, never 0.
 Every binary window still needs its server's WAL readings, including for a job with no own Postgres service.
 An unresolved workflow or job does not establish inapplicability, so missing service readings still fail `check`.
 A job with its own Postgres service still needs valid service readings.
-This changes no historical missing reading, failed run or trial verdict.
+This changes no historical missing reading or failed run.
 `kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
-It fails on a lost occurrence, a new skip or failure, or a changed result.
+It fails on a lost occurrence, a new skip or failure, or a changed result, and a cut that lost a test is not a measurement.
 The headers of `database_cost.py` and `list_corpus_census.py` give their inputs, and `.github/scripts/database_cost.test.sh` tests both.
 
 A test that needs one of envoy's binaries takes it from
@@ -332,6 +367,7 @@ the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` na
 The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.
 `packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the rig that starts it.
 
-A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
-`DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
-`packages/envoy/scripts/dev-postgres.sh`'s container.
+A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on `packages/envoy/scripts/dev-postgres.sh`'s container.
+`storetest`'s `TestTheHarnessChangesNoSettingOfTheServer` holds the harness to that from its first statement.
+It starts a copy of its own test binary under the rule of [a Go test that starts a copy of its own test binary](a-go-test-that-starts-a-copy-of-its-own-test-binary.md), and reads every server and database setting before the copy starts and after it has exited.
+The copy builds a server template under a fresh scheme with the real migrations, clones it, makes `Empty`, a filled template and its clone, and drops every database it made.

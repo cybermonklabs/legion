@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `testdbcost`'s span gains `Statement(run func() error) error`, which each create and drop helper runs its statement through: every call adds an entry, in order, to the line's `statements` array, with the statement's start and seconds, whether it succeeded (`created` or `dropped`) and, for a PostgreSQL error, its SQLSTATE and the server's source location, never the error's text.
+  The line's `statement` is `ran` where a statement ran and `not run` where none did, and `TestEveryDatabaseStatementRecordsItsOutcome` in each module's `internal/textcheck` fails on a create or drop site outside a `Statement(` call.
+  `testdbcost.Recording()` says whether the recorder writes anywhere, and each test-started server's reading connects only where it is true.
+  A counter reading holds the server's version text (`server_version`) and when it started and ended (`read_start`, `read_end`), and `IdentityQuery` reads the postmaster's start time as Unix seconds, so a server's instance id no longer depends on the session's time zone.
+  Test-only: every pool that a set-and-unset comparison copy opens pings on every acquire in both copies, through `testdb.OpenAdminPoolConfiguredForTest`, `testpool.NewPoolConfiguredForTest` and the broker store's `WithShouldPing` beside the existing Dispatch store opener, and `TestEveryRecorderScenarioIsListedWithThePoolsItOpens` fails on a pool a scenario reaches outside those routes; every other pool keeps its policy.
+  `pgmigrate` reads the reporting clock, builds its report and calls `tx.Conn()` for it only where an observer is set, and reports once for each attempt that reaches the report point.
+  `storetest`'s Fill close waits at most 15 s for the server to end each connection, and `TestTheHarnessChangesNoSettingOfTheServer` now reads the server's settings around a copy of its test binary that runs the whole harness.
+time: 2026-12-08T18:00:00Z
+custom:
+  Issue: pr7215

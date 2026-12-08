@@ -2,7 +2,7 @@
 
 Each `go test` and `go run` of the CI jobs that run a database-using Go package runs its binary through `.github/scripts/go-cpu-exec.py`, which the job's `GOFLAGS` names as go's `-exec`.
 On a runner, `pi-legion`'s `label-texts.sh` runs each of its test binaries through the wrapper itself.
-`.github/ci-notes/ci.md`, "The CPU time of each envoy-go test binary", lists the jobs.
+`.github/ci-notes/ci-database-cost.md`, "The CPU time of each envoy-go test binary", lists the jobs.
 The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the Go jobs of `envoy-go` keep the runner's facts in `cpu/runner/`.
 An `envoy-go` job's artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
