@@ -32,6 +32,9 @@ Change the source and regenerate; never edit these by hand.
   are reflected from Dispatch's Go route table. In `packages/envoy`,
   `go run ./cmd/dispatch openapi --check` compares each with a fresh render and prints the command
   that rewrites it.
+  A conflict in either document resolves by running `go run ./cmd/dispatch openapi` in
+  `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
+  job checks both with `--check`.
 - `schemas/dispatch-openapi-test-hooks.json` describes the test hooks, each at its `/api/v1` and
   its `/api/v2/_test` path, which only `dispatchd-test`, the build with the Go tag `testhooks`,
   serves, so only that build renders it: `go run -tags testhooks ./cmd/dispatch openapi --check`
